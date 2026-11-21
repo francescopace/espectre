@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.3.0] - work in progress
+
+### ESPHome
+
+- **Breaking:** Removed the external `espectre` component, deprecated in 3.2.0.
+- Official images and examples now use ESPHome’s built-in `espectre` component with the `espectre_direct` add-on.
+- The examples use the SDK from the same revision as the Direct add-on. Override it with `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
+
+### Upgrading from 3.2.x
+
+- Use ESPHome 2026.12 or later for ESP32, S2, S3, C3, and C5. C6 also supports 2026.11.
+- Remove `espectre` from `external_components`. Keep the top-level `espectre:` block. Load `espectre_direct` separately if you need the Direct API.
+- Before upgrading, record the detection profile, CSI traffic source, packet spacing, motion hit counts, and any BSSID pin or fixed destination. Reapply them after the first boot. The built-in component accepts 1–20 hits.
+- Update your Home Assistant dashboards. The examples drop WiFi Channel and the admitted, filtered, stale, and out-of-order CSI rates. Supported Wi-Fi Raw senders now expose **CSI Traffic Target MAC** by default.
+- See the [migration guide](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) for renamed YAML options and entity mappings.
+
+---
+
 ## [3.2.3] - 2026-12-19 - ESPectre Manager and diagnostics
 
 ESPectre 3.2.3 fixes issues with CSI reception, motion detection, Wi-Fi recovery, device discovery, and firmware updates. New diagnostics help you trace missing CSI samples from the Wi-Fi link to the detector.

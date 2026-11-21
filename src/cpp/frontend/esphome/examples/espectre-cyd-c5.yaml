@@ -37,10 +37,15 @@ globals:
     type: int
     initial_value: '0'
 
-espectre:
-  id: espectre_csi
-  movement_sensor:
-    id: espectre_movement_score
+interval:
+  - interval: 1s
+    then:
+      - component.update: cyd_display
+
+sensor:
+  - platform: copy
+    source_id: espectre_movement_score
+    id: cyd_movement_update
     on_value:
       then:
         - lambda: |-
@@ -52,24 +57,6 @@ espectre:
             hist[head] = x;
             head = (head + 1) % capacity;
             if (count < capacity) count++;
-  motion_sensor:
-    id: espectre_motion_detected
-  detector_select:
-    id: espectre_detection_profile
-    name: "Detection Profile"
-  threshold_number:
-    id: espectre_threshold
-  calibration_active_sensor:
-    id: espectre_calibration_active
-  recalibrate_button:
-    id: espectre_recalibrate
-
-interval:
-  - interval: 1s
-    then:
-      - component.update: cyd_display
-
-sensor:
   - platform: wifi_signal
     name: "WiFi Signal"
     id: wifi_rssi

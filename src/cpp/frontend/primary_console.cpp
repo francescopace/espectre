@@ -15,7 +15,7 @@
 
 extern "C" cdc_acm_device *__real_cdc_acm_init(void *memory, int size);
 
-// WORKAROUND(s2-usb-cdc) esp-idf=6.1.1 esphome=2026.12.0
+// WORKAROUND(s2-usb-cdc) esp-idf=6.1.1
 // ESP-IDF 6.1.1 still leaves the bootloader descriptor in place during ROM cleanup.
 // Remove this and --wrap=cdc_acm_init once IDF includes the fix (esp-idf 6081ffba84b9)
 // and macOS can reopen the same port after a reset.

@@ -20,6 +20,7 @@
 #include "esp_wifi.h"
 #include "direct_wifi_snapshot_esp_idf.h"
 #include "freertos/semphr.h"
+#include "frontend/esphome/components/espectre_direct/direct_discovery.h"
 #include "direct_http_protocol.h"
 #include "espectre_protocol.h"
 #include "mdns.h"
@@ -59,6 +60,26 @@ void reset_mocks() {
 }
 
 uint32_t ipv4(uint8_t first, uint8_t second, uint8_t third, uint8_t fourth);
+
+void test_esphome_direct_advertises_custom_ports_without_answering_browser_bootstrap() {
+  reset_mocks();
+  constexpr uint16_t default_port = ::espectre::ESPECTRE_DIRECT_HTTP_PORT;
+  for (const uint16_t port : {default_port, uint16_t{62800}}) {
+    ::espectre::MdnsDiscoveryService service;
+    ::espectre::MdnsBootstrapResponder bootstrap;
+    TEST_ASSERT_TRUE(esphome::espectre_direct::setup_browser_bootstrap(bootstrap, port));
+    TEST_ASSERT_TRUE(esphome::espectre_direct::publish_direct_service(
+        service, port, 0x0123456789abcdefULL, {{"device_id", "0123456789abcdef"}}));
+    TEST_ASSERT_TRUE(service.service_enabled());
+    TEST_ASSERT_EQUAL_STRING("_espectre", g_mdns_mock.service_type);
+    TEST_ASSERT_EQUAL_STRING("_tcp", g_mdns_mock.service_proto);
+    TEST_ASSERT_EQUAL(port, g_mdns_mock.service_port);
+    (void) bootstrap.update(0x2a01a8c0U);
+    TEST_ASSERT_EQUAL(port == default_port, bootstrap.active());
+    bootstrap.shutdown();
+    service.shutdown();
+  }
+}
 
 void test_registers_identity_service_and_txt() {
   reset_mocks();
@@ -1804,6 +1825,7 @@ void test_peer_query_repeated_cancellation_releases_each_operation_once() {
 
 int main() {
   espectre::test::begin_suite();
+  RUN_TEST(test_esphome_direct_advertises_custom_ports_without_answering_browser_bootstrap);
   RUN_TEST(test_registers_identity_service_and_txt);
   RUN_TEST(test_txtvers_is_passed_last_for_espressif_wire_order);
   RUN_TEST(test_peer_txt_case_duplicates_and_release_announcements);

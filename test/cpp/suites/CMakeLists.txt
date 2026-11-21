@@ -191,12 +191,12 @@ add_espectre_test(test_ota_service_https
 
 add_espectre_test(test_runtime_frontend_controller
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_runtime_frontend_controller.cpp"
-    LIBRARIES espectre_frontend_esphome_testlib
+    LIBRARIES espectre_frontend_matter_testlib
 )
 
 add_espectre_test(test_runtime_direct_http_bridge
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_runtime_direct_http_bridge.cpp"
-    LIBRARIES espectre_frontend_matter_testlib
+    LIBRARIES espectre_frontend_matter_testlib espectre_direct_service_testlib
 )
 
 add_espectre_test(test_sdk_surface
@@ -398,18 +398,6 @@ add_espectre_dataset_cases(test_low_rssi weak)
 add_espectre_dataset_cases(test_empty_rooms empty)
 add_espectre_dataset_cases(test_packet_rate_adaptation packet_rate)
 
-add_espectre_test(test_sensor_publisher
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/test_sensor_publisher.cpp"
-    LIBRARIES espectre_frontend_esphome_testlib
-)
-
-add_espectre_test(test_frontend_controls
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/test_frontend_controls.cpp"
-    LIBRARIES espectre_frontend_esphome_testlib
-)
-target_sources(test_frontend_controls PRIVATE "${ESPECTRE_FRONTEND_ROOT}/primary_console.cpp")
-target_compile_definitions(test_frontend_controls PRIVATE CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=1)
-
 add_espectre_test(test_emulator_csi_replay
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/test_emulator_csi_replay.cpp"
     LIBRARIES espectre_frontend_emulator_replay_testlib
@@ -424,6 +412,8 @@ add_espectre_test(test_native_frontend_lifecycle
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/test_native_frontend_lifecycle.cpp"
     LIBRARIES espectre_frontend_native_testlib
 )
+target_sources(test_native_frontend_lifecycle PRIVATE "${ESPECTRE_FRONTEND_ROOT}/primary_console.cpp")
+target_compile_definitions(test_native_frontend_lifecycle PRIVATE CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=1)
 
 add_espectre_test(test_native_direct_frontend
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/test_native_direct_frontend.cpp"
