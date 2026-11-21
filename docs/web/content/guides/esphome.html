@@ -13,28 +13,28 @@
 
   <details class="page-toc">
     <summary>Sections</summary>
-    <nav aria-label="Guide sections"><strong>On this page</strong><a href="#esphome-choose">Which component</a><a href="#esphome-start">First configuration</a><a href="#esphome-options">Options</a><a href="#esphome-entities">Entities</a><a href="#esphome-radio">Radio settings</a><a href="#esphome-limits">Direct API and limits</a></nav>
+    <nav aria-label="Guide sections"><strong>On this page</strong><a href="#esphome-choose">Where to start</a><a href="#esphome-start">First configuration</a><a href="#esphome-options">Options</a><a href="#esphome-entities">Entities</a><a href="#esphome-radio">Radio settings</a><a href="#esphome-limits">Direct API and limits</a></nav>
   </details>
 
-  <h2 id="esphome-choose">Built-in or external component</h2>
-  <p>Both components use the ESPectre SDK. The built-in component lets you choose which entities to add. Official ESPectre images still use the external component. This guide covers ESPHome 2026.12.</p>
+  <h2 id="esphome-choose">Your own YAML or an official image</h2>
+  <p>ESPectre's official ESPHome images run the same built-in component. They differ in what comes around it. This guide covers ESPHome 2026.12.</p>
   <div class="note"><strong>Updating an existing device?</strong> Update Home Assistant to 2026.9.0 or later before installing ESPHome 2026.12. Older versions remove and recreate the device’s entities. See the <a href="https://esphome.io/blog/2026/12/16/esphome-2026-12/#upgrade-checklist" target="_blank" rel="noopener">ESPHome upgrade checklist</a>.</div>
   <div class="table-wrap"><table>
-    <caption class="sr-only">Built-in component compared with the external component</caption>
-    <thead><tr><th scope="col"></th><th scope="col">Built into ESPHome</th><th scope="col">External component</th></tr></thead>
+    <caption class="sr-only">Your own YAML compared with an official image</caption>
+    <thead><tr><th scope="col"></th><th scope="col">Your own YAML</th><th scope="col">Official image</th></tr></thead>
     <tbody>
-      <tr><td>Install</td><td>Part of ESPHome</td><td>Official images, or <code>external_components</code> from GitHub</td></tr>
+      <tr><td>Install</td><td>Part of ESPHome</td><td>Flash from the browser, or build an example from GitHub</td></tr>
       <tr><td>Entities</td><td>Only the ones you add, with the names you choose</td><td>A full set, ready for the Home Assistant dashboard</td></tr>
       <tr><td>Browser tools and CLI</td><td>With the <code>espectre_direct</code> add-on</td><td>Motion &amp; presence, Device settings, and <code>./espectre</code></td></tr>
-      <tr><td>Updates</td><td>With each ESPHome release</td><td>With each ESPectre release, signed for official images</td></tr>
+      <tr><td>Updates</td><td>With each ESPHome release</td><td>With each ESPectre release, signed</td></tr>
     </tbody>
   </table></div>
-  <p>Start with the built-in component if you maintain your own YAML. For a ready-to-use sensor with browser tools, install an <a href="/guides/setup/">official image</a>.</p>
-  <p>The external component is deprecated. ESPectre 3.3 will remove it and switch official images to the built-in component. See <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-to-the-built-in-component" target="_blank" rel="noopener">how to migrate your configuration</a>.</p>
+  <p>Start with your own YAML when you already maintain an ESPHome configuration and want motion as one more entity. Use an <a href="/guides/setup/">official image</a> for a ready-made sensor with the browser tools.</p>
+  <p>Earlier ESPectre releases loaded an external component from the ESPectre repository, and ESPectre 3.3 removes it. The <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-from-the-external-component" target="_blank" rel="noopener">ESPHome guide</a> shows how to move a configuration and how to add the browser tools with <code>espectre_direct</code>.</p>
 
   <h2 id="esphome-start">Your first configuration</h2>
   <p>Use ESP-IDF 5.5.3 or later on ESP32-C5 and ESP32-C6. On ESP32, ESP32-S2, ESP32-S3, and ESP32-C3, you can also use Arduino 3.3.7 or later.</p>
-  <p>Both components need IPv4 on Wi-Fi. You can also enable IPv6. Add the hub and a motion sensor to your existing Wi-Fi configuration.</p>
+  <p>ESPectre needs IPv4 on Wi-Fi. You can also enable IPv6. Add the hub and a motion sensor to your existing Wi-Fi configuration.</p>
   <pre class="code"><code>espectre:
 
 binary_sensor:
@@ -128,8 +128,8 @@ text:
     <li><strong>WiFi Band Mode</strong> lets you choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em> in Home Assistant. On ESP32-C5 with ESPHome 2027.1 or later, uncomment the Wi-Fi selector above and leave <code>wifi.band_mode</code> unset or set it to <code>AUTO</code>. Changing bands reconnects Wi-Fi. Rebooting the device restores <em>Auto</em>.</li>
     <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>traffic_rx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
     <li><strong>ESPectre Manager</strong> uses <em>CSI Traffic Source</em> to show the sensor on its map. Select the sensor to <a href="/guides/home-assistant/#ha-dashboard">create a dashboard</a> or, with <em>CSI Traffic Target MAC</em> enabled, <a href="/guides/home-assistant/#ha-path">change the Wi-Fi Raw destination</a> at runtime under <em>Sensing path</em>.</li>
-    <li><strong>WiFi Channel</strong> shows the current channel, and <strong>WiFi BSSID</strong> identifies the connected access point on the map. The external component examples already include both entities.</li>
-    <li><strong>CSI Traffic Target MAC</strong> accepts a device’s Wi-Fi MAC address or <code>auto</code> to use the connected access point. Set it in Home Assistant or through the Direct API. The external component calls this entity <strong>Wi-Fi Raw Destination</strong>.</li>
+    <li><strong>WiFi Channel</strong> shows the current channel, and <strong>WiFi BSSID</strong> identifies the connected access point on the map.</li>
+    <li><strong>CSI Traffic Target MAC</strong> is enabled by default in official examples that support Wi-Fi Raw. It accepts a device’s Wi-Fi MAC address or <code>auto</code> to use the connected access point. Set it in Home Assistant or through the Direct API.</li>
   </ul>
 
   <h2 id="esphome-radio">What the component changes in ESPHome</h2>
@@ -141,7 +141,7 @@ text:
   </ul>
 
   <h2 id="esphome-limits">Direct API and current limits</h2>
-  <p>Follow the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-component-built-into-esphome" target="_blank" rel="noopener">Direct API setup</a> to add device discovery, live readings, and raw CSI collection to the built-in component.</p>
+  <p>Follow the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-direct-api-add-on" target="_blank" rel="noopener">Direct API setup</a> to add device discovery, live readings, and raw CSI collection to the built-in component.</p>
   <p>From ESPectre 3.2.3, <code>espectre_direct</code> uses the SDK from the same Git revision as the add-on. If that SDK is missing, ESPHome chooses the version. To override this, set <code>sdk.version</code> or <code>sdk.path</code> in YAML. Both take priority over <code>ESPECTRE_SDK_ROOT</code>. With ESPHome 2026.12.2 or later, use <code>ref: main</code> and remove <code>sdk.version</code>: SDK 3.2.3 does not support mDNS 1.16.1.</p>
   <p>ESPHome applies <code>esp32.framework.components</code> last. Remove any <code>francescopace/espectre</code> entry there to let Direct select the SDK. Direct checks the final version or local directory before compilation.</p>
   <p>If your built-in component supports 255 readings, Direct needs SDK 3.2.3 or later, even with the default counts. Use the SDK from the add-on checkout or point <code>sdk.path</code> to a compatible one. An older component that accepts up to 20 readings keeps that limit after an SDK upgrade.</p>

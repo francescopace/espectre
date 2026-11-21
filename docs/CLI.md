@@ -131,9 +131,9 @@ ESP32-S2 boards using USB CDC must already be in download mode to flash.
 | `config` | Validate and show the configuration |
 | `monitor` | Show logs |
 
-Common flags are `--chip`, `--config`, and `--device`. By default, the CLI selects the example for your chip and passes `-s component_source local` to ESPHome. The default chip examples use this substitution to load the external component from your checkout.
+Common flags are `--chip`, `--config`, and `--device`. By default, the CLI selects the example for your chip and passes `-s component_source local` to ESPHome. The default chip examples use this substitution to load the `espectre_direct` add-on and SDK from your checkout. The `espectre` component comes from ESPHome.
 
-With `--config`, the CLI passes the same substitution to your YAML. It only affects files that use it. The [XIAO and NM-CYD-C5 examples](../src/cpp/frontend/esphome/README.md#the-component-built-into-esphome) use ESPHome's built-in component. Check the component source and Wi-Fi settings before sharing the firmware. Credentials supplied through YAML or `!secret` can be embedded in the image.
+With `--config`, the CLI passes the same substitution to your YAML. It only affects files that use it. The [XIAO and NM-CYD-C5 examples](../src/cpp/frontend/esphome/README.md#example-configurations) work without the Direct add-on. Check the component source and Wi-Fi settings before sharing the firmware. Credentials supplied through YAML or `!secret` can be embedded in the image.
 
 Use the same `--config` for `build` and serial `flash`. If the CLI cannot identify the image for that YAML, rebuild it before flashing. This also applies when two profiles target the same chip, such as the standard ESP32-C6 and XIAO ESP32-C6 examples.
 

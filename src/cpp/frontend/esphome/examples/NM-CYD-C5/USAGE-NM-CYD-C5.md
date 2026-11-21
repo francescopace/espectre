@@ -2,7 +2,7 @@
 
 ESPectre detects motion from Wi-Fi signals. The NM-CYD-C5 touchscreen shows a live motion graph and lets you adjust the threshold and recalibrate. Home Assistant is optional. The display keeps running without an ESPHome API client because the board configuration sets `api.reboot_timeout` to `0s`.
 
-Use [espectre-cyd-c5.yaml](../espectre-cyd-c5.yaml) with **ESPHome 2026.11.0 or later**. This standalone file uses ESPHome's built-in ESPectre component. It targets the [NM-CYD-C5](DISPLAY-NM-CYD-C5.md) with a 2.8-inch ST7789 touchscreen. We recommend the external-antenna model (`nm-cyd-c5-ant`).
+Use [espectre-cyd-c5.yaml](../espectre-cyd-c5.yaml) with **ESPHome 2026.12.0 or later**. This standalone file uses ESPHome's built-in ESPectre component. It targets the [NM-CYD-C5](DISPLAY-NM-CYD-C5.md) with a 2.8-inch ST7789 touchscreen. We recommend the external-antenna model (`nm-cyd-c5-ant`).
 
 ## 1. Feature overview
 
@@ -63,7 +63,7 @@ The touchscreen and Home Assistant share these entities.
 | Recalibrate | button | Starts recalibration |
 | WiFi Signal | sensor | Signal strength in dBm |
 
-If you are switching from the external component, check any automations that use diagnostics or advanced controls. ESPHome 2026.12.1 supports 1–20 consecutive readings for **Motion On Hits** and **Motion Off Hits**. See [moving to the built-in component](../../README.md#moving-to-the-built-in-component) for diagnostic sensors and the optional Wi-Fi Raw destination control.
+If you are switching from the external component, check any automations that use diagnostics or advanced controls. ESPHome 2026.12.1 supports 1–20 consecutive readings for **Motion On Hits** and **Motion Off Hits**. See [moving to the built-in component](../../README.md#moving-from-the-external-component) for diagnostic sensors and the optional Wi-Fi Raw destination control.
 
 ## 4. Screen layout and controls
 
@@ -104,7 +104,7 @@ espectre_direct:
 
 If your YAML still has `ref: "3.2.3"`, `refresh: never`, or `sdk.version`, replace the first block with this one and remove `sdk.version`. Release 3.2.3 does not build Direct with ESPHome 2026.12.2 or later, and `refresh: never` keeps an old copy of `main`. To stay on a fixed version, set `ref` to the full SHA of a `main` commit that supports mDNS 1.16.1.
 
-Validate and reinstall the configuration. This option downloads the add-on and its matching SDK from GitHub. ESPHome may report that a registry version was `replaced by None` when it selects the SDK directory from the checkout. See the [ESPHome guide](../../README.md#the-component-built-into-esphome) for SDK selection and supported controls.
+Validate and reinstall the configuration. This option downloads the add-on and its matching SDK from GitHub. ESPHome may report that a registry version was `replaced by None` when it selects the SDK directory from the checkout. See the [ESPHome guide](../../README.md#the-direct-api-add-on) for SDK selection and supported controls.
 
 On the same trusted network, open [Device settings](https://espectre.dev/tools/device-settings/) and enter the IP address on the screen. To disable Direct HTTP, remove both blocks and reinstall.
 

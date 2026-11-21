@@ -81,7 +81,7 @@ python -m pip install -r requirements.txt</code></pre>
         <pre class="code"><code>./espectre esphome build --chip c3 --clean
 ./espectre esphome flash --chip c3
 ./espectre esphome monitor --chip c3</code></pre>
-        <p>To use your own YAML, add <code>--config path/to/espectre.yaml</code> to all three commands. The CLI sets <code>component_source</code> to <code>local</code>. The repository examples use this substitution to load the component from your checkout. If your YAML ignores it, ESPHome uses the component your file selects.</p>
+        <p>To use your own YAML, add <code>--config path/to/espectre.yaml</code> to all three commands. The CLI sets <code>component_source</code> to <code>local</code>. The repository examples use this substitution to load the <code>espectre_direct</code> add-on and SDK from your checkout. If your YAML ignores it, ESPHome uses the component your file selects.</p>
         <pre class="code"><code>./espectre esphome build --chip c3 --config path/to/espectre.yaml --clean
 ./espectre esphome flash --chip c3 --config path/to/espectre.yaml
 ./espectre esphome monitor --chip c3 --config path/to/espectre.yaml</code></pre>
