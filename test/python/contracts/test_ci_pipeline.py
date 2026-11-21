@@ -1370,7 +1370,6 @@ def test_sdk_snapshot_stamps_git_describe_identity(
     assert "source commit" in result.stderr
     for relative_path in (
         "src/cpp/frontend/native/espectre/idf_component.yml",
-        "src/cpp/frontend/esphome/components/espectre/idf_component.yml",
         "src/cpp/frontend/matter/espectre/idf_component.yml",
         "src/cpp/frontend/matter/app/main/idf_component.yml",
     ):
@@ -1392,11 +1391,9 @@ def test_sdk_snapshot_stamps_git_describe_identity(
     assert 'improv/improv:\n    version: "1.2.7"' in matter_manifest
     assert "git:" not in matter_manifest
     assert "esp32s2" not in matter_manifest
-    for relative_path in (
-        "src/cpp/frontend/matter/app/main/idf_component.yml",
-        "src/cpp/frontend/esphome/components/espectre/idf_component.yml",
-    ):
-        assert "improv" not in (REPO_ROOT / relative_path).read_text(encoding="utf-8")
+    assert "improv" not in (
+        REPO_ROOT / "src" / "cpp" / "frontend" / "matter" / "app" / "main" / "idf_component.yml"
+    ).read_text(encoding="utf-8")
     assert not (
         REPO_ROOT / "src" / "cpp" / "frontend" / "matter" / "app" / "sdkconfig.defaults.esp32s2"
     ).exists()
@@ -1463,9 +1460,7 @@ def test_frontend_mdns_and_mqtt_compatibility_with_installed_esphome(tmp_path: P
     assert SimpleSpec(sdk["dependencies"]["espressif/mqtt"]["version"]).match(Version(mqtt_version))
 
 
-def _generate_esphome(
-    tmp_path: Path, config: dict, *, sdk_root=None, esphome_version: str | None = None,
-) -> subprocess.CompletedProcess:
+def _generate_esphome(tmp_path: Path, config: dict, *, sdk_root=None) -> subprocess.CompletedProcess:
     """Run ESPHome validation and code generation without building firmware."""
     path = tmp_path / "device.yaml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
@@ -1473,17 +1468,8 @@ def _generate_esphome(
     env.pop("ESPECTRE_SDK_ROOT", None)
     if sdk_root is not None:
         env["ESPECTRE_SDK_ROOT"] = str(sdk_root)
-    command = [sys.executable, "-m", "esphome"]
-    if esphome_version is not None:
-        # Exercise version gates with the installed validator, without fetching other releases.
-        command = [sys.executable, "-c", (
-            "import esphome.const, sys\n"
-            "esphome.const.__version__ = sys.argv.pop(1)\n"
-            "from esphome.__main__ import main\n"
-            "sys.exit(main())\n"
-        ), esphome_version]
     return subprocess.run(
-        [*command, "compile", str(path), "--only-generate"],
+        [sys.executable, "-m", "esphome", "compile", str(path), "--only-generate"],
         env=env, capture_output=True, text=True, timeout=60,
     )
 
@@ -1660,32 +1646,8 @@ def test_esphome_direct_accepts_sdk_directory_overrides(tmp_path: Path) -> None:
     assert Path(selected["path"]).samefile(local)
 
 
-def test_esphome_external_motion_hit_limit_reaches_runtime(tmp_path: Path) -> None:
-    config = {
-        "esphome": {"name": "hit-test", "build_path": "build"},
-        "esp32": {"variant": "ESP32C6", "framework": {"type": "esp-idf"}, "toolchain": "platformio"},
-        "logger": {},
-        "wifi": {"ap": {"ssid": "Hit test"}},
-        "external_components": [{
-            "source": {"type": "local", "path": str(ESPHOME_COMPONENTS)},
-            "components": ["espectre"],
-        }],
-        "espectre": {"motion_on_hits": 4, "motion_off_hits": 255},
-    }
-    result = _generate_esphome(tmp_path, config)
-    assert result.returncode == 0, result.stdout + result.stderr
-    main = (tmp_path / "build/src/main.cpp").read_text(encoding="utf-8")
-    assert "ESpectreComponent(255)" in main
-    assert "set_motion_off_hits(255)" in main
-
-    config["espectre"]["motion_off_hits"] = 256
-    result = _generate_esphome(tmp_path, config)
-    assert result.returncode != 0
-    assert "motion_off_hits" in result.stdout + result.stderr
-
-
 @pytest.mark.parametrize("enable_ipv4", [False, True])
-def test_esphome_external_requires_ipv4(tmp_path: Path, enable_ipv4: bool) -> None:
+def test_esphome_builtin_requires_ipv4(tmp_path: Path, enable_ipv4: bool) -> None:
     config = {
         "esphome": {"name": "ip-test", "build_path": "build"},
         "esp32": {"variant": "ESP32S3", "framework": {"type": "esp-idf"}},
@@ -1693,11 +1655,7 @@ def test_esphome_external_requires_ipv4(tmp_path: Path, enable_ipv4: bool) -> No
         # A fallback AP would require IPv4 independently of ESPectre.
         "wifi": {"ssid": "IP test"},
         "network": {"enable_ipv4": enable_ipv4, "enable_ipv6": True},
-        "external_components": [{
-            "source": {"type": "local", "path": str(ESPHOME_COMPONENTS)},
-            "components": ["espectre"],
-        }],
-        "espectre": {"direct_api": False},
+        "espectre": {},
     }
     result = _generate_esphome(tmp_path, config)
     if enable_ipv4:
@@ -1714,17 +1672,13 @@ def _esphome_s2_config(uart: str | None = None) -> dict:
         "esp32": {"variant": "ESP32S2", "framework": {"type": "esp-idf"}, "toolchain": "platformio"},
         "logger": {"hardware_uart": uart} if uart is not None else {},
         "wifi": {"ap": {"ssid": "USB test"}},
-        "external_components": [{
-            "source": {"type": "local", "path": str(ESPHOME_COMPONENTS)},
-            "components": ["espectre"],
-        }],
         "espectre": {},
         "improv_serial": {},
     }
 
 
 @pytest.mark.parametrize("uart", [None, "USB_CDC", "UART0"])
-def test_esphome_external_s2_console(tmp_path: Path, uart: str | None) -> None:
+def test_esphome_s2_console(tmp_path: Path, uart: str | None) -> None:
     result = _generate_esphome(tmp_path, _esphome_s2_config(uart))
     assert result.returncode == 0, result.stdout + result.stderr
     sdkconfig = (tmp_path / "build/sdkconfig.usb-test").read_text(encoding="utf-8").splitlines()
@@ -1737,23 +1691,6 @@ def test_esphome_external_s2_console(tmp_path: Path, uart: str | None) -> None:
     assert "CONFIG_ESP_CONSOLE_NONE=y" not in sdkconfig
 
 
-@pytest.mark.parametrize(("uart", "version", "supported"), [
-    (None, "2026.11.3", False),
-    ("USB_CDC", "2026.12.0b3", False),
-    (None, "2026.12.0b4", True),
-    (None, "2026.12.0b10", True),
-    (None, "2026.12.0", True),
-    ("UART0", "2026.11.3", True),
-])
-def test_esphome_s2_improv_version(tmp_path: Path, uart: str | None, version: str, supported: bool) -> None:
-    result = _generate_esphome(tmp_path, _esphome_s2_config(uart), esphome_version=version)
-    if supported:
-        assert result.returncode == 0, result.stdout + result.stderr
-    else:
-        assert result.returncode != 0
-        assert "2026.12.0b4" in result.stdout + result.stderr
-
-
 @pytest.mark.parametrize("dedicated_uart", [False, True])
 def test_esphome_s2_usb_logger_without_console_improv(tmp_path: Path, dedicated_uart: bool) -> None:
     config = _esphome_s2_config()
@@ -1762,7 +1699,7 @@ def test_esphome_s2_usb_logger_without_console_improv(tmp_path: Path, dedicated_
         config["improv_serial"] = {"uart_id": "improv_bus"}
     else:
         del config["improv_serial"]
-    result = _generate_esphome(tmp_path, config, esphome_version="2026.12.0b3")
+    result = _generate_esphome(tmp_path, config)
     assert result.returncode == 0, result.stdout + result.stderr
 
 

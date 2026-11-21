@@ -258,10 +258,10 @@ The repository has three complete firmware built on the public SDK. They are not
 | Firmware | What it shows | Guide |
 |----------|---------------|-------|
 | Native | Standalone ESP-IDF application with Direct HTTP, optional MQTT, and Home Assistant MQTT Discovery | [Native guide](../src/cpp/frontend/native/README.md) |
-| ESPHome | ESPHome component that maps YAML configuration and Home Assistant entities to the runtime | [ESPHome guide](../src/cpp/frontend/esphome/README.md) |
+| ESPHome | The `espectre` component built into ESPHome, with the `espectre_direct` add-on that serves the Direct API next to it | [ESPHome guide](../src/cpp/frontend/esphome/README.md) |
 | Matter | Matter occupancy sensor with commissioning and a Direct HTTP bridge for sensing controls | [Matter guide](../src/cpp/frontend/matter/README.md) |
 
-The [`espectre` component built into ESPHome](https://esphome.io/components/espectre/) installs `francescopace/espectre` from the ESP Component Registry by default. The [Direct add-on](../src/cpp/frontend/esphome/README.md#the-component-built-into-esphome) uses the SDK from its own checkout when available. The [built-in component source](https://github.com/esphome/esphome/tree/dev/esphome/components/espectre) is a compact integration example.
+The [`espectre` component built into ESPHome](https://esphome.io/components/espectre/) installs `francescopace/espectre` from the ESP Component Registry by default. The [Direct add-on](../src/cpp/frontend/esphome/README.md#the-direct-api-add-on) uses the SDK from its own checkout when available. The [built-in component source](https://github.com/esphome/esphome/tree/dev/esphome/components/espectre) is a compact integration example.
 
 ## Public headers
 
@@ -340,7 +340,7 @@ Set these `RuntimeConfig` fields before setup. The defaults are those of a plain
 
 Defaults and range checks are in [runtime_sensing_schema.h](../src/cpp/runtime/runtime_sensing_schema.h) and [runtime_config_utils.cpp](../src/cpp/runtime/runtime_config_utils.cpp). Motion hits are explained in [motion-hit filtering](ALGORITHMS.md#motion-hit-filtering).
 
-The SDK accepts 1 through 20 motion hits by default. To support up to 255, set `config.motion_hits_max = espectre::RUNTIME_MOTION_HITS_EXTENDED_MAX` before setup. If you read the counts from Kconfig, use `make_runtime_sensing_config_from_kconfig_with_hit_limit(RUNTIME_MOTION_HITS_EXTENDED_MAX)` so the builder accepts the full range. Native, Matter, and the external ESPHome component already opt in. The defaults remain 4 readings to report motion and 3 to clear it.
+The SDK accepts 1 through 20 motion hits by default. To support up to 255, set `config.motion_hits_max = espectre::RUNTIME_MOTION_HITS_EXTENDED_MAX` before setup. If you read the counts from Kconfig, use `make_runtime_sensing_config_from_kconfig_with_hit_limit(RUNTIME_MOTION_HITS_EXTENDED_MAX)` so the builder accepts the full range. Native and Matter already opt in. The built-in ESPHome component sets its own limit. The defaults remain 4 readings to report motion and 3 to clear it.
 
 With `RuntimeDirectHttpBridge::setup_guest()`, set `RuntimeControlSink::motion_hits_max` to the largest count the callbacks accept. It defaults to 20. The bridge advertises the smaller of the callback and runtime limits and checks both counts before applying any field.
 

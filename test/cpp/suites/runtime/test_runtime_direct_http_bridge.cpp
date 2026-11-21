@@ -9,9 +9,15 @@
  */
 #include "test_harness.h"
 
+#include "direct_http_service_esp_idf.h"
 #include "direct_http_service_mock.h"
+#include "esp_http_server.h"
 #include "esp_idf_runtime.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
 #include "frontend_runtime_shim.h"
+#include "mdns.h"
+#include "peer_discovery_service_esp_idf.h"
 #include "runtime_direct_http_bridge.h"
 #include "runtime/direct_http_protocol.h"
 #include "runtime_frontend_controller.h"
@@ -20,6 +26,7 @@
 #include <cstdio>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace espectre;
@@ -34,6 +41,18 @@ RuntimeDirectHttpBridgeConfig bridge_config() {
   config.device_name = "Guest";
   config.chip = "esp32c6";
   config.device_id = 0x1234U;
+  return config;
+}
+
+RuntimeDirectHttpBridgeConfig discovery_config(EspIdfPeerDiscoveryService &peers) {
+  httpd_mock_reset();
+  mdns_mock_reset();
+  esp_wifi_mock_reset();
+  esp_netif_mock_reset();
+  auto config = bridge_config();
+  config.hostname = "guest";
+  config.firmware_version = "test";
+  config.peer_discovery = &peers;
   return config;
 }
 
@@ -792,6 +811,91 @@ void test_owned_bridge_lists_the_sdk_motion_hit_limit(void) {
   TEST_ASSERT_TRUE(contains(service.emit_request(capabilities), expected.c_str()));
 }
 
+void test_esphome_discovery_releases_deferred_http_request_on_ip_loss(void) {
+  RuntimeFrontendController owner;
+  EspIdfDirectHttpService service;
+  EspIdfPeerDiscoveryService peers;
+  RuntimeDirectHttpBridge bridge;
+  auto config = discovery_config(peers);
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, config, RuntimeControlSink{}));
+
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  httpd_req_t request{};
+  request.fd = -1;
+  request.method = HTTP_GET;
+  request.uri = "/espectre/v1/devices";
+  auto discover = [&]() {
+    for (int i = 0; i < g_httpd_mock.register_calls; ++i) {
+      const auto &route = g_httpd_mock.registered_uris[i];
+      if (route.method != request.method) continue;
+      request.user_ctx = route.user_ctx;
+      TEST_ASSERT_EQUAL(ESP_OK, route.handler(&request));
+      break;
+    }
+    bridge.loop();
+    TEST_ASSERT_TRUE(peers.active());
+  };
+  discover();
+  TEST_ASSERT_EQUAL(0, g_httpd_mock.async_complete_calls);
+
+  // ESPHome keeps HTTP running while the station reconnects.
+  const uint32_t ip = std::exchange(g_esp_netif_mock.ip_addr, 0U);
+  bridge.loop();
+  g_esp_netif_mock.ip_addr = ip;
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.async_complete_calls);
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.send_calls);
+  const std::string rejection(reinterpret_cast<const char *>(g_httpd_mock.sent_payloads[0]),
+                              g_httpd_mock.sent_lengths[0]);
+  TEST_ASSERT_TRUE(rejection.find("\"accepted\":false") != std::string::npos);
+  TEST_ASSERT_TRUE(rejection.find("\"code\":\"unavailable\"") != std::string::npos);
+  TEST_ASSERT_EQUAL(0U, service.diagnostics().queued_messages);
+
+  // A late mDNS result cannot complete the cancelled request a second time.
+  g_mdns_mock.async_get_results_finished = true;
+  bridge.loop();
+  TEST_ASSERT_FALSE(peers.active());
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.async_complete_calls);
+  discover();
+  bridge.loop();
+  TEST_ASSERT_EQUAL(2, g_httpd_mock.async_complete_calls);
+  TEST_ASSERT_EQUAL(2, g_httpd_mock.send_calls);
+  const std::string result(reinterpret_cast<const char *>(g_httpd_mock.sent_payloads[1]),
+                           g_httpd_mock.sent_lengths[1]);
+  TEST_ASSERT_TRUE(result.find("\"devices\":[") != std::string::npos);
+}
+
+void test_esphome_direct_keeps_local_peer_with_long_friendly_name(void) {
+  std::string friendly_name;
+  RuntimeFrontendController owner;
+  EspIdfDirectHttpService service;
+  EspIdfPeerDiscoveryService peers;
+  RuntimeDirectHttpBridge bridge;
+  auto config = discovery_config(peers);
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  // The Direct add-on reads ESPHome's friendly_name, which can exceed 63 bytes.
+  config.device_label_getter = [&friendly_name]() { return friendly_name; };
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, config, RuntimeControlSink{}));
+  const std::string id = format_espectre_device_id(config.device_id);
+  g_mdns_mock.async_get_results_finished = true;
+  peers.set_wifi_ready(true);
+  for (const size_t bytes : {46U, 47U, 63U, 64U, 120U}) {
+    friendly_name.assign(bytes, 'x');
+    bridge.publish_changes(FrontendCommandChange::DEVICE);
+    PeerDiscoverySnapshot snapshot;
+    TEST_ASSERT_TRUE(peers.start([&](PeerDiscoverySnapshot result) {
+      snapshot = std::move(result);
+    }));
+    peers.loop();
+    TEST_ASSERT_EQUAL(0U, snapshot.rejected_results);
+    TEST_ASSERT_EQUAL(1U, snapshot.devices.size());
+    const auto &self = snapshot.devices.front();
+    TEST_ASSERT_EQUAL_STRING(id.c_str(), self.device_id.c_str());
+    TEST_ASSERT_EQUAL_STRING(((bytes <= 46U ? friendly_name : "ESPectre") + " " + id).c_str(), self.instance.c_str());
+    TEST_ASSERT_EQUAL_STRING((bytes <= 63U ? friendly_name : config.device_name).c_str(), self.name.c_str());
+  }
+}
+
 void test_reused_bridge_releases_previous_peer_discovery(void) {
   class Discovery : public IPeerDiscoveryService {
    public:
@@ -863,6 +967,8 @@ int process(void) {
   RUN_TEST(test_guest_motion_hit_limit_is_listed_and_enforced_before_applying);
   RUN_TEST(test_guest_and_owned_bridges_can_accept_the_extended_runtime_limit);
   RUN_TEST(test_owned_bridge_lists_the_sdk_motion_hit_limit);
+  RUN_TEST(test_esphome_discovery_releases_deferred_http_request_on_ip_loss);
+  RUN_TEST(test_esphome_direct_keeps_local_peer_with_long_friendly_name);
   RUN_TEST(test_reused_bridge_releases_previous_peer_discovery);
   RUN_TEST(test_destroyed_bridge_leaves_no_callback_in_the_service);
   RUN_TEST(test_raw_capture_reports_paused_sensing);

@@ -11,6 +11,13 @@ All notable changes to this project will be documented in this file.
 - On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability. After setup, the runtime retries with increasing delays if the driver rejects a reconnect request during renegotiation.
 - Complete Direct diagnostics requests use fewer copies and avoid unnecessary field comparisons. The response fields and number formatting stay the same.
 
+### ESPHome
+
+- The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
+- **Breaking:** Removed the external `espectre` component, deprecated in 3.2.0.
+- Official images and examples now use ESPHome’s built-in `espectre` component with the `espectre_direct` add-on.
+- The examples use the SDK from the same revision as the Direct add-on. Override it with `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
+
 ### Browser tools and USB installation
 
 - [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
@@ -32,19 +39,26 @@ All notable changes to this project will be documented in this file.
 - Version 0.5.1 encrypts the saved map and device address cache. [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the files and their key together.
 - Version 0.5.2 keeps the map available when devices such as HomeKit Bridge report identifiers with more than two fields. You can calibrate again as soon as Home Assistant confirms completion, without waiting for the map to refresh. The manager warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
 
-### ESPHome and SDK
-
-- Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
-- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
-- On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
-- Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
-- The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
-- `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
-
 ### Host tools
 
 - CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
 - Changes to CSI decoding now invalidate cached replays. Performance and dataset quality reports use project defaults, so local device settings and firmware builds no longer make them appear out of date.
+
+### SDK and discovery
+
+- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
+- On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
+- The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
+- `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
+- Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
+
+### Upgrading from 3.2.x
+
+- Use ESPHome 2026.12 or later for ESP32, S2, S3, C3, and C5. C6 also supports 2026.11.
+- Remove `espectre` from `external_components`. Keep the top-level `espectre:` block. Load `espectre_direct` separately if you need the Direct API.
+- Before upgrading, record the detection profile, CSI traffic source, packet spacing, motion hit counts, and any BSSID pin or fixed destination. Reapply them after the first boot. The built-in component accepts 1–20 hits.
+- Update your Home Assistant dashboards. The examples drop WiFi Channel and the admitted, filtered, stale, and out-of-order CSI rates. Supported Wi-Fi Raw senders now expose **CSI Traffic Target MAC** by default.
+- See the [migration guide](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) for renamed YAML options and entity mappings.
 
 ---
 

@@ -1,5 +1,5 @@
 # ESPectre - NM-CYD-C5 (ESP32-C5 Cheap Yellow Display)
-# Standalone configuration for ESPHome 2026.11.0 or later.
+# Standalone configuration for ESPHome 2026.12.0 or later.
 # For installation and optional Direct HTTP, see NM-CYD-C5/USAGE-NM-CYD-C5.md.
 #
 # Board: NM-CYD-C5 (ESP32-C5-WROOM-1, 16MB Flash / 8MB PSRAM)
@@ -23,7 +23,7 @@
 esphome:
   name: espectre
   friendly_name: ESPectre
-  min_version: 2026.11.0
+  min_version: 2026.12.0
   # Keep the hostname unique when installing on multiple devices.
   name_add_mac_suffix: true
 
