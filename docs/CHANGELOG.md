@@ -28,6 +28,20 @@ All three additions are backward compatible at the source level. Existing integr
 - **Web Monitor demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
 - **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1 and the ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
 
+### ESPHome
+
+- The ESP32-S2 example enables TinyUSB for complete Improv Serial replies on native USB.
+- Official images and the examples use the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API. They need ESPHome 2026.11 or later.
+- The external component is removed. To update a YAML that loads it, see [moving from the external component](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component).
+- The entities of the examples keep their names. `CSI Admitted Rate`, `CSI Filtered Rate`, `CSI Stale Rate`, `CSI Out-of-order Rate`, and `WiFi Channel` are gone.
+- On ESPHome, Device settings no longer renames the device or pins an access point, and Monitor no longer sets the `wifi_raw` destination. All three stay in the YAML.
+- The examples build with the SDK from the same revision as the Direct add-on. To test another SDK, set `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
+- Before upgrading from the external component, record the active detection profile, traffic source, packet spacing, and motion hit counts. Reapply them after the first boot or set them in the YAML before upgrading.
+
+### Tools and integrations
+
+- The web flasher reads the ESPectre version from signed ESPHome image descriptors when Improv metadata is unavailable.
+
 ---
 
 ## [3.2.2] - 2026-11-25 - Raw Wi-Fi targets and Direct Wi-Fi recovery
