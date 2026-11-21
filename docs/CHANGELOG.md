@@ -6,10 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### New features
 
-- **ESPectre Manager.** The ESPectre Traffic Generator app for Home Assistant becomes ESPectre Manager (0.5.0) and updates in place. A live map shows where each sensor gets its traffic. Drag between devices to configure a sensing path, choose the generator’s protocol and recipients, and check each sensor’s reception, movement, and detector settings. Fixed Wi-Fi Raw destinations work with the Native firmware, the external ESPHome component, and the component built into ESPHome 2026.12. Multicast ping requires ESPectre 3.1 or later, or ESPHome 2026.11 or later for the built-in component. On upgrade, the map imports the previous protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings remain in **Configuration**.
+- **ESPectre Manager.** The ESPectre Traffic Generator app for Home Assistant becomes ESPectre Manager (0.5.0) and updates in place. A live map shows where each sensor gets its traffic. Drag between devices to configure a sensing path, choose the generator’s protocol and recipients, and check each sensor’s reception, movement, and detector settings. Fixed Wi-Fi Raw destinations work with the Native firmware and the component built into ESPHome 2026.12. Multicast ping requires ESPectre 3.1 or later, or ESPHome 2026.11 or later for the built-in component. On upgrade, the map imports the previous protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings remain in **Configuration**.
 - **Native MQTT discovery.** Home Assistant exposes a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` when sensing stops and resume reporting when sensing is ready. Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile expose **CSI Traffic Target MAC** to change their Wi-Fi Raw destination. The retained `wifi` payload now includes the associated AP’s `bssid`.
 - **ESPHome external component.** Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile add a **Wi-Fi Raw Destination** text to change their Wi-Fi Raw destination from Home Assistant. Every device also reports **CSI Traffic Multicast Group** and **CSI Traffic UDP Port** as diagnostic entities. The source examples add a **WiFi BSSID** entity.
-- **Motion settings.** Native, Matter, and the external ESPHome component now accept up to 255 consecutive readings, up from 20. The defaults remain 4 to report motion and 3 to clear it. At the default 250 ms interval, setting `motion_off_hits` to 240 keeps motion active until the detector has seen about a minute of consecutive idle readings. MicroPython configurations that previously used a value above 255 now use 255. Devices list the accepted range in their Direct and MQTT capabilities, so Motion detection offers only counts the connected device accepts.
+- **Motion settings.** Native and Matter now accept up to 255 consecutive readings, up from 20. The component built into ESPHome still accepts up to 20. The defaults remain 4 to report motion and 3 to clear it. At the default 250 ms interval, setting `motion_off_hits` to 240 keeps motion active until the detector has seen about a minute of consecutive idle readings. MicroPython configurations that previously used a value above 255 now use 255. Devices list the accepted range in their Direct and MQTT capabilities, so Motion detection offers only counts the connected device accepts.
 - **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in Motion detection to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
 - **Diagnostic report.** Added a **Generate report** button to Motion detection. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
 - **CSI collection.** The `collect` command now shows how many CSI packets your computer receives per second. Use `--no-udp` when another device generates the traffic. To record CSI over a supported native USB Serial/JTAG port, add `--transport usb --usb-port PORT`. You can combine both options.
@@ -32,6 +32,20 @@ All four additions are backward compatible at the source level. Existing integra
 - **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so Motion detection can show live events and generate diagnostic reports.
 - **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
 - **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1 and the ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
+
+### ESPHome
+
+- The ESP32-S2 example enables TinyUSB for complete Improv Serial replies on native USB.
+- Official images and the examples use the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API. They need ESPHome 2026.11 or later.
+- The external component is removed. To update a YAML that loads it, see [moving from the external component](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component).
+- The entities of the examples keep their names. `CSI Admitted Rate`, `CSI Filtered Rate`, `CSI Stale Rate`, `CSI Out-of-order Rate`, and `WiFi Channel` are gone.
+- On ESPHome, Device settings no longer renames the device or pins an access point, and Monitor no longer sets the `wifi_raw` destination. All three stay in the YAML.
+- The examples build with the SDK from the same revision as the Direct add-on. To test another SDK, set `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
+- Before upgrading from the external component, record the active detection profile, traffic source, packet spacing, and motion hit counts. Reapply them after the first boot or set them in the YAML before upgrading.
+
+### Tools and integrations
+
+- The web flasher reads the ESPectre version from signed ESPHome image descriptors when Improv metadata is unavailable.
 
 ---
 

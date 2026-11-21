@@ -52,7 +52,6 @@ A sensor that roams to another access point can end up on a different channel or
 To send Wi-Fi Raw frames to a device other than the access point, the sender must let Home Assistant change its destination:
 
 - **Native firmware:** enable **CSI Traffic Source** and **CSI Traffic Target MAC**.
-- **External ESPHome component:** enable **CSI Traffic Source** and **Wi-Fi Raw Destination**.
 - **Component built into ESPHome:** add the entities shown in [the ESPHome `espectre` component](#the-esphome-espectre-component).
 
 Selecting the access point again writes `auto` to the destination.

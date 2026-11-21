@@ -79,7 +79,7 @@
       <li><h3>Connect the sensor to the TV</h3><p>Drag from the sensor to the TV, or open the sensor’s details and choose the TV under <em>Sensing path</em>. The arrow should point from the sensor to the TV, and the sensor card should show <em>Wi-Fi Raw</em>.</p></li>
       <li><h3>Test the link</h3><p>Select the sensor and check that <em>Accepted CSI</em> is above zero and the card shows <em>Sensing</em> coverage. Then walk between the sensor and the TV and watch <em>Movement</em>.</p></li>
     </ol>
-    <p>If the TV is on the map but unavailable as a path, check its Wi-Fi MAC, band, and channel. In Home Assistant, enable the sensor’s <em>CSI Traffic Source</em> and <em>CSI Traffic Target MAC</em> entities. The external ESPHome component calls the destination <em>Wi-Fi Raw Destination</em>.</p>
+    <p>If the TV is on the map but unavailable as a path, check its Wi-Fi MAC, band, and channel. In Home Assistant, enable the sensor’s <em>CSI Traffic Source</em> and <em>CSI Traffic Target MAC</em> entities.</p>
 
     <h2 id="ha-check">Check reception and motion</h2>
     <p>Select the receiving sensor. <em>Received</em> counts incoming packets per second. <em>Accepted CSI</em> counts those with valid CSI. The card’s <em>Sensing</em> percentage shows how often usable samples cover the sensing window. The card flags coverage below 70%. Once calibration finishes, walk across the path and watch <em>Movement</em> in the details and <em>Motion Detected</em> in Home Assistant.</p>
@@ -154,7 +154,7 @@
       <ul class="checklist">
         <li>Move in the room: Motion should change and Movement Score should update.</li>
         <li>The Threshold line should appear in the graph once the device has sent its value.</li>
-        <li>Select <em>Refresh Diagnostics</em> to fill in Generator Rate, Traffic TX Rate, Traffic RX Rate, CSI Admitted Rate, WiFi RSSI, and WiFi Channel. They update only when you ask.</li>
+        <li>Select <em>Refresh Diagnostics</em> to fill in Generator Rate, Traffic TX Rate, Traffic RX Rate, CSI Accepted Rate, CSI Temporal Occupancy, and WiFi RSSI. They update only when you ask.</li>
         <li>Press Recalibrate only when the room can stay still. Calibration Active stays on while Lightweight calibration is running.</li>
       </ul>
     </section>
