@@ -263,7 +263,7 @@ The add-on serves the device and sensing resources, live events, CSI collection,
 
 Direct accepts the motion hit counts that the built-in ESPHome component accepts, even when you select a newer SDK, and lists that range in its capabilities.
 
-With the SDK shipped alongside this add-on, Device settings can scan, pin, or clear the access point for the current Wi-Fi network through Direct. SDK releases without frontend scan results provide read-only Wi-Fi status. The add-on saves the pin after the station reconnects to the requested access point and obtains an IPv4 address. If the switch times out, it restores the previous pin. You can select another access point while sensing is stopped as long as the device is reachable over Wi-Fi. Manage the device name, the `wifi_raw` destination, Wi-Fi credentials, and MQTT in ESPHome.
+With SDK 3.2.2 or later, Device settings can scan, pin, or clear the access point for the current Wi-Fi network through Direct. With SDK 3.2.0 or 3.2.1, the add-on provides read-only Wi-Fi status. The add-on saves the pin after the station connects to the requested access point and obtains an IPv4 address. If the switch times out, it restores the previous pin. Opening a raw CSI stream during verification or rollback returns HTTP `409`, even while the old access point is reachable. Retry once the change finishes. You can select another access point while sensing is stopped as long as the device is reachable over Wi-Fi. Manage the device name, the `wifi_raw` destination, Wi-Fi credentials, and MQTT in ESPHome.
 
 `esphome.project.version` sets the firmware version that the Direct API reports. The SDK version is separate; see [versioning](../../../../docs/SDK.md#versioning).
 
