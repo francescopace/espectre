@@ -1,10 +1,9 @@
 # Python dependencies for ESPectre
 
 # ESPHome build workflow
-# ESPHome 2026.12 development revision with ESPectre SDK 3.2.2.
-esphome @ git+https://github.com/francescopace/esphome.git@7da3a25e79898c464ffebbc0195126a7a403608b
-aioesphomeapi==46.30.1  # required by ESPHome 2026.12-dev
-esptool==5.6.0          # required by ESPHome 2026.12-dev
+esphome @ git+https://github.com/esphome/esphome.git@dev
+aioesphomeapi==46.33.0  # required by ESPHome 2026.12-dev
+esptool==5.7.0          # required by ESPHome 2026.12-dev
 cryptography==50.0.2    # required by ESPHome 2026.12-dev; firmware and release catalog signatures
 mpremote==1.29.0        # CLI wrapper coverage in Python tests
 mpy-cross-v6.3==1.1.1   # MicroPython 1.23+ bytecode compiler used by micro deploy
@@ -20,7 +19,7 @@ requests==2.34.2        # required by ESPHome 2026.12-dev
 zeroconf==0.154.0       # required by ESPHome 2026.12-dev; used for host device discovery
 colorama==0.4.6         # terminal colors
 python-dotenv==1.2.4    # environment variables support
-PyYAML==6.0.3           # YAML parsing
+PyYAML==6.0.4           # YAML parsing
 idf-component-manager==3.1.2  # SDK registry tooling and ESP-IDF 6.1 firmware builds
 prompt_toolkit==3.0.53  # interactive CLI support
 

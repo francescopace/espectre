@@ -9,14 +9,11 @@ All notable changes to this project will be documented in this file.
 - **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in the Web Monitor to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
 - **Diagnostic report.** Added a **Generate report** button to the Web Monitor. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
 - **CSI collection.** The `collect` command now shows how many CSI packets your computer receives per second. Use `--no-udp` when another device generates the traffic. To record CSI over a supported native USB Serial/JTAG port, add `--transport usb --usb-port PORT`. You can combine both options.
-
-### SDK additions
-
-All three additions are backward compatible at the source level. Existing integrations can rebuild against SDK 3.3.0 without code changes.
-
-- **Raw CSI over USB.** On supported targets, enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` to let Direct clients select native USB delivery when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both outputs use the same V1 framing and V8 records.
-- **Raw CSI buffer limits.** The public constants `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of four records per batch and 16 queued records.
-- **Native diagnostics.** The Native profile now exposes `csi_accepted_total`, the cumulative count of accepted CSI samples already available in the Bridge profile.
+- **Built-in ESPHome sensing.** Official images and examples use ESPHome’s built-in `espectre` component and the `espectre_direct` add-on for the Direct API. The ESP32, S2, S3, C3, and C5 examples require ESPHome 2026.12 or later. Development builds track the official ESPHome `dev` branch for 2026.12, whose built-in component requests ESPectre SDK 3.2.2. [Upstream change](https://github.com/esphome/esphome/pull/23305)
+- **ESPHome migration.** The built-in component replaces the external component. Before upgrading, record the detection profile, traffic source, packet spacing, and motion hit counts. Set them in YAML before the upgrade or reapply them after the first boot. The examples keep existing entity names and remove five diagnostics (`CSI Admitted Rate`, `CSI Filtered Rate`, `CSI Stale Rate`, `CSI Out-of-order Rate`, and `WiFi Channel`). [Migration guide](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component)
+- **ESPHome network controls.** Device settings can pin or clear the access point through Direct. With SDK 3.2.2 or later, opening a raw CSI stream returns HTTP `409` while ESPHome verifies or rolls back the change. Set the device name and default `wifi_raw` destination in YAML. On supported chips, the examples also expose the target MAC in Home Assistant, Monitor, and the CLI. [Target MAC control](../src/cpp/frontend/esphome/README.md#internal-traffic-generator)
+- **ESPHome example builds.** The examples use the SDK from the same revision as the Direct add-on. To test another SDK, set `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
+- **ESP-IDF 6.1.1.** Repository firmware builds now use ESP-IDF 6.1.1, including Micro-ESPectre on all six targets. During 3.3 development, the CLI pins the [MicroPython ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725).
 
 ### Fixes
 
@@ -26,26 +23,17 @@ All three additions are backward compatible at the source level. Existing integr
 - **Raw CSI buffer.** The device reserved space for larger records than it sends. Standard captures now leave 1,536 more bytes of RAM available on the device.
 - **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so the Web Monitor can show live events and generate diagnostic reports.
 - **Web Monitor demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
-- **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1 and the ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
+- **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
+- **ESP32-S2 USB provisioning.** The ESPHome example enables TinyUSB so Improv Serial replies arrive in full over native USB.
+- **ESPHome version detection.** The web flasher reads the ESPectre version from signed ESPHome image descriptors when Improv metadata is unavailable.
 
-### ESPHome
+### SDK additions
 
-- Repository firmware builds use ESP-IDF 6.1.1. Development images target ESPHome 2026.12.
-- The ESP32-S2 example enables TinyUSB for complete Improv Serial replies on native USB.
-- Official images and the examples use the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API. The ESP32, S2, S3, C3, and C5 examples require ESPHome 2026.12 or later.
-- The external component is removed. To update a YAML that loads it, see [moving from the external component](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component).
-- The entities of the examples keep their names. `CSI Admitted Rate`, `CSI Filtered Rate`, `CSI Stale Rate`, `CSI Out-of-order Rate`, and `WiFi Channel` are gone.
-- On ESPHome, Device settings can pin or clear the access point through Direct. With SDK 3.2.2 or later, opening a raw CSI stream returns HTTP `409` while ESPHome verifies or rolls back the change. Configure the device name and the default `wifi_raw` destination in YAML. On chips that support `wifi_raw`, the examples expose the [target MAC control](../src/cpp/frontend/esphome/README.md#internal-traffic-generator) in Home Assistant, Monitor, and the CLI.
-- The examples build with the SDK from the same revision as the Direct add-on. To test another SDK, set `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
-- Before upgrading from the external component, record the active detection profile, traffic source, packet spacing, and motion hit counts. Reapply them after the first boot or set them in the YAML before upgrading.
+All three additions are backward compatible at the source level. Existing integrations can rebuild against SDK 3.3.0 without code changes.
 
-### Micro-ESPectre
-
-- Firmware builds use ESP-IDF 6.1.1 on all six targets. During 3.3 development, the CLI pins the [MicroPython ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725).
-
-### Tools and integrations
-
-- The web flasher reads the ESPectre version from signed ESPHome image descriptors when Improv metadata is unavailable.
+- **Raw CSI over USB.** On supported targets, enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` to let Direct clients select native USB delivery when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both outputs use the same V1 framing and V8 records.
+- **Raw CSI buffer limits.** The public constants `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of four records per batch and 16 queued records.
+- **Native diagnostics.** The Native profile now exposes `csi_accepted_total`, the cumulative count of accepted CSI samples already available in the Bridge profile.
 
 ---
 
