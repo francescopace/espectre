@@ -240,6 +240,14 @@ config ESPECTRE_DIRECT_WORKER_TASK_PRIORITY
         Raising it can reduce response latency but can starve sensing and
         increase concurrent pressure on lwIP buffers.
 
+config ESPECTRE_RAW_USB_SERIAL_JTAG
+    bool "Allow raw CSI output on native USB Serial/JTAG"
+    depends on SOC_USB_SERIAL_JTAG_SUPPORTED && ESP_CONSOLE_UART && ESP_CONSOLE_SECONDARY_NONE && USJ_ENABLE_USB_SERIAL_JTAG
+    default n
+    help
+        Let a Direct client select USB data delivery for one collection session.
+        The primary UART console remains available.
+
 config ESPECTRE_RAW_WORKER_TASK_PRIORITY
     int "Direct raw CSI worker priority"
     range 1 10

@@ -73,7 +73,7 @@ static const espectre_diagnostic_field_t espectre_diagnostic_fields[] = {
   {"wifi_rssi_dbm", "integer", "dBm", ESPECTRE_DIAGNOSTIC_PROFILE_ALL},
   {"csi_hw_error_total", "integer", "count", ESPECTRE_DIAGNOSTIC_PROFILE_ALL},
   {"csi_callbacks_total", "integer", "count", ESPECTRE_DIAGNOSTIC_PROFILE_BRIDGE},
-  {"csi_accepted_total", "integer", "count", ESPECTRE_DIAGNOSTIC_PROFILE_BRIDGE},
+  {"csi_accepted_total", "integer", "count", ESPECTRE_DIAGNOSTIC_PROFILE_NATIVE | ESPECTRE_DIAGNOSTIC_PROFILE_BRIDGE},
   {"csi_admitted_total", "integer", "count", ESPECTRE_DIAGNOSTIC_PROFILE_BRIDGE},
   {"csi_filtered_total", "integer", "count", ESPECTRE_DIAGNOSTIC_PROFILE_BRIDGE},
   {"csi_missing_slots_total", "integer", "count", ESPECTRE_DIAGNOSTIC_PROFILE_BRIDGE},

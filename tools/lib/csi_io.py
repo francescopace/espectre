@@ -112,6 +112,7 @@ DEFAULT_SOCKET_RCVBUF_BYTES = 1024 * 1024
 RAW_CSI_PATH = "/espectre/v1/csi"
 RAW_CSI_PROTOCOL_VERSION = 1
 RAW_CSI_RESPONSE_MAGIC = 0x52505345
+USB_CSI_MEDIA_TYPE = "application/vnd.espectre.csi-usb"
 RAW_CSI_HTTP_FRAME_STRUCT = struct.Struct("<IBBH16sQHHQQQ")
 
 
@@ -715,7 +716,7 @@ class CSIReceiver:
 
 
 class DirectRawCSIReceiver(CSIReceiver):
-    """Single-device Direct source backed by an unpaced HTTP binary stream."""
+    """Receive V8 records over HTTP or native USB in one Direct session."""
 
     def __init__(
         self,
@@ -727,6 +728,7 @@ class DirectRawCSIReceiver(CSIReceiver):
         timeout: float = 8.0,
         control_client_factory: Optional[Callable[..., Any]] = None,
         raw_connection_factory: Optional[Callable[..., Any]] = None,
+        usb_port: Optional[str] = None,
     ) -> None:
         raw_target = str(target_host).strip()
         if not raw_target:
@@ -745,6 +747,13 @@ class DirectRawCSIReceiver(CSIReceiver):
         self.target_port = int(parsed.port or DIRECT_HTTP_PORT)
         host_authority = f"[{self.target_host}]" if ":" in self.target_host else self.target_host
         authority = host_authority if self.target_port == 80 else f"{host_authority}:{self.target_port}"
+        self._usb_input = None
+        if usb_port:
+            from .usb_csi_input import UsbCsiInput
+
+            self._usb_input = UsbCsiInput(usb_port)
+        self._usb_prefix = b""
+        self._usb_deadline = 0.0
         self._control_endpoint = urllib.parse.urlunsplit(
             ("http", authority, "/espectre/v1", "", "")
         )
@@ -809,6 +818,7 @@ class DirectRawCSIReceiver(CSIReceiver):
             or features.get("csi") is not True
             or not isinstance(raw_capability, dict)
             or raw_capability.get("transport") != "http"
+            or (self._usb_input is not None and raw_capability.get("usb_serial_jtag") is not True)
             or raw_capability.get("protocol_version") != RAW_CSI_PROTOCOL_VERSION
             or raw_capability.get("record_version") != RAW_CSI_RECORD_VERSION_V8
             or raw_capability.get("frame_prefix_bytes") != RAW_CSI_HTTP_FRAME_STRUCT.size
@@ -829,6 +839,12 @@ class DirectRawCSIReceiver(CSIReceiver):
         if self._raw_response is not None:
             return
         self._open_session()
+        self._raw_read_queue = queue.Queue(maxsize=64)
+        self._raw_reader_stop = threading.Event()
+        self._raw_reader_thread = None
+        if self._usb_input is not None:
+            self._usb_input.open()
+            self._ensure_raw_reader()
         connection_factory = self._raw_connection_factory or http.client.HTTPConnection
         try:
             self._raw_connection = connection_factory(
@@ -840,7 +856,7 @@ class DirectRawCSIReceiver(CSIReceiver):
                 "GET",
                 RAW_CSI_PATH,
                 headers={
-                    "Accept": "application/octet-stream",
+                    "Accept": USB_CSI_MEDIA_TYPE if self._usb_input else "application/octet-stream",
                     "Cache-Control": "no-store",
                     "Origin": self.origin,
                 },
@@ -857,12 +873,17 @@ class DirectRawCSIReceiver(CSIReceiver):
             self._raw_connection = None
             self._best_effort_stop()
             raise RuntimeError(f"Direct raw HTTP stream returned status {status}")
+        if self._usb_input:
+            if self._raw_response.getheader("Content-Type") != USB_CSI_MEDIA_TYPE:
+                raise RuntimeError("Device did not select the USB CSI transport")
+            session_id = self._raw_response.read(16)
+            if len(session_id) != 16:
+                raise RuntimeError("Missing USB CSI session identifier")
+            self._session_id = session_id
+            self._usb_prefix = struct.pack("<IBBH", RAW_CSI_RESPONSE_MAGIC, RAW_CSI_PROTOCOL_VERSION,
+                                           RAW_CSI_RECORD_VERSION_V8, RAW_CSI_HTTP_FRAME_STRUCT.size) + session_id
+            self._usb_deadline = time.monotonic() + self.timeout
         self._widen_raw_receive_window()
-        # Keep several unread chunks so packet processing does not stop the
-        # socket read and close the device TCP window.
-        self._raw_read_queue = queue.Queue(maxsize=64)
-        self._raw_reader_stop = threading.Event()
-        self._raw_reader_thread = None
         self._raw_idle_check_at = time.monotonic() + self.timeout
         self.running = True
         self.start_time = time.time()
@@ -883,15 +904,53 @@ class DirectRawCSIReceiver(CSIReceiver):
 
     def _open(self) -> None:
         self._open_session()
-        self._bind_stream()
+        self.bind_stream()
 
     def start_session(self) -> None:
         """Negotiate CSI capabilities without opening the stream."""
         self._open_session()
 
+    def wait_for_valid_csi(self, timeout: float = 20.0) -> None:
+        """Wait for fresh capture evidence while normal sensing is still active."""
+        self._open_session()
+        fields = ["csi_accepted_total"]
+        if self._frontend == "native":
+            catalog = self._control.request("get", "diagnostics")
+            if not any(field["name"] == "csi_accepted_total" for field in catalog["fields"]):
+                fields = ["csi_accepted_pps", "csi_callback_pps"]
+
+        deadline = time.monotonic() + timeout
+        baseline = None
+        previous_rates = None
+        while (remaining := deadline - time.monotonic()) > 0:
+            diagnostics = self._control.request(
+                "get", "diagnostics", {"fields": fields}, timeout=min(remaining, self.timeout, 2.0),
+            )
+            if fields[0] == "csi_accepted_total":
+                total = diagnostics.get("csi_accepted_total")
+                if type(total) is not int or total < 0:
+                    raise RuntimeError("Device diagnostics did not report a valid csi_accepted_total")
+                if baseline is None or total < baseline:
+                    baseline = total
+                if total - baseline >= 2:
+                    return
+            else:
+                # Legacy Native rates stay unchanged when sensing stops. A positive
+                # rate from a changed sample proves the firmware has updated it.
+                rates = tuple(diagnostics.get(key) for key in fields)
+                if previous_rates is not None and rates != previous_rates and (rates[0] or 0) > 0:
+                    return
+                previous_rates = rates
+            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        raise TimeoutError(f"Device did not accept fresh CSI within {timeout:g}s of external traffic")
+
     def bind_stream(self) -> None:
-        """Bind the HTTP data plane after external traffic has started."""
-        self._bind_stream()
+        """Bind the selected data plane after external traffic has started."""
+        try:
+            self._bind_stream()
+        except BaseException:
+            self.stop()
+            raise
 
     def start(self) -> None:
         """Open and bind the Direct raw session."""
@@ -902,8 +961,8 @@ class DirectRawCSIReceiver(CSIReceiver):
 
     def _dispatch_direct_packet(self, packet: CSIPacket) -> None:
         packet.source_ip = self.target_host
-        packet.transport = "http"
-        packet.transport_target = self.raw_endpoint
+        packet.transport = "usb" if self._usb_input else "http"
+        packet.transport_target = self._usb_input.path if self._usb_input else self.raw_endpoint
         packet.effective_pps = float(self.pps)
         packet.raw_protocol_version = RAW_CSI_PROTOCOL_VERSION
         packet.raw_stream_sequence = self._stream_sequence
@@ -927,6 +986,14 @@ class DirectRawCSIReceiver(CSIReceiver):
 
     def _consume_raw_frames(self) -> None:
         while len(self._raw_buffer) >= RAW_CSI_HTTP_FRAME_STRUCT.size:
+            if self._usb_prefix and not self._raw_buffer.startswith(self._usb_prefix):
+                # Discard stale serial bytes and preserve a session prefix split across reads.
+                index = self._raw_buffer.find(self._usb_prefix)
+                if index < 0:
+                    del self._raw_buffer[:1 - len(self._usb_prefix)]
+                    return
+                del self._raw_buffer[:index]
+                continue
             (
                 magic,
                 version,
@@ -957,7 +1024,7 @@ class DirectRawCSIReceiver(CSIReceiver):
                 or int(raw_drop_total) < self.raw_drop_total
                 or int(backpressure_total) < self.raw_send_backpressure_total
             ):
-                raise RuntimeError("Direct raw endpoint sent an incompatible HTTP frame")
+                raise RuntimeError("Direct raw endpoint sent an incompatible CSI frame")
             if len(self._raw_buffer) < frame_length:
                 return
             frame = bytes(self._raw_buffer[:frame_length])
@@ -983,6 +1050,8 @@ class DirectRawCSIReceiver(CSIReceiver):
                 or packet.transport_backpressure_total != int(backpressure_total)
             ):
                 raise RuntimeError("Direct raw endpoint sent an invalid V8 record")
+            if self._usb_input:
+                self._usb_deadline = time.monotonic() + self.timeout
             self._dispatch_direct_packet(packet)
 
     def _update_final_raw_diagnostics(self) -> None:
@@ -1018,6 +1087,8 @@ class DirectRawCSIReceiver(CSIReceiver):
         packet.raw_final_stream_sequence = self.raw_final_stream_sequence
 
     def _read_raw_chunk(self, response=None) -> bytes:
+        if self._usb_input:
+            return self._usb_input.read(self._raw_reader_stop)
         raw_response = self._raw_response if response is None else response
         if raw_response is None:
             raise RuntimeError("Direct raw HTTP stream is not open")
@@ -1050,7 +1121,7 @@ class DirectRawCSIReceiver(CSIReceiver):
                 return
 
     def _ensure_raw_reader(self) -> None:
-        if self._raw_response is None:
+        if self._raw_response is None and self._usb_input is None:
             raise RuntimeError("Direct raw HTTP stream is not open")
         if self._raw_reader_thread is not None:
             return
@@ -1108,6 +1179,8 @@ class DirectRawCSIReceiver(CSIReceiver):
             self._raw_idle_check_at = time.monotonic() + self.timeout
         deadline = time.monotonic() + timeout if timeout > 0 else None
         while self.running and (deadline is None or time.monotonic() < deadline):
+            if self._usb_input and time.monotonic() >= self._usb_deadline:
+                raise TimeoutError("No CSI from this session on the selected USB port")
             wait_seconds = 0.1
             if deadline is not None:
                 wait_seconds = min(wait_seconds, max(0.0, deadline - time.monotonic()))
@@ -1163,6 +1236,8 @@ class DirectRawCSIReceiver(CSIReceiver):
         reader_thread = self._raw_reader_thread
         if reader_thread is not None and reader_thread is not threading.current_thread():
             reader_thread.join(timeout=1.0)
+        if self._usb_input:
+            self._usb_input.close()
         if self._raw_reader_is_busy(reader_thread):
             self._raw_buffer.clear()
             if self._control is not None:

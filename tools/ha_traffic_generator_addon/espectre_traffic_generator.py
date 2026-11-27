@@ -32,8 +32,7 @@ Configuration:
   Ordinary switches on the same VLAN do not consume TTL.
   DSCP defaults to 46 (Expedited Forwarding); use 0 for Best Effort.
 
-The ./espectre collect command imports the same ExternalTrafficGenerator
-class, persistently selects external mode on one raw-capable device, and
+The ./espectre collect command uses the same UDP marker and socket settings, persistently selects external mode on one raw-capable device, and
 uses --pps as this generator's intentional rate.
 
 Home Assistant integration:

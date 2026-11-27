@@ -24,6 +24,9 @@
 #include <fcntl.h>
 #include <lwip/sockets.h>
 #if defined(ESP_PLATFORM)
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+#include <driver/usb_serial_jtag.h>
+#endif
 #include <lwip/tcp.h>
 #else
 #include <netinet/tcp.h>
@@ -39,6 +42,9 @@ namespace espectre {
 namespace {
 
 [[maybe_unused]] const char *const TAG = "espectre.http";
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+constexpr char kUsbCsiMediaType[] = "application/vnd.espectre.csi-usb";
+#endif
 constexpr char kApiWildcard[] = "/espectre/v1/*";
 constexpr size_t kHeaderBufferSize = 256U;
 constexpr uint64_t kMutationWindowUs = 60ULL * 1000ULL * 1000ULL;
@@ -624,6 +630,12 @@ bool EspIdfDirectHttpService::stop_raw_session(RawCsiStopReason reason) {
       (void) httpd_req_async_handler_complete(request);
     }
   }
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+  if (raw_buffers_->owns_usb_driver) {
+    (void) usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+    usb_serial_jtag_driver_uninstall();
+  }
+#endif
   // Keep the session reserved until the last write and the ownership transfer finish.
   xSemaphoreTake(mutex_, portMAX_DELAY);
   pending_raw_stopped_callback_ = std::move(raw_session_.stopped_callback);
@@ -981,7 +993,13 @@ esp_err_t EspIdfDirectHttpService::handle_raw_(httpd_req_t *request) {
     (void) send_error_(request, kHttp409, "CSI collection is already active or unavailable", origin);
     return ESP_FAIL;
   }
-  (void) httpd_resp_set_type(request, "application/octet-stream");
+  const char *media_type = "application/octet-stream";
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+  std::string accept;
+  const bool usb = read_header_(request, "Accept", &accept) && accept == kUsbCsiMediaType;
+  if (usb) media_type = kUsbCsiMediaType;
+#endif
+  (void) httpd_resp_set_type(request, media_type);
   (void) httpd_resp_set_hdr(request, "Cache-Control", "no-store");
   httpd_req_t *async_request = nullptr;
   if (httpd_sess_set_send_override(server_, httpd_req_to_sockfd(request), &send_raw_bytes_) != ESP_OK) {
@@ -1003,6 +1021,9 @@ esp_err_t EspIdfDirectHttpService::handle_raw_(httpd_req_t *request) {
     (void) httpd_req_async_handler_complete(async_request);
     return ESP_FAIL;
   }
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+  pending_raw_open_.usb = usb;
+#endif
   pending_raw_open_.request = async_request;
   pending_raw_open_.origin = std::move(origin);
   unlock_();
@@ -1320,6 +1341,9 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
     xSemaphoreGive(raw_send_mutex_);
     return false;
   }
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+  const bool usb = raw_session_.usb;
+#endif
   config = raw_session_.config;
   request = raw_session_.request;
   headers_pending = raw_session_.stream_sequence == 0U;
@@ -1378,7 +1402,14 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
     length += sample.metadata.csi_len;
     records += 1U;
   }
-  if (records == 0U) {
+  bool probe_control = records == 0U;
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+  if (usb && esp_timer_get_time() >= raw_buffers_->next_control_probe_us) {
+    probe_control = true;
+    raw_buffers_->next_control_probe_us = esp_timer_get_time() + 100000;
+  }
+#endif
+  if (probe_control) {
     // Do not manufacture CSI or an empty chunk (which ends the HTTP body).
     // Peeking is non-blocking and leaves any client bytes untouched.
     char byte = 0;
@@ -1387,17 +1418,42 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
     const int receive_error = errno;
     const bool disconnected = received == 0 ||
         (received < 0 && (receive_error == ECONNRESET || receive_error == ENOTCONN));
-    xSemaphoreGive(raw_send_mutex_);
-    if (disconnected) (void) stop_raw_session(RawCsiStopReason::RAW_DISCONNECTED);
-    return false;
+    if (disconnected || records == 0U) {
+      if (records != 0U) raw_drop_total_.fetch_add(records, std::memory_order_relaxed);
+      xSemaphoreGive(raw_send_mutex_);
+      if (disconnected) (void) stop_raw_session(RawCsiStopReason::RAW_DISCONNECTED);
+      return false;
+    }
   }
 
   // The HTTP server borrows header strings until the first chunk is sent.
   if (headers_pending) set_response_headers_(request, origin);
   raw_write_.batch_deadline_us = esp_timer_get_time() + kRawSendTimeoutSeconds * 1000000LL;
-  const esp_err_t result = httpd_resp_send_chunk(request,
-                                                  reinterpret_cast<const char *>(raw_buffers_->send.data()),
-                                                  length);
+  esp_err_t result = ESP_OK;
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+  if (usb) {
+    if (headers_pending) {
+      usb_serial_jtag_driver_config_t cfg{};
+      cfg.tx_buffer_size = 16384;
+      cfg.rx_buffer_size = 256;
+      result = usb_serial_jtag_is_driver_installed() ? ESP_ERR_INVALID_STATE
+                                                     : usb_serial_jtag_driver_install(&cfg);
+      if (result == ESP_OK) {
+        raw_buffers_->owns_usb_driver = true;
+        result = httpd_resp_send_chunk(request, reinterpret_cast<const char *>(config.session_id),
+                                       sizeof(config.session_id));
+      }
+    }
+    if (result == ESP_OK) {
+      if (usb_serial_jtag_write_bytes(raw_buffers_->send.data(), length, pdMS_TO_TICKS(100)) != static_cast<int>(length)) {
+        result = ESP_ERR_TIMEOUT;
+      }
+    }
+  } else
+#endif
+  {
+    result = httpd_resp_send_chunk(request, reinterpret_cast<const char *>(raw_buffers_->send.data()), length);
+  }
   if (result != ESP_OK) {
     raw_write_.failed = true;
     if (!raw_write_.cancelled) {
@@ -1438,6 +1494,9 @@ void EspIdfDirectHttpService::dispatch_pending_callbacks_() {
       if (started && pending.request != nullptr &&
           raw_session_active_.load(std::memory_order_acquire)) {
         const uint64_t now_us = static_cast<uint64_t>(esp_timer_get_time());
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+        raw_session_.usb = pending.usb;
+#endif
         raw_session_.request = pending.request;
         raw_session_.fd = httpd_req_to_sockfd(pending.request);
         raw_session_.last_send_us = now_us;

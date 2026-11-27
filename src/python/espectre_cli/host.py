@@ -11,6 +11,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 from __future__ import annotations
 
 import inspect
+import math
 import signal
 import socket
 import sys
@@ -150,7 +151,7 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
     direct_endpoint = str(args.direct_endpoint)
     traffic_target = str(args.traffic_target)
     requested_pps = float(args.pps)
-    if requested_pps <= 0:
+    if not math.isfinite(requested_pps) or requested_pps <= 0:
         raise ValueError(f"external traffic rate must be > 0 pps, got {requested_pps:g}")
     with direct_client_cls(direct_endpoint) as control:
         capabilities = control.request("get", "capabilities")
@@ -159,13 +160,19 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
             raise RuntimeError("target does not advertise raw HTTP v1")
         if raw_capability.get("marker") != generator_cls.TRAFFIC_MARKER:
             raise RuntimeError("target does not advertise the canonical external traffic marker")
+        usb_port = getattr(args, "usb_port", None)
+        if usb_port and raw_capability.get("usb_serial_jtag") is not True:
+            raise RuntimeError("firmware does not advertise native USB CSI output")
         control.request("patch", "sensing", {"traffic_generator_mode": "external"})
         runtime_config = control.request("get", "sensing")
     if not isinstance(runtime_config, dict) or runtime_config.get("traffic_generator_mode") != "external":
         raise RuntimeError("device did not persist the external traffic generator mode")
     traffic_port = int(raw_capability.get("traffic_udp_port", runtime_config.get("csi_traffic_udp_port", 5555)))
-    receiver = receiver_cls(direct_endpoint, buffer_size=4000, derive_complex=False)
+    options = {"usb_port": usb_port} if usb_port else {}
+    receiver = receiver_cls(direct_endpoint, buffer_size=4000, derive_complex=False, **options)
     receiver.requested_pps = requested_pps
+    if getattr(args, "no_udp", False):
+        return receiver, None, traffic_port
     generator = generator_cls(
         [traffic_target],
         port=traffic_port,
@@ -179,10 +186,14 @@ def _start_raw_http_collection(receiver, traffic_generator) -> None:
     """Start external traffic before opening the automatic CSI stream."""
     try:
         receiver.start_session()
-        traffic_generator.start()
+        if traffic_generator is not None:
+            traffic_generator.start()
+        print("  Waiting for the device to accept CSI from external traffic...", flush=True)
+        receiver.wait_for_valid_csi()
         receiver.bind_stream()
-    except Exception:
-        traffic_generator.stop()
+    except BaseException:
+        if traffic_generator is not None:
+            traffic_generator.stop()
         receiver.stop()
         raise
 
@@ -343,6 +354,9 @@ def collect_csi_data(args) -> None:
     if getattr(args, "info", False):
         _show_dataset_info()
         return
+    if (getattr(args, "transport", "http") == "usb") != bool(getattr(args, "usb_port", None)):
+        print("--transport usb and --usb-port must be used together")
+        raise SystemExit(1)
     if getattr(args, "label", None) is not None:
         try:
             from tools.lib.dataset_metadata import validate_dataset_label
@@ -381,7 +395,7 @@ def _run_live_collect(args) -> None:
             CSICollector,
             DirectRawCSIReceiver,
         )
-        from tools.ha_traffic_generator_addon.espectre_traffic_generator import ExternalTrafficGenerator
+        from tools.lib.collect_traffic import CollectTrafficGenerator
         from .device_transport import DirectClient
         from tools.lib.temporal_replay import TemporalReplayController
         import config
@@ -403,7 +417,7 @@ def _run_live_collect(args) -> None:
                 CSICollector,
                 DirectRawCSIReceiver,
             )
-            from tools.ha_traffic_generator_addon.espectre_traffic_generator import ExternalTrafficGenerator
+            from tools.lib.collect_traffic import CollectTrafficGenerator
             from .device_transport import DirectClient
             from tools.lib.temporal_replay import TemporalReplayController
             import src.config as config
@@ -557,7 +571,7 @@ def _run_live_collect(args) -> None:
         dropped_count = int(device_state.get("dropped_count", 0) or 0)
         total_expected = max(packet_count + dropped_count, 1)
         drop_rate = (float(dropped_count) / float(total_expected)) * 100.0
-        return f" | http:{int(device_state.get('pps', 0) or 0)} drop:{drop_rate:.1f}%"
+        return f" | {transport}:{int(device_state.get('pps', 0) or 0)} drop:{drop_rate:.1f}%"
 
     def build_device_diagnostics_snapshot(device_state):
         sampler = device_state["temporal_controller"].sampler
@@ -1238,10 +1252,11 @@ def _run_live_collect(args) -> None:
     traffic_target = str(args.traffic_target)
     targets = [traffic_target]
     subcarriers = list(config.DEFAULT_SUBCARRIERS)
+    transport = getattr(args, "transport", "http")
     requested_pps = float(args.pps)
     try:
         receiver, traffic_generator, traffic_port = _prepare_raw_http_collection(
-            args, DirectClient, DirectRawCSIReceiver, ExternalTrafficGenerator)
+            args, DirectClient, DirectRawCSIReceiver, CollectTrafficGenerator)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"{Fore.RED}❌ Cannot prepare Direct raw collection: {exc}{Style.RESET_ALL}")
         raise SystemExit(1)
@@ -1312,7 +1327,12 @@ def _run_live_collect(args) -> None:
                 return
 
         state["packet_count"] += 1
+        state["last_packet_at"] = now
+        state["marker_last"] = getattr(traffic_generator, "sent_packets", 0)
+        state["last_raw_drop"] = getattr(pkt, "raw_drop_total", 0) or 0
         if state["session_started_at"] is None:
+            state["marker_baseline"] = state["marker_last"]
+            state["first_raw_drop"] = state["last_raw_drop"]
             state["session_started_at"] = now
 
         device_state = get_device_state(pkt, now)
@@ -1413,18 +1433,20 @@ def _run_live_collect(args) -> None:
             render_multi_device_summary(now)
 
     receiver.add_callback(on_packet)
-    signal.signal(signal.SIGINT, handle_sigint)
 
     print()
     print_box_banner("Live CSI Collection")
     print()
     print(f"  {Fore.CYAN}Target:{Style.RESET_ALL}    {direct_endpoint} (HTTP Direct)")
+    if transport == "usb":
+        print(f"  USB data:  {args.usb_port}")
     if expected_discovery_device_id is not None:
         print(
             f"  {Fore.CYAN}Device ID:{Style.RESET_ALL} "
             f"{_format_expected_device_id(expected_discovery_device_id)} (from mDNS)"
         )
-    print(f"  {Fore.CYAN}Traffic:{Style.RESET_ALL}   {traffic_target}:{traffic_port}")
+    stimulus = f"UDP to {traffic_target}:{traffic_port}" if traffic_generator is not None else "external peer"
+    print(f"  {Fore.CYAN}Traffic:{Style.RESET_ALL}   {stimulus}")
     if start_delay > 0:
         print(f"  {Fore.CYAN}Start delay:{Style.RESET_ALL} {start_delay:.1f}s")
     print(
@@ -1489,6 +1511,7 @@ def _run_live_collect(args) -> None:
     try:
         _wait_before_collection(start_delay)
         _start_raw_http_collection(receiver, traffic_generator)
+        signal.signal(signal.SIGINT, handle_sigint)
         supports_socket_rcvbuf_announcement = (
             "announce_socket_rcvbuf" in inspect.signature(receiver.run).parameters
         )
@@ -1503,6 +1526,17 @@ def _run_live_collect(args) -> None:
             maybe_stop_live_session(now)
             if announce_socket_rcvbuf and receiver.effective_socket_rcvbuf_bytes is not None:
                 state["socket_rcvbuf_reported"] = True
+        if state["packet_count"] > 1:
+            elapsed = state["last_packet_at"] - state["session_started_at"]
+            if elapsed > 0:
+                udp = ""
+                if traffic_generator is not None:
+                    markers = state["marker_last"] - state["marker_baseline"]
+                    udp = f"UDP {markers / elapsed:.1f} markers/s, {traffic_generator.send_errors} send errors, "
+                clear_status_block()
+                print(f"Received {state['packet_count']} CSI in {elapsed:.3f} s "
+                      f"({(state['packet_count'] - 1) / elapsed:.1f} CSI/s over {transport}), "
+                      f"{udp}{state['last_raw_drop'] - state['first_raw_drop']} device drops")
         flush_temporal_devices(time.monotonic())
     except KeyboardInterrupt:
         state["interrupted"] = True
@@ -1514,7 +1548,8 @@ def _run_live_collect(args) -> None:
         print(f"\n{Fore.RED}❌ Error during live collect: {e}{Style.RESET_ALL}")
         raise SystemExit(1)
     finally:
-        traffic_generator.stop()
+        if traffic_generator is not None:
+            traffic_generator.stop()
         receiver.stop()
         if state["capture_packets"]:
             apply_final_raw_diagnostics = getattr(

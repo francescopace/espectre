@@ -74,7 +74,7 @@ The Direct HTTP server defaults to priority `1` on every target. Custom integrat
 
 The built-in capture pipeline normalizes LLTF, HT, and VHT samples to `HT20_CSI_LEN`: 128 bytes containing 64 complex subcarriers. `RawCsiPacketView` exposes this normalized view. Size capture queues for the normalized payload. `RAW_CSI_MAX_PAYLOAD_BYTES` defines the separate 512-byte payload limit for stored and transmitted records.
 
-`EspIdfDirectHttpService` uses a 16-slot raw queue with 128 payload bytes per slot and sends records in batches of up to four. It allocates raw buffers when a session starts and releases them when it stops.
+`EspIdfDirectHttpService` uses a 16-slot raw queue with 128 payload bytes per slot and sizes its send buffer for four normalized records with up to 128 payload bytes each. It allocates raw buffers when a session starts and releases them when it stops.
 
 The queue can overflow during a stalled send, regardless of each slot's payload capacity. Inspect `raw_csi.raw_drop_total` separately from capture-quality rejections; see [CSI.md](https://github.com/francescopace/espectre/blob/main/docs/CSI.md#capture-quality).
 

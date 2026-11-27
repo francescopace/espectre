@@ -114,6 +114,9 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
     RawSessionStoppedCallback stopped_callback{};
     httpd_req *request{nullptr};
     int fd{-1};
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+    bool usb{false};
+#endif
     bool binary_bound{false};
     uint64_t generation{0U};
     uint64_t opened_at_us{0U};
@@ -123,6 +126,9 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
   };
 
   struct PendingRawOpen {
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+    bool usb{false};
+#endif
     httpd_req *request{nullptr};
     std::string origin;
   };
@@ -203,10 +209,14 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
   static constexpr size_t kRawQueueDepth = 16U;
   static constexpr size_t kRawBatchRecords = 4U;
   static constexpr size_t kRawEncodedFrameMaximumSize =
-      sizeof(RawCsiHttpFramePrefix) + sizeof(RawCsiRecordHeaderV8) + RAW_CSI_MAX_PAYLOAD_BYTES;
+      sizeof(RawCsiHttpFramePrefix) + sizeof(RawCsiRecordHeaderV8) + kRawSlotPayloadBytes;
   std::atomic<bool> raw_session_active_{false};
   std::atomic<uint32_t> raw_producer_active_{0U};
   struct RawBuffers {
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+    bool owns_usb_driver{false};
+    int64_t next_control_probe_us{0};
+#endif
     std::array<RawSampleSlot, kRawQueueDepth> samples{};
     std::array<uint8_t, kRawBatchRecords * kRawEncodedFrameMaximumSize> send{};
   };

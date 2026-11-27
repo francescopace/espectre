@@ -4,9 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - Work in progress
 
+- `collect` waits for fresh CSI, paces host UDP markers independently of decoding, and reports the rate received on the host. It can use an external traffic source or collect binary CSI over USB on builds with a dedicated native USB Serial/JTAG port and USB CSI enabled. Standard raw sessions use 1,536 fewer bytes for the send buffer.
 - The Web Monitor can copy or download a local diagnostic report with 30-second CSI and Wi-Fi statistics, recent motion and faults, redacted device state, and browser and site versions.
 - The Web Monitor compares CSI occupancy across traffic sources and packet spacing in High Accuracy, restores the original settings, and offers to apply the confirmed recommendation. Auto-tune shows progress and estimated testing time, and prefers raw Wi-Fi when occupancy is comparable.
-- **Micro** sends a single valid CORS origin on Direct responses so the Web Monitor can open the event stream and collect a diagnostic report.
+- MicroEspectre sends a single valid CORS origin on Direct responses so the Web Monitor can open the event stream and collect a diagnostic report.
 
 ---
 

@@ -25,6 +25,7 @@
 
 ## Production Boundaries
 
+- Gate device features on the hardware and runtime capabilities they require. Support every compatible project target, and identify which targets have been validated on hardware.
 - Never enable Wi-Fi promiscuous mode, including in tests and diagnostics. Capturing CSI only while associated is a public privacy commitment, stated in `docs/CSI.md` and on the website security page.
 - Preserve **one message model, multiple transports**: MQTT, Direct HTTP, and future transports carry the same canonical JSON contract and application version; transport framing and delivery policy stay outside that model.
 - Treat `docs/API.md`, `docs/DISCOVERY.md`, and the canonical protocol registry or schema as the owners of messages, operations, discovery metadata, and version semantics. Do not create transport-specific envelopes, aliases, or constants.

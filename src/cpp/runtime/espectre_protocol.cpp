@@ -990,6 +990,9 @@ std::string espectre_capabilities_payload(const EspectreDeviceConfig &config,
     out += ",\"csi\":{\"endpoint\":\"/espectre/v1/csi\","
            "\"transport\":\"http\",\"protocol_version\":";
     out += std::to_string(static_cast<unsigned>(ESPECTRE_RAW_CSI_PROTOCOL_VERSION));
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+    out += ",\"usb_serial_jtag\":true";
+#endif
     out += ",\"record_version\":8,\"frame_prefix_bytes\":60,"
            "\"queue_depth\":16,\"batch_records\":4,"
            "\"traffic_udp_port\":";

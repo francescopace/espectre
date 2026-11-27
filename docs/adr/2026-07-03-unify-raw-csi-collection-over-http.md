@@ -15,13 +15,13 @@ A dataset has to keep the exact order and provenance of the CSI it was offered. 
 
 ## Decision
 
-Streamer is removed. Raw HTTP is the only live collection transport on every supported frontend.
+Streamer is removed. Direct HTTP controls live collection on every supported frontend and carries CSI by default. A capable device can deliver the same records over native USB Serial/JTAG while the HTTP session remains open.
 
 Collection does not touch the traffic source, pace output, pick the freshest sample, or apply temporal admission. The CSI callback runs the fail-closed provenance classifier for the configured generator, then pushes classified frames into a preallocated 16-record lock-free ring. A worker task sends them in order, up to four per chunk. When the ring is full the newest record is dropped and counted. Every offered frame gets its 64-bit stream sequence before it is queued, so a drop always leaves a visible gap.
 
 Each frame on the wire is a 60-byte HTTP prefix (session and stream sequence), a CSI V8 header (PHY mode, LTF type, channel width, timing, device sequence, chip, RSSI, channel, length), and the payload. The stream framing is version `1`; firmware and tools support only CSI V8 records. The collector writes the PHY fields into every `.npz`. Older datasets without them are read as HT, HT-LTF, 20 MHz when their layout confirms it. Historical captures are read from the decoded NPZ arrays, so they need no binary parser.
 
-`./espectre collect` switches the device to `external` traffic and keeps that setting. It drives the standalone, standard-library-only generator in `tools/ha_traffic_generator_addon/espectre_traffic_generator.py`, whose `--pps` sets only the UDP rate and the dataset provenance. External datagrams carry exactly `F0 9F 91 BB` (`"👻"` in UTF-8). The web raw tool uses whatever traffic configuration the device already has and has no PPS control.
+`./espectre collect` switches the device to `external` traffic and keeps that setting. Its UDP sender runs in a separate process with monotonic deadlines and uses the shared external traffic marker. The `--pps` option sets the UDP rate and dataset provenance. External datagrams carry exactly `F0 9F 91 BB` (`"👻"` in UTF-8). The web raw tool uses whatever traffic configuration the device already has and has no PPS control.
 
 ## Decision history
 

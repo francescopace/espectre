@@ -654,6 +654,26 @@ def test_direct_raw_receiver_rejects_capability_mismatch_without_transport_fallb
     assert receiver._control is None
 
 
+def test_collect_sender_delivers_the_marker_and_stops():
+    from tools.lib.collect_traffic import CollectTrafficGenerator
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(4)
+        generator = CollectTrafficGenerator(
+            ["127.0.0.1"], port=listener.getsockname()[1], rate_pps=100, source_ip="127.0.0.1",
+        )
+        try:
+            generator.start()
+            payload, peer = listener.recvfrom(64)
+            assert payload == espectre_traffic_generator.ExternalTrafficGenerator.PAYLOAD
+            assert peer[0] == "127.0.0.1"
+        finally:
+            generator.stop()
+        assert generator.sent_packets >= 1
+        assert generator.send_errors == 0
+
+
 def test_direct_raw_receiver_uses_shared_ghost_port_for_bare_targets():
     receiver = DirectRawCSIReceiver("192.168.1.23", derive_complex=False)
 
@@ -692,6 +712,21 @@ def test_direct_raw_receiver_parses_aggregated_frames_and_rejects_sequence_misma
     receiver._raw_buffer.extend(frame(1) + frame(2))
     receiver._consume_raw_frames()
     assert [packet.raw_stream_sequence for packet in receiver.buffer] == [1, 2]
+
+    usb = DirectRawCSIReceiver("192.168.1.23", usb_port="COM3", derive_complex=False)
+    usb._session_id = session_id
+    usb._usb_prefix = frame(1)[:24]
+    previous = frame(1).replace(session_id, bytes(reversed(session_id)))
+    usb._raw_buffer.extend(previous + b"console output" + frame(1)[:11])
+    usb._consume_raw_frames()
+    assert not usb.buffer
+    usb._raw_buffer.extend(frame(1)[11:] + b"console output" + frame(2))
+    usb._consume_raw_frames()
+    assert [(p.raw_stream_sequence, p.transport, p.transport_target) for p in usb.buffer] == [
+        (1, "usb", "COM3"), (2, "usb", "COM3")]
+    usb._raw_buffer.extend(frame(4))
+    with pytest.raises(RuntimeError, match="incompatible"):
+        usb._consume_raw_frames()
 
     mismatched = DirectRawCSIReceiver("192.168.1.23", derive_complex=False)
     mismatched._session_id = session_id

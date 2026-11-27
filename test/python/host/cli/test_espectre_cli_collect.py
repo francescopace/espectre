@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Current HTTP-only collector and Direct discovery contracts."""
+"""Collector transport and Direct discovery contracts."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def collect_args(**overrides) -> argparse.Namespace:
     return argparse.Namespace(**values)
 
 
-def test_collect_parser_exposes_only_http_collection_options() -> None:
+def test_collect_defaults_to_http_and_accepts_usb_options() -> None:
     args = build_parser().parse_args(
         [
             "collect",
@@ -75,6 +75,9 @@ def test_collect_parser_exposes_only_http_collection_options() -> None:
     assert args.target == f"espectre.local:{ESPECTRE_DIRECT_PORT}"
     assert args.frontend == "esphome"
     assert args.source_ip == "192.168.1.8"
+    assert args.transport == "http"
+    usb = build_parser().parse_args(["collect", "--transport", "usb", "--usb-port", "COM3"])
+    assert (usb.transport, usb.usb_port) == ("usb", "COM3")
     assert args.pps == 325
     assert args.label == "benchmark"
 
@@ -714,7 +717,9 @@ def test_collect_resolves_full_device_id_through_direct_discovery(monkeypatch) -
     assert args.expected_discovery_device_id == selected.device_id
 
 
-def test_prepare_raw_collection_persists_external_before_constructing_data_plane() -> None:
+@pytest.mark.parametrize("no_udp", [False, True])
+@pytest.mark.parametrize("usb_port", [None, "COM3"])
+def test_prepare_raw_collection_persists_external_before_constructing_data_plane(usb_port, no_udp) -> None:
     calls: list[tuple[str, object]] = []
 
     class FakeControl:
@@ -733,6 +738,7 @@ def test_prepare_raw_collection_persists_external_before_constructing_data_plane
                 return {
                     "csi": {
                         "protocol_version": 1,
+                        "usb_serial_jtag": True,
                         "traffic_udp_port": 6123,
                         "marker": ExternalTrafficGenerator.TRAFFIC_MARKER,
                     }
@@ -761,6 +767,8 @@ def test_prepare_raw_collection_persists_external_before_constructing_data_plane
         traffic_target="192.168.1.23",
         source_ip="192.168.1.8",
         pps=400,
+        usb_port=usb_port,
+        no_udp=no_udp,
     )
 
     receiver, generator, port = host._prepare_raw_http_collection(
@@ -773,9 +781,13 @@ def test_prepare_raw_collection_persists_external_before_constructing_data_plane
         ("get", "sensing", None),
         ("close", None),
     ]
+    assert receiver.kwargs.get("usb_port") == usb_port
     assert receiver.endpoint == args.direct_endpoint
-    assert generator.targets == [args.traffic_target]
-    assert generator.kwargs == {"port": 6123, "rate_pps": 400.0, "source_ip": "192.168.1.8"}
+    if no_udp:
+        assert generator is None
+    else:
+        assert generator.targets == [args.traffic_target]
+        assert generator.kwargs == {"port": 6123, "rate_pps": 400.0, "source_ip": "192.168.1.8"}
     assert port == 6123
 
 
@@ -867,11 +879,20 @@ def test_prepare_raw_collection_rejects_noncanonical_marker(raw_capability) -> N
         host._prepare_raw_http_collection(args, FakeControl, object, ExternalTrafficGenerator)
 
 
-def test_start_raw_collection_opens_session_then_starts_traffic_before_http_bind() -> None:
+def test_start_raw_collection_waits_for_fresh_accepted_csi_before_http_bind(monkeypatch) -> None:
     calls: list[str] = []
+    totals = iter([93, 93, 0, 1, 1, 2])
 
-    class FakeReceiver:
+    class Control:
+        def request(self, method, resource, data, *, timeout):
+            assert (method, resource, data) == ("get", "diagnostics", {"fields": ["csi_accepted_total"]})
+            total = next(totals)
+            calls.append(f"accepted {total}")
+            return {"csi_accepted_total": total}
+
+    class FakeReceiver(csi_io.DirectRawCSIReceiver):
         def start_session(self):
+            self._control = Control()
             calls.append("session")
 
         def bind_stream(self):
@@ -887,17 +908,27 @@ def test_start_raw_collection_opens_session_then_starts_traffic_before_http_bind
         def stop(self):
             calls.append("generator_stop")
 
-    host._start_raw_http_collection(FakeReceiver(), FakeGenerator())
+    monkeypatch.setattr(host.time, "sleep", lambda _: None)
+    host._start_raw_http_collection(FakeReceiver("localhost"), FakeGenerator())
 
-    assert calls == ["session", "generator", "bind"]
+    assert calls == [
+        "session", "generator", "accepted 93", "accepted 93", "accepted 0",
+        "accepted 1", "accepted 1", "accepted 2", "bind",
+    ]
 
 
-def test_start_raw_collection_stops_traffic_when_http_bind_fails() -> None:
+@pytest.mark.parametrize("fail_at", ["wait", "bind"])
+def test_start_raw_collection_stops_traffic_on_startup_failure(fail_at) -> None:
     calls: list[str] = []
 
     class FailingReceiver:
         def start_session(self):
             calls.append("session")
+
+        def wait_for_valid_csi(self):
+            calls.append("wait")
+            if fail_at == "wait":
+                raise TimeoutError("wait failed")
 
         def bind_stream(self):
             calls.append("bind")
@@ -913,10 +944,56 @@ def test_start_raw_collection_stops_traffic_when_http_bind_fails() -> None:
         def stop(self):
             calls.append("generator_stop")
 
-    with pytest.raises(TimeoutError, match="bind failed"):
+    with pytest.raises(TimeoutError, match=f"{fail_at} failed"):
         host._start_raw_http_collection(FailingReceiver(), FakeGenerator())
 
-    assert calls == ["session", "generator", "bind", "generator_stop", "receiver_stop"]
+    expected = ["session", "generator", "wait"]
+    if fail_at == "bind":
+        expected.append("bind")
+    assert calls == [*expected, "generator_stop", "receiver_stop"]
+
+
+@pytest.mark.parametrize("new_sample", [False, True])
+def test_legacy_native_needs_a_fresh_positive_rate(monkeypatch, new_sample):
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def request(method, resource, data=None, **kwargs):
+        if data is None:
+            return {"fields": [{"name": "csi_accepted_pps"}]}
+        accepted = 99 if new_sample and now >= 0.5 else 100
+        return {"csi_accepted_pps": accepted, "csi_callback_pps": 105}
+
+    receiver = csi_io.DirectRawCSIReceiver("localhost")
+    receiver._frontend = "native"
+    receiver._control = SimpleNamespace(request=request)
+    monkeypatch.setattr(host.time, "monotonic", lambda: now)
+    monkeypatch.setattr(host.time, "sleep", advance)
+    if new_sample:
+        receiver.wait_for_valid_csi(timeout=1.0)
+        assert now == 0.5
+    else:
+        with pytest.raises(TimeoutError, match="fresh CSI"):
+            receiver.wait_for_valid_csi(timeout=1.0)
+
+
+def test_wait_for_valid_csi_times_out_on_unchanged_counter(monkeypatch):
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    receiver = csi_io.DirectRawCSIReceiver("localhost")
+    receiver._control = SimpleNamespace(request=lambda *args, **kwargs: {"csi_accepted_total": 99})
+    monkeypatch.setattr(host.time, "monotonic", lambda: now)
+    monkeypatch.setattr(host.time, "sleep", advance)
+    with pytest.raises(TimeoutError, match="fresh CSI"):
+        receiver.wait_for_valid_csi(timeout=1.0)
+    assert now == 1.0
 
 
 @pytest.mark.parametrize("target", ["https://espectre.local/espectre/v1", "http://"])

@@ -82,6 +82,11 @@ def _add_collect_parser(
         default=0.0,
         help="Wait N seconds before starting collection; requires --duration (default: 0.0)",
     )
+    collect_parser.add_argument("--transport", choices=("http", "usb"), default="http",
+                                help="Raw CSI data transport (default: http)")
+    collect_parser.add_argument("--no-udp", action="store_true",
+                                help="Use traffic from an external peer instead of sending host UDP markers")
+    collect_parser.add_argument("--usb-port", help="Native USB Serial/JTAG port for --transport usb")
     collect_parser.add_argument("--info", "-i", action="store_true", help="Show dataset statistics")
     collect_parser.add_argument(
         "--target",

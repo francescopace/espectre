@@ -188,7 +188,7 @@ The CLI requests `["*"]` by default; pass `fields: []` to see the catalog. Selec
 | `generator_pps` | Successful internal generator sends per second, including `wifi_raw`; zero in external mode |
 | `traffic_tx_pps`, `traffic_rx_pps` | Wi-Fi station network packets per second accepted by the driver for TX or delivered by the driver for RX |
 | `csi_callback_pps`, `csi_accepted_pps` | All CSI callbacks and capture-valid CSI packets per second, respectively |
-| `csi_callbacks_total`, `csi_provenance_rejected_total`, `csi_accepted_total`, `csi_admitted_total`, `csi_filtered_total` | Cumulative CSI pipeline counters. `csi_provenance_rejected_total` also counts dropped retransmissions and, in `lltf20`, ACKs that do not answer a `wifi_raw` frame |
+| `csi_callbacks_total`, `csi_provenance_rejected_total`, `csi_accepted_total`, `csi_admitted_total`, `csi_filtered_total` | Cumulative CSI pipeline counters. Native also exposes `csi_accepted_total` from its live capture counters. `csi_provenance_rejected_total` also counts dropped retransmissions and, in `lltf20`, ACKs that do not answer a `wifi_raw` frame |
 | `csi_rx_error_total`, `csi_rx_end_error_total`, `csi_invalid_estimate_total`, `csi_invalid_first_word_total` | Cumulative capture-quality rejections; one reason per rejected callback |
 | `csi_hw_error_total` | Cumulative hardware-quality rejections, aggregated on the device |
 | `csi_hw_error_pps` | Hardware-quality rejection rate over the same elapsed interval as the other CSI rates |
@@ -329,7 +329,11 @@ Each connection gets a `: heartbeat` comment every 10 seconds. Missed events are
 - **While open:** `sensing.mode` is `csi_collection`, `ready` is false, and motion and other derived events pause on every transport. Capture and traffic keep running, and resource events are still published. A second `/csi` request, and any sensing, Wi-Fi, or OTA change, returns `409`.
 - **After closing:** the runtime restores its previous state, recalibrates if needed, and resumes events once it is ready again. If the client disconnects while no records are flowing, the session also ends.
 
+HTTP is the default data output. If `capabilities.csi.usb_serial_jtag` is true, the client may request `Accept: application/vnd.espectre.csi-usb` on the same GET. Open the native USB port before the request. Verify the response Content-Type matches, then read the 16-byte binary session ID from the HTTP body and keep the connection open. The device sends the same prefixed V8 records to USB. Match the prefix and session ID at record boundaries to skip console output or bytes left by an earlier session. A USB write blocked for 100 ms ends the session. UART consoles remain available. Firmware without USB support may reject this media type or return the default HTTP stream.
+
 Records use CSI format V8: a 60-byte little-endian prefix per record and a 16-byte session ID that must stay the same for the whole connection. Order is preserved; records dropped by the device queue show up in the diagnostics counters. NPZ datasets store decoded arrays, so they do not depend on the record version.
+
+The `csi` object in `GET /espectre/v1/capabilities` reports the queue capacity in records (`queue_depth`) and the maximum records per HTTP chunk (`batch_records`). The device sends partial batches as soon as records are available.
 
 A stream send failure ends collection and closes the socket, including when the final HTTP chunk cannot be delivered. A send fails when it cannot complete within 3 seconds, which leaves room for one TCP retransmission. Check `diagnostics.raw_csi.send_backpressure_total` and `raw_drop_total` for device-side send failures and dropped records. The runtime then restores sensing as it does after a client disconnect. When the device stops collection, the current write and the final HTTP chunk share a 100 ms deadline. If it expires, the device closes the socket. Only an independent send failure increments the backpressure counter.
 

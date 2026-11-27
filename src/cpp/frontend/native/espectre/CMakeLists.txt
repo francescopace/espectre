@@ -49,6 +49,10 @@ idf_component_register(
         espectre_config
 )
 
+if(CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG)
+    idf_component_optional_requires(PRIVATE esp_driver_usb_serial_jtag)
+endif()
+
 idf_component_optional_requires(PRIVATE esp_tinyusb espressif__esp_tinyusb)
 
 if(CONFIG_ESPECTRE_TINYUSB_PRIMARY_CONSOLE)

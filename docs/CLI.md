@@ -259,7 +259,7 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 
 ### `collect`
 
-`collect` receives raw CSI from a device over HTTP. It has three modes:
+`collect` receives raw CSI over HTTP by default. On a device that advertises `csi.usb_serial_jtag`, it can also read CSI from native USB Serial/JTAG. Direct HTTP controls the session in both cases. It has three modes:
 
 - **Live view:** without `--label`.
 - **Recording:** with `--label`, saves a dataset.
@@ -268,6 +268,9 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 | Flag | Purpose |
 |------|---------|
 | `--target` | Device IP, hostname, Direct address, or device ID; omit it to search the network |
+| `--transport` | CSI output, `http` (default) or `usb` |
+| `--no-udp` | Use an external peer as the traffic source and skip the host UDP sender. Set `--pps` to the expected peer rate. |
+| `--usb-port` | Native Serial/JTAG port, required with `--transport usb` |
 | `--frontend` | Only consider `native`, `esphome`, or `matter` devices when searching |
 | `--source-ip` | Local IPv4 address to send from, on computers with several interfaces |
 | `--duration` | Stop after N seconds |
@@ -279,6 +282,8 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 
 ```bash
 ./espectre collect --target 192.168.1.51 --pps 100
+./espectre collect --target 192.168.1.51 --transport usb --usb-port /dev/cu.usbmodemXXXX --pps 100 --duration 60
+./espectre collect --target 192.168.1.51 --no-udp --pps 100 --duration 60
 ```
 
 **Choosing the device.** Without `--target`, the CLI searches for 6 seconds like `devices`. With no device it stops and suggests `--target`; with one it uses it; with several it asks. `--target` skips the search. If a device was found by searching, its CSI records must carry the same `device_id`; if another device has taken that IP address, collection stops instead of mixing data.
@@ -286,10 +291,10 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 **What happens during collection:**
 
 1. The device is switched to `external` traffic mode. It stays in that mode afterwards.
-2. The CLI starts sending UDP markers at `--pps` (the same generator as the Home Assistant add-on), then opens `GET /csi`.
+2. A separate process sends UDP markers on a monotonic schedule at `--pps`. The CLI polls `diagnostics.csi_accepted_total`. It opens `GET /csi` once the device accepts two new CSI records. This leaves sensing active while the radio recovers after switching traffic modes. The startup timeout is 20 seconds. On older Native firmware, the CLI waits for an updated diagnostic sample with a positive accepted rate. With `--no-udp`, start the peer before running the command.
 3. The device sends every valid CSI record, without pacing or skipping.
 4. When recording, the CLI waits until the selected detector is ready and has stayed idle for `--ready-stable-seconds`. Lightweight calibrates first; High Accuracy fills its feature window.
-5. Closing the connection ends collection, then the generator stops.
+5. The CLI reports decoded CSI/s and the increase in device drops between the first and last decoded records. With the host sender it also reports successful UDP sends/s and send errors. Closing the HTTP connection ends collection.
 
 `--duration` counts from the first packet in live view, or from the start of recording. It is checked even if packets stop arriving, normally with up to one second of delay. With `--start-delay`, the CLI waits before starting everything.
 
@@ -303,7 +308,7 @@ Terms in the output:
 - **Admitted rate:** records that fill a detector slot.
 - **Excess:** extra records in an already filled slot; they do not improve occupancy.
 - **Backpressure:** the device cannot send records as fast as it produces them.
-- **Queue drop:** a record lost because the device's 16-record queue was full.
+- **Queue drop:** a record lost because the device’s raw CSI queue was full. Read `csi.queue_depth` and `csi.batch_records` from the device capabilities to see its limits.
 
 The sender alone sets the rate. After draining, `fresh_record_total + raw_drop_total` must equal `classified_frames_offered_to_raw`, so any loss before the network send is visible. The saved stream keeps every record; only the live detector view applies the detector's slot sampling.
 
