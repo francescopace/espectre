@@ -25,13 +25,13 @@ For v3, collect only three labels. The model maps them to two states:
 
 ```text
 ESPectre device
-  <- UDP markers from the collector
-  -> raw CSI over GET /espectre/v1/csi
+  <- Wi-Fi traffic from the collector or an external peer
+  -> raw CSI over HTTP or native USB Serial/JTAG
   -> ./espectre collect
   -> one .npz per device
 ```
 
-`./espectre collect` switches the device to external traffic, sends the traffic itself, and saves what the device streams back. You need a running ESPectre device (ESPHome, Native, or Matter) with Direct enabled, reachable from your computer. All flags are in the [`collect` command](CLI.md#collect) reference.
+`./espectre collect` switches the receiver to external traffic and waits for fresh CSI before opening the stream. By default it sends UDP markers and reads CSI over HTTP. Choose `--no-udp` for an external source or `--transport usb --usb-port PORT` for USB output. You need a running ESPectre device (ESPHome, Native, or Matter) with Direct enabled, reachable from your computer. All flags are in the [`collect` command](CLI.md#collect) reference.
 
 ## Quick start
 
@@ -185,17 +185,17 @@ Each `.npz` holds the raw CSI and the capture metadata:
 | `duration_ms` | `float` | Capture duration |
 | `format_version` | `str` | Dataset format version |
 | `stream_seq_num` | `uint32[N]` | Stream sequence numbers |
-| `raw_stream_sequence` | `uint64[N]` | Canonical raw HTTP sequence numbers, including observable gaps |
+| `raw_stream_sequence` | `uint64[N]` | Raw stream sequence numbers on either transport, including observable gaps |
 | `device_ticks_us` | `uint64[N]` | Device monotonic timestamps |
 | `phy_mode` | `str[N]` | Per-record PHY mode; current sensing rows use `ht` |
 | `ltf_type` | `str[N]` | Per-record LTF type; current sensing rows use `ht-ltf` |
 | `channel_width` | `str[N]` | Per-record channel width; current sensing rows use `20` |
 | `device_id` | `uint64` | Stable pseudonymous device identifier |
-| `transport` | `str` | Live transport, currently `http` for new captures |
-| `endpoint`, `transport_target` | `str` | Direct raw endpoint used for collection |
-| `requested_pps` | `float` | Requested external generator rate per target |
-| `observed_pps`, `effective_pps` | `float` | Observed collector receive rate |
-| `raw_protocol_version` | `uint8` | Raw HTTP protocol version, currently `1` |
+| `transport` | `str` | CSI output used by `collect`: `http` or `usb` |
+| `endpoint`, `transport_target` | `str` | HTTP stream URL or local USB port used for CSI |
+| `requested_pps` | `float` | Requested UDP rate or expected external peer rate |
+| `observed_pps`, `effective_pps` | `float` | Rate estimated from capture packet intervals |
+| `raw_protocol_version` | `uint8` | Raw stream framing version, currently `1` |
 | `record_version` | `uint8` | CSI record version, currently `8` for live captures |
 | `frontend` | `str` | Device frontend (`native`, `esphome`, or `matter`) |
 | `firmware_version`, `firmware_identity` | `str` | Firmware provenance reported by the Direct `device` resource |
@@ -255,7 +255,7 @@ The dataset validator and the C++ test loader use the same view, so skipped rows
 ### Collection notes
 
 - AGC stays on during collection.
-- `--pps` sets the rate of the collector's own traffic; the device does not pace or skip records.
+- With the host UDP sender, `--pps` sets the traffic rate. With `--no-udp`, set it to the nominal rate of the peer.
 - The traffic marker is the four bytes `F0 9F 91 BB` (`"👻".encode("utf-8")`), sent to the device's advertised UDP port.
 - Training uses only HT20 + HT-LTF + 64 subcarriers. The device may capture `lltf20` (classic ESP32, ESP32-S2) or `vht20` (5 GHz); those rows keep their PHY fields and are left out of the default view.
 - Raw records also carry timing and radio data: `device_ticks_us`, `wifi_rx_ts_us` and `wifi_rx_start_ts_ns` when available, `channel`, `rssi_dbm`, and `noise_floor_dbm`.

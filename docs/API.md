@@ -88,6 +88,7 @@ Mutations return a result object:
 | `features.traffic_generator_target_mac` | boolean, optional | Whether `update_sensing` accepts a raw destination MAC; absent means unsupported |
 | `features.csi_sample_spacing` | boolean, optional | Whether `update_sensing` accepts `csi_sample_spacing`; absent means unsupported |
 | `csi` | object, optional | CSI endpoint, framing versions, queue parameters, and external traffic settings |
+| `csi.usb_serial_jtag` | boolean, optional | When true, the client can select native USB delivery for a [CSI collection session](#csi-collection). |
 
 Clients must ignore resources, operations, events, and fields they do not know.
 
@@ -325,7 +326,7 @@ Each connection gets a `: heartbeat` comment every 10 seconds. Missed events are
 
 `GET /espectre/v1/csi` opens the binary CSI collection session. Only one session can be open, and closing the connection ends it. There is no setup request or token.
 
-- **Before opening:** sensing must be enabled and running. Otherwise the request fails and nothing is restarted. With external traffic, start the host traffic generator first.
+- **Before opening:** sensing must be enabled and running. Otherwise the request fails and nothing is restarted. With external traffic, start the host sender or external peer first.
 - **While open:** `sensing.mode` is `csi_collection`, `ready` is false, and motion and other derived events pause on every transport. Capture and traffic keep running, and resource events are still published. A second `/csi` request, and any sensing, Wi-Fi, or OTA change, returns `409`.
 - **After closing:** the runtime restores its previous state, recalibrates if needed, and resumes events once it is ready again. If the client disconnects while no records are flowing, the session also ends.
 
@@ -335,7 +336,7 @@ Records use CSI format V8: a 60-byte little-endian prefix per record and a 16-by
 
 The `csi` object in `GET /espectre/v1/capabilities` reports the queue capacity in records (`queue_depth`) and the maximum records per HTTP chunk (`batch_records`). The device sends partial batches as soon as records are available.
 
-A stream send failure ends collection and closes the socket, including when the final HTTP chunk cannot be delivered. A send fails when it cannot complete within 3 seconds, which leaves room for one TCP retransmission. Check `diagnostics.raw_csi.send_backpressure_total` and `raw_drop_total` for device-side send failures and dropped records. The runtime then restores sensing as it does after a client disconnect. When the device stops collection, the current write and the final HTTP chunk share a 100 ms deadline. If it expires, the device closes the socket. Only an independent send failure increments the backpressure counter.
+A stream send failure ends collection and closes the socket, including when the final HTTP chunk cannot be delivered. An HTTP data write fails when it cannot complete within 3 seconds, which leaves room for one TCP retransmission. Check `diagnostics.raw_csi.send_backpressure_total` and `raw_drop_total` for device-side send failures and dropped records. The runtime then restores sensing as it does after a client disconnect. When the device stops collection, the current write and the final HTTP chunk share a 100 ms deadline. If it expires, the device closes the socket. Only an independent send failure increments the backpressure counter.
 
 Packets with hardware errors are dropped before collection (see [capture quality](CSI.md#capture-quality)). If the source produces only invalid estimates, the stream can be empty; this is not a quiet room, and the runtime does not switch source. Hardware metadata is not stored in datasets.
 

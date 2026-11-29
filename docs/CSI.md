@@ -41,7 +41,7 @@ If the access point does not support the selected rate, or TX A-MPDU is enabled,
 
 In `external` mode the internal generator stops, and another host sends the packets and sets the pace. The ESP-IDF frontends accept UDP markers and ICMP Echo Requests, by unicast or on the configured multicast group, direct non-QoS Null Data frames, and unencrypted unicast ESP-NOW frames addressed to the device. An empty multicast group disables the multicast join. See [external CSI traffic](API.md#external-csi-traffic) for frame validation and addressing.
 
-ICMP Echo Requests are the right choice in most setups. The device answers every request, so it keeps transmitting while it measures. UDP markers get no reply, and the station then stays almost silent. After a few seconds without uplink, the CSI of the frames it receives from the AP changes, likely because the AP adapts how it transmits to a station it no longer hears, and an empty room can show motion. Use UDP markers only to save airtime, and only when the device already transmits at a similar steady rate, as it does while `./espectre collect` streams its CSI. The few updates per second of an ordinary Home Assistant, MQTT, or HTTP connection are not enough. The replies double the airtime of the sensing traffic: at 100 pps on a good link, about 2% of the channel per device instead of about 1%.
+ICMP Echo Requests are the right choice in most setups. The device answers every request, so it keeps transmitting while it measures. UDP markers get no reply, and the station then stays almost silent. After a few seconds without uplink, the CSI of the frames it receives from the AP changes, likely because the AP adapts how it transmits to a station it no longer hears, and an empty room can show motion. Use UDP markers only to save airtime, and only when the device already transmits at a similar steady rate, as it does while `./espectre collect` streams CSI over HTTP. With USB output, CSI records leave over the cable, so choose a traffic source that provides the uplink activity you need. The few updates per second of an ordinary Home Assistant, MQTT, or HTTP connection are not enough. The replies double the airtime of the sensing traffic: at 100 pps on a good link, about 2% of the channel per device instead of about 1%.
 
 An ESP32 transmitter can send Null Data or ESP-NOW directly to the receiver's station MAC on the same channel. These frames supply CSI on reception; they do not use the ACK capture path of internal `wifi_raw`. The default `auto` policy selects `ht20` on a 2.4 GHz link in `external` mode. Configure either source at HT20 MCS0 to match this profile. On a C5 at 5 GHz, `auto` selects `vht20`; configure direct Null Data at VHT20 MCS0 instead. Legacy OFDM at 6 Mbps instead requires a receiver built with the `lltf` capture policy. ESP-NOW's default 1 Mbps rate does not supply the required OFDM training field. The capture policy does not change automatically with the sender.
 
@@ -51,7 +51,9 @@ For direct Null Data at MCS0, configure the transmitter bandwidth explicitly wit
 
 For hardware validation, see the [external radio and peer sensing checks](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#external-radio-and-peer-sensing-validation).
 
-On 64-bit Home Assistant OS, the **ESPectre Traffic Generator** add-on sends pings or UDP markers, selected by its **Traffic type** option, and adds a panel to switch ESPHome and Native MQTT devices between internal and external mode. Match its `rate_pps` to the device's `csi_target_pps`. Stop the add-on before running `./espectre collect` on the same devices, because collection starts its own generator. See the [add-on documentation](../tools/ha_traffic_generator_addon/DOCS.md). On other Linux hosts, including Home Assistant Container, the [Docker image](../tools/traffic_generator_docker/README.md) sends the same traffic, and its web UI finds devices and switches their traffic source through Direct HTTP.
+On 64-bit Home Assistant OS, the **ESPectre Traffic Generator** add-on sends pings or UDP markers and provides a panel for switching ESPHome and Native MQTT devices between internal and external mode. Match its `rate_pps` to the device’s `csi_target_pps`. On other Linux hosts, including Home Assistant Container, the [Docker image](../tools/traffic_generator_docker/README.md) sends the same traffic and controls device modes through Direct HTTP.
+
+To capture one receiver using the generator’s multicast traffic, leave it running and use `./espectre collect --target RECEIVER_IP --no-udp --pps RATE`, with `RATE` set to the generator’s rate. The default CLI sender adds unicast UDP markers to that receiver, which can accept both sources in external mode. To use the CLI as the sole source, pause the group sender or replace its multicast target with the individual IP addresses of the other receivers. See the [generator configuration](../tools/ha_traffic_generator_addon/DOCS.md#configuration).
 
 The host generator sends multicast with TTL 8, so it can cross up to seven routers where multicast routing is set up. Set `multicast_ttl` to 1 to keep it on the local network. See [switches, VLANs, and routed networks](../tools/ha_traffic_generator_addon/DOCS.md#switches-vlans-and-routed-networks).
 
@@ -92,7 +94,7 @@ The estimates below compare all traffic sources under one explicit radio model. 
 - **PHY:** IP data frames in both directions use HT20 MCS0 at `6.5 Mbps`, with a mixed-format preamble, one spatial stream, BCC coding, long GI, and no STBC. AP-directed `wifi_raw` Null Data and all Wi-Fi ACKs use legacy OFDM at `6 Mbps`. Explicit-peer `wifi_raw` uses the direct HT20 Null Data row. Direct Null Data and ESP-NOW rows show both validated rates, legacy OFDM at `6 Mbps` and HT20 MCS0 at `6.5 Mbps`. This is a low-rate example, not the default rate of every link: see [transmit rate](#transmit-rate). The AP chooses its own downlink rate.
 - **Framing:** IPv4 headers are `20 B`, UDP headers are `8 B`, and established TCP headers are `20 B`, without options. Unicast IP packets add `54 B`: a `26 B` QoS MAC header, `8 B` LLC/SNAP, `8 B` CCMP header, `8 B` CCMP MIC, and `4 B` FCS. True multicast uses a `24 B` non-QoS MAC header, so its overhead is `52 B`. There is no aggregation, fragmentation, RTS/CTS, CTS-to-self, or retransmission.
 - **DNS:** the query is `17 B`. Each response is assumed to contain `R = 100 B` of DNS data, before UDP headers or the TCP length prefix. This is an illustrative response size, not a measured average or a fixed resolver behavior. DNS over TCP adds a `2 B` length prefix to each message. Each query and response occupies one TCP segment on an already established connection.
-- **Acknowledgments:** each unicast data or Null Data frame gets one `14 B` Wi-Fi ACK after `10 µs` SIFS. True multicast gets no Wi-Fi ACK or application reply. TCP acknowledgments are separate from Wi-Fi ACKs: the TCP range allows zero to two additional standalone TCP ACK segments per query/response cycle, depending on piggybacking and delayed ACKs. Connection setup, teardown, and recovery are excluded.
+- **Acknowledgments:** each unicast data or Null Data frame gets one `14 B` Wi-Fi ACK after `10 µs` SIFS. True multicast frames receive no Wi-Fi ACK. UDP markers elicit no application reply. For multicast ping, each responding ESPectre sends its own unicast ICMP Echo Reply. TCP acknowledgments are separate from Wi-Fi ACKs: the TCP range allows zero to two additional standalone TCP ACK segments per query/response cycle, depending on piggybacking and delayed ACKs. Connection setup, teardown, and recovery are excluded.
 - **External traffic:** UDP uses the current [four-byte marker](API.md#external-csi-traffic). The ICMP example uses an `8 B` Echo header with no extra payload, matching the internal ping size; a host ping tool may send a larger payload. The multicast row assumes one AP transmission reaches all devices at the stated HT rate, without conversion to unicast. Direct Null Data is `28 B` at legacy OFDM, or `30 B` with the two zero padding bytes used for HT20 and VHT20. The model covers HT20 at 2.4 GHz. Unencrypted ESP-NOW with `P` data bytes in one element is `43 + P B`: a `24 B` MAC header, an `8 B` action header, a `7 B` element header, the data, and a `4 B` FCS. The example uses `P = 1`.
 
 #### Comparison at 100 cycles per second
@@ -226,32 +228,21 @@ Each rate below comes from one 60-second capture with the default buffer sizes o
 
 All nine captures in the table had zero device drops and zero host sequence gaps. The host UDP sender reported seven send errors during the C5 HTTP run and six during the S3 HTTP run. See the [15-minute slow-reader test](adr/2026-11-28-keep-raw-csi-stream-buffers-small.md#evidence) for sustained HTTP collection on the classic ESP32.
 
-### 3,500 UDP markers per second
+### Capture rates around 1% device drops
 
-The macOS host ran `collect` against one receiver at a time in the default Lightweight live view. Per chip, both Native builds used `develop` at `4737d2ef` and the same ESP-IDF configuration, including the 5,760-byte TCP send buffer. Each capture lasted 60 seconds, in the order 4/16, 16/64, 16/64, and 4/16 (records per batch / queue slots).
+With the default 4/16 buffers, each receiver was tested at increasing UDP marker rates. The table shows the highest tested rate below 1% device drops and the lowest tested rate above 1% in 30-second captures. Each cell gives the requested UDP markers/s → host CSI/s, followed by the drop percentage. The percentage is the device-reported drop count divided by the sum of host records and device drops.
 
-| Receiver | Output | Batch / queue | UDP sends/s | Host CSI/s (mean of two runs) |
-| --- | --- | ---: | ---: | ---: |
-| ESP32 | HTTP | 4 / 16 | 3,496.2 | 226.5 |
-| ESP32 | HTTP | 16 / 64 | 3,498.6 | 288.9 |
-| ESP32-C3 | USB | 4 / 16 | 3,498.7 | 898.9 |
-| ESP32-C3 | USB | 16 / 64 | 3,496.3 | 1,928.9 |
-| ESP32-C5 | USB | 4 / 16 | 3,493.2 | 2,853.1 |
-| ESP32-C5 | USB | 16 / 64 | 3,471.1 | 3,404.5 |
-| ESP32-C6 | USB | 4 / 16 | 3,500.0 | 1,888.9 |
-| ESP32-C6 | USB | 16 / 64 | 3,500.0 | 2,812.4 |
-| ESP32-S3 | USB | 4 / 16 | 3,500.0 | 3,356.7 |
-| ESP32-S3 | USB | 16 / 64 | 3,500.0 | 3,379.5 |
+| Receiver | Output | Highest rate below 1% drops | Lowest rate above 1% drops |
+| --- | --- | ---: | ---: |
+| ESP32 | HTTP | 500 → 497.7 (0.17%) | 625 → 574.4 (7.85%) |
+| ESP32-C3 | USB | 1,000 → 991.8 (0.88%) | 1,250 → 1,213.1 (3.01%) |
+| ESP32-C5 | USB | 1,750 → 1,736.4 (0.83%) | 2,000 → 1,955.2 (1.97%) |
+| ESP32-C6 | USB | 1,250 → 1,242.1 (0.66%) | 1,500 → 1,458.0 (2.83%) |
+| ESP32-S3 | USB | 3,250 → 3,218.5 (0.97%) | 3,500 → 3,382.7 (3.12%) |
 
-UDP sends/s counts successful host sends. Host CSI/s is the arithmetic mean of the two completed capture rates, rounded to one decimal place. On the original ESP32, the UDP stimulus and HTTP CSI stream shared Wi-Fi. USB captures used Direct HTTP for control and monitoring.
+The rate at which drops crossed 1% varied between runs. In 12-second captures, the C3 at 1,000, the C6 at 1,250, and the S3 at 3,250 UDP markers/s each exceeded 1%.
 
-The published series ran after all firmware builds finished. A preliminary S3 series overlapped host compilation. The measurement window required 59.5–61.0 seconds between the first and last records. Two additional ESP32 HTTP attempts with 16/64 fell outside the comparison. Backpressure ended one stream early. The other completed the requested minute with a 59.032-second record span.
-
-Median RSSI in the live status samples was −58 dBm on ESP32, −55 dBm on C3, −44 dBm on C5, −54 dBm on C6, and −42 dBm on S3.
-
-The earlier S3 reference was 3,400.9 CSI/s with 16/64. The repeat delivered 3,379.5 CSI/s (-21.4 CSI/s).
-
-The 16/64 profile required 11,088 extra bytes for raw stream buffers during collection on every receiver. The allocation grew from 3,696 to 14,784 bytes on the classic ESP32 and from 3,712 to 14,800 bytes on each USB build.
+Keep 4/16 for collection at 100 UDP markers/s. For higher throughput under sustained load, rebuild Native with **16 records per batch and 64 queue slots**. At 3,500 requested UDP markers/s, 16/64 improved mean host throughput on all five receivers. The gain varied by chip and output. The larger buffers use **11,088 additional bytes of RAM** while a raw collection session is active. See the [buffer settings and verification steps](../tools/README.md#measuring-csi-capture-throughput).
 
 ## Compatibility limits
 

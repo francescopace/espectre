@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-07-02
 - Recorded: 2026-07-09 (retrospective)
-- Updated: 2026-09-03
+- Updated: 2026-11-28
 - Supersedes in part: `2026-07-03-unify-raw-csi-collection-over-http.md` and `2026-08-17-adopt-improv-serial-and-direct-http-for-local-control.md`
 
 ## Context
@@ -18,7 +18,7 @@ The first unified API then sent every read, change, and action through one `POST
 
 **Resources.** Direct HTTP exposes resources under `/espectre/v1`, with no `/request` route or alias. `GET` reads, `PATCH` updates part of a resource, `PUT` replaces the BSSID pin, `DELETE` removes, and actions are `POST` to sub-resources. The version appears only in capabilities and discovery, and device identity only in the device resource, discovery results, and CSI metadata. On MQTT, `health` is the availability topic and Last Will; device state is retained per resource, while `motion`, faults, and command results are published without retention.
 
-**CSI sessions.** `GET /csi` owns the whole collection session: opening the response starts collection, closing it stops it, and the client takes the session ID from the first frame. Derived sensing events pause on every transport during collection, control events keep flowing, and sensing and readiness come back before derived events resume.
+**CSI sessions.** `GET /csi` owns the whole collection session: opening the response starts collection, closing it stops it, and the client reads the session ID from the first HTTP record or, for USB delivery, from the HTTP control response. Derived sensing events pause on every transport during collection, control events keep flowing, and sensing and readiness come back before derived events resume.
 
 **One engine.** All C++ frontends share one `FrontendCommandEngine`, which owns operation names, validation, access classes, result codes, capability filtering, and change sets. Adapters add framing and access policy, and commands run one at a time on the frontend task. A query answers only the transport that asked. An accepted mutation emits one change per affected state family, fanned out to every active transport. MQTT and each Direct client keep separate outbound queues; there is no extra command queue or worker. Capabilities list commands by name only, and clients build their controls from those names instead of keeping their own allowlists. MicroPython has its own equivalent registry and publishes the subset it supports; host parity tests compare the serialized messages, not just command names.
 

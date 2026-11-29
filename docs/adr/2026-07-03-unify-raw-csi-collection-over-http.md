@@ -3,7 +3,7 @@
 - Status: Superseded in part
 - Date: 2026-07-03
 - Recorded: 2026-07-09 (retrospective)
-- Updated: 2026-09-23
+- Updated: 2026-11-28
 
 Framing, ordering, provenance, and the fixed ring still hold. Command-created sessions and bearer binding were replaced by `GET /csi` owning the session lifetime, see [`2026-07-02-use-one-resource-oriented-protocol-across-transports.md`](2026-07-02-use-one-resource-oriented-protocol-across-transports.md).
 
@@ -21,7 +21,7 @@ Collection does not touch the traffic source, pace output, pick the freshest sam
 
 Each frame on the wire is a 60-byte HTTP prefix (session and stream sequence), a CSI V8 header (PHY mode, LTF type, channel width, timing, device sequence, chip, RSSI, channel, length), and the payload. The stream framing is version `1`; firmware and tools support only CSI V8 records. The collector writes the PHY fields into every `.npz`. Older datasets without them are read as HT, HT-LTF, 20 MHz when their layout confirms it. Historical captures are read from the decoded NPZ arrays, so they need no binary parser.
 
-`./espectre collect` switches the device to `external` traffic and keeps that setting. Its UDP sender runs in a separate process with monotonic deadlines and uses the shared external traffic marker. The `--pps` option sets the UDP rate and dataset provenance. External datagrams carry exactly `F0 9F 91 BB` (`"👻"` in UTF-8). The web raw tool uses whatever traffic configuration the device already has and has no PPS control.
+`./espectre collect` switches the device to `external` traffic and keeps that setting. Its UDP sender runs in a separate process with monotonic deadlines and uses the shared external traffic marker. With `--no-udp`, an external peer supplies the traffic. The `--pps` option records the nominal traffic rate and paces the sender when enabled. External datagrams carry exactly `F0 9F 91 BB` (`"👻"` in UTF-8). The web raw tool uses whatever traffic configuration the device already has and has no PPS control.
 
 ## Decision history
 
@@ -33,6 +33,7 @@ Each frame on the wire is a 60-byte HTTP prefix (session and stream sequence), a
 | 2026-08-25 | Pace or replace samples inside the HTTP data plane | Rejected: transport feedback would choose which records reach the dataset |
 | 2026-08-29 | Publish the raw HTTP framing as version `1` instead of `2` | Accepted; the record stays V8 |
 | 2026-09-22 | Support only the latest CSI record version | Accepted; V8 unchanged, NPZ datasets still readable |
+| 2026-11-28 | Add optional native USB Serial/JTAG delivery | Keep one HTTP control session, one V8 record format, and the existing queue limits |
 
 ## Alternatives considered
 

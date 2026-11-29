@@ -69,7 +69,7 @@ Substitute the receiver’s IP and, for USB, its native USB Serial/JTAG port. Th
 ./espectre collect --target 192.168.1.51 --transport http --pps 3500 --duration 60
 ```
 
-See the [measured CSI capture throughput](../docs/CSI.md#measured-csi-capture-throughput) for the per-receiver results at 100 and 3,500 UDP markers/s.
+See the [measured CSI capture throughput](../docs/CSI.md#measured-csi-capture-throughput) for the 100-marker/s baseline and the rates at which device drops crossed 1% on each receiver.
 
 To test the larger profile on current firmware, set `ESPECTRE_RAW_CSI_BATCH_RECORDS` to `16U` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` to `64U` in the [raw CSI stream definitions](../src/cpp/runtime/raw_csi.h) and rebuild Native. Before collecting, verify that the device reports 16 and 64 in `csi.batch_records` and `csi.queue_depth` under `capabilities`. The [stream buffer decision](../docs/adr/2026-11-28-keep-raw-csi-stream-buffers-small.md) explains the 4/16 default.
 

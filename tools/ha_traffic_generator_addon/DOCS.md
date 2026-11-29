@@ -111,7 +111,9 @@ Save and restart the app after changing options. Home Assistant shows help text 
 | `multicast_ttl` | `8` | How many routers multicast can cross, from `1` to `255`. Use `1` to keep it on the local network. |
 | `dscp` | `46` | Traffic class, from `0` to `63`. See [DSCP marking](#advanced-dscp-marking). |
 
-One multicast stream reaches every device. If multicast does not get through, list the device IP addresses instead and reserve them in your router. Send to each device one way only: never by multicast and by IP address at once, and never from two generators. `./espectre collect` runs its own generator, so stop the app before using it on the same devices.
+With the default target `239.255.0.1`, the generator sends one packet to the group per cycle. Each receiver in external mode that has joined the group can use that packet for CSI if the network delivers it. With individual IP addresses in **Target addresses**, the generator sends one packet to each listed address per cycle. Use reserved IP addresses for unicast. A receiver addressed both individually and through its group can get both packets.
+
+To save a one-minute recording while the app supplies traffic to the group, leave the generator running and use `./espectre collect --target RECEIVER_IP --no-udp --pps RATE --label LABEL --duration 60`. Set `RATE` to the app’s `rate_pps` and `LABEL` to the condition you are recording, such as `empty`. To use the CLI’s own UDP sender, select **Stop** in the panel to pause the generator for everyone. To keep the other receivers supplied, replace the group in **Target addresses** with only the other receivers’ IP addresses, then save and restart the app. The per-device **Traffic source** selector changes the receiver’s sensing mode. Generator destinations are set in **Target addresses**.
 
 ### Ping or UDP
 

@@ -196,7 +196,7 @@ All groups are off by default, so the base SDK pulls in no network stack. Enable
 | `ESPECTRE_SDK_ENABLE_PROVISIONING` | Device configuration store and Wi-Fi provisioning | Nothing extra |
 | `ESPECTRE_SDK_ENABLE_FRONTEND_SUPPORT` | Shared bootstrap, control, sysinfo, and MQTT payload helpers | Turns on provisioning |
 
-Raw CSI streaming is off by default in the Direct bridge. To offer `GET /espectre/v1/csi`, set `RuntimeDirectHttpBridgeConfig::raw_csi` to `true` before bridge setup and supply a nonzero `device_id`. Clients can check `capabilities.features.csi` for runtime support.
+Raw CSI streaming is off by default in the Direct bridge. To offer `GET /espectre/v1/csi`, set `RuntimeDirectHttpBridgeConfig::raw_csi` to `true` before bridge setup and supply a nonzero `device_id`. Clients can check `capabilities.features.csi` for runtime support. On a target with a dedicated native USB Serial/JTAG port, `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` adds optional USB delivery to the shared Direct service. Clients select it as described in [CSI collection](API.md#csi-collection).
 
 Plaintext MQTT (`mqtt://`) works with the ESP-IDF certificate bundle disabled. For `mqtts://`, enable `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y` so the transport can verify the broker certificate. If the bundle is disabled, `EspIdfMqttTransport::setup()` logs an error and returns `false` for `mqtts://`.
 
@@ -350,7 +350,7 @@ You choose the priority of the task that calls `loop()`. The SDK's own service t
 |----------------|---------|------|
 | `CONFIG_ESPECTRE_DIRECT_HTTPD_TASK_PRIORITY` | `1` | Direct HTTP server |
 | `CONFIG_ESPECTRE_DIRECT_WORKER_TASK_PRIORITY` | `2` | Direct responses and SSE |
-| `CONFIG_ESPECTRE_RAW_WORKER_TASK_PRIORITY` | `3` | Raw CSI over HTTP |
+| `CONFIG_ESPECTRE_RAW_WORKER_TASK_PRIORITY` | `3` | Raw CSI delivery over HTTP or native USB |
 | `CONFIG_ESPECTRE_TRAFFIC_TASK_PRIORITY` | `1` | Managed PING or DNS traffic |
 
 Test any change under your real workload: a higher-priority task can starve sensing or networking.

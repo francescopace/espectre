@@ -17,7 +17,7 @@
     <li>A computer that can reach the device on the local network, with Python 3.14 and a copy of the <a href="https://github.com/francescopace/espectre">ESPectre repository on GitHub</a>.</li>
     <li>A room where you can record quiet periods, a person sitting still, and movement without mixing those activities in one recording.</li>
   </ul>
-  <p>The collector sends Wi-Fi traffic to the device and receives its raw CSI over HTTP. It saves a compressed NumPy file (<code>.npz</code>) for each device and recording. Micro-ESPectre does not expose the raw CSI stream needed for this workflow.</p>
+  <p>By default the collector sends UDP markers and receives raw CSI over HTTP. Use <code>--no-udp</code> when an external peer supplies traffic. On a USB-capable build, <code>--transport usb --usb-port PORT</code> reads CSI over the native USB cable while Direct HTTP controls the session. The collector saves a compressed NumPy file (<code>.npz</code>) for each device and recording. Micro-ESPectre does not expose the raw CSI stream needed for this workflow.</p>
 
   <h2 id="collection-setup">Prepare the collector</h2>
   <p>From the repository root, create the Python environment and install the dependencies:</p>

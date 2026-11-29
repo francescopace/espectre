@@ -259,7 +259,7 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 
 ### `collect`
 
-`collect` receives raw CSI over HTTP by default. On a device that advertises `csi.usb_serial_jtag`, it can also read CSI from native USB Serial/JTAG. Direct HTTP controls the session in both cases. It has three modes:
+`collect` receives raw CSI over HTTP by default. A device that advertises `csi.usb_serial_jtag` can send the same records over its native USB Serial/JTAG port. The device must stay reachable over Wi-Fi because Direct HTTP opens and closes both kinds of session. See the [Native firmware setup and compatibility table](../src/cpp/frontend/native/README.md#binary-csi-over-usb). It has three modes:
 
 - **Live view:** without `--label`.
 - **Recording:** with `--label`, saves a dataset.
@@ -278,7 +278,7 @@ On macOS, `collect` checks the selected receiver’s USB configuration before op
 | `--duration` | Stop after N seconds |
 | `--label` | Dataset label: 1–64 ASCII letters, digits, `_`, or `-`, starting with a letter or digit |
 | `--start-delay` | Wait N seconds before starting; requires `--duration` |
-| `--pps` | Packets per second to send, also stored as the dataset rate |
+| `--pps` | Target host UDP sends per second (default 100), or expected peer rate with `--no-udp`. Stored as the requested rate. |
 | `--detector` | `lightweight` or `high_accuracy` for the readiness check; a comma-separated list compares both in live view |
 | `--ready-stable-seconds` | How long the detector must stay idle before recording starts; `0` disables the check |
 
@@ -288,19 +288,25 @@ On macOS, `collect` checks the selected receiver’s USB configuration before op
 ./espectre collect --target 192.168.1.51 --no-udp --pps 100 --duration 60
 ```
 
-**Choosing the device.** Without `--target`, the CLI searches for 6 seconds like `devices`. With no device it stops and suggests `--target`; with one it uses it; with several it asks. `--target` skips the search. If a device was found by searching, its CSI records must carry the same `device_id`; if another device has taken that IP address, collection stops instead of mixing data.
+For a second ESPectre board as the traffic source, choose a sender whose firmware offers `wifi_raw` and a configurable destination MAC. Set its mode to `wifi_raw`, enter the receiver’s Wi-Fi station MAC, and put both boards on the same Wi-Fi channel. For an ESP32-C5/C6 pair, use the C5 as the sender and the C6 as the receiver. Micro-ESPectre firmware lacks the peer transmit mode. See [two-device sensing](CSI.md#two-device-sensing) for compatible capture settings.
+
+Run `collect` against the receiver with `--no-udp` and set `--pps` to the sender’s rate. Add `--transport usb --usb-port PORT` to read the receiver’s CSI over USB.
+
+For host-generated UDP traffic, see the [Native CSI throughput at 100 UDP markers/s and measured rates around 1% device drops](CSI.md#measured-csi-capture-throughput).
+
+**Choosing the device.** Without `--target`, the CLI searches for 6 seconds like `devices`. With no device it stops and suggests `--target`; with one it uses it; with several it asks. A full HTTP endpoint with an explicit port skips discovery. For a host or IP without a port, the CLI checks discovery for the advertised endpoint and falls back to the default Direct port. A device ID selects its matching discovery record. If a device was found by searching, its CSI records must carry the same `device_id`; if another device has taken that IP address, collection stops instead of mixing data.
 
 **What happens during collection:**
 
 1. The device is switched to `external` traffic mode. It stays in that mode afterwards.
 2. A separate process sends UDP markers on a monotonic schedule at `--pps`. The CLI polls `diagnostics.csi_accepted_total`. It opens `GET /csi` once the device accepts two new CSI records. This leaves sensing active while the radio recovers after switching traffic modes. The startup timeout is 20 seconds. On older Native firmware, the CLI waits for an updated diagnostic sample with a positive accepted rate. With `--no-udp`, start the peer before running the command.
-3. The device sends every valid CSI record, without pacing or skipping.
+3. The device queues accepted CSI and sends queued records in order. A full queue drops incoming records and increments the device drop counter.
 4. When recording, the CLI waits until the selected detector is ready and has stayed idle for `--ready-stable-seconds`. Lightweight calibrates first; High Accuracy fills its feature window.
 5. The CLI reports decoded CSI/s and the increase in device drops between the first and last decoded records. With the host sender it also reports successful UDP sends/s and send errors. Closing the HTTP connection ends collection.
 
 `--duration` counts from the first packet in live view, or from the start of recording. It is checked even if packets stop arriving, normally with up to one second of delay. With `--start-delay`, the CLI waits before starting everything.
 
-When the stream closes, and after eight seconds without stream data, the CLI reads `diagnostics.raw_csi`. If the device reports that collection has ended, the CLI stops with an error and reports the send-backpressure and drop counters. A closed stream with unavailable diagnostics stops with a stream error. An active session may remain empty when the device rejects all CSI; unavailable diagnostics do not establish that the session has ended. Idle checks repeat while the stream is open. Either diagnostics read can add up to two seconds to a duration check.
+On HTTP, when the stream closes or after eight seconds without data, the CLI reads `diagnostics.raw_csi`. If the device reports that collection has ended, the CLI stops with an error and reports the send-backpressure and drop counters. A closed stream with unavailable diagnostics stops with a stream error. An active session may remain empty when the device rejects all CSI; unavailable diagnostics do not establish that the session has ended. Idle checks repeat while the stream is open. Either diagnostics read can add up to two seconds to a duration check. On USB, eight seconds without a complete record from the negotiated session ends collection with a timeout. Check that the selected port belongs to the target device.
 
 **After saving,** each file is checked for integrity, signal quality, occupancy, and continuity. Occupancy is measured on full detector windows: below 85% gives a warning, below 70% fails. A failed file is kept for diagnosis, but `collect` exits with an error. Each file records the device, firmware, endpoint, requested and measured rate, and format versions.
 
@@ -312,7 +318,7 @@ Terms in the output:
 - **Backpressure:** the device cannot send records as fast as it produces them.
 - **Queue drop:** a record lost because the device’s raw CSI queue was full. Read `csi.queue_depth` and `csi.batch_records` from the device capabilities to see its limits.
 
-The sender alone sets the rate. After draining, `fresh_record_total + raw_drop_total` must equal `classified_frames_offered_to_raw`, so any loss before the network send is visible. The saved stream keeps every record; only the live detector view applies the detector's slot sampling.
+Compare the requested `--pps`, successful host UDP sends/s, and CSI/s decoded on the host. A successful UDP send only counts a datagram accepted by the host socket. Device drops count losses after a frame reaches the raw collection path. Radio losses and frames rejected during capture can also lower the delivered rate. Only the live detector view applies slot sampling.
 
 ```bash
 ./espectre devices --frontend native

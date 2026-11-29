@@ -22,7 +22,7 @@
       <article class="docs-path">
         <span class="docs-path-label">ON-DEVICE</span>
         <h3>Derive motion locally</h3>
-        <p>The firmware processes CSI on the ESP32 and shares only movement, motion state, and a few diagnostics. Raw CSI is available only on request, for research, over one local connection (<code>GET /espectre/v1/csi</code>).</p>
+        <p>The firmware processes CSI on the ESP32 and shares only movement, motion state, and a few diagnostics. Raw CSI is available only on request, for research, in one local session (<code>GET /espectre/v1/csi</code>). The requester can receive records over HTTP or, on compatible builds, a connected native USB port.</p>
         <span class="docs-path-meta">Sensing stays local</span>
       </article>
       <article class="docs-path">

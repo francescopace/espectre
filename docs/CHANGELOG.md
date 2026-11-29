@@ -2,16 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.3.0] - Work in progress
+## [3.3.0] - work in progress
 
-- `collect` waits for fresh CSI, paces host UDP markers independently of decoding, and reports the rate received on the host. It can use an external traffic source or collect binary CSI over USB on builds with a dedicated native USB Serial/JTAG port and USB CSI enabled. Standard raw sessions use 1,536 fewer bytes for the send buffer.
-- The Web Monitor can copy or download a local diagnostic report with 30-second CSI and Wi-Fi statistics, recent motion and faults, redacted device state, and browser and site versions.
-- The Web Monitor compares CSI occupancy across traffic sources and packet spacing in High Accuracy, restores the original settings, and offers to apply the confirmed recommendation. Auto-tune shows progress and estimated testing time, and prefers raw Wi-Fi when occupancy is comparable.
-- MicroEspectre sends a single valid CORS origin on Direct responses so the Web Monitor can open the event stream and collect a diagnostic report.
+### New features
+
+- **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in the Web Monitor to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
+- **Diagnostic report.** Added a **Generate report** button to the Web Monitor. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
+- **CSI collection.** The `collect` command now shows how many CSI packets your computer receives per second. Use `--no-udp` when another device generates the traffic. To record CSI over a supported native USB Serial/JTAG port, add `--transport usb --usb-port PORT`. You can combine both options.
+
+### SDK additions
+
+All three additions are backward compatible at the source level. Existing integrations can rebuild against SDK 3.3.0 without code changes.
+
+- **Raw CSI over USB.** On supported targets, enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` to let Direct clients select native USB delivery when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both outputs use the same V1 framing and V8 records.
+- **Raw CSI buffer limits.** The public constants `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of four records per batch and 16 queued records.
+- **Native diagnostics.** The Native profile now exposes `csi_accepted_total`, the cumulative count of accepted CSI samples already available in the Bridge profile.
+
+### Fixes
 
 - **MicroPython startup.** `micro deploy` verifies staged filenames and bytecode before installing the application and its boot launcher. If power is lost while switching application directories, the launcher restores the previous application on restart.
+- **Collection timing.** `collect` could start before the device was receiving CSI, and decoding could delay outgoing UDP markers. It now waits for fresh samples and sends markers on a separate schedule to keep the requested pace.
 - **USB collection on macOS.** `collect` can recover a stale USB Serial/JTAG connection after a board reset by re-enumerating the selected receiver.
-- **Raw CSI buffer limits.** The public constants `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of four records per batch and 16 queued records.
+- **Raw CSI buffer.** The device reserved space for larger records than it sends. Standard captures now leave 1,536 more bytes of RAM available on the device.
+- **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so the Web Monitor can show live events and generate diagnostic reports.
 
 ---
 
