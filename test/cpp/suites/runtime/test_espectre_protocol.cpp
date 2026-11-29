@@ -16,6 +16,7 @@
 #include "frontend/ota_protocol.h"
 #include "frontend/ota_version.h"
 #include "protocol_json.h"
+#include "raw_csi.h"
 #include "runtime_diagnostics.h"
 
 #include <cmath>
@@ -429,6 +430,8 @@ void test_info_payload_uses_defaults_and_optional_sections(void) {
   TEST_ASSERT_TRUE(catalog.find("\"device_id\"") == std::string::npos);
   TEST_ASSERT_TRUE(catalog.find("\"resources\":[") != std::string::npos);
   TEST_ASSERT_TRUE(catalog.find("\"traffic_udp_port\":5555") != std::string::npos);
+  TEST_ASSERT_TRUE(extract_json_number_token(catalog, "queue_depth") == std::to_string(ESPECTRE_RAW_CSI_QUEUE_DEPTH));
+  TEST_ASSERT_TRUE(extract_json_number_token(catalog, "batch_records") == std::to_string(ESPECTRE_RAW_CSI_BATCH_RECORDS));
   const std::string marker_property =
       std::string("\"marker\":\"") + RUNTIME_CSI_TRAFFIC_MARKER_UTF8 + "\"";
   TEST_ASSERT_TRUE(catalog.find(marker_property) != std::string::npos);

@@ -978,7 +978,7 @@ void test_raw_stop_preserves_a_concurrent_data_send_failure() {
   check_raw_send_during_stop(RawStopCase::FAILED_DATA_CHUNK);
 }
 
-void test_raw_batches_up_to_four_records_without_pacing() {
+void test_raw_sends_a_full_batch_without_pacing() {
   httpd_mock_reset();
   esp_timer_mock::reset(100000U, 0U);
   EspIdfDirectHttpService service;
@@ -999,14 +999,14 @@ void test_raw_batches_up_to_four_records_without_pacing() {
   packet.csi = csi;
   packet.csi_len = sizeof(csi);
   packet.captured_at_us = 100000U;
-  for (uint64_t index = 0U; index < 4U; ++index) {
+  for (uint64_t index = 0U; index < ESPECTRE_RAW_CSI_BATCH_RECORDS; ++index) {
     packet.captured_at_us = 100000U + index;
     TEST_ASSERT_TRUE(service.offer_raw_packet(packet));
   }
   service.loop();
   TEST_ASSERT_EQUAL(1, g_httpd_mock.send_calls);
   const size_t frame_size = sizeof(RawCsiHttpFramePrefix) + sizeof(RawCsiRecordHeaderV8) + sizeof(csi);
-  TEST_ASSERT_EQUAL(4U * frame_size, g_httpd_mock.sent_lengths[0]);
+  TEST_ASSERT_EQUAL(ESPECTRE_RAW_CSI_BATCH_RECORDS * frame_size, g_httpd_mock.sent_lengths[0]);
 }
 
 void test_second_raw_get_is_rejected_while_the_first_open_is_pending() {
@@ -1052,26 +1052,27 @@ void test_raw_ring_drops_new_record_and_accounts_every_offer() {
   RawCsiPacketView packet{};
   packet.csi = csi;
   packet.csi_len = sizeof(csi);
-  for (size_t index = 0U; index < 16U; ++index) {
+  for (size_t index = 0U; index < ESPECTRE_RAW_CSI_QUEUE_DEPTH; ++index) {
     packet.captured_at_us = 100000U + index;
     TEST_ASSERT_TRUE(service.offer_raw_packet(packet));
   }
   TEST_ASSERT_FALSE(service.offer_raw_packet(packet));
 
-  for (size_t batch = 0U; batch < 4U; ++batch) {
+  for (size_t drained = 0U; drained < ESPECTRE_RAW_CSI_QUEUE_DEPTH; drained += ESPECTRE_RAW_CSI_BATCH_RECORDS) {
     service.loop();
   }
+  const auto next_chunk = g_httpd_mock.send_calls;
   packet.captured_at_us = 200000U;
   TEST_ASSERT_TRUE(service.offer_raw_packet(packet));
   service.loop();
   const RawCsiSessionDiagnostics diagnostics = service.raw_diagnostics();
-  TEST_ASSERT_EQUAL(17U, diagnostics.fresh_record_total);
+  TEST_ASSERT_EQUAL(ESPECTRE_RAW_CSI_QUEUE_DEPTH + 1U, diagnostics.fresh_record_total);
   TEST_ASSERT_EQUAL(1U, diagnostics.raw_drop_total);
   TEST_ASSERT_EQUAL(diagnostics.stream_sequence,
                     diagnostics.fresh_record_total + diagnostics.raw_drop_total);
   const auto *prefix = reinterpret_cast<const RawCsiHttpFramePrefix *>(
-      g_httpd_mock.sent_payloads[4]);
-  TEST_ASSERT_EQUAL(18U, prefix->stream_sequence);
+      g_httpd_mock.sent_payloads[next_chunk]);
+  TEST_ASSERT_EQUAL(ESPECTRE_RAW_CSI_QUEUE_DEPTH + 2U, prefix->stream_sequence);
 }
 
 void test_raw_session_has_no_bind_timeout() {
@@ -1313,7 +1314,7 @@ int main() {
   RUN_TEST(test_raw_stop_bounds_the_final_chunk_on_a_full_socket);
   RUN_TEST(test_raw_stop_bounds_an_inflight_send_on_a_full_socket);
   RUN_TEST(test_raw_stop_preserves_a_concurrent_data_send_failure);
-  RUN_TEST(test_raw_batches_up_to_four_records_without_pacing);
+  RUN_TEST(test_raw_sends_a_full_batch_without_pacing);
   RUN_TEST(test_second_raw_get_is_rejected_while_the_first_open_is_pending);
   RUN_TEST(test_raw_ring_drops_new_record_and_accounts_every_offer);
   RUN_TEST(test_raw_session_has_no_bind_timeout);

@@ -135,6 +135,11 @@ Research runs in steps. R0 measures stationary presence on today's HT20 capture 
 | R5 | **Breathing-related motion** | Can the selected capture profile detect non-medical breathing-related micro-motion over longer windows? | Stationary presence is measurable, paired recordings cover the required observation period, and host-side evidence justifies runtime work for `v3.4.0` |
 | R6 | **Brief gestures** | Does the higher-rate profile preserve enough short-timescale information for a distinct gesture product? | The high-rate capture path is stable, and a gesture-specific corpus passes validation for `v3.4.0` |
 
+**R2 progress as of November 29, 2026**
+
+- [x] Measure raw CSI delivery on five Native receiver chips at 100 and 3,500 requested UDP packets per second, and compare the RAM cost of two buffer sizes. See [measured CSI capture throughput](CSI.md#measured-csi-capture-throughput).
+- [ ] Select a sustained rate that preserves useful micro-motion information within the loss, jitter, compute, memory, and transport limits.
+
 Order:
 
 - R0 runs during v3, on sessions that record an empty room, still presence, and an empty room again.
@@ -155,7 +160,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last update: **November 20, 2026**
+Last update: **November 29, 2026**
 
 For discussion and proposed changes:
 

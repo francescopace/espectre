@@ -679,12 +679,12 @@ bool EspIdfDirectHttpService::offer_raw_packet(const RawCsiPacketView &packet) {
   }
   const uint64_t tail = raw_sample_tail_.load(std::memory_order_relaxed);
   const uint64_t head = raw_sample_head_.load(std::memory_order_acquire);
-  if (tail - head >= kRawQueueDepth) {
+  if (tail - head >= ESPECTRE_RAW_CSI_QUEUE_DEPTH) {
     raw_drop_total_.fetch_add(1U, std::memory_order_relaxed);
     raw_producer_active_.fetch_sub(1U, std::memory_order_release);
     return false;
   }
-  RawSampleSlot &slot = raw_buffers_->samples[tail % kRawQueueDepth];
+  RawSampleSlot &slot = raw_buffers_->samples[tail % ESPECTRE_RAW_CSI_QUEUE_DEPTH];
   slot.metadata = packet;
   std::memcpy(slot.csi.data(), packet.csi, packet.csi_len);
   slot.metadata.csi = slot.csi.data();
@@ -1354,7 +1354,7 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
   size_t records = 0U;
   uint64_t last_sequence = 0U;
   RawSampleSlot sample;
-  while (records < kRawBatchRecords && pop_raw_sample_(&sample)) {
+  while (records < ESPECTRE_RAW_CSI_BATCH_RECORDS && pop_raw_sample_(&sample)) {
     const uint64_t sequence = sample.stream_sequence;
     last_sequence = sequence;
     const uint64_t fresh_total =
@@ -1593,7 +1593,7 @@ bool EspIdfDirectHttpService::pop_raw_sample_(RawSampleSlot *sample) {
   const uint64_t head = raw_sample_head_.load(std::memory_order_relaxed);
   const uint64_t tail = raw_sample_tail_.load(std::memory_order_acquire);
   if (head == tail) return false;
-  const RawSampleSlot &slot = raw_buffers_->samples[head % kRawQueueDepth];
+  const RawSampleSlot &slot = raw_buffers_->samples[head % ESPECTRE_RAW_CSI_QUEUE_DEPTH];
   sample->metadata = slot.metadata;
   std::memcpy(sample->csi.data(), slot.csi.data(), slot.metadata.csi_len);
   sample->metadata.csi = sample->csi.data();

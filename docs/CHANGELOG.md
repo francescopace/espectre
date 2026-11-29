@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 
 - **MicroPython startup.** `micro deploy` verifies staged filenames and bytecode before installing the application and its boot launcher. If power is lost while switching application directories, the launcher restores the previous application on restart.
 - **USB collection on macOS.** `collect` can recover a stale USB Serial/JTAG connection after a board reset by re-enumerating the selected receiver.
+- **Raw CSI buffer limits.** The public constants `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of four records per batch and 16 queued records.
 
 ---
 

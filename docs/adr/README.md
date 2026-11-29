@@ -44,6 +44,7 @@ Not for routine cleanup, temporary experiments or sweeps, generated benchmark re
 - [`2026-07-18-remove-qemu-smoke-tests-from-firmware-ci.md`](2026-07-18-remove-qemu-smoke-tests-from-firmware-ci.md)
 - [`2026-07-29-make-dataset-quality-review-detector-agnostic.md`](2026-07-29-make-dataset-quality-review-detector-agnostic.md)
 - [`2026-09-16-sign-published-firmware-and-verify-browser-downloads.md`](2026-09-16-sign-published-firmware-and-verify-browser-downloads.md)
+- [Keep raw CSI stream buffers small](2026-11-28-keep-raw-csi-stream-buffers-small.md)
 
 ## Files and metadata
 

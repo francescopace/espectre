@@ -22,9 +22,18 @@ Improv Serial uses the main serial console. On classic ESP32, the UART sends LF 
 
 On ESP32-C3, ESP32-C5, ESP32-C6, and ESP32-S3, the defaults enable `ESPECTRE_EMULATOR_CSI_REPLAY`, which lets CI replay recorded CSI into the published image inside Espressif's emulator. It starts only when the factory MAC carries a marker that real chips cannot have; see [emulator CSI replay](../../../../tools/README.md#emulator-csi-replay).
 
-To collect binary CSI on a board with a native USB Serial/JTAG port (including ESP32-C3, ESP32-C5, ESP32-C6, and ESP32-S3), select a primary UART console and no secondary console in menuconfig, then enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG`. The native USB port carries CSI while the UART handles logs and provisioning. Standard builds leave USB CSI disabled.
-
 Per-chip settings live in `app/sdkconfig.defaults.<idf_target>`, which the CLI loads after the shared defaults. CPU frequency is explicit for every supported chip: 240 MHz on ESP32, ESP32-S2, ESP32-S3, and ESP32-C5, and 160 MHz on ESP32-C3 and ESP32-C6. Add future chip-specific overrides to these files.
+
+### Binary CSI over USB
+
+Use the board’s native USB Serial/JTAG connector for CSI. In menuconfig, enable the USB Serial/JTAG driver, select UART as the primary console and no secondary console, then enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG`. The UART remains available for logs and provisioning. Standard builds leave USB CSI disabled.
+
+| Native target | USB CSI support and verification |
+| --- | --- |
+| ESP32-C3, ESP32-C5, ESP32-C6, and ESP32-S3 | USB captures completed on all four targets at 100 and 3,500 requested UDP markers/s. See the [CSI throughput measurements](../../../../docs/CSI.md#measured-csi-capture-throughput). |
+| ESP32, ESP32-S2 | This USB Serial/JTAG peripheral is unavailable. Use HTTP for CSI. |
+
+Use the receiver’s Direct address and native serial port in the [collection command](../../../../docs/CLI.md#collect).
 
 ## Direct HTTP
 

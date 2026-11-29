@@ -208,6 +208,51 @@ Sensing and raw collection receive the same validated packets. The detector then
 
 Raw collection keeps the normalized data and hardware flags without those fills. It also keeps extra packets that the detector skips to hold its rate. Each record holds at most 128 CSI bytes. See [CSI collection](API.md#csi-collection) for framing and drop counters, and the [data collection guide](ML_DATA_COLLECTION.md) for how to collect.
 
+## Measured CSI capture throughput
+
+The host sent UDP markers to one Native receiver at a time. Host CSI/s counts the raw CSI records that reached `collect`. HTTP output shares Wi-Fi with the UDP traffic. With USB output, the records travel over USB Serial/JTAG and HTTP carries the control traffic. See the [capture commands and build settings](../tools/README.md#measuring-csi-capture-throughput) to reproduce the measurements.
+
+### 100 UDP markers per second
+
+Each rate below comes from one 60-second capture with the default buffer sizes of four records per batch and 16 queue slots.
+
+| Receiver | HTTP (host CSI/s) | USB (host CSI/s) |
+| --- | ---: | ---: |
+| ESP32 | 100.04 | Unsupported |
+| ESP32-C3 | 100.02 | 100.03 |
+| ESP32-C5 | 100.04 | 100.01 |
+| ESP32-C6 | 100.02 | 100.03 |
+| ESP32-S3 | 100.05 | 100.05 |
+
+All nine captures in the table had zero device drops and zero host sequence gaps. The host UDP sender reported seven send errors during the C5 HTTP run and six during the S3 HTTP run. See the [15-minute slow-reader test](adr/2026-11-28-keep-raw-csi-stream-buffers-small.md#evidence) for sustained HTTP collection on the classic ESP32.
+
+### 3,500 UDP markers per second
+
+The macOS host ran `collect` against one receiver at a time in the default Lightweight live view. Per chip, both Native builds used `develop` at `4737d2ef` and the same ESP-IDF configuration, including the 5,760-byte TCP send buffer. Each capture lasted 60 seconds, in the order 4/16, 16/64, 16/64, and 4/16 (records per batch / queue slots).
+
+| Receiver | Output | Batch / queue | UDP sends/s | Host CSI/s (mean of two runs) |
+| --- | --- | ---: | ---: | ---: |
+| ESP32 | HTTP | 4 / 16 | 3,496.2 | 226.5 |
+| ESP32 | HTTP | 16 / 64 | 3,498.6 | 288.9 |
+| ESP32-C3 | USB | 4 / 16 | 3,498.7 | 898.9 |
+| ESP32-C3 | USB | 16 / 64 | 3,496.3 | 1,928.9 |
+| ESP32-C5 | USB | 4 / 16 | 3,493.2 | 2,853.1 |
+| ESP32-C5 | USB | 16 / 64 | 3,471.1 | 3,404.5 |
+| ESP32-C6 | USB | 4 / 16 | 3,500.0 | 1,888.9 |
+| ESP32-C6 | USB | 16 / 64 | 3,500.0 | 2,812.4 |
+| ESP32-S3 | USB | 4 / 16 | 3,500.0 | 3,356.7 |
+| ESP32-S3 | USB | 16 / 64 | 3,500.0 | 3,379.5 |
+
+UDP sends/s counts successful host sends. Host CSI/s is the arithmetic mean of the two completed capture rates, rounded to one decimal place. On the original ESP32, the UDP stimulus and HTTP CSI stream shared Wi-Fi. USB captures used Direct HTTP for control and monitoring.
+
+The published series ran after all firmware builds finished. A preliminary S3 series overlapped host compilation. The measurement window required 59.5–61.0 seconds between the first and last records. Two additional ESP32 HTTP attempts with 16/64 fell outside the comparison. Backpressure ended one stream early. The other completed the requested minute with a 59.032-second record span.
+
+Median RSSI in the live status samples was −58 dBm on ESP32, −55 dBm on C3, −44 dBm on C5, −54 dBm on C6, and −42 dBm on S3.
+
+The earlier S3 reference was 3,400.9 CSI/s with 16/64. The repeat delivered 3,379.5 CSI/s (-21.4 CSI/s).
+
+The 16/64 profile required 11,088 extra bytes for raw stream buffers during collection on every receiver. The allocation grew from 3,696 to 14,784 bytes on the classic ESP32 and from 3,712 to 14,800 bytes on each USB build.
+
 ## Compatibility limits
 
 `wifi_raw` is stable on supported chips. It is not available on ESP32-C6 in any frontend. A saved `wifi_raw` selection on C6 is ignored. Use `ping`, `dns`, or `dns_tcp` for internal traffic, or `external` with a compatible sender.

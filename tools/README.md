@@ -58,6 +58,21 @@ The tools work with every supported chip. If a chip has no dataset or hardware r
 
 The add-on runs the external traffic generator continuously on 64-bit Home Assistant OS. See the [add-on documentation](ha_traffic_generator_addon/DOCS.md) for installation and configuration. Elsewhere, use the [Docker image](traffic_generator_docker/README.md).
 
+## Measuring CSI capture throughput
+
+For USB capture, follow the [Native USB setup](../src/cpp/frontend/native/README.md#binary-csi-over-usb) and confirm that the receiver reports `csi.usb_serial_jtag: true`. For the original ESP32, use HTTP.
+
+Substitute the receiver’s IP and, for USB, its native USB Serial/JTAG port. The host sends the UDP markers in both commands.
+
+```bash
+./espectre collect --target 192.168.1.51 --transport usb --usb-port /dev/cu.usbmodemXXXX --pps 3500 --duration 60
+./espectre collect --target 192.168.1.51 --transport http --pps 3500 --duration 60
+```
+
+See the [measured CSI capture throughput](../docs/CSI.md#measured-csi-capture-throughput) for the per-receiver results at 100 and 3,500 UDP markers/s.
+
+To test the larger profile on current firmware, set `ESPECTRE_RAW_CSI_BATCH_RECORDS` to `16U` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` to `64U` in the [raw CSI stream definitions](../src/cpp/runtime/raw_csi.h) and rebuild Native. Before collecting, verify that the device reports 16 and 64 in `csi.batch_records` and `csi.queue_depth` under `capabilities`. The [stream buffer decision](../docs/adr/2026-11-28-keep-raw-csi-stream-buffers-small.md) explains the 4/16 default.
+
 ## Dataset inspection and validation
 
 Take a quick look before changing a detector:

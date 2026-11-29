@@ -111,6 +111,10 @@ constexpr uint8_t ESPECTRE_RAW_CSI_PROTOCOL_VERSION = 1U;
 constexpr uint8_t ESPECTRE_RAW_CSI_RECORD_VERSION = RAW_CSI_RECORD_VERSION_V8;
 /** Size of a session identifier. */
 constexpr size_t ESPECTRE_RAW_CSI_SESSION_ID_BYTES = 16U;
+/** Maximum number of queued records in an active firmware collection session. */
+constexpr size_t ESPECTRE_RAW_CSI_QUEUE_DEPTH = 16U;
+/** Maximum number of records the firmware sends in one batch. */
+constexpr size_t ESPECTRE_RAW_CSI_BATCH_RECORDS = 4U;
 /** Value of `RawCsiHttpFramePrefix::magic`, the bytes `ESPR` on the wire. */
 constexpr uint32_t ESPECTRE_RAW_CSI_RESPONSE_MAGIC = 0x52505345U; // "ESPR"
 

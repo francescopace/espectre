@@ -994,8 +994,11 @@ std::string espectre_capabilities_payload(const EspectreDeviceConfig &config,
     out += ",\"usb_serial_jtag\":true";
 #endif
     out += ",\"record_version\":8,\"frame_prefix_bytes\":60,"
-           "\"queue_depth\":16,\"batch_records\":4,"
-           "\"traffic_udp_port\":";
+           "\"queue_depth\":";
+    out += std::to_string(ESPECTRE_RAW_CSI_QUEUE_DEPTH);
+    out += ",\"batch_records\":";
+    out += std::to_string(ESPECTRE_RAW_CSI_BATCH_RECORDS);
+    out += ",\"traffic_udp_port\":";
     out += std::to_string(info.csi_traffic_udp_port == 0U ? RUNTIME_CSI_TRAFFIC_UDP_PORT_DEFAULT
                                                           : info.csi_traffic_udp_port);
     out += ",\"traffic_multicast_group\":";
