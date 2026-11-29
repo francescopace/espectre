@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
 - The Web Monitor compares CSI occupancy across traffic sources and packet spacing in High Accuracy, restores the original settings, and offers to apply the confirmed recommendation. Auto-tune shows progress and estimated testing time, and prefers raw Wi-Fi when occupancy is comparable.
 - MicroEspectre sends a single valid CORS origin on Direct responses so the Web Monitor can open the event stream and collect a diagnostic report.
 
+- **MicroPython startup.** `micro deploy` verifies staged filenames and bytecode before installing the application and its boot launcher. If power is lost while switching application directories, the launcher restores the previous application on restart.
+
 ---
 
 ## [3.2.2] - 2026-11-25 - Raw Wi-Fi targets and Direct Wi-Fi recovery

@@ -11,12 +11,14 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 from __future__ import annotations
 
 import ast
+import hashlib
 import ipaddress
 import json
 import re
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import List, Tuple
 
@@ -66,6 +68,7 @@ MICRO_WIFI_CONNECTED_PATTERN = re.compile(
 )
 MPY_CROSS_COMMAND = "mpy-cross-v6.3"
 MPY_OPTIMIZATION_LEVEL = "-O3"
+MICRO_DEPLOY_CHUNK_BYTES = 32
 MICROPYTHON_READY_TIMEOUT_SECONDS = 15.0
 MICROPYTHON_HEALTHCHECK_TIMEOUT_SECONDS = 5.0
 MICROPYTHON_READY_RETRY_SECONDS = 1.0
@@ -331,7 +334,7 @@ def flash_firmware(args) -> None:
     print(f"  1. {copy_config_command()}")
     print("  2. Edit src/python/micro_espectre/config_local.py with your credentials")
     print(f"  3. {Fore.GREEN}{cli_command('micro', 'deploy')}{Style.RESET_ALL}")
-    print(f"  4. {Fore.GREEN}{cli_command('micro', 'run')}{Style.RESET_ALL}")
+    print("  4. Restart the board to start Micro-ESPectre.")
     print()
     if bool(getattr(args, "json", False)):
         metadata = build_artifact_metadata(
@@ -341,6 +344,45 @@ def flash_firmware(args) -> None:
         )
         metadata.update({"command": "flash", "port": port})
         print(json.dumps(metadata, sort_keys=True))
+
+
+def _send_chunks(device, data: bytes, writer: str) -> None:
+    # Keep each raw REPL command below the UART receive window even for binary data.
+    for offset in range(0, len(data), MICRO_DEPLOY_CHUNK_BYTES):
+        block = data[offset:offset + MICRO_DEPLOY_CHUNK_BYTES]
+        device.exec(f"{writer}(bytes.fromhex('{block.hex()}'))")
+
+
+def _install_deployment(port: str, compiled_files: List[Tuple[str, str]]) -> None:
+    from mpremote.transport_serial import SerialTransport
+
+    # Use one REPL session so a soft reset cannot start the application mid-upload.
+    with ExitStack() as session:
+        device = SerialTransport(port, timeout=5)
+        session.callback(device.close)
+        device.enter_raw_repl()
+        session.callback(device.exit_raw_repl)
+        # The C6 UART can corrupt even short commands in mpremote raw-paste mode.
+        device.use_raw_paste = False
+        device.exec("import os, hashlib; os.chdir('/'); helper = bytearray()")
+        helper = Path(__file__).with_name("micro_deploy_device.py").read_bytes()
+        _send_chunks(device, helper, "helper.extend")
+        if device.eval("hashlib.sha256(helper).digest().hex()") != hashlib.sha256(helper).hexdigest():
+            raise RuntimeError("Could not verify the deployment helper")
+        device.exec("exec(bytes(helper).decode()); del helper; prepare()")
+        expected = {}
+        for src, dst in compiled_files:
+            name = Path(dst).name
+            print(f"  {name} → :src.stage/{name}")
+            remote_path = "src.stage/" + name
+            device.exec(f"output = open({remote_path!r}, 'wb')")
+            data = Path(src).read_bytes()
+            expected[name] = hashlib.sha256(data).hexdigest()
+            _send_chunks(device, data, "output.write")
+            device.exec("output.close()")
+        if device.eval("staged_manifest()") != expected:
+            raise RuntimeError("Staged filenames or bytecode differ from the host manifest")
+        device.exec("activate()")
 
 
 def deploy_code(args) -> None:
@@ -405,110 +447,12 @@ def deploy_code(args) -> None:
                 Path(build_dir),
             )
 
-            stage_dir = ":src.stage"
-            prepare_script = (
-                "import os\n"
-                "def exists(path):\n"
-                "    try:\n"
-                "        os.stat(path)\n"
-                "        return True\n"
-                "    except OSError:\n"
-                "        return False\n"
-                "def remove_tree(path):\n"
-                "    try:\n"
-                "        names = os.listdir(path)\n"
-                "    except OSError:\n"
-                "        return\n"
-                "    for name in names:\n"
-                "        child = path + '/' + name\n"
-                "        try:\n"
-                "            os.remove(child)\n"
-                "        except OSError:\n"
-                "            remove_tree(child)\n"
-                "    os.rmdir(path)\n"
-                "remove_tree('/src.stage')\n"
-                "if exists('/src.previous'):\n"
-                "    if exists('/src'):\n"
-                "        remove_tree('/src.previous')\n"
-                "    else:\n"
-                "        os.rename('/src.previous', '/src')"
-            )
-            subprocess.run(
-                ["mpremote", "connect", port, "exec", prepare_script],
-                check=True,
-                capture_output=True,
-            )
-            print(f"{Fore.YELLOW}📁 Creating staging directory...{Style.RESET_ALL}")
-            subprocess.run(
-                ["mpremote", "connect", port, "mkdir", stage_dir],
-                check=True,
-                capture_output=True,
-            )
-
-            print(f"{Fore.YELLOW}📤 Uploading optimized bytecode...{Style.RESET_ALL}")
-            for src, dst in compiled_files:
-                staged_dst = dst.replace(":src/", f"{stage_dir}/", 1)
-                print(f"  {Path(src).name} → {staged_dst}")
-                subprocess.run(
-                    ["mpremote", "connect", port, "cp", src, staged_dst],
-                    check=True,
-                    capture_output=True,
-                )
-
-            print(f"{Fore.YELLOW}🔄 Activating staged bytecode...{Style.RESET_ALL}")
-            expected_names = tuple(
-                Path(rel_path).with_suffix(".mpy").name
-                for rel_path in MICRO_DEVICE_RELATIVE_FILES
-            )
-            activate_script = (
-                "import os\n"
-                "def exists(path):\n"
-                "    try:\n"
-                "        os.stat(path)\n"
-                "        return True\n"
-                "    except OSError:\n"
-                "        return False\n"
-                "def remove_tree(path):\n"
-                "    if not exists(path):\n"
-                "        return\n"
-                "    for name in os.listdir(path):\n"
-                "        child = path + '/' + name\n"
-                "        try:\n"
-                "            os.remove(child)\n"
-                "        except OSError:\n"
-                "            remove_tree(child)\n"
-                "    os.rmdir(path)\n"
-                f"expected = {expected_names!r}\n"
-                "present = os.listdir('/src.stage')\n"
-                "missing = [name for name in expected if name not in present]\n"
-                "if missing:\n"
-                "    raise OSError('staged deployment is incomplete: ' + ','.join(missing))\n"
-                "had_src = exists('/src')\n"
-                "if had_src:\n"
-                "    os.rename('/src', '/src.previous')\n"
-                "try:\n"
-                "    os.rename('/src.stage', '/src')\n"
-                "except BaseException:\n"
-                "    if had_src and exists('/src.previous'):\n"
-                "        os.rename('/src.previous', '/src')\n"
-                "    raise\n"
-                "remove_tree('/src.previous')\n"
-                "for path in ('/config_local.py', '/config_local.mpy'):\n"
-                "    try:\n"
-                "        os.remove(path)\n"
-                "    except OSError:\n"
-                "        pass"
-            )
-            subprocess.run(
-                ["mpremote", "connect", port, "exec", activate_script],
-                check=True,
-                capture_output=True,
-            )
+            _install_deployment(port, compiled_files)
 
         print()
         print(f"{Fore.GREEN}✅ Deployment complete!{Style.RESET_ALL}")
         print()
-        print(f"{Fore.CYAN}To run the application:{Style.RESET_ALL}")
+        print(f"{Fore.CYAN}Restart the board to start the application automatically, or run it now:{Style.RESET_ALL}")
         print(f"  {cli_command('micro', 'run')}")
         print()
     except subprocess.CalledProcessError as e:

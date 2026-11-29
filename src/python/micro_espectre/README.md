@@ -27,17 +27,16 @@ WIFI_PASSWORD = "YourWiFiPassword"
 # WIFI_CHANNEL = 6  # Optional known channel used with WIFI_BSSID
 ```
 
-Build and flash the firmware, then deploy and start the application:
+Flash the firmware, deploy the application, and restart the board.
 
 ```bash
 ./espectre micro flash --chip c3 --erase
 ./espectre micro deploy
-./espectre micro run
 ```
 
 `--erase` clears flash for the initial installation. On Windows, use `.\espectre.cmd` in place of `./espectre`. Builds require ESP-IDF 5.5 and use the backend and compiler-cache policy in [local build prerequisites](../../../docs/CLI.md#local-build-prerequisites). Cached sources, build trees, and images live under `.firmware/` in this directory.
 
-For application or configuration changes, run `micro deploy` and then `micro run`; no reflash is needed. Deploy compiles the app to `.mpy` (ABI 6.3) and swaps it in atomically, so an interrupted deploy is safe. Rebuild and flash only when native components or the board profile change.
+On every supported board, `micro deploy` stages the application as `.mpy` bytecode (ABI 6.3) and installs `/main.py` to start it on each boot. Deploy checks the staged filenames and their SHA-256 hashes against the host manifest before activation. If an upgrade loses power while switching application directories, the launcher restores the previous application on boot. If a different `/main.py` exists, deploy verifies a backup before replacing it. The backup is named `/main.py.bak`, with another `.bak` appended if that name is taken. After an application or configuration update, restart the board. You can also use `micro run` to start a foreground session over serial. Rebuild and flash only when native components or the board profile change.
 
 The embedded `micro-espectre` application descriptor reports the ESPectre firmware build version. A later filesystem deployment does not change that version. Older images with empty descriptors need a firmware rebuild and flash to populate them.
 
@@ -115,8 +114,8 @@ Published firmware requires an `Origin` header and accepts only `https://espectr
 | --- | --- |
 | `./espectre micro build [--chip <esp32\|c3\|s2\|s3\|c5\|c6>]` | Build the lean project firmware; the default chip is `esp32` |
 | `./espectre micro flash --chip <chip> --erase` | Build and flash the Micro-ESPectre firmware image |
-| `./espectre micro deploy` | Compile and upload the complete `.mpy -O3` manifest |
-| `./espectre micro run` | Start the device application |
+| `./espectre micro deploy` | Install the optimized application and its boot launcher |
+| `./espectre micro run` | Start the application in a foreground serial session |
 | `./espectre micro verify` | Check firmware, native modules, and deployed bytecode |
 | `./espectre monitor --chip <chip> --reset` | Start the application through esptool, then follow serial output |
 
@@ -130,7 +129,7 @@ Use the [troubleshooting guide](../../../docs/TROUBLESHOOTING.md) for browser co
 
 ### Deployed changes do not appear
 
-Run `./espectre micro deploy` again, then restart the application with `./espectre micro run`. If the application still does not start, use `./espectre micro verify` to check CSI firmware support, the MicroPython version, required bytecode, and `config_local.mpy`.
+Run `./espectre micro deploy` again, restart the board, and check discovery with `./espectre devices --frontend micro`. If the application still does not start, use `./espectre micro verify` to check CSI firmware support, the MicroPython version, required bytecode, and `config_local.mpy`.
 
 ### Monitor cannot open the event stream
 

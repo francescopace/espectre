@@ -11,6 +11,8 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 import ast
 import subprocess
 import tokenize
@@ -21,7 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from espectre_cli import micro
-from espectre_cli import micro_firmware
+from espectre_cli import micro_deploy_device, micro_firmware
 from espectre_cli import idf, idf_container
 from espectre_cli.common import (
     FIRMWARE_CACHE_DIR,
@@ -529,50 +531,147 @@ def test_deploy_code_requires_config_local(monkeypatch, tmp_path: Path) -> None:
         micro.deploy_code(_make_args())
 
 
-def test_deploy_code_uploads_files_to_device(monkeypatch, tmp_path: Path) -> None:
+@pytest.fixture
+def device_root(monkeypatch, tmp_path):
+    """Execute the board side of the deploy against a disposable filesystem."""
+    from mpremote import transport_serial
+
+    root = tmp_path / "device"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    chdir = os.chdir
+    monkeypatch.setattr(os, "chdir", lambda path: chdir(root if path == "/" else path))
+
+    class Device:
+        def __init__(self, port, timeout):
+            self.namespace = {}
+
+        def enter_raw_repl(self):
+            pass
+
+        def exit_raw_repl(self):
+            pass
+
+        def close(self):
+            pass
+
+        def exec(self, code):
+            exec(code, self.namespace)
+
+        def eval(self, expression):
+            return eval(expression, self.namespace)
+
+    monkeypatch.setattr(transport_serial, "SerialTransport", Device)
+    return root
+
+
+@pytest.mark.parametrize("chip", MICRO_CHIP_CHOICES)
+def test_deploy_code_uploads_files_to_device(monkeypatch, tmp_path: Path, device_root, chip) -> None:
     src_dir = tmp_path / "src"
     _create_micro_src_tree(src_dir)
-    calls: list[list[str]] = []
+    (device_root / "boot.py").write_text("# user boot settings")
+    calls = []
 
     def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        if cmd[:4] == ["mpremote", "connect", "/dev/cu.usbmodem1", "exec"]:
-            return SimpleNamespace(returncode=0, stdout="MP_OK", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[0] == micro.MPY_CROSS_COMMAND and "-o" in cmd:
+            calls.append(cmd)
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(Path(cmd[-1]).read_bytes())
+        return SimpleNamespace(returncode=0, stdout="MP_OK", stderr="")
 
     monkeypatch.setattr(micro, "PYTHON_SRC_DIR", src_dir)
-    monkeypatch.setattr(micro, "_require_mpremote", lambda: None)
-    monkeypatch.setattr(micro, "get_serial_port", lambda _port, **_kwargs: "/dev/cu.usbmodem1")
+    monkeypatch.setattr(micro, "get_serial_port", lambda _port, **_kwargs: "test-port")
     monkeypatch.setattr(micro.subprocess, "run", fake_run)
+    micro.deploy_code(_make_args(chip=chip))
 
-    micro.deploy_code(_make_args())
+    expected = {Path(name).with_suffix(".mpy").name for name in micro.MICRO_DEVICE_RELATIVE_FILES}
+    assert {p.name for p in (device_root / "src").iterdir()} == expected
+    assert len(calls) == len(expected)
+    assert all(micro.MPY_OPTIMIZATION_LEVEL in cmd for cmd in calls)
+    started = []
+    monkeypatch.setitem(sys.modules, "src.main", SimpleNamespace(main=lambda: started.append(True)))
+    exec((device_root / "main.py").read_text(), {})
+    assert started == [True]
+    assert (device_root / "boot.py").read_text() == "# user boot settings"
 
-    mkdir_calls = [cmd for cmd in calls if "mkdir" in cmd]
-    cp_calls = [cmd for cmd in calls if "cp" in cmd]
-    exec_scripts = [cmd[-1] for cmd in calls if cmd[:4] == ["mpremote", "connect", "/dev/cu.usbmodem1", "exec"]]
-    assert len(mkdir_calls) == 1
-    assert mkdir_calls[0][-1] == ":src.stage"
-    assert len(cp_calls) == len(micro.MICRO_DEVICE_RELATIVE_FILES)
-    assert any(cmd[-1] == ":src.stage/main.mpy" for cmd in cp_calls)
-    assert not any(cmd[-1].startswith(":src.stage/mqtt/") for cmd in cp_calls)
-    assert any(cmd[-2].endswith("console_output.mpy") for cmd in cp_calls)
-    assert any(cmd[-2].endswith("branding.mpy") for cmd in cp_calls)
-    assert any(cmd[-2].endswith("lightweight_detector.mpy") for cmd in cp_calls)
-    assert any(cmd[-2].endswith("runtime_diagnostics.mpy") for cmd in cp_calls)
-    assert any(cmd[-2].endswith("protocol.mpy") for cmd in cp_calls)
-    assert all(cmd[-2].endswith(".mpy") for cmd in cp_calls)
-    assert all(cmd[-1].startswith(":src.stage/") for cmd in cp_calls)
-    assert any("remove_tree('/src.stage')" in script for script in exec_scripts)
-    assert any("os.rename('/src.stage', '/src')" in script for script in exec_scripts)
-    assert any("os.rename('/src.previous', '/src')" in script for script in exec_scripts)
 
-    compile_calls = [
-        cmd
-        for cmd in calls
-        if cmd and cmd[0] == micro.MPY_CROSS_COMMAND and micro.MPY_OPTIMIZATION_LEVEL in cmd
-    ]
-    assert len(compile_calls) == len(micro.MICRO_DEVICE_RELATIVE_FILES)
-    assert all(micro.MPY_OPTIMIZATION_LEVEL in cmd for cmd in compile_calls)
+def test_deploy_preserves_custom_launcher_and_previous_backups(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("main.py").write_text("custom launcher")
+    Path("main.py.bak").write_text("earlier backup")
+    for _ in range(2):
+        micro_deploy_device.prepare()
+        Path("src.stage/main.mpy").write_bytes(b"app")
+        micro_deploy_device.activate()
+    assert Path("main.py").read_bytes() == micro_deploy_device.LAUNCHER
+    assert Path("main.py.bak").read_text() == "earlier backup"
+    assert Path("main.py.bak.bak").read_text() == "custom launcher"
+    assert sorted(p.name for p in tmp_path.glob("main.py*")) == ["main.py", "main.py.bak", "main.py.bak.bak"]
+
+
+def test_deploy_rolls_back_application_and_launcher_on_install_error(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("src").mkdir()
+    Path("src/main.mpy").write_bytes(b"old")
+    Path("main.py").write_text("custom launcher")
+    micro_deploy_device.prepare()
+    Path("src.stage/main.mpy").write_bytes(b"new")
+    rename = os.rename
+
+    def fail_launcher_install(source, dest):
+        if source == "src.stage/main.new":
+            raise OSError("could not install launcher")
+        rename(source, dest)
+
+    monkeypatch.setattr(os, "rename", fail_launcher_install)
+    with pytest.raises(OSError, match="could not install launcher"):
+        micro_deploy_device.activate()
+    assert Path("main.py").read_text() == "custom launcher"
+    assert Path("src/main.mpy").read_bytes() == b"old"
+
+
+def interrupt_deploy_before_rename(root, destination):
+    # Exit the process at the chosen boundary, bypassing Python exception handlers.
+    script = """
+import os, runpy, sys
+activate = runpy.run_path(sys.argv[1])["activate"]
+rename = os.rename
+def interrupt(source, dest):
+    if dest == sys.argv[2]:
+        os._exit(42)
+    rename(source, dest)
+os.rename = interrupt
+activate()
+"""
+    result = subprocess.run([sys.executable, "-c", script, micro_deploy_device.__file__, destination], cwd=root)
+    assert result.returncode == 42
+
+
+@pytest.mark.parametrize("launcher", [b"from src.main import main\nmain()\n", micro_deploy_device.LAUNCHER])
+def test_interrupted_upgrade_boots_previous_application(tmp_path, launcher):
+    (tmp_path / "main.py").write_bytes(launcher)
+    for folder, version in [("src", "previous"), ("src.stage", "staged")]:
+        package = tmp_path / folder
+        package.mkdir()
+        (package / "__init__.py").touch()
+        (package / "main.py").write_text(f"def main(): print({version!r})")
+
+    interrupt_deploy_before_rename(tmp_path, "src")
+    assert not (tmp_path / "src").exists()
+    boot = subprocess.run([sys.executable, "main.py"], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert boot.stdout.strip() == "previous"
+    assert (tmp_path / "src").is_dir()
+    assert not (tmp_path / "src.previous").exists()
+
+
+def test_interrupted_launcher_replacement_keeps_custom_startup(tmp_path):
+    custom = b"# custom startup\n" * 100
+    (tmp_path / "main.py").write_bytes(custom)
+    stage = tmp_path / "src.stage"
+    stage.mkdir()
+    (stage / "main.mpy").write_bytes(b"app")
+    interrupt_deploy_before_rename(tmp_path, "main.py")
+    assert (tmp_path / "main.py").read_bytes() == custom
+    assert (tmp_path / "main.py.bak").read_bytes() == custom
 
 
 def test_project_manifest_does_not_freeze_application(tmp_path: Path) -> None:
@@ -1396,7 +1495,7 @@ def test_device_manifest_is_lightweight_direct_only() -> None:
     assert not any(path.startswith("mqtt/") for path in deployed)
 
 
-def test_deploy_code_uses_selected_config_as_device_override(monkeypatch, tmp_path: Path) -> None:
+def test_deploy_code_uses_selected_config_as_device_override(monkeypatch, tmp_path: Path, device_root) -> None:
     src_dir = tmp_path / "src"
     _create_micro_src_tree(src_dir)
     benchmark_config = tmp_path / "benchmark_config.py"
@@ -1405,6 +1504,8 @@ def test_deploy_code_uses_selected_config_as_device_override(monkeypatch, tmp_pa
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
+        if cmd[0] == micro.MPY_CROSS_COMMAND and "-o" in cmd:
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(Path(cmd[-1]).read_bytes())
         if cmd[:4] == ["mpremote", "connect", "/dev/cu.usbmodem1", "exec"]:
             return SimpleNamespace(returncode=0, stdout="MP_OK", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -1422,16 +1523,18 @@ def test_deploy_code_uses_selected_config_as_device_override(monkeypatch, tmp_pa
         if cmd and cmd[0] == micro.MPY_CROSS_COMMAND and cmd[-1] == str(benchmark_config)
     )
     assert config_compile[3] == "src/config_local.py"
-    assert any(cmd[-1] == ":src.stage/config_local.mpy" for cmd in calls if "cp" in cmd)
+    assert (device_root / "src/config_local.mpy").read_bytes() == benchmark_config.read_bytes()
 
 
-def test_deploy_code_retries_healthcheck_while_micropython_starts(monkeypatch, tmp_path: Path) -> None:
+def test_deploy_code_retries_healthcheck_while_micropython_starts(monkeypatch, tmp_path: Path, device_root) -> None:
     src_dir = tmp_path / "src"
     _create_micro_src_tree(src_dir)
     health_attempts = 0
 
     def fake_run(cmd, **kwargs):
         nonlocal health_attempts
+        if cmd[0] == micro.MPY_CROSS_COMMAND and "-o" in cmd:
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(Path(cmd[-1]).read_bytes())
         if cmd[:4] == ["mpremote", "connect", "/dev/cu.usbmodem1", "exec"]:
             if "MP_OK" in cmd[-1]:
                 health_attempts += 1
@@ -1488,30 +1591,48 @@ def test_deploy_code_rejects_incomplete_source_tree(monkeypatch, tmp_path: Path)
     assert calls == []
 
 
-def test_deploy_code_exits_on_copy_failure(monkeypatch, tmp_path: Path) -> None:
-    src_dir = tmp_path / "src"
-    _create_micro_src_tree(src_dir)
+@pytest.mark.parametrize("corrupt", [True, False])
+def test_deploy_does_not_activate_on_copy_failure(monkeypatch, tmp_path, device_root, corrupt):
+    old_app = device_root / "src"
+    old_app.mkdir()
+    (old_app / "main.mpy").write_bytes(b"old")
+    (device_root / "main.py").write_text("custom launcher")
+    module = tmp_path / "main.mpy"
+    module.write_bytes(b"new")
+    send_chunks = micro._send_chunks
 
-    calls: list[list[str]] = []
+    def fail_copy(device, data, writer):
+        if writer == "output.write":
+            if not corrupt:
+                raise OSError("transfer interrupted")
+            data = b"corrupt"
+        send_chunks(device, data, writer)
 
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        if cmd[:4] == ["mpremote", "connect", "/dev/cu.usbmodem1", "exec"]:
-            return SimpleNamespace(returncode=0, stdout="MP_OK", stderr="")
-        if "cp" in cmd:
-            raise subprocess.CalledProcessError(2, cmd)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(micro, "_send_chunks", fail_copy)
+    with pytest.raises((OSError, RuntimeError)):
+        micro._install_deployment("test-port", [(str(module), ":src/main.mpy")])
+    assert (old_app / "main.mpy").read_bytes() == b"old"
+    assert (device_root / "main.py").read_text() == "custom launcher"
 
-    monkeypatch.setattr(micro, "PYTHON_SRC_DIR", src_dir)
-    monkeypatch.setattr(micro, "_require_mpremote", lambda: None)
-    monkeypatch.setattr(micro, "get_serial_port", lambda _port, **_kwargs: "/dev/cu.usbmodem1")
-    monkeypatch.setattr(micro.subprocess, "run", fake_run)
 
-    with pytest.raises(SystemExit):
-        micro.deploy_code(_make_args())
+def test_deploy_rejects_corrupted_module_name(monkeypatch, tmp_path, device_root):
+    from mpremote.transport_serial import SerialTransport
 
-    exec_scripts = [cmd[-1] for cmd in calls if cmd[:4] == ["mpremote", "connect", "/dev/cu.usbmodem1", "exec"]]
-    assert not any("os.rename('/src.stage', '/src')" in script for script in exec_scripts)
+    old_app = device_root / "src"
+    old_app.mkdir()
+    (old_app / "main.mpy").write_bytes(b"old")
+    module = tmp_path / "main.mpy"
+    module.write_bytes(b"updated")
+    send_command = SerialTransport.exec
+
+    def corrupt_name(device, command):
+        send_command(device, command.replace("main.mpy", "mahn.mpy"))
+
+    monkeypatch.setattr(SerialTransport, "exec", corrupt_name)
+    with pytest.raises(RuntimeError, match="manifest"):
+        micro._install_deployment("test-port", [(str(module), ":src/main.mpy")])
+    assert (device_root / "src.stage/mahn.mpy").read_bytes() == b"updated"
+    assert (old_app / "main.mpy").read_bytes() == b"old"
 
 
 def test_run_application_starts_mpremote_process(monkeypatch) -> None:
