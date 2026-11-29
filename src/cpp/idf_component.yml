@@ -19,6 +19,8 @@ targets:
   - esp32c5
   - esp32c6
 files:
+  include:
+    - "idf_component.yml"
   exclude:
     - "frontend/**"
     - "AGENTS.md"
