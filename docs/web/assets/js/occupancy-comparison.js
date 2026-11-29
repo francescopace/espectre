@@ -128,21 +128,29 @@ const occupancyComparison = (() => {
     }
 
     function sync() {
+        const connected = conn.mode === 'direct' && directClient?.connected;
+        const busy = !!active;
+        const report = $('.js-mon-report-start');
+        if (report) report.disabled = !connected || busy || !!monitorReportSampling;
         const panel = $('.js-occ-panel');
         if (!panel) return;
-        const live = conn.mode === 'direct' && directClient?.connected && !!conn.deviceId;
+        const live = connected && !!conn.deviceId;
+        const demo = conn.mode === 'demo';
         const pending = live && saved(conn.deviceId);
-        panel.hidden = !live || (!pending && !supported(directClient));
-        const busy = !!active;
+        panel.hidden = !demo && (!live || (!pending && !supported(directClient)));
         const controls = $('.live-sensing-controls');
         if (controls) controls.inert = busy && same(active);
         const dialog = $('.js-occ-dialog');
+        const opener = $('.js-occ-start');
+        if (demo) {
+            if (dialog?.open) dialog.close();
+            opener.textContent = 'Auto-tune';
+            opener.disabled = true;
+            return;
+        }
         if (dialog?.open && live && (panel.hidden || (view && conn.deviceId !== view.id))) dialog.close();
         if (panel.hidden && !dialog?.open) return;
-        const passive = $('.js-mon-report-start');
-        if (passive) passive.disabled = busy || !!monitorReportSampling;
         const current = !live || (view?.client === directClient && view?.id === conn.deviceId) ? view : null;
-        const opener = $('.js-occ-start');
         opener.textContent = busy && same(active) ? 'View progress' : pending ? 'View recovery' : current ? 'View results' : 'Auto-tune';
         opener.disabled = (busy && !same(active)) || (!!monitorReportSampling && !current && !pending);
         $('.js-occ-again').hidden = !live || busy || !!pending || !current;

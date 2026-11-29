@@ -15,7 +15,6 @@
     const MONITOR_CHART_WINDOW_MS = 60 * 1000;
     const MONITOR_CALIBRATION_FALLBACK_MS = 45 * 1000;
     const MONITOR_CALIBRATION_SAFETY_MS = 90 * 1000;
-    const MONITOR_DEMO_CALIBRATION_MS = 2500;
     // Menu entry that reveals the typed MAC field; never sent to the device.
     const RAW_TARGET_MANUAL = 'manual';
 
@@ -402,13 +401,8 @@
     }
 
     async function beginCalibration() {
-        if (monitor.calibrating) return;
+        if (conn.mode === 'demo' || monitor.calibrating) return;
         setCalibrationBusy(true);
-        if (conn.mode === 'demo') {
-            toast('Calibration started. (demo)');
-            scheduleCalibrationIdle(MONITOR_DEMO_CALIBRATION_MS);
-            return;
-        }
         try {
             const result = await monitorPublishCommand({ command: 'recalibrate' }, {
                 pendingMessage: 'Starting calibration…',
@@ -802,11 +796,9 @@
         const progressEl = $('.js-mon-report-progress');
         const resultEl = $('.js-mon-report-result');
         const previewEl = $('.js-mon-report-preview');
-        const startBtn = $('.js-mon-report-start');
         if (progressEl) progressEl.hidden = true;
         if (resultEl) resultEl.hidden = true;
         if (previewEl) previewEl.textContent = '';
-        if (startBtn) startBtn.disabled = false;
     }
 
     function monitorStartDiagnosticReport({
@@ -815,21 +807,18 @@
     } = {}) {
         if (monitorReportSampling || occupancyComparison.busy()) return Promise.resolve(null);
         const mode = conn.mode;
-        const direct = mode === 'direct';
         const client = directClient;
-        if (!direct && mode !== 'demo') {
+        if (mode !== 'direct') {
             toast('Connect to a device before generating a diagnostic report.');
             return Promise.resolve(null);
         }
-        if (direct && !client?.connected) {
+        if (!client?.connected) {
             toast('Direct HTTP connection is not ready. Connect and try again.');
             return Promise.resolve(null);
         }
 
-        const session = direct ? directResourceSession(client) : null;
+        const session = directResourceSession(client);
         monitorReportJson = '';
-        const startBtn = $('.js-mon-report-start');
-        if (startBtn) startBtn.disabled = true;
 
         const progressEl = $('.js-mon-report-progress');
         const trackEl = $('.js-mon-report-track');
@@ -869,10 +858,7 @@
                     monitorReportSampling = null;
                     occupancyComparison.sync();
                     if (progressEl) progressEl.hidden = true;
-                    if (startBtn) {
-                        startBtn.disabled = false;
-                        if (typeof startBtn.focus === 'function') startBtn.focus();
-                    }
+                    $('.js-mon-report-start')?.focus?.();
                     if (!silent) toast('Diagnostic report cancelled.');
                     resolve(null);
                 }
@@ -882,8 +868,8 @@
 
             const isCurrent = () => {
                 if (monitorReportSampling !== samplingState) return false;
-                if (conn.mode === mode && (!direct || (client.connected && directClient === client
-                    && directResourceSessions.get(client) === session))) return true;
+                if (conn.mode === mode && client.connected && directClient === client
+                    && directResourceSessions.get(client) === session) return true;
                 samplingState.cancel(true);
                 toast('Device disconnected while sampling diagnostics.');
                 return false;
@@ -904,7 +890,7 @@
 
             const pollSample = async () => {
                 if (!isCurrent()) return;
-                if (direct && !available) {
+                if (!available) {
                     const catalog = await readResource('diagnostics');
                     if (!isCurrent()) return;
                     available = new Set(Array.isArray(catalog?.fields) ? catalog.fields.map(f => f.name) : []);
@@ -914,24 +900,14 @@
                 }
                 const pollStartedAt = Date.now();
                 let values;
-                if (direct) {
-                    try {
-                        if (sampleFields.length) values = await client.request('get', 'diagnostics', { fields: sampleFields }, {
-                            timeoutMs: Math.min(2000, sampleIntervalMs), signal: controller.signal
-                        });
-                    } catch {
-                        // Keep sampling after a missed read.
-                    }
-                    if (!isCurrent()) return;
-                } else {
-                    const targetPps = csiTargetPps();
-                    values = {
-                        csi_accepted_pps: Math.max(1, targetPps - 10),
-                        csi_occupancy: Math.max(1, targetPps - 16) / targetPps,
-                        csi_filtered_pps: 0,
-                        csi_hw_error_pps: 0
-                    };
+                try {
+                    if (sampleFields.length) values = await client.request('get', 'diagnostics', { fields: sampleFields }, {
+                        timeoutMs: Math.min(2000, sampleIntervalMs), signal: controller.signal
+                    });
+                } catch {
+                    // Keep sampling after a missed read.
                 }
+                if (!isCurrent()) return;
                 let collected = false;
                 for (const [field, readings] of Object.entries(samples)) {
                     if (Number.isFinite(values?.[field])) {
@@ -959,11 +935,6 @@
                 if (monitorReportSampling !== samplingState) return;
                 if (statusEl) statusEl.textContent = 'Reading device resources…';
 
-                let capabilities = {};
-                let device = {};
-                let health = {};
-                let sensing = {};
-                let wifi = {};
                 const diagnostics = {};
                 const reportFields = [
                     'wifi_channel', 'free_memory_kb', 'minimum_free_memory_kb', 'loop_time_ms',
@@ -971,33 +942,20 @@
                     'csi_admitted_pps', 'csi_missing_slots_pps', 'csi_excess_pps', 'csi_stale_pps'
                 ];
 
-                if (direct) {
-                    [capabilities, device, health, sensing, wifi] = await Promise.all([
-                        readResource('capabilities'),
-                        readResource('device'),
-                        readResource('health'),
-                        readResource('sensing'),
-                        readResource('wifi')
-                    ]);
+                const [capabilities, device, health, sensing, wifi] = await Promise.all([
+                    readResource('capabilities'),
+                    readResource('device'),
+                    readResource('health'),
+                    readResource('sensing'),
+                    readResource('wifi')
+                ]);
+                if (!isCurrent()) return;
+                const selected = reportFields.filter(field => available.has(field));
+                for (let i = 0; i < selected.length; i += 4) {
+                    const fields = selected.slice(i, i + 4);
+                    const values = await readResource('diagnostics', { fields });
                     if (!isCurrent()) return;
-                    const selected = reportFields.filter(field => available.has(field));
-                    for (let i = 0; i < selected.length; i += 4) {
-                        const fields = selected.slice(i, i + 4);
-                        const values = await readResource('diagnostics', { fields });
-                        if (!isCurrent()) return;
-                        for (const field of fields) diagnostics[field] = values?.[field] ?? null;
-                    }
-                } else if (mode === 'demo') {
-                    capabilities = { protocol_version: '1.0', resources: ['device', 'health', 'sensing', 'wifi', 'diagnostics'] };
-                    device = {
-                        name: 'Demo sensor',
-                        device_id: conn.deviceId || '2222222222222222',
-                        chip: 'esp32s3',
-                        firmware_version: '1.0.0'
-                    };
-                    health = { status: 'healthy', uptime: 3600, free_memory_kb: 161.4 };
-                    sensing = { detector: 'lightweight', csi_target_pps: csiTargetPps(), motion_on_hits: 3, motion_off_hits: 5 };
-                    wifi = { ssid: 'DemoNetwork', sta_ip: '192.168.1.50', sta_mac: '30:ae:a4:07:0a:24', wifi_channel: 6, password_configured: true };
+                    for (const field of fields) diagnostics[field] = values?.[field] ?? null;
                 }
 
                 const comparison = occupancyComparison.report();
@@ -1044,7 +1002,6 @@
                 if (previewEl) previewEl.textContent = monitorReportJson;
                 if (progressEl) progressEl.hidden = true;
                 if (resultEl) resultEl.hidden = false;
-                if (startBtn) startBtn.disabled = false;
                 if (copyBtn && typeof copyBtn.focus === 'function') copyBtn.focus();
                 monitorReportSampling = null;
                 occupancyComparison.sync();

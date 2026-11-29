@@ -8,7 +8,7 @@
 <section class="tool-static-entry" aria-labelledby="monitor-static-title">
   <h2 id="monitor-static-title">Check motion and sensing health</h2>
   <p>Live motion plots the movement score against the threshold and shows whether motion is detected. Connect a device to adjust the threshold, choose a detection profile, recalibrate, and check diagnostics.</p>
-  <p>Demo mode simulates movement without a device. With a device, events come straight from it over your local network.</p>
+  <p>Demo mode simulates movement. Calibration, Auto-tune, and diagnostic reports require a connected device. With a device, events come straight from it over your local network.</p>
   <div class="tool-static-actions">
     <a href="/#tool-monitor" class="btn-primary">Open live motion</a>
     <a href="/guides/detectors/" class="btn-secondary">Compare detection profiles</a>
@@ -74,7 +74,7 @@
               </div>
               <div class="live-control-wide live-calibration" data-device-command="recalibrate">
                 <div><strong>Calibrate the room</strong><p>Keep the room still while ESPectre learns the normal Wi-Fi signal.</p></div>
-                <button class="btn-secondary btn-sm js-sense-recalibrate">Calibrate</button>
+                <button class="btn-secondary btn-sm js-sense-recalibrate" disabled>Calibrate</button>
               </div>
               <details class="config-advanced live-control-wide">
                 <summary>Advanced sensing settings</summary>
@@ -110,9 +110,9 @@
             <div class="live-calibration">
               <div>
                 <strong id="auto-tune-title">Tune CSI occupancy</strong>
-                <p id="auto-tune-hint">Compare traffic sources and packet spacing in High Accuracy. Keep this tab open for 5–8 minutes. Review the recommendation before applying it.</p>
+                <p id="auto-tune-hint">Find the best traffic settings for your network and device.</p>
               </div>
-              <button type="button" class="btn-secondary btn-sm js-occ-start" aria-haspopup="dialog" aria-controls="auto-tune-dialog" aria-describedby="auto-tune-hint">Auto-tune</button>
+              <button type="button" class="btn-secondary btn-sm js-occ-start" disabled aria-haspopup="dialog" aria-controls="auto-tune-dialog" aria-describedby="auto-tune-hint">Auto-tune</button>
             </div>
           </section>
         </section>
@@ -137,7 +137,7 @@
               <strong>Diagnostic report</strong>
               <p id="diag-report-hint">Sample CSI rates and Wi-Fi signal for 30&nbsp;s. Preview the device state and faults observed during this connection before sharing.</p>
             </div>
-            <button type="button" class="btn-secondary btn-sm js-mon-report-start" aria-describedby="diag-report-hint">Generate report</button>
+            <button type="button" class="btn-secondary btn-sm js-mon-report-start" disabled aria-describedby="diag-report-hint">Generate report</button>
           </div>
           <div class="diag-report-progress js-mon-report-progress" hidden>
             <div class="diag-report-progress-head">
@@ -171,7 +171,7 @@
   </div>
   <p class="modal-description">Keep this tab open while the device tests. You can hide this window and return to it from Motion settings.</p>
   <ol class="auto-tune-steps js-occ-steps" aria-label="Auto-tune steps">
-    <li><span>Prepare High Accuracy mode</span><small class="js-occ-prepare"></small></li>
+    <li><span>Prepare device</span><small class="js-occ-prepare"></small></li>
     <li><span>Measure traffic sources and spacing</span><small class="js-occ-test"></small></li>
     <li><span>Confirm a candidate, if found</span><small class="js-occ-confirm"></small></li>
     <li><span>Restore your original settings</span><small class="js-occ-recover"></small></li>

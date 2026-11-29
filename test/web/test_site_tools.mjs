@@ -205,6 +205,26 @@ describe('tool reliability analytics', () => {
 });
 
 describe('Monitor traffic source availability', () => {
+    it('disables calibration in Demo and enables it on a connected Lightweight device that supports it', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const button = {};
+        const panel = { dataset: { deviceCommand: 'recalibrate' }, querySelectorAll: () => [button] };
+        runtime.context.document.getElementById = id => id === 'sense-detector' ? { value: 'lightweight' } : null;
+        runtime.context.$$ = selector => selector === '[data-device-command]' ? [panel] : [];
+        runtime.run("conn.mode = 'demo'; conn.status = 'connected'");
+        runtime.context.syncSensingControls();
+        assert.equal(panel.hidden, false);
+        assert.equal(button.disabled, true);
+        await runtime.context.beginCalibration();
+        assert.equal(runtime.run('monitor.calibrating'), false);
+
+        runtime.setClient({ connected: true });
+        runtime.context.directCapabilitiesSnapshot({ operations: [{ name: 'recalibrate' }], resources: ['sensing'] });
+        runtime.context.syncSensingControls();
+        assert.equal(panel.hidden, false);
+        assert.equal(button.disabled, false);
+    });
+
     it('shows a sensing control only when the device accepts its field', () => {
         const runtime = loadDeviceHttpRuntime();
         const panels = ['threshold', 'detector', 'traffic_generator_mode'].map((field) => ({
@@ -920,6 +940,29 @@ describe('High Accuracy occupancy comparison', () => {
         api.init();
         return { client, api, writes, storage, before, state, elements, context };
     }
+
+    it('shows both actions disabled in Demo and restores device-specific availability on reconnect', () => {
+        const { api, client, context } = fixture();
+        const panel = context.$('.js-occ-panel');
+        const tune = context.$('.js-occ-start');
+        const report = context.$('.js-mon-report-start');
+        context.conn.mode = 'demo';
+        api.sync();
+        assert.equal(panel.hidden, false);
+        assert.equal(tune.disabled, true);
+        assert.equal(report.disabled, true);
+
+        context.conn.mode = 'direct';
+        api.sync();
+        assert.equal(panel.hidden, false);
+        assert.equal(tune.disabled, false);
+        assert.equal(report.disabled, false);
+
+        client.capabilities.features.csi_sample_spacing = false;
+        api.sync();
+        assert.equal(panel.hidden, true);
+        assert.equal(report.disabled, false);
+    });
 
     it('confirms a winning pair, restores detector and threshold, and applies only on request', async () => {
         const f = fixture();

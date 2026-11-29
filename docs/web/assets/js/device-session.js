@@ -356,12 +356,12 @@
                 || !monitor.commandCatalogReady
                 || (monitor.commands.has(panel.dataset.deviceCommand)
                     && (!field || !monitor.sensingFields || monitor.sensingFields.has(field)));
-            const lightweightOnly = panel.dataset.deviceCommand === 'recalibrate' && detector !== 'lightweight';
+            const calibration = panel.dataset.deviceCommand === 'recalibrate';
+            const lightweightOnly = calibration && detector !== 'lightweight';
             const trafficModeMismatch = panel.dataset.trafficMode && panel.dataset.trafficMode !== trafficMode;
             panel.hidden = !supported || lightweightOnly || !!trafficModeMismatch;
             panel.querySelectorAll('button, input, select').forEach((control) => {
-                const calibrating = panel.dataset.deviceCommand === 'recalibrate' && monitor.calibrating;
-                control.disabled = !supported || lightweightOnly || !!trafficModeMismatch || calibrating
+                control.disabled = panel.hidden || (calibration && (conn.mode === 'demo' || monitor.calibrating))
                     || (conn.mode !== 'demo' && !hasLiveDetection());
             });
         });
@@ -923,7 +923,7 @@
             setStatus('connected');
             markToolReady('motion');
             monitor.commands = new Set([
-                'update_sensing', 'recalibrate', 'read_diagnostics', 'update_device'
+                'update_sensing', 'read_diagnostics', 'update_device'
             ]);
             monitor.sensingFields = null;
             monitor.commandCatalogReady = true;
