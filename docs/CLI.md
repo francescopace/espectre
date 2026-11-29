@@ -265,6 +265,8 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 - **Recording:** with `--label`, saves a dataset.
 - **Inventory:** `--info` prints the recorded datasets from `dataset_info.json`, one table per environment, without touching any device.
 
+On macOS, `collect` checks the selected receiver’s USB configuration before opening the stream. If the configuration request stalls after a board reset, it verifies the receiver’s identity and asks macOS to enumerate that USB device again. It waits up to three seconds for the same receiver to return on the same physical port, even if macOS assigns it a new serial device path.
+
 | Flag | Purpose |
 |------|---------|
 | `--target` | Device IP, hostname, Direct address, or device ID; omit it to search the network |

@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - MicroEspectre sends a single valid CORS origin on Direct responses so the Web Monitor can open the event stream and collect a diagnostic report.
 
 - **MicroPython startup.** `micro deploy` verifies staged filenames and bytecode before installing the application and its boot launcher. If power is lost while switching application directories, the launcher restores the previous application on restart.
+- **USB collection on macOS.** `collect` can recover a stale USB Serial/JTAG connection after a board reset by re-enumerating the selected receiver.
 
 ---
 

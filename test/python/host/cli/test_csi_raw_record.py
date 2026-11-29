@@ -10,13 +10,16 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 
 import asyncio
 import copy
+import errno
 import io
 import json
 import queue
 import socket
+import sys
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import numpy as np
@@ -672,6 +675,97 @@ def test_collect_sender_delivers_the_marker_and_stops():
             generator.stop()
         assert generator.sent_packets >= 1
         assert generator.send_errors == 0
+
+
+@pytest.mark.parametrize(("status_error", "target_matches", "serial_matches", "reset_error", "resets"), [
+    (None, True, True, None, 0),
+    (errno.EACCES, True, True, None, 0),
+    (errno.EPIPE, False, True, None, 0),
+    (errno.EPIPE, True, False, None, 0),
+    (errno.EPIPE, True, True, None, 1),
+    (errno.EPIPE, True, True, errno.ENOENT, 1),
+    (errno.EPIPE, True, True, errno.EACCES, 1),
+])
+def test_usb_recovery_only_resets_the_selected_stalled_receiver(
+    monkeypatch, status_error, target_matches, serial_matches, reset_error, resets,
+):
+    from serial.tools import list_ports
+    from src.python.micro_espectre.protocol import _derive_device_id_from_mac
+    from tools.lib.usb_csi_input import _recover_macos_port
+
+    mac = "02:00:00:00:00:01"
+    target = _derive_device_id_from_mac(bytes.fromhex(mac.replace(":", ""))) if target_matches else "other"
+    port = SimpleNamespace(device="/dev/cu.usbmodem1", vid=0x303A, pid=0x1001,
+                           serial_number=mac, location="1-3.2")
+    monkeypatch.setattr(list_ports, "comports", lambda: [port])
+    device = SimpleNamespace(bus=1, port_numbers=(3, 2), iSerialNumber=3, reset=Mock())
+    if reset_error:
+        device.reset.side_effect = OSError(reset_error, "USB reset failed")
+    neighbor = SimpleNamespace(bus=2, port_numbers=(3, 2))
+
+    def find(idVendor, idProduct, custom_match):
+        assert (idVendor, idProduct) == (port.vid, port.pid)
+        assert not custom_match(neighbor)
+        assert custom_match(device)
+        return device
+
+    get_configuration = Mock(return_value=1)
+    if status_error:
+        get_configuration.side_effect = OSError(status_error, "USB request failed")
+    usb = SimpleNamespace(core=SimpleNamespace(USBError=OSError, NoBackendError=ValueError),
+                          control=SimpleNamespace(get_configuration=get_configuration),
+                          util=SimpleNamespace(dispose_resources=Mock(),
+                                               get_string=Mock(return_value=mac if serial_matches else "other")))
+    for name in ("core", "util", "control"):
+        monkeypatch.setitem(sys.modules, f"usb.{name}", getattr(usb, name))
+    monkeypatch.setitem(sys.modules, "usb", usb)
+    monkeypatch.setitem(sys.modules, "libusb_package", SimpleNamespace(find=find))
+
+    if reset_error == errno.EACCES:
+        with pytest.raises(OSError) as error:
+            _recover_macos_port("/dev/tty.usbmodem1", target)
+        assert error.value.errno == errno.EACCES
+    else:
+        expected = port if resets else None
+        assert _recover_macos_port("/dev/tty.usbmodem1", target) is expected
+    assert device.reset.call_count == resets
+    assert usb.util.dispose_resources.call_count == int(target_matches)
+
+
+def test_usb_reopens_verified_receiver_when_macos_reassigns_the_tty(monkeypatch):
+    from serial.tools import list_ports
+    from tools.lib import usb_csi_input
+
+    selected = SimpleNamespace(device="/dev/cu.old", vid=0x303A, pid=0x1001,
+                               serial_number="AB:CD", location="1-3")
+    neighbor = copy.copy(selected)
+    neighbor.serial_number = "other"
+    returned = copy.copy(selected)
+    returned.device = "/dev/cu.new"
+    returned.serial_number = selected.serial_number.lower()
+    monkeypatch.setattr(list_ports, "comports", Mock(side_effect=[
+        [neighbor], [neighbor, returned], [neighbor, returned],
+    ]))
+    open_port = Mock(side_effect=[OSError(errno.ENXIO, "not ready"), 17])
+    monkeypatch.setattr(usb_csi_input, "_open_locked", open_port)
+    monkeypatch.setattr(usb_csi_input.time, "sleep", lambda _: None)
+
+    assert usb_csi_input._reopen_macos_port(selected) == (returned.device, 17)
+    assert [call.args for call in open_port.call_args_list] == [(returned.device,), (returned.device,)]
+
+
+def test_usb_recovery_times_out_when_the_receiver_stays_disconnected(monkeypatch):
+    from serial.tools import list_ports
+    from tools.lib import usb_csi_input
+
+    selected = SimpleNamespace(device="/dev/cu.old", vid=0x303A, pid=0x1001,
+                               serial_number="AB:CD", location="1-3")
+    monkeypatch.setattr(list_ports, "comports", lambda: [])
+    monkeypatch.setattr(usb_csi_input, "time", SimpleNamespace(
+        monotonic=Mock(side_effect=[0.0, 1.0, 4.0]), sleep=Mock(),
+    ))
+    with pytest.raises(TimeoutError, match=selected.device):
+        usb_csi_input._reopen_macos_port(selected)
 
 
 def test_direct_raw_receiver_uses_shared_ghost_port_for_bare_targets():

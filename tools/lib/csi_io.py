@@ -771,6 +771,7 @@ class DirectRawCSIReceiver(CSIReceiver):
         self._raw_idle_check_at = None
         self._session_id = b""
         self._firmware_identity = ""
+        self._device_id = ""
         self._frontend = ""
         self._firmware_version = ""
         self.requested_pps = None
@@ -827,6 +828,7 @@ class DirectRawCSIReceiver(CSIReceiver):
             self._control = None
             raise RuntimeError("target does not advertise compatible Direct raw CSI")
         info = self._control.request("get", "device")
+        self._device_id = str(info.get("device_id", ""))
         self._frontend = str(info.get("frontend", ""))
         self._firmware_version = str(info.get("firmware", ""))
         self._firmware_identity = "|".join(
@@ -843,7 +845,7 @@ class DirectRawCSIReceiver(CSIReceiver):
         self._raw_reader_stop = threading.Event()
         self._raw_reader_thread = None
         if self._usb_input is not None:
-            self._usb_input.open()
+            self._usb_input.open(self._device_id)
             self._ensure_raw_reader()
         connection_factory = self._raw_connection_factory or http.client.HTTPConnection
         try:

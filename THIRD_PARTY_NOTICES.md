@@ -61,6 +61,8 @@ esbuild is build-time tooling and is not deployed. The npm lockfile also records
 
 Redistributors that package the Python environment must reproduce its installed distributions' license files and satisfy their source, relinking, and notice obligations. ESPectre firmware and SDK releases do not redistribute that Python environment.
 
+On macOS, the CSI collector uses PyUSB (BSD-3-Clause) and the Apache-2.0 `libusb-package` wrapper. Its bundled libusb library is licensed under the LGPL v2.1.
+
 ## Trademarks, media, and external links
 
 Third-party product names, logos, article thumbnails, video thumbnails, screenshots, and linked media remain the property of their respective owners. ESPectre's GPL or commercial software license does not grant trademark, certification, publicity, or media-reuse rights in that material. In particular, use of Matter trademarks and claims of Matter certification require authorization from the Connectivity Standards Alliance.
