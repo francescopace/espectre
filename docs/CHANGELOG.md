@@ -26,6 +26,7 @@ All three additions are backward compatible at the source level. Existing integr
 - **Raw CSI buffer.** The device reserved space for larger records than it sends. Standard captures now leave 1,536 more bytes of RAM available on the device.
 - **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so the Web Monitor can show live events and generate diagnostic reports.
 - **Web Monitor demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
+- **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1 and the ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
 
 ---
 
