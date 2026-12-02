@@ -56,6 +56,9 @@ const CAPABILITY_BY_ROUTE = {
 };
 
 const ANALYTICS_EVENT_PARAMETERS = Object.freeze({
+    autotune_start: [],
+    autotune_end: ['result', 'recommendation', 'traffic_generator_mode', 'csi_sample_spacing'],
+    autotune_applied: ['traffic_generator_mode', 'csi_sample_spacing'],
     click_commercial_contact: [],
     click_contact: [],
     click_security: [],
@@ -121,6 +124,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
         'esp32-s3', 'esp32c3', 'esp32c5', 'esp32c6', 'esp32s2', 'esp32s3', 's2', 's3'
     ]),
     control: new Set(['playback', 'waveform']),
+    csi_sample_spacing: new Set(['half_slot', 'distinct']),
     detector: new Set(['high_accuracy', 'lightweight', 'unknown']),
     entry_point: new Set(['configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
     format: new Set(['tar.gz', 'zip']),
@@ -135,6 +139,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
     ]),
     protocol_version: new Set(['1', '1.0', 'unknown']),
     readiness: new Set(['csi', 'info', 'motion']),
+    recommendation: new Set(['change', 'keep', 'none']),
     reason: new Set([
         'disconnect', 'local_network_denied', 'page_exit', 'reconnect_failed', 'replaced',
         'restart', 'route_change', 'stream_error', 'user', 'wifi_cleared'
@@ -152,6 +157,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
         'erase', 'write', 'reset', 'provision', 'script', 'content', 'initialization'
     ]),
     tool_name: new Set(['configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
+    traffic_generator_mode: new Set(['ping', 'dns', 'dns_tcp', 'wifi_raw', 'external']),
     transport: new Set(['direct_http', 'simulation', 'serial'])
 });
 

@@ -90,6 +90,8 @@ Interpret firmware installation events as completed operations, not unique peopl
 
 Commercial contact and SDK download events measure link selections, not received leads or completed downloads. Ads measures these directly; importing the same GA4 events into Ads would duplicate the outcomes. The [privacy notice](content/privacy.html) describes the visitor-facing policy.
 
+Monitor Auto-tune emits `autotune_start` once per comparison and `autotune_end` after any required restoration attempt. The end event reports `result` as `success`, `cancelled`, or `failure`. A successful comparison reports a `recommendation` of `change`, `keep`, or `none`. For `change` and `keep`, it includes the recommended `traffic_generator_mode` and `csi_sample_spacing`. The separate `autotune_applied` event carries the pair after the user applies a change and the device settings are verified. Closing or reopening the results leaves the choice open. To measure uptake, compare applied events with end events filtered to `recommendation = change`.
+
 ## Artifacts and publication
 
 Firmware, SDK archives, and the generated API reference are staged under the ignored `artifacts/` directory. To preview local firmware builds:

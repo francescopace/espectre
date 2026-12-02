@@ -223,6 +223,9 @@ describe('analytics privacy boundary', () => {
     it('keeps reliability diagnostics bounded and excludes private payloads', () => {
         const { api, window } = analyticsContext();
         const cases = [
+            ['autotune_start', {}],
+            ['autotune_end', { result: 'success', recommendation: 'change', traffic_generator_mode: 'wifi_raw', csi_sample_spacing: 'half_slot' }],
+            ['autotune_applied', { traffic_generator_mode: 'dns_tcp', csi_sample_spacing: 'distinct' }],
             ['firmware_usb_result', { result: 'cancelled', stage: 'port_selection', flow: 'flash' }],
             ['wifi_provision_result', { result: 'failure', stage: 'provision', error_type: 'NetworkError' }],
             ['tool_load_error', { tool_name: 'game', stage: 'script', error_type: 'TypeError' }],
@@ -246,6 +249,12 @@ describe('analytics privacy boundary', () => {
         assert.equal(rejected.method, 'unknown');
         assert.equal(rejected.network_permission, 'unknown');
         assert.equal(rejected.duration_ms, undefined);
+        const suggestion = api.sanitizeAnalyticsEvent('autotune_end', {
+            recommendation: 'private', traffic_generator_mode: 'private', csi_sample_spacing: 'private'
+        });
+        assert.deepEqual({ ...suggestion }, {
+            recommendation: 'unknown', traffic_generator_mode: 'unknown', csi_sample_spacing: 'unknown'
+        });
         for (const transport of ['direct_http', 'simulation', 'serial']) {
             assert.equal(api.sanitizeAnalyticsEvent('tool_connection', { transport }).transport, transport);
         }

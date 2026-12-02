@@ -319,6 +319,19 @@ const occupancyComparison = (() => {
             + percent(repeatBest.p10) + ' vs ' + percent(repeatBase.p10) + '.';
     }
 
+    function trackComparisonEnd(run) {
+        if (!run.complete || run.steps.recover === 'pending') {
+            const cancelled = run.cancelled && run.steps.recover !== 'pending';
+            track('autotune_end', { result: cancelled ? 'cancelled' : 'failure' });
+        } else if (run.winner) {
+            track('autotune_end', { result: 'success', recommendation: 'change', ...run.winner });
+        } else if (run.rows[0].samples) {
+            track('autotune_end', { result: 'success', recommendation: 'keep', ...pair(run.original) });
+        } else {
+            track('autotune_end', { result: 'success', recommendation: 'none' });
+        }
+    }
+
     async function start(action) {
         const id = conn.deviceId;
         const client = directClient;
@@ -367,6 +380,7 @@ const occupancyComparison = (() => {
                 run.applied = previous.winner;
                 run.status = 'Applied and verified: ' + label(previous.winner) + '.';
             } else {
+                track('autotune_start');
                 run.status = await compare(run);
                 run.complete = true;
             }
@@ -401,6 +415,8 @@ const occupancyComparison = (() => {
             sync();
             syncDiagnosticsPolling();
         }
+        if (action === 'compare') trackComparisonEnd(run);
+        if (run.applied) track('autotune_applied', run.applied);
         return run;
     }
 

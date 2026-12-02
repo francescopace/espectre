@@ -896,6 +896,7 @@ describe('device HTTP request budgets', () => {
 describe('High Accuracy occupancy comparison', () => {
     function fixture({ onSample, initial = {}, chip = 'ESP32-C6' } = {}) {
         let now = 0;
+        const events = [];
         const storage = new Map();
         const elements = new Map();
         const writes = [];
@@ -922,6 +923,7 @@ describe('High Accuracy occupancy comparison', () => {
         };
         const context = vm.createContext({
             directClient: client, conn: { deviceId: 'device-A', chip, mode: 'direct' },
+            track: (name, params) => events.push([name, { ...params }]),
             monitorReportSampling: null, stopDiagnosticsPolling() {}, syncDiagnosticsPolling() {},
             Date: { now: () => now }, setTimeout: (fn, ms) => { now += ms; queueMicrotask(fn); },
             localStorage: { getItem: k => storage.get(k) || null, setItem: (k, v) => storage.set(k, v),
@@ -938,7 +940,7 @@ describe('High Accuracy occupancy comparison', () => {
         runSiteScript('docs/web/assets/js/occupancy-comparison.js', context);
         const api = vm.runInContext('occupancyComparison', context);
         api.init();
-        return { client, api, writes, storage, before, state, elements, context };
+        return { client, api, writes, storage, before, state, elements, context, events };
     }
 
     it('shows both actions disabled in Demo and restores device-specific availability on reconnect', () => {
@@ -975,8 +977,13 @@ describe('High Accuracy occupancy comparison', () => {
         assert.equal(f.api.report().csi_target_pps, 100);
         assert.deepEqual({ ...f.api.report().recommended }, { ...result.winner });
         assert.equal(f.elements.get('.js-occ-apply').hidden, false);
+        assert.deepEqual(f.events, [
+            ['autotune_start', {}],
+            ['autotune_end', { result: 'success', recommendation: 'change', ...result.winner }]
+        ]);
         const count = f.writes.length;
         await f.api.start('apply');
+        assert.deepEqual(f.events.slice(2), [['autotune_applied', { ...result.winner }]]);
         assert.deepEqual(f.writes.slice(count), [{ ...result.winner }]);
         assert.equal(f.state.detector, 'lightweight');
         assert.equal(f.state.threshold, 0.62);
@@ -1013,6 +1020,17 @@ describe('High Accuracy occupancy comparison', () => {
         await get('.js-occ-start').click();
         assert.ok(get('.js-occ-dialog').open);
         assert.equal(f.writes.length, writes);
+        assert.deepEqual(f.events, [
+            ['autotune_start', {}],
+            ['autotune_end', { result: 'success', recommendation: 'keep',
+                traffic_generator_mode: 'ping', csi_sample_spacing: 'half_slot' }]
+        ]);
+    });
+
+    it('reports no recommendation when the baseline has insufficient samples', async () => {
+        const f = fixture({ onSample: () => undefined });
+        await f.api.start('compare');
+        assert.deepEqual(f.events.at(-1), ['autotune_end', { result: 'success', recommendation: 'none' }]);
     });
 
     it('keeps the original pair on a tie and excludes stale samples', async () => {
@@ -1105,6 +1123,10 @@ describe('High Accuracy occupancy comparison', () => {
         await f.api.start('restore');
         assert.deepEqual(f.state, f.before);
         assert.equal(f.storage.size, 0);
+        assert.deepEqual(f.events, [
+            ['autotune_start', {}], ['autotune_end', { result: 'cancelled' }],
+            ['autotune_start', {}], ['autotune_end', { result: 'failure' }]
+        ]);
     });
 
     it('leaves read-only devices alone and rejects an obsolete recommendation', async () => {
@@ -1112,12 +1134,14 @@ describe('High Accuracy occupancy comparison', () => {
         f.client.capabilities.features.csi_sample_spacing = false;
         await f.api.start('compare');
         assert.equal(f.writes.length, 0);
+        assert.deepEqual(f.events, []);
         f.client.capabilities.features.csi_sample_spacing = true;
         await f.api.start('compare');
         f.state.threshold = 0.78;
         const count = f.writes.length;
         await f.api.start('apply');
         assert.equal(f.writes.length, count);
+        assert.deepEqual(f.events.map(([name]) => name), ['autotune_start', 'autotune_end']);
     });
 });
 
