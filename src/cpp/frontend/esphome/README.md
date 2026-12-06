@@ -87,7 +87,10 @@ At boot, the threshold starts from the selected profile's SDK default: High Accu
 | `motion_on_hits_number` | number | `Motion On Hits` | Runtime motion-on debounce count (1–20) |
 | `motion_off_hits_number` | number | `Motion Off Hits` | Runtime motion-off debounce count (1–20) |
 | `detector_select` | select | `Detection Profile` | Runtime `lightweight` / `high_accuracy` selection |
+| `traffic_generator_target_mac_text` | text | `Wi-Fi Raw Destination` | Set a peer MAC or `auto` for the associated AP. Available on Wi-Fi Raw senders using `auto` or `lltf`. |
 | `traffic_generator_mode_select` | select | `CSI Traffic Source` | Runtime `ping` / `dns` (UDP) / `dns_tcp` / `wifi_raw` / `external` selection |
+| `csi_traffic_multicast_group_sensor` | text sensor | `CSI Traffic Multicast Group` | IPv4 multicast group the receiver listens to |
+| `csi_traffic_udp_port_sensor` | sensor | `CSI Traffic UDP Port` | UDP port the receiver listens on for external traffic |
 | `csi_sample_spacing_select` | select | `CSI Packet Spacing` | Runtime `half_slot` / `distinct` packet spacing |
 | `sensing_switch` | switch | `Sensing Enabled` | Enables or pauses sensing through the common command engine; publishes the runtime state at startup |
 | `recalibrate_button` | button | `Recalibrate` | Starts runtime recalibration |
@@ -269,6 +272,7 @@ Move when your ESPHome is 2026.11 or later; earlier versions take fewer changes 
 | `motion_sensor`, `calibration_active_sensor` | `binary_sensor` platform, `motion` and `calibrating` |
 | `threshold_number`, `motion_on_hits_number`, `motion_off_hits_number` | `number` platform, `threshold`, `motion_on_hits`, and `motion_off_hits` |
 | `detector_select`, `traffic_generator_mode_select`, `csi_sample_spacing_select` | `select` platform, `detection_algorithm`, `traffic_generator_mode`, and `csi_sample_spacing` |
+| `traffic_generator_target_mac_text` | ESPHome 2026.12: `text` platform, `traffic_generator_target_mac`, on Wi-Fi Raw senders |
 | `sensing_switch` | `switch` platform, `sensing` |
 | `recalibrate_button` | `button` platform |
 | The rate, occupancy, and Wi-Fi sensors | `sensor` platform, `diagnostics` |

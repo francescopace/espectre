@@ -22,7 +22,7 @@
   };
   let connectionWarning = false;
   let model = null, picked = null, editing = false, loading = false, drag = null, suppress = false;
-  let elements = new Map(), latest = new Map(), sequence = 0, refreshed = 0;
+  let elements = new Map(), latest = null, sequence = 0, refreshed = 0;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let motionWires = [], animation = 0;
   const el = (tag, text) => {
@@ -36,7 +36,17 @@
   const current = () =>
       model?.nodes.find(n => n.id === picked) ?? model?.inventory.find(n => n.id === picked);
   const field = (row, key) => row?.fields?.[key]?.value;
-  const sample = n => latest.get(n.id) ?? n;
+  const sample = n => latest?.get(n.id) ?? n;
+  const rawCsiHint = "Check that the destination and the ESP32 are on the same Wi-Fi band and channel.";
+  function rawCsiWarning(n) {
+    const r = latest ? latest.get(n.id) : n;
+    if (n.kind !== "sensor" || n.unavailable || model.inventory_error ||
+        n.mode !== "wifi_raw" || (field(r, "source") ?? n.mode) !== "wifi_raw" || field(r, "sensing") === "off")
+      return "";
+    const occupancy = field(r, "occupancy");
+    const low = Number.isFinite(occupancy) ? occupancy < 10 : field(r, "accepted") === 0;
+    return low ? "Sensing below 10%" : "";
+  }
   const say = (text, error = false) => {
     $("map-status").textContent = text;
     $("map-status").classList.toggle("error", error);
@@ -71,15 +81,17 @@
     return dl;
   }
   function readings(n) {
-    const r = sample(n), uptime = n.uptime;
+    const r = sample(n), uptime = r.uptime ?? n.last_reported_uptime;
     function measurement(key, unit) {
-      const value = field(r, key);
+      const value = field(r, key) ?? (key === "rssi" ? n.mqtt_rssi : null);
       return value == null ? null : Math.round(value) + " " + unit;
     }
-    return facts([
+    const section = el("div");
+    section.dataset.readings = "";
+    section.append(facts([
       ["Firmware", n.firmware],
       [
-        "Uptime",
+        r.uptime == null ? "Last reported uptime" : "Uptime",
         uptime == null ? null :
                          Math.floor(uptime / 86400) + "d " + Math.floor(uptime % 86400 / 3600) + "h " +
                 Math.floor(uptime % 3600 / 60) + "m"
@@ -87,12 +99,20 @@
       [n.ip_address ? "IP address" : "Last known IP address", n.ip_address || n.last_ip], ["MAC address", n.mac], ["Chip", n.chip],
       ["Wi-Fi network", n.ssid], ["Wi-Fi band", n.band], ["Wi-Fi channel", n.channel],
       ["Access point", n.bssid],
+      ["Receiver multicast group", n.kind === "sensor" ? n.group ?? "Unknown" : null],
       ["Sent", measurement("traffic", "pkt/s")], ["Received", measurement("traffic_rx", "pkt/s")],
       ["Generated", measurement("generator", "pkt/s")],
       ["Movement", movement(n.id) == null ? null : Math.round(movement(n.id) * 100) + "%"],
       ["Accepted CSI", measurement("accepted", "pkt/s")],
       ["Wi-Fi signal", measurement("rssi", "dBm")]
-    ]);
+    ]));
+    const rawWarning = rawCsiWarning(n);
+    if (rawWarning) {
+      const hint = el("p", rawWarning + ". " + rawCsiHint);
+      hint.className = "csi-warning";
+      section.append(hint);
+    }
+    return section;
   }
   function touches(edge, id) {
     return [edge.from, edge.to, edge.via].includes(id);
@@ -202,7 +222,7 @@
           model.generator_mode, v => change({action: "generator", generator_mode: v}));
       body.append(el("h3", "Recipients"));
       if (model.generator_mode.endsWith("-multicast")) {
-        body.append(el("small", "Selected receivers share multicast group " + model.multicast_group + "."));
+        body.append(el("small", "Multicast traffic is sent to " + model.multicast_group + "."));
         if (model.mixed_unicast.length)
           body.append(el("p", "Also sent individually: " + model.mixed_unicast.join(", ")));
       }
@@ -217,6 +237,9 @@
             ? {action: "remove_ip", id: recipient.id}
             : {action: b.checked ? "path" : "detach", id: recipient.id, peer: "ha"});
         l.append(b, document.createTextNode(" " + recipient.name));
+        if (recipient.kind === "sensor" && model.generator_mode.endsWith("-multicast") &&
+            !model.mixed_unicast.includes(recipient.ip_address) && !recipient.group)
+          l.append(el("small", " (multicast group unknown)"));
         body.append(l);
       }
       const form = el("form"), label = el("label", "Recipient IPv4 address"), input = el("input");
@@ -231,9 +254,7 @@
       body.append(form);
       return;
     }
-    const dl = readings(n);
-    dl.dataset.readings = "";
-    body.append(dl);
+    body.append(readings(n));
     if (n.kind !== "sensor") {
       if (n.kind === "device" && !n.mac)
         body.append(el("small", n.unavailable && n.origin !== "mdns" ? "Unavailable in Home Assistant. The manager will check for its network address again." : "A Wi-Fi MAC address is needed to use this device as a Wi-Fi Raw destination."));
@@ -248,6 +269,15 @@
     const choices = model.nodes.filter(d => pathAction(n.id, d.id));
     if (n.reason)
       body.append(el("p", n.reason));
+    if (flow?.from === n.id && flow.channel_mismatch)
+      body.append(el("p", n.name + " and " + name(peer) +
+          " are on different Wi-Fi channels or bands. Wi-Fi Raw needs both devices on the same channel."));
+    if (!model.inventory_error && n.can_reset_raw_target && n.chip !== "ESP32-C6") {
+      body.append(el("small", "The Wi-Fi Raw destination is still available. You can point it back to this sensor’s access point."));
+      body.append(button("Reset Wi-Fi Raw destination to AP", () => change({action: "reset_raw_target", id: n.id})));
+    } else if (flow?.from === n.id && flow.channel_mismatch && model.choices[n.id]?.[n.ap]?.includes("wifi_raw")) {
+      body.append(button("Use Wi-Fi Raw with AP", () => change(pathAction(n.id, n.ap, "wifi_raw"))));
+    }
     select(
         "Sensing path",
         [
@@ -310,10 +340,16 @@
     if (mode)
       row("Mode", labels[mode] ?? mode);
     if (occupancy != null) {
-      row("Sensing", Math.round(occupancy) + "%", occupancy < 70);
-      if (occupancy < 70)
-        box.append(el("small", "⚠ Below 70%"));
+      const percent = Math.round(occupancy);
+      row("Sensing", occupancy < 10 && percent === 10 ? "<10%" : percent + "%", occupancy < 70);
     }
+    if (rawCsiWarning(n)) {
+      const warning = el("small", "⚠ Below 10%");
+      warning.className = "csi-warning";
+      warning.title = rawCsiHint;
+      box.append(warning);
+    } else if (occupancy != null && occupancy < 70)
+      box.append(el("small", "⚠ Below 70%"));
   }
   function card(n) {
     const c = button("", () => {
@@ -377,7 +413,7 @@
     requestAnimationFrame(draw);
   }
   function movement(id) {
-    const row = latest.get(id), score = field(row, "movement");
+    const row = latest?.get(id), score = field(row, "movement");
     if (!Number.isFinite(score) || field(row, "calibrating") === "on" || field(row, "occupancy") === 0)
       return null;
     return Math.max(0, Math.min(1, score));
@@ -542,7 +578,10 @@
         throw new Error(result.error);
       model = result.topology;
       refreshed = Date.now();
-      say(payload.setting === "calibrate" ? "Calibration requested. Keep the sensing path still." : "Settings updated.");
+      if (payload.action === "reset_raw_target")
+        say("Wi-Fi Raw destination confirmed: auto (associated access point).");
+      else
+        say(payload.setting === "calibrate" ? "Calibration requested. Keep the sensing path still." : "Settings updated.");
     } catch (error) {
       if (payload.action === "add" && picked === payload.id)
         picked = "inventory";
@@ -666,16 +705,12 @@
         if (box)
           meter(n, box);
       }
-      const n = current(), dl = body.querySelector("[data-readings]");
-      if (n && dl) {
-        const next = readings(n);
-        next.dataset.readings = "";
-        dl.replaceWith(next);
-      }
+      const n = current(), section = body.querySelector("[data-readings]");
+      if (n && section)
+        section.replaceWith(readings(n));
     },
     offline() {
-      latest.clear();
-      updateMotion();
+      this.samples([]);
       connectionWarning = true;
       say("Connection lost. Reconnecting…", true);
       refreshed = 0;

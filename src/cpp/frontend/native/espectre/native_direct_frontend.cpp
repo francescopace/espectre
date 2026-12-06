@@ -135,12 +135,12 @@ void NativeDirectFrontend::refresh() {
     raw_session_controller_.configure(service_, &owner_.runtime_, device_id, owner_.device_info_.chip,
                                       [this](RawCsiStopReason) {
                                         this->owner_.runtime_events_.clear();
-                                        this->owner_.mqtt_frontend_->home_assistant().cancel_pending_state();
+                                        this->owner_.mqtt_frontend_->home_assistant().schedule_state();
                                         this->owner_.publish_runtime_status_state_();
                                       },
                                       [this]() {
                                         this->owner_.runtime_events_.clear();
-                                        this->owner_.mqtt_frontend_->home_assistant().cancel_pending_state();
+                                        this->owner_.mqtt_frontend_->home_assistant().schedule_state();
                                         this->owner_.publish_runtime_status_state_();
                                       });
     raw_session_controller_.set_wifi_update_pending_callback([this]() { return wifi_info_.apply_pending(); });
@@ -353,7 +353,6 @@ std::string NativeDirectFrontend::wifi_payload(bool mqtt_safe) const {
   wifi.configured = wifi.configured || wifi_configured();
   wifi.connected = wifi.connected || !owner_.device_info_.network.ip_address.empty();
   if (wifi.ssid.empty()) wifi.ssid = wifi_info_.ssid;
-  if (wifi.bssid.empty()) wifi.bssid = wifi_info_.bssid;
   if (wifi.channel == 0U) {
     wifi.channel = owner_.device_info_.network.channel != 0U ? owner_.device_info_.network.channel : wifi_info_.channel;
   }
@@ -366,10 +365,10 @@ std::string NativeDirectFrontend::wifi_payload(bool mqtt_safe) const {
   out += wifi.connected ? "true" : "false";
   if (!mqtt_safe) {
     append_json_pair(&out, "ssid", wifi.ssid.c_str());
-    append_json_pair(&out, "bssid", wifi.bssid.c_str());
     append_json_pair(&out, "pinned_bssid", wifi_info_.bssid.c_str());
     append_json_pair(&out, "ip", owner_.device_info_.network.ip_address.c_str());
   }
+  append_json_pair(&out, "bssid", wifi.bssid.c_str());
   append_json_pair(&out, "band", wifi.band.c_str());
   out += ",\"channel\":" + std::to_string(static_cast<unsigned>(wifi.channel));
   out += ",\"rssi_dbm\":";

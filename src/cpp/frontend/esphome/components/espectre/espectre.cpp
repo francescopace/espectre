@@ -108,6 +108,13 @@ void ESpectreComponent::setup() {
     this->mark_failed();
     return;
   }
+  this->publish_traffic_path_();
+  if (this->multicast_group_sensor_ != nullptr) {
+    this->multicast_group_sensor_->publish_state(this->runtime_.config().csi_traffic_multicast_group);
+  }
+  if (this->udp_port_sensor_ != nullptr) {
+    this->udp_port_sensor_->publish_state(this->runtime_.config().csi_traffic_udp_port);
+  }
   if (this->threshold_number_ != nullptr) {
     static_cast<ESpectreThresholdNumber *>(this->threshold_number_)
         ->update_detector_range(this->runtime_.config().detection_algorithm);
@@ -611,6 +618,17 @@ void ESpectreComponent::setup_mdns_discovery_() {
   ESP_LOGI(TAG, "Direct HTTP discovery published on port %u", espectre::ESPECTRE_DIRECT_HTTP_PORT);
 }
 
+void ESpectreComponent::publish_traffic_path_() {
+  this->traffic_mode_republished_ = true;
+  if (this->raw_destination_text_ != nullptr) {
+    this->raw_destination_text_->publish_state(this->runtime_.config().traffic_generator_target_mac);
+  }
+  if (this->traffic_generator_mode_select_ != nullptr) {
+    this->traffic_generator_mode_select_->publish_state(
+        traffic_generator_mode_name(this->runtime_.config().traffic_generator_mode));
+  }
+}
+
 void ESpectreComponent::sync_direct_config_() {
   if (this->threshold_number_ != nullptr) {
     this->threshold_number_->publish_state(this->runtime_.snapshot().threshold);
@@ -624,10 +642,7 @@ void ESpectreComponent::sync_direct_config_() {
   if (this->motion_off_hits_number_ != nullptr) {
     this->motion_off_hits_number_->publish_state(this->runtime_.config().motion_off_hits);
   }
-  if (this->traffic_generator_mode_select_ != nullptr) {
-    this->traffic_generator_mode_select_->publish_state(
-        traffic_generator_mode_name(this->runtime_.config().traffic_generator_mode));
-  }
+  this->publish_traffic_path_();
   if (this->csi_sample_spacing_select_ != nullptr) {
     this->csi_sample_spacing_select_->publish_state(csi_sample_spacing_name(this->runtime_.config().csi_sample_spacing));
   }
@@ -820,7 +835,6 @@ FrontendCommandResult ESpectreComponent::execute_entity_command_(const std::stri
     this->threshold_republished_ = true;
     this->detector_republished_ = true;
     this->motion_hits_republished_ = true;
-    this->traffic_mode_republished_ = true;
     this->sample_spacing_republished_ = true;
   }
   return result;
@@ -856,6 +870,17 @@ bool ESpectreComponent::set_sensing_runtime(bool enabled) {
       "update_sensing", enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
   if (!result.accepted) this->sync_direct_config_();
   return result.accepted;
+}
+
+void ESpectreComponent::set_raw_destination_runtime(const std::string &value) {
+  std::string parameters{"{"};
+  append_json_pair(&parameters, "traffic_generator_target_mac", value.c_str(), true);
+  parameters += "}";
+  const auto result = this->execute_entity_command_("update_sensing", parameters);
+  // An unchanged or rejected request still needs to echo the effective value.
+  if (this->raw_destination_text_ != nullptr && result.changes == FrontendCommandChange::NONE) {
+    this->raw_destination_text_->publish_state(this->runtime_.config().traffic_generator_target_mac);
+  }
 }
 
 bool ESpectreComponent::set_traffic_generator_mode_runtime(const std::string &mode) {
@@ -926,9 +951,8 @@ void ESpectreComponent::on_periodic_update(const RuntimeSnapshot &snapshot, uint
     }
     this->motion_hits_republished_ = true;
   }
-  if (!this->traffic_mode_republished_ && this->traffic_generator_mode_select_ != nullptr) {
-    static_cast<ESpectreTrafficModeSelect *>(this->traffic_generator_mode_select_)->republish_state();
-    this->traffic_mode_republished_ = true;
+  if (!this->traffic_mode_republished_) {
+    this->publish_traffic_path_();
   }
   if (!this->sample_spacing_republished_ && this->csi_sample_spacing_select_ != nullptr) {
     static_cast<ESpectreSampleSpacingSelect *>(this->csi_sample_spacing_select_)->republish_state();

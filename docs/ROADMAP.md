@@ -47,10 +47,11 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 
 **Limits**: no account, relay, or Internet connection needed. Devices share only results and health, never raw CSI or unnecessary radio identifiers.
 
-**Today**: v3 devices have a stable identity and can find each other to help the browser discover them. The Home Assistant manager can configure their sensing paths and traffic sources. Autonomous room coordination, trust, and sensing-event exchange remain future work.
+**Today**: v3 devices have a stable identity and can find each other to help the browser discover them. Autonomous room coordination, trust, and sensing-event exchange remain future work.
 
 **Scope**:
 
+- [x] Configure sensing paths and traffic sources from the Home Assistant map.
 - Define node identity, room membership, capabilities, trust boundaries, failure behavior, and the minimum derived state shared between nodes
 - Select or reject same-Wi-Fi, ESP-NOW, and other candidate paths using measured latency, range, interoperability, airtime, and CSI-quality evidence
 - Implement the selected discovery and coordination path, including node health and degraded operation when peers disappear
@@ -160,7 +161,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last update: **November 29, 2026**
+Last update: **December 6, 2026**
 
 For discussion and proposed changes:
 

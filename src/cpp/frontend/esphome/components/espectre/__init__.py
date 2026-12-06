@@ -20,7 +20,7 @@ import re
 from esphome import git
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import logger, sensor, binary_sensor, button, number, select, switch, wifi
+from esphome.components import logger, sensor, binary_sensor, button, number, select, switch, text, text_sensor, wifi
 from esphome.components.esp32 import (
     add_idf_component,
     add_idf_sdkconfig_option,
@@ -56,7 +56,7 @@ from esphome.const import (
 from esphome.core import CORE, CoroPriority, coroutine_with_priority
 
 DEPENDENCIES = ["logger", "wifi"]
-AUTO_LOAD = ["sensor", "binary_sensor", "button", "number", "select", "switch", "mdns"]
+AUTO_LOAD = ["sensor", "binary_sensor", "button", "number", "select", "switch", "text", "text_sensor", "mdns"]
 
 # Configuration parameters
 CONF_DIRECT_API = "direct_api"
@@ -104,6 +104,8 @@ CONF_CSI_EXCESS_RATE_SENSOR = "csi_excess_rate_sensor"
 CONF_CSI_STALE_RATE_SENSOR = "csi_stale_rate_sensor"
 CONF_CSI_OUT_OF_ORDER_RATE_SENSOR = "csi_out_of_order_rate_sensor"
 CONF_CSI_OCCUPANCY_SENSOR = "csi_occupancy_sensor"
+CONF_MULTICAST_GROUP_SENSOR = "csi_traffic_multicast_group_sensor"
+CONF_UDP_PORT_SENSOR = "csi_traffic_udp_port_sensor"
 CONF_WIFI_CHANNEL_SENSOR = "wifi_channel_sensor"
 CONF_WIFI_RSSI_SENSOR = "wifi_rssi_sensor"
 CONF_DIAGNOSTICS_BUTTON = "diagnostics_button"
@@ -114,6 +116,7 @@ CONF_THRESHOLD_NUMBER = "threshold_number"
 CONF_MOTION_ON_HITS_NUMBER = "motion_on_hits_number"
 CONF_MOTION_OFF_HITS_NUMBER = "motion_off_hits_number"
 CONF_DETECTOR_SELECT = "detector_select"
+CONF_TRAFFIC_TARGET_TEXT = "traffic_generator_target_mac_text"
 CONF_TRAFFIC_GENERATOR_MODE_SELECT = "traffic_generator_mode_select"
 CONF_CSI_SAMPLE_SPACING_SELECT = "csi_sample_spacing_select"
 
@@ -125,6 +128,7 @@ ESpectreComponent = espectre_ns.class_("ESpectreComponent", cg.Component)
 ESpectreThresholdNumber = espectre_ns.class_("ESpectreThresholdNumber", number.Number, cg.Component)
 ESpectreMotionHitsNumber = espectre_ns.class_("ESpectreMotionHitsNumber", number.Number, cg.Component)
 ESpectreDetectorSelect = espectre_ns.class_("ESpectreDetectorSelect", select.Select, cg.Component)
+ESpectreRawDestinationText = espectre_ns.class_("ESpectreRawDestinationText", text.Text)
 ESpectreTrafficModeSelect = espectre_ns.class_("ESpectreTrafficModeSelect", select.Select, cg.Component)
 ESpectreSampleSpacingSelect = espectre_ns.class_("ESpectreSampleSpacingSelect", select.Select, cg.Component)
 ESpectreSensingSwitch = espectre_ns.class_("ESpectreSensingSwitch", switch.Switch, cg.Component)
@@ -380,6 +384,13 @@ CONFIG_SCHEMA = cv.Schema({
         entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         icon="mdi:view-grid-outline",
     ),
+    cv.Optional(CONF_MULTICAST_GROUP_SENSOR, default={"name": "CSI Traffic Multicast Group"}): text_sensor.text_sensor_schema(
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+    ),
+    cv.Optional(CONF_UDP_PORT_SENSOR, default={"name": "CSI Traffic UDP Port"}): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+    ),
     cv.Optional(CONF_WIFI_CHANNEL_SENSOR, default={"name": "WiFi Channel"}): sensor.sensor_schema(
         accuracy_decimals=0,
         state_class=STATE_CLASS_MEASUREMENT,
@@ -424,6 +435,9 @@ CONFIG_SCHEMA = cv.Schema({
         ESpectreTrafficModeSelect,
         entity_category=ENTITY_CATEGORY_CONFIG,
     ),
+    cv.Optional(CONF_TRAFFIC_TARGET_TEXT, default={"name": "Wi-Fi Raw Destination"}): text.text_schema(
+        ESpectreRawDestinationText, mode="TEXT", entity_category=ENTITY_CATEGORY_CONFIG,
+    ),
     cv.Optional(CONF_CSI_SAMPLE_SPACING_SELECT, default={"name": "CSI Packet Spacing"}): select.select_schema(
         ESpectreSampleSpacingSelect,
         entity_category=ENTITY_CATEGORY_CONFIG,
@@ -450,9 +464,9 @@ def _runtime_wifi_band_policy():
     return _WIFI_BAND_POLICY_BY_MODE[band_mode]
 
 
-def _traffic_generator_modes():
+def _traffic_generator_modes(config):
     modes = ["ping", "dns", "dns_tcp"]
-    if get_esp32_variant() != esp32_const.VARIANT_ESP32C6:
+    if get_esp32_variant() != esp32_const.VARIANT_ESP32C6 and config[CONF_CSI_CAPTURE_PROFILE] in ("auto", "lltf"):
         modes.append("wifi_raw")
     modes.append("external")
     return modes
@@ -476,11 +490,8 @@ def _warn_deprecated():
 
 
 def _validate_capture_profile(config):
-    if config[CONF_TRAFFIC_GENERATOR_MODE] not in _traffic_generator_modes():
-        raise cv.Invalid("wifi_raw is not supported on ESP32-C6; use ping, dns, dns_tcp, or external")
-    profile = config[CONF_CSI_CAPTURE_PROFILE]
-    if config[CONF_TRAFFIC_GENERATOR_MODE] == "wifi_raw" and profile not in ("auto", "lltf"):
-        raise cv.Invalid("wifi_raw requires csi_capture_profile: auto or lltf")
+    if config[CONF_TRAFFIC_GENERATOR_MODE] not in _traffic_generator_modes(config):
+        raise cv.Invalid("wifi_raw requires a Wi-Fi Raw sender and csi_capture_profile: auto or lltf (unsupported on ESP32-C6)")
     return config
 
 
@@ -702,12 +713,26 @@ async def to_code(config):
     cg.add(detector.set_parent(var))
     cg.add(var.set_detector_select(detector))
 
+    group_sensor = await text_sensor.new_text_sensor(config[CONF_MULTICAST_GROUP_SENSOR])
+    cg.add(var.set_multicast_group_sensor(group_sensor))
+    port_sensor = await sensor.new_sensor(config[CONF_UDP_PORT_SENSOR])
+    cg.add(var.set_udp_port_sensor(port_sensor))
+
+    modes = _traffic_generator_modes(config)
     traffic_generator_mode = await select.new_select(
         config[CONF_TRAFFIC_GENERATOR_MODE_SELECT],
-        options=_traffic_generator_modes(),
+        options=modes,
     )
     cg.add(traffic_generator_mode.set_parent(var))
     cg.add(var.set_traffic_generator_mode_select(traffic_generator_mode))
+
+    if "wifi_raw" in modes:
+        destination = await text.new_text(
+            config[CONF_TRAFFIC_TARGET_TEXT], min_length=4, max_length=17,
+            pattern="^(auto|([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})$",
+        )
+        cg.add(destination.set_parent(var))
+        cg.add(var.set_raw_destination_text(destination))
 
     sample_spacing = await select.new_select(
         config[CONF_CSI_SAMPLE_SPACING_SELECT],

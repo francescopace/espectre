@@ -19,6 +19,8 @@
 #include "esphome/components/button/button.h"
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
+#include "esphome/components/text/text.h"
+#include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/switch/switch.h"
 #if defined(USE_WIFI) || defined(USE_WIFI_IP_STATE_LISTENERS) || defined(USE_WIFI_CONNECT_STATE_LISTENERS)
 #include "esphome/components/wifi/wifi_component.h"
@@ -160,6 +162,10 @@ class ESpectreComponent : public Component, public IRuntimeListener
   void set_sensing_switch(switch_::Switch *value) { this->sensing_switch_ = value; }
   void set_detector_select(select::Select *value) { this->detector_select_ = value; }
   void set_traffic_generator_mode_select(select::Select *value) { this->traffic_generator_mode_select_ = value; }
+  void set_multicast_group_sensor(text_sensor::TextSensor *value) { this->multicast_group_sensor_ = value; }
+  void set_udp_port_sensor(sensor::Sensor *value) { this->udp_port_sensor_ = value; }
+  void set_raw_destination_text(text::Text *value) { this->raw_destination_text_ = value; }
+  void set_raw_destination_runtime(const std::string &value);
   bool set_traffic_generator_mode_runtime(const std::string &mode);
   void set_csi_sample_spacing_select(select::Select *value) { this->csi_sample_spacing_select_ = value; }
   bool set_csi_sample_spacing_runtime(const std::string &spacing);
@@ -186,6 +192,7 @@ class ESpectreComponent : public Component, public IRuntimeListener
   void drain_pending_runtime_events_();
   void update_live_telemetry_enabled_();
   FrontendCommandResult execute_entity_command_(const std::string &name, const std::string &parameters = "{}");
+  void publish_traffic_path_();
   void sync_direct_config_();
   void setup_mdns_discovery_();
   std::string device_name_() const;
@@ -261,6 +268,9 @@ class ESpectreComponent : public Component, public IRuntimeListener
   
   switch_::Switch *sensing_switch_{nullptr};
   select::Select *detector_select_{nullptr};
+  text_sensor::TextSensor *multicast_group_sensor_{nullptr};
+  sensor::Sensor *udp_port_sensor_{nullptr};
+  text::Text *raw_destination_text_{nullptr};
   select::Select *traffic_generator_mode_select_{nullptr};
   select::Select *csi_sample_spacing_select_{nullptr};
 

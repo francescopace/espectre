@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Commercial licensing available under separate agreement; see LICENSING.md.
 """Live sensing topology for the Home Assistant Ingress panel."""
 
 import asyncio
@@ -15,34 +16,25 @@ import aiohttp
 import aiooui
 
 if __package__:
+    from .espectre_traffic_generator import PORT as DEFAULT_UDP_PORT
     from .map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, write_state
     from .traffic import target_address
-    from .network_discovery import DIRECT_PORT, consistent_hardware, device_id
+    from .network_discovery import consistent_hardware, device_id
     from .ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
-    from .ha_client import SENSING_OPTIONS, supports_control
+    from .ha_client import SENSING_OPTIONS, mac_address, supports_control
 else:
+    from espectre_traffic_generator import PORT as DEFAULT_UDP_PORT
     from map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, write_state
     from traffic import target_address
-    from network_discovery import DIRECT_PORT, consistent_hardware, device_id
+    from network_discovery import consistent_hardware, device_id
     from ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
-    from ha_client import SENSING_OPTIONS, supports_control
+    from ha_client import SENSING_OPTIONS, mac_address, supports_control
 
 
 GENERATOR = "ha"
 GENERATOR_MODES = ("icmp-multicast", "icmp-unicast", "udp-multicast", "udp-unicast")
 MODES = ("wifi_raw", "ping", "dns", "dns_tcp")
 PATH_ERRORS = (ValueError, OSError, aiohttp.ClientError, HomeAssistantError)
-
-
-def mac_address(value):
-    value = str(value or "").replace("-", ":").lower()
-    if re.fullmatch(r"[a-f0-9]{12}", value):
-        value = bytes.fromhex(value).hex(":")
-    if not re.fullmatch(r"(?:[\da-f]{2}:){5}[\da-f]{2}", value, re.ASCII):
-        return None
-    if int(value[:2], 16) & 1 or value == "00:00:00:00:00:00":
-        return None
-    return value
 
 
 def mac_vendor(value):
@@ -130,15 +122,12 @@ def discovery_keys(device):
     return keys
 
 
-def expected_device_id(device, mac):
-    ids = mqtt_device_ids(device)
-    if ids:
-        return next(iter(ids)) if len(ids) == 1 else None
-    if mac:
-        # Match the firmware's device_identity.cpp using the HA station MAC.
-        digest = hashlib.sha256(b"espectre-device-id-v1" + bytes.fromhex(mac.replace(":", "")))
-        return digest.digest()[:8].hex()
-    return None
+def multicast_group(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        return None
+    return str(address) if address.is_multicast else None
 
 
 def registry_devices(inventory):
@@ -185,14 +174,47 @@ def registry_devices(inventory):
             continue
         radio = {**device.get("_wifi", {}), **wifi.get(key, {})}
         if row:
-            row["expected_device_id"] = expected_device_id(device, mac)
+            row["group"] = multicast_group(row["fields"]["group"]["value"])
+            port = row["fields"]["udp_port"]["value"]
+            if port is not None and port.is_integer() and 1 <= port <= 65535:
+                row["udp_port"] = int(port)
+            entity_radio = radio_metadata({key: row["fields"][key]["value"] for key in ("channel", "ssid", "bssid")})
+            radio.update({k: v for k, v in entity_radio.items() if v and not radio.get(k)})
         nodes.append({**(row or {}), "id": key, "kind": "sensor" if row else "device",
                       "name": device.get("name_by_user") or device.get("name") or key,
                       "mac": mac, "ip_address": ip, "bssid": radio.get("bssid"),
                       "channel": radio.get("channel"), "ssid": radio.get("ssid"), "band": radio.get("band"),
                       "ha_device_id": key, "unavailable": key in unavailable and key not in available,
                       "firmware": device.get("sw_version")})
-    return nodes
+    # Native MQTT identifies the station with the firmware's v1 device ID.
+    # Match it against a known station MAC even before DHCP or mDNS has answered.
+    macs_by_identity = {
+        hashlib.sha256(b"espectre-device-id-v1" + bytes.fromhex(mac.replace(":", ""))).hexdigest()[:16]: mac
+        for mac in {node["mac"] for node in nodes if node["mac"]}
+    }
+    registry = {device["id"]: device for device in devices}
+    for node in nodes:
+        if node.get("platform") == "mqtt" and not node["mac"]:
+            ids = mqtt_device_ids(registry[node["id"]])
+            if len(ids) == 1:
+                node["mac"] = macs_by_identity.get(next(iter(ids)))
+    return active_sensor_nodes(nodes)
+
+
+def active_sensor_nodes(nodes):
+    """Use one HA control owner per station, before creating APs and paths."""
+    stations = {}
+    endpoints = []
+    for node in nodes:
+        if node["kind"] == "sensor" and node["mac"]:
+            stations.setdefault(node["mac"], []).append(node)
+        else:
+            endpoints.append(node)
+    for group in stations.values():
+        active = min(group, key=lambda n: (not n["can_control"], not n["can_reset_raw_target"],
+                                           n["fields"]["source"]["status"] != "available", n["unavailable"], n["id"]))
+        endpoints.append({**active, "registry_aliases": sorted(n["id"] for n in group)})
+    return endpoints
 
 
 def hardware_subtitle(model, maker):
@@ -234,82 +256,40 @@ def unique_devices(devices, placed):
     return result
 
 
-async def direct(session, node, resource, patch=None, *, method=None):
-    ip = station_ip(node["ip_address"])
-    if not ip:
-        raise ValueError("No current IPv4 address for this sensor.")
-    url = f"http://{ip}:{DIRECT_PORT}/espectre/v1/{resource}"
-    method = method or ("PATCH" if patch else "GET")
-    async with session.request(method, url, json=patch,
-                               headers={"Origin": "https://espectre.dev"}, allow_redirects=False) as response:
-        if response.status != (202 if method == "POST" else 200):
-            raise ValueError(f"{node['name']} rejected the Direct request (HTTP {response.status}).")
-        data = bytearray()
-        async for part in response.content.iter_chunked(4096):
-            data.extend(part)
-            if len(data) > 8192:
-                raise ValueError("Direct response exceeds the frame size limit.")
-        payload = json.loads(data)
-        if not isinstance(payload, dict) or (method != "GET" and payload.get("accepted") is not True):
-            raise ValueError("Invalid Direct response.")
-        return payload
-
-
-def raw_destination(sensing):
+def apply_native_snapshot(node, snapshot):
+    """Fill gaps in HA's view. Only HA's available entities grant write access."""
+    device, wifi = snapshot.get("device", {}), snapshot.get("wifi", {})
+    sensing = snapshot.get("sensing", {})
+    node["firmware"] = node.get("firmware") or device.get("firmware")
+    if not node.get("chip") or node["chip"] == "ESP32":
+        node["chip"] = device_chip({"model": device.get("chip")}) or node.get("chip")
+    uptime = snapshot.get("health", {}).get("uptime_s")
+    if node.get("uptime") is None and type(uptime) is int and uptime >= 0:
+        node["last_reported_uptime"] = uptime
+    if wifi.get("connected") is True:
+        radio = radio_metadata(wifi)
+        if not (node.get("bssid") and radio["bssid"] and node["bssid"] != radio["bssid"]):
+            node.update({k: v for k, v in radio.items() if v and not node.get(k)})
+        rssi = wifi.get("rssi_dbm")
+        if type(rssi) is int and -127 <= rssi <= 0 and node["fields"]["rssi"]["value"] is None:
+            node["mqtt_rssi"] = rssi
     target = sensing.get("traffic_generator_target_mac")
-    return mac_address(target) or target
-
-
-async def verify_direct_identity(session, node):
-    identity = await direct(session, node, "device")
-    if not node.get("expected_device_id") or identity.get("device_id") != node["expected_device_id"]:
-        raise ValueError("Device identity changed. Refresh the map.")
-    return identity
-
-
-def direct_controls(caps, sensing):
-    operations = {op.get("name"): op for op in caps.get("operations", []) if isinstance(op, dict)}
-    fields = operations.get("update_sensing", {}).get("fields", SENSING_OPTIONS)
-    controls = {"calibrating": sensing.get("calibrating") is True,
-                "calibrate": "recalibrate" in operations and sensing.get("detector") == "lightweight"}
+    if not node["raw_target"]:
+        node["raw_target"] = "auto" if target == "auto" else mac_address(target)
+    mode = sensing.get("traffic_generator_mode")
+    if not node["fields"]["source"]["value"] and mode in (*MODES, "external"):
+        node["mode"] = mode
+    controls = node["sensing_controls"]
     for key, options in SENSING_OPTIONS.items():
-        if sensing.get(key) in options:
-            writable = "update_sensing" in operations and key in fields
-            if key == "csi_sample_spacing":
-                writable = writable and caps.get("features", {}).get(key) is True
-            controls[key] = {"value": sensing[key], "options": list(options) if writable else []}
-    return controls
-
-
-async def inspect_sensor(session, node, neighbors):
-    if not node.get("expected_device_id") or not node["ip_address"]:
-        return
-    if node["mac"] and neighbors.get(node["ip_address"], node["mac"]) != node["mac"]:
-        return
-    try:
-        caps = await direct(session, node, "capabilities")
-        if caps.get("protocol_version") != "1.0" or not isinstance(caps.get("operations"), list):
-            return
-        wifi, sensing, identity = await asyncio.gather(
-            direct(session, node, "wifi"), direct(session, node, "sensing"), verify_direct_identity(session, node))
-        if sensing.get("detector"):
-            node["sensing_controls"] = direct_controls(caps, sensing)
-            node["direct_sensing"] = True
-        writable = next((op.get("fields") for op in caps["operations"]
-                         if isinstance(op, dict) and op.get("name") == "update_sensing"), [])
-        target_writable = caps.get("features", {}).get("traffic_generator_target_mac") is True and (
-            writable is None or {"traffic_generator_mode", "traffic_generator_target_mac"}.issubset(writable))
-        node.update(firmware=identity.get("firmware") or node["firmware"],
-                    chip=node.get("chip") or device_chip({"model": identity.get("chip")}),
-                    mode=sensing.get("traffic_generator_mode"),
-                    raw_target=raw_destination(sensing) or (None if target_writable else "auto"),
-                    group=sensing.get("csi_traffic_multicast_group"), udp_port=sensing.get("csi_traffic_udp_port"),
-                    can_target=target_writable,
-                    **{k: v for k, v in radio_metadata(wifi).items() if v})
-        health = await direct(session, node, "health")
-        node["uptime"] = health.get("uptime_s")
-    except (aiohttp.ClientError, TimeoutError, ValueError):
-        pass  # The HA select and diagnostics remain usable without Direct.
+        if key not in controls and sensing.get(key) in options:
+            controls[key] = {"value": sensing[key], "options": []}
+    if node["fields"]["calibrating"]["value"] is None:
+        controls["calibrating"] = sensing.get("calibrating") is True
+    port = sensing.get("csi_traffic_udp_port")
+    if not node.get("udp_port") and type(port) is int and 0 < port <= 65535:
+        node["udp_port"] = port
+    if not node.get("group"):
+        node["group"] = multicast_group(sensing.get("csi_traffic_multicast_group"))
 
 
 def incompatible_channels(source, peer):
@@ -441,8 +421,12 @@ class Manager:
             # A cold registry preview cannot identify an existing raw receiver.
             await self.full_map_ready.wait()
         async with self.refresh_lock:
-            if action == "sensing":
-                await self.edit_sensing(payload)
+            if action in ("reset_raw_target", "sensing"):
+                if action == "sensing":
+                    await self.edit_sensing(payload)
+                else:
+                    await self.reset_raw_target(payload)
+                self.sensing_revision += 1
                 self.latest_map = {**self.latest_map, **self.build_map(*self.map_inputs)}
                 return self.latest_map
             if self.latest_map["inventory_error"] and action in ("path", "detach", "remove"):
@@ -455,6 +439,7 @@ class Manager:
                     node["fields"]["source"]["value"] = mode
                     if target is not None:
                         node["raw_target"] = target
+                        node["fields"]["raw_target"]["value"] = target
             self.latest_map = {**self.build_map(*self.map_inputs),
                                "enriching": self.latest_map.get("enriching", False),
                                "inventory_error": self.latest_map["inventory_error"]}
@@ -470,24 +455,16 @@ class Manager:
             raise ValueError("Sensor unavailable.")
         if not supports_control(node["sensing_controls"], setting, value):
             raise ValueError("This sensor does not currently offer the requested sensing control.")
-        if node.get("direct_sensing"):
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
-                await verify_direct_identity(session, node)
-                caps, sensing = await asyncio.gather(direct(session, node, "capabilities"), direct(session, node, "sensing"))
-                if not supports_control(direct_controls(caps, sensing), setting, value):
-                    raise ValueError("The sensing controls changed. Refresh the map.")
-                if setting == "calibrate":
-                    await direct(session, node, "sensing/calibrations", method="POST")
-                else:
-                    await direct(session, node, "sensing", {setting: value})
-                sensing = await direct(session, node, "sensing")
-                if setting != "calibrate" and sensing.get(setting) != value:
-                    raise ValueError("The sensor did not confirm the requested setting.")
-                controls = direct_controls(await direct(session, node, "capabilities"), sensing)
-        else:
-            controls = await self.ha.set_control(node["id"], setting, value)
-        node["sensing_controls"] = controls
-        self.sensing_revision += 1
+        node["sensing_controls"] = await self.ha.set_control(node["id"], setting, value)
+
+    async def reset_raw_target(self, payload):
+        node = next((n for n in self.map_inputs[1] if n["id"] == payload.get("id")), None)
+        if (set(payload) != {"action", "id"} or self.latest_map["inventory_error"] or not node
+                or not node.get("can_reset_raw_target") or node.get("chip") == "ESP32-C6"):
+            raise ValueError("Wi-Fi Raw destination recovery is unavailable.")
+        await self.ha.reset_raw_target(node["id"])
+        node["raw_target"] = node["fields"]["raw_target"]["value"] = "auto"
+        node["can_reset_raw_target"] = False
 
     async def close(self):
         if self.refresh_task:
@@ -505,6 +482,13 @@ class Manager:
             for domain, uuid in d.get("identifiers", [])
             if domain == "meross_lan" and re.fullmatch(r"[a-fA-F0-9]{32}", uuid)))
 
+        native = {r["id"] for r in build_inventory(*inventory) if r["platform"] == "mqtt"}
+
+        async def read_native(device, identity):
+            device["_native_snapshot"] = await connection.native_snapshot(device["id"], identity)
+
+        await asyncio.gather(*(read_native(device, next(iter(ids))) for device in inventory[0]
+                               if device["id"] in native and len(ids := mqtt_device_ids(device)) == 1))
         return matches, hardware
 
     async def topology(self):
@@ -596,11 +580,10 @@ class Manager:
             if self.address_path:
                 write_state(self.address_path, known)
             self.known_addresses = known
-        sensors = [n for n in nodes if n["kind"] == "sensor"]
-        timeout = aiohttp.ClientTimeout(total=2)
-        if not quick:
-            async with aiohttp.ClientSession(timeout=timeout, connector=aiohttp.TCPConnector(limit=12)) as session:
-                await asyncio.gather(*(inspect_sensor(session, n, neighbors) for n in sensors))
+        snapshots = {d["id"]: d["_native_snapshot"] for d in inventory[0] if d.get("_native_snapshot")}
+        for node in nodes:
+            if node["kind"] == "sensor" and node["id"] in snapshots:
+                apply_native_snapshot(node, snapshots[node["id"]])
         return inventory[0], nodes, stations, ips_by_mac, inventory_error
 
     def build_map(self, devices, nodes, stations, ips_by_mac, inventory_error):
@@ -659,14 +642,16 @@ class Manager:
         raw_receivers = {n.get("raw_target") for n in sensors if n.get("mode") == "wifi_raw"} - {None, "auto"}
         members = managed["members"] if managed else [
             n["id"] for n in sensors if n.get("mode") == "external" and n["mac"] not in raw_receivers and
-            (n["ip_address"] in targets or (group and group == n.get("group", DEFAULT_GROUP)))]
+            (n["ip_address"] in targets or (group and group == n.get("group")))]
         # Match an imported address only when HA identifies one sensor.
         # Keep a literal endpoint when discovery is unavailable or ambiguous.
         member_ips = (managed or {}).get("member_ips", {})
         resolved = []
         sensor_ids = {n["id"] for n in sensors}
+        active_ids = {alias: n["id"] for n in sensors for alias in n.get("registry_aliases", [])}
         for member in members:
             ip = member_ips.get(member)
+            member = active_ids.get(member, member)
             if member == GROUP_MEMBER:
                 ip = self.group
             elif member.startswith("ip:"):
@@ -724,7 +709,10 @@ class Manager:
                     if mac != "auto":
                         target = peers.get(mac, {}).get("id")
                 if target:
-                    edges.append({"from": n["id"], "to": target, "mode": mode})
+                    edge = {"from": n["id"], "to": target, "mode": mode}
+                    if mode == "wifi_raw" and mac != "auto" and incompatible_channels(n, peers[mac]):
+                        edge["channel_mismatch"] = True
+                    edges.append(edge)
         choices = {n["id"]: {p["id"]: modes for p in visible if (modes := route_options(n, p))}
                    for n in sensors}
         return {"nodes": visible, "inventory": [n for n in nodes if n["kind"] != "sensor"],
@@ -732,24 +720,11 @@ class Manager:
                 "multicast_group": self.group, "mixed_unicast": (managed or {}).get("mixed_unicast", []),
                 "generator_mode": managed["mode"] if managed else self.generator.protocol + ("-multicast" if group else "-unicast")}
 
-    async def change_mode(self, n, mode, target=None, *, before_write=None):
+    async def change_mode(self, n, mode, target=None, *, remember=None):
         if target is None:
-            await self.ha.set_source(n["id"], mode, before_write=before_write)
+            await self.ha.set_source(n["id"], mode, remember=remember)
             return
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
-            await verify_direct_identity(session, n)
-            current = await direct(session, n, "sensing")
-            previous = current.get("traffic_generator_mode"), raw_destination(current)
-            if previous == (mode, target):
-                return
-            if previous[0] not in n["modes"] or not (previous[1] == "auto" or mac_address(previous[1])):
-                raise ValueError("Could not read the current sensing path.")
-            if before_write:
-                before_write(*previous)
-            await direct(session, n, "sensing", {"traffic_generator_mode": mode, "traffic_generator_target_mac": target})
-            actual = await direct(session, n, "sensing")
-            if (actual.get("traffic_generator_mode"), raw_destination(actual)) != (mode, target):
-                raise ValueError("The sensor did not confirm the requested path.")
+        await self.ha.set_raw_path(n["id"], mode, target, remember=remember)
 
     async def apply(self, payload, topo=None):
         if not isinstance(payload, dict) or not all(isinstance(v, str) for v in payload.values()):
@@ -877,10 +852,10 @@ class Manager:
                 if not n.get("can_control") or mode not in n["modes"]:
                     raise ValueError(f"{n['name']} does not offer {mode}.")
 
-                def remember(previous_mode, target=None, node=n):
-                    applied.append((node, previous_mode, target))
+                def remember(undo, node=n):
+                    applied.append((node, undo))
 
-                await self.change_mode(n, mode, mac, before_write=remember)
+                await self.change_mode(n, mode, mac, remember=remember)
             if manage_generator:
                 generator_changed = True
                 await asyncio.to_thread(self.generator.stop)
@@ -902,11 +877,12 @@ class Manager:
                 self.configure(*previous[:2])
                 if previous[2]:
                     await asyncio.to_thread(self.generator.start)
-            for n, mode, target in reversed(applied):
+            for n, undo in reversed(applied):
                 try:
-                    await self.change_mode(n, mode, target)
+                    await undo()
                 except PATH_ERRORS:
-                    failures.append(n["name"])
+                    if n["name"] not in failures:
+                        failures.append(n["name"])
             suffix = " Check device settings for " + ", ".join(failures) + "." if failures else ""
             raise ValueError(str(error) + suffix) from error
 
@@ -917,7 +893,11 @@ class Manager:
         targets, selected, member_ips = [], [], {}
         for member in members:
             n = nodes[member]
-            ip = n.get("ip_address") or previous.get("member_ips", {}).get(member)
+            saved_ips = previous.get("member_ips", {})
+            ip = n.get("ip_address") or saved_ips.get(member)
+            if not ip:
+                alias_ips = {saved_ips[key] for key in n.get("registry_aliases", []) if saved_ips.get(key)}
+                ip = next(iter(alias_ips)) if len(alias_ips) == 1 else None
             if ip and is_group(ip) and delivery == "unicast":
                 continue
             selected.append(member)
@@ -937,6 +917,9 @@ class Manager:
                 targets.append(self.group)
             if protocol == "udp" and n.get("udp_port") and n["udp_port"] != self.generator.port:
                 raise ValueError(f"{n['name']} listens on a different UDP port.")
+            if (protocol == "udp" and n.get("platform") == "esphome" and not n.get("udp_port")
+                    and self.generator.port != DEFAULT_UDP_PORT):
+                raise ValueError(f"{n['name']} must report its UDP port to use a nonstandard port.")
             version = re.match(r"(\d+)\.(\d+)\.", str(n.get("firmware")))
             if delivery == "multicast" and ip not in mixed and protocol == "icmp" and version and tuple(map(int, version.groups())) < (3, 1):
                 raise ValueError(f"{n['name']} requires ESPectre 3.1 or later for multicast ping.")

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Commercial licensing available under separate agreement; see LICENSING.md.
 """Persist map settings and import legacy Supervisor destinations on upgrade."""
 
 import ipaddress

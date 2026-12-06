@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Commercial licensing available under separate agreement; see LICENSING.md.
 """Browse local IPv4 DNS-SD services independently of the HA registry."""
 
 import asyncio
@@ -24,7 +25,7 @@ def advertised_device_id(service_type, port, properties):
     txt = {key.lower(): value for key, value in properties.items()}
     if (txt.get("txtvers") == "1" and txt.get("protovers") == "1.0"
             and txt.get("transport") == "http" and txt.get("path") == "/espectre/v1"
-            and txt.get("frontend") in {"native", "esphome", "matter", "micro"}):
+            and txt.get("frontend") in {"native", "esphome"}):
         return device_id(txt.get("device_id"))
     return None
 

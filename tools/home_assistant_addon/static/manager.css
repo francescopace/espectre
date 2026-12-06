@@ -21,7 +21,7 @@
 .metrics:not(:empty) { border-top:1px solid var(--border); padding-top:4px; }
 .metrics span { display:flex; justify-content:space-between; gap:6px; }
 .metrics b { text-align:end; }
-.metrics .low { color:light-dark(#984800,#ffc47c); }
+.metrics .low,.manager .csi-warning { color:light-dark(#984800,#ffc47c); }
 #connections .wire { stroke:var(--radio); stroke-width:2.4; fill:none; stroke-linejoin:round; }
 #connections .raw { stroke:var(--violet); }
 #connections .faded { opacity:.32; }

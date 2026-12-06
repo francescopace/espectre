@@ -22,7 +22,7 @@ class HomeAssistantMqttFrontend {
 
   void setup();
   void set_online(bool online);
-  void cancel_pending_state();
+  void schedule_state();
   void schedule_discovery();
   void drain_pending_snapshot();
   void publish_motion(MotionState state);
@@ -34,8 +34,6 @@ class HomeAssistantMqttFrontend {
   void publish_traffic_control(TrafficGeneratorMode traffic_generator_mode);
   void publish_csi_sample_spacing(TemporalCsiSpacing spacing);
   void publish_diagnostics();
-  void publish_state(const RuntimeSnapshot &snapshot);
-  void publish_current_state();
 
  private:
   bool ready_();

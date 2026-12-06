@@ -100,13 +100,13 @@ void HomeAssistantMqttFrontend::set_online(bool online) {
   }
 }
 
-void HomeAssistantMqttFrontend::cancel_pending_state() { pending_state_ = false; }
+void HomeAssistantMqttFrontend::schedule_state() { pending_state_ = online_; }
 
 void HomeAssistantMqttFrontend::setup() {
   if (!frontend_ha_mqtt_enabled() || transport_ == nullptr) {
     return;
   }
-  settings_ = build_frontend_ha_mqtt_settings(owner_.device_config_, owner_.device_info_, "native");
+  settings_ = build_frontend_ha_mqtt_settings(owner_.device_config_, owner_.mqtt_protocol_device_info_(), "native");
   (void)transport_->subscribe(settings_.birth_topic, [this](const std::string &topic, const std::string &payload) {
     this->handle_birth_message_(topic, payload);
   });
@@ -156,7 +156,9 @@ void HomeAssistantMqttFrontend::schedule_discovery() {
   if (!frontend_ha_mqtt_enabled() || transport_ == nullptr || !transport_->connected()) {
     return;
   }
-  settings_ = build_frontend_ha_mqtt_settings(owner_.device_config_, owner_.device_info_, "native");
+  settings_ = build_frontend_ha_mqtt_settings(owner_.device_config_, owner_.mqtt_protocol_device_info_(), "native");
+  settings_.profile_allows_wifi_raw = runtime_capture_profile_supports_traffic(
+      owner_.runtime_.config().csi_capture_policy, TrafficGeneratorMode::WIFI_RAW);
   pending_discovery_ = true;
   pending_discovery_message_ = {};
   pending_discovery_index_ = 0U;
@@ -192,11 +194,25 @@ void HomeAssistantMqttFrontend::drain_pending_snapshot() {
     pending_discovery_index_ += 1U;
   }
 
-  if (pending_state_ && owner_.runtime_.snapshot().ready_to_publish &&
-      transport_->diagnostics().queued_publishes == 0U) {
-    pending_state_ = false;
-    publish_current_state();
+  if (!pending_state_ || transport_->diagnostics().queued_publishes != 0U) return;
+
+  const RuntimeSnapshot &snapshot = owner_.runtime_.snapshot();
+  if (!snapshot.ready_to_publish || !owner_.runtime_.services_armed() ||
+      owner_.runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION) {
+    // Home Assistant maps the literal MQTT payload "None" to unknown for both sensor types.
+    pending_state_ = !(transport_->publish(settings_.motion_state_topic, "None", false) &&
+                       transport_->publish(settings_.movement_state_topic, "None", false));
+    return;
   }
+  pending_state_ = false;
+  publish_motion(snapshot.motion_state);
+  publish_movement(snapshot.movement_metric);
+  publish_threshold(snapshot.threshold);
+  publish_motion_hits(owner_.runtime_.config().motion_on_hits, owner_.runtime_.config().motion_off_hits);
+  publish_calibrate(owner_.runtime_.is_calibrating() || snapshot.calibrating);
+  publish_detector(snapshot.detector_name);
+  publish_traffic_control(owner_.runtime_.config().traffic_generator_mode);
+  publish_csi_sample_spacing(owner_.runtime_.config().csi_sample_spacing);
 }
 
 bool HomeAssistantMqttFrontend::ready_() {
@@ -204,7 +220,7 @@ bool HomeAssistantMqttFrontend::ready_() {
     return false;
   }
   if (settings_.movement_state_topic.empty()) {
-    settings_ = build_frontend_ha_mqtt_settings(owner_.device_config_, owner_.device_info_, "native");
+    settings_ = build_frontend_ha_mqtt_settings(owner_.device_config_, owner_.mqtt_protocol_device_info_(), "native");
   }
   return !settings_.movement_state_topic.empty();
 }
@@ -281,22 +297,6 @@ void HomeAssistantMqttFrontend::publish_diagnostics() {
     }
   }
 }
-
-void HomeAssistantMqttFrontend::publish_state(const RuntimeSnapshot &snapshot) {
-  if (!snapshot.ready_to_publish) {
-    return;
-  }
-  publish_motion(snapshot.motion_state);
-  publish_movement(snapshot.movement_metric);
-  publish_threshold(snapshot.threshold);
-  publish_motion_hits(owner_.runtime_.config().motion_on_hits, owner_.runtime_.config().motion_off_hits);
-  publish_calibrate(owner_.runtime_.is_calibrating() || snapshot.calibrating);
-  publish_detector(snapshot.detector_name);
-  publish_traffic_control(owner_.runtime_.config().traffic_generator_mode);
-  publish_csi_sample_spacing(owner_.runtime_.config().csi_sample_spacing);
-}
-
-void HomeAssistantMqttFrontend::publish_current_state() { publish_state(owner_.runtime_.snapshot()); }
 
 void HomeAssistantMqttFrontend::handle_birth_message_(const std::string &topic, const std::string &payload) {
   if (topic == settings_.birth_topic && frontend_ha_mqtt_enabled() &&
