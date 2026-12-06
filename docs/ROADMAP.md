@@ -47,7 +47,7 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 
 **Limits**: no account, relay, or Internet connection needed. Devices share only results and health, never raw CSI or unnecessary radio identifiers.
 
-**Today**: v3 devices have a stable identity and can find each other to help the browser discover them. They do not share rooms, trust, traffic, or sensing events yet.
+**Today**: v3 devices have a stable identity and can find each other to help the browser discover them. The Home Assistant manager can configure their sensing paths and traffic sources. Autonomous room coordination, trust, and sensing-event exchange remain future work.
 
 **Scope**:
 

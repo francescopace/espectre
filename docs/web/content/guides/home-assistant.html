@@ -5,11 +5,11 @@
 <article class="article guide-article" data-page-toc data-page-path="guides">
     <span class="guide-tag">HOME ASSISTANT · 8 MIN READ</span>
     <h1>Build your Home Assistant dashboard</h1>
-    <p class="article-lead">Build a dashboard for motion, movement history, and sensor controls. Optionally, add the traffic generator app to send traffic to your sensors from Home Assistant.</p>
+    <p class="article-lead">Build a dashboard for motion, movement history, and sensor controls. Use ESPectre Manager to configure sensing paths and send traffic to your sensors from Home Assistant.</p>
 
     <details class="page-toc">
       <summary>Sections</summary>
-      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#ha-before">Requirements</a><a href="#ha-prefix">Find entity IDs</a><a href="#ha-create">Create the dashboard</a><a href="#ha-template">Paste the template</a><a href="#ha-result">Verify the result</a><a href="#ha-traffic-generator">Traffic generator app</a><a href="#ha-troubleshooting">Troubleshooting</a></nav>
+      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#ha-before">Requirements</a><a href="#ha-prefix">Find entity IDs</a><a href="#ha-create">Create the dashboard</a><a href="#ha-template">Paste the template</a><a href="#ha-result">Verify the result</a><a href="#ha-traffic-generator">ESPectre Manager</a><a href="#ha-troubleshooting">Troubleshooting</a></nav>
     </details>
 
     <h2 id="ha-before">Before you start</h2>
@@ -85,44 +85,33 @@
       <li>Press Recalibrate only when the room can stay still. Calibration Active stays on while Lightweight calibration is running.</li>
     </ul>
 
-    <h2 id="ha-traffic-generator">Optional — Run the traffic generator app</h2>
-    <p>The <strong>ESPectre Traffic Generator</strong> is a Home Assistant app (formerly called an add-on) that sends a steady stream of packets from Home Assistant to your sensors. In external mode, several sensors share one multicast stream instead of each sending its own requests to the router. Its sidebar panel switches ESPHome and Native MQTT devices between their own (internal) traffic and this external traffic. You don't need the dashboard above to use it.</p>
+    <h2 id="ha-traffic-generator">Optional — Manage sensing paths in Home Assistant</h2>
+    <p><strong>ESPectre Manager</strong> is a Home Assistant app (formerly called an add-on) that sends a steady stream of packets from Home Assistant to your sensors. In external mode, several sensors share one multicast stream instead of each sending its own requests to the router. Its sidebar panel switches ESPHome and Native MQTT devices between their own (internal) traffic and this external traffic. You don't need the dashboard above to use it.</p>
     <p>You need 64-bit Home Assistant OS (<code>aarch64</code> or <code>amd64</code>), an administrator account, Internet access for the installation, and ESPectre 3.0 firmware (prereleases included). Home Assistant must reach the devices by ping, or on UDP port <code>5555</code>. Ping to the multicast group needs ESPectre 3.1.0 or later. Container, Core, Supervised, and 32-bit installations are not supported. On Home Assistant Container, run the <a href="https://github.com/francescopace/espectre/blob/main/tools/traffic_generator_docker/README.md" target="_blank" rel="noopener">Docker image</a> instead: it sends the same traffic, and its own web UI finds your sensors and switches them to external traffic.</p>
 
     <h3>Install and start the app</h3>
     <ol class="steps-list">
       <li><h3>Add the repository</h3><p>Open <em>Settings → Apps → Install app</em>, then select <em>⋮ → Repositories</em>. Add <code>https://github.com/francescopace/espectre</code> and close the dialog.</p></li>
-      <li><h3>Install ESPectre Traffic Generator</h3><p>Search for the app and select <em>Install</em>. If it does not appear, select <em>⋮ → Check for updates</em>. The first installation can take a few minutes.</p></li>
+      <li><h3>Install ESPectre Manager</h3><p>Search for the app and select <em>Install</em>. If it does not appear, select <em>⋮ → Check for updates</em>. The first installation can take a few minutes.</p></li>
       <li><h3>Start it with the defaults</h3><p>Check <em>Configuration</em> against the settings below. On <em>Info</em>, enable <em>Start on boot</em> and <em>Watchdog</em>, and select <em>Start</em>. Enable <em>Show in sidebar</em>, or select <em>Open Web UI</em>.</p></li>
     </ol>
     <!-- Screenshot source: https://github.com/user-attachments/assets/ad355e81-23cd-42d4-83aa-08133cfd1531 -->
     <figure>
-      <a href="/assets/images/guides/traffic-generator-info.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-info.avif" alt="ESPectre Traffic Generator Info tab with Start on boot, Watchdog, Show in sidebar, and Open Web UI controls" width="1068" height="723" loading="lazy"></a>
-      <figcaption>Start the app and add ESPectre Traffic to the sidebar from the Info tab. Select a screenshot to see it at full size.</figcaption>
+      <a href="/assets/images/guides/traffic-generator-info.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-info.avif" alt="Home Assistant app Info tab with Start on boot, Watchdog, Show in sidebar, and Open Web UI controls" width="1068" height="723" loading="lazy"></a>
+      <figcaption>Start ESPectre Manager and add it to the sidebar from the Info tab. Select a screenshot to see it at full size.</figcaption>
     </figure>
 
     <h3>Check the traffic settings</h3>
-    <p>For a first test, keep <em>Target addresses</em> at <code>239.255.0.1</code> and the rate at <code>100</code> packets per second per target. Leave <em>Source IPv4 address</em> empty. The address, port, and rate must match the devices' external traffic settings; the app does not change them.</p>
-    <p>Set <em>Traffic type</em> to <code>icmp</code> when your sensors run ESPectre 3.1.0 or later. Each sensor answers every ping, and that reply keeps it transmitting while it measures, so an empty room stays quiet. With <code>udp</code>, the default, the sensors send almost nothing back, and the access point can then degrade the signal they measure: an empty room may show motion. Choose <code>udp</code> only to save airtime, or for older firmware on the multicast group. The UDP port, <code>5555</code>, applies only to <code>udp</code>.</p>
-    <p>If multicast does not reach your sensors, list their IPv4 addresses instead, and reserve those addresses in your router. Never send to a sensor both by multicast and by its IP, or from two generators at once. Save and restart the app after changing options.</p>
-    <!-- Screenshot source: https://github.com/user-attachments/assets/f76b0fc0-d770-40d7-8d82-6807fd1de6c7 -->
-    <figure>
-      <a href="/assets/images/guides/traffic-generator-config.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-config.avif" alt="Traffic generator Configuration tab showing multicast target 239.255.0.1, UDP port 5555, 100 packets per second, and an empty source address" width="1068" height="873" loading="lazy"></a>
-      <figcaption>Default settings for a multicast stream. The app's Documentation tab covers the advanced network options.</figcaption>
-    </figure>
+    <p>Open the map and select <em>Home Assistant</em>. Choose <em>Multicast ping</em> for ESPectre 3.1.0 or later, then select your recipients. For older firmware, or if multicast does not reach your sensors, choose <em>Unicast ping</em>. To include a receiver that Home Assistant has not discovered, enter its IPv4 address under <em>Recipients</em>. Changes take effect immediately.</p>
+    <p>On upgrade, the map retains your previous protocol and recipients, including IP addresses outside Home Assistant. For a first installation, leave the network settings in <em>Configuration</em> at their defaults: 100 packets per second, UDP port 5555, and multicast group <code>239.255.0.1</code>. Match the group, port, and rate to the receivers. Reserve unicast addresses in your router.</p>
 
     <h3>Switch devices to external traffic</h3>
     <ol class="steps-list">
-      <li><h3>Find your devices</h3><p>Open <em>ESPectre Traffic</em>. The panel lists the devices already in Home Assistant through ESPHome or MQTT. If a device or its controls are missing, check the integration and enable its traffic entities under <em>Settings → Devices &amp; services → Entities</em>.</p></li>
-      <li><h3>Select External</h3><p>Set a device's <em>Traffic source</em> to <em>External</em>, or select several devices, pick a source below the table, and select <em>Apply</em>. Then confirm. The source survives restarts. Any other source, or <em>Previous internal source</em> in bulk, switches the device back to its own traffic.</p></li>
-      <li><h3>Verify reception and sensing</h3><p>Check <em>RX / s</em>, <em>CSI / s</em>, and <em>Occupancy</em>; the panel refreshes them while it is open. <em>Generator / s</em> is zero in external mode, and <em>TX / s</em> and <em>RX / s</em> count all the device's network traffic. Occupancy here means how much valid CSI the detector receives. Wait until calibration is done, in the device's entities or <a href="/tools/monitor/">Live motion</a>, then walk through the room and check Motion Detected.</p></li>
+      <li><h3>Find your devices</h3><p>Open <em>ESPectre Manager</em>. The map shows the devices already in Home Assistant through ESPHome or MQTT. If a device or its controls are missing, check the integration and enable its traffic entities under <em>Settings → Devices &amp; services → Entities</em>.</p></li>
+      <li><h3>Choose a sensing path</h3><p>Drag between a sensor and Home Assistant to select external traffic. Select Home Assistant to change its protocol and recipients. You can also drag from a sensor to its access point or to a compatible Wi-Fi device. Select a sensor to inspect its path and live sensing quality.</p></li>
+      <li><h3>Verify reception and sensing</h3><p>Select a sensor and check <em>Received</em> and <em>Accepted CSI</em> in its details. The <em>Sensing</em> percentage on the map shows how often the detector receives usable CSI. Wait until calibration is done, in the device's entities or <a href="/tools/monitor/">Live motion</a>, then walk through the room and check Motion Detected.</p></li>
     </ol>
-    <!-- Screenshot source: https://github.com/user-attachments/assets/3701bf3b-38fd-484a-b821-47755c2cc61e -->
-    <figure>
-      <a href="/assets/images/guides/traffic-generator-panel.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-panel.avif" alt="ESPectre Traffic panel with two devices in external mode, traffic and CSI rates, occupancy, Wi-Fi RSSI, and Internal buttons" width="1068" height="471" loading="lazy"></a>
-      <figcaption>Two devices receiving external traffic. The screenshots show version 0.2.0, shared in <a href="https://github.com/francescopace/espectre/issues/168#issuecomment-5746145460" target="_blank" rel="noopener">the original feature request, issue #168</a>.</figcaption>
-    </figure>
-    <div class="note"><em>Stop</em> pauses the traffic but does not change device modes, so switch sensors back to an internal source if they must keep sensing without the app. Sent packets do not prove that devices received them. For missing CSI, VLANs, and other network issues, see the <a href="https://github.com/francescopace/espectre/blob/main/tools/ha_traffic_generator_addon/DOCS.md" target="_blank" rel="noopener">app documentation</a>. Matter devices can receive the traffic: open <a href="/tools/monitor/">Live motion</a>, expand <em>Advanced sensing settings</em>, and set <em>Wi-Fi traffic source</em> to <em>External device</em>.</div>
+    <div class="note">The generator starts when you select the first Home Assistant recipient and stops when you remove the last. Sent packets do not prove that devices received them. For missing CSI, VLANs, and other network issues, see the <a href="https://github.com/francescopace/espectre/blob/main/tools/home_assistant_addon/DOCS.md" target="_blank" rel="noopener">app documentation</a>. Matter devices can receive the traffic: open <a href="/tools/monitor/">Live motion</a>, expand <em>Advanced sensing settings</em>, and set <em>Wi-Fi traffic source</em> to <em>External device</em>.</div>
 
     <h2 id="ha-troubleshooting">Troubleshooting</h2>
     <div class="mini-cards">

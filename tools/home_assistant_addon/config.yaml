@@ -1,7 +1,7 @@
-name: "ESPectre Traffic Generator"
-version: "0.4.1"
+name: "ESPectre Manager"
+version: "0.5.0"
 slug: "espectre_traffic_generator"
-description: "Generate external traffic for ESPectre devices."
+description: "Manage ESPectre sensing paths and traffic sources."
 url: "https://espectre.dev/guides/home-assistant/"
 init: false
 startup: application
@@ -11,24 +11,20 @@ homeassistant_api: true
 ingress: true
 ingress_port: 0
 panel_icon: mdi:ghost
-panel_title: ESPectre Traffic
+panel_title: ESPectre Manager
 panel_admin: true
 arch:
   - aarch64
   - amd64
 options:
-  targets:
-    - "239.255.0.1"
-  protocol: udp
+  multicast_group: ""
   port: 5555
   rate_pps: 100
   source_ip: ""
   multicast_ttl: 8
   dscp: 46
 schema:
-  targets:
-    - str
-  protocol: list(udp|icmp)
+  multicast_group: "str?"
   port: port
   rate_pps: "int(1,1000)"
   source_ip: "str?"

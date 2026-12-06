@@ -18,7 +18,7 @@ Do not target a subnet or limited broadcast address. Those frames usually
 arrive as legacy PHY and do not produce HT20 CSI.
 
 Usage:
-  From tools/ha_traffic_generator_addon/:
+  From tools/home_assistant_addon/:
   python3 espectre_traffic_generator.py start         # Start in background
   python3 espectre_traffic_generator.py stop          # Stop running instance
   python3 espectre_traffic_generator.py status        # Check if running
@@ -208,8 +208,6 @@ class ExternalTrafficGenerator:
             if address.version != 4:
                 raise ValueError("targets must be IPv4 addresses")
             self.targets.append(str(address))
-        if not self.targets:
-            raise ValueError("at least one target is required")
         if not 1 <= int(port) <= 65535:
             raise ValueError("port must be in the 1-65535 range")
         if float(rate_pps) <= 0:
@@ -257,6 +255,8 @@ class ExternalTrafficGenerator:
             return self._thread is not None and self._thread.is_alive()
 
     def start(self):
+        if not self.targets:
+            raise ValueError("at least one target is required")
         with self._lifecycle_lock:
             if self._thread is not None and self._thread.is_alive():
                 return

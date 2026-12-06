@@ -1,15 +1,8 @@
 configuration:
-  targets:
-    name: Target addresses
+  multicast_group:
+    name: Multicast group
     description: >-
-      Keep 239.255.0.1 to send one multicast stream to all ESPectre devices in
-      that group. If multicast does not work, replace it with the devices'
-      IPv4 addresses. Do not enter hostnames or URLs, or target the same device
-      through both multicast and its own address.
-  protocol:
-    name: Traffic type
-    description: >-
-      Choose icmp (ping) in most setups: each device answers every ping, and that reply keeps it transmitting, which avoids false motion in an empty room. Ping to the multicast group needs ESPectre 3.1.0 or later. Keep udp, the default, only to save airtime: UDP markers get no reply, and without steady traffic from the devices the access point can degrade the signal they measure. Their normal updates to Home Assistant are not enough. Ping uses about twice the airtime of udp.
+      IPv4 multicast group used by the map. Leave empty to use the imported group, or 239.255.0.1 on a new installation.
   port:
     name: Destination UDP port
     description: >-

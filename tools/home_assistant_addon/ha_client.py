@@ -8,10 +8,14 @@ import ipaddress
 import math
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
 
 import aiohttp
+
+if __package__:
+    from .network_discovery import advertised_device_id
+else:
+    from network_discovery import advertised_device_id
 
 
 HA_WEBSOCKET = "ws://supervisor/core/websocket"
@@ -19,8 +23,6 @@ UNAVAILABLE = {"unknown", "unavailable", None}
 # Every ESPectre firmware offers these packet modes in its traffic source select,
 # whatever the user named it.
 TRAFFIC_SOURCE_MODES = {"ping", "dns", "dns_tcp"}
-# CSI sample spacing values; ESPHome and Native MQTT expose them as one select.
-SAMPLE_SPACINGS = ("half_slot", "distinct")
 # Integration-owned identifiers, not user-editable entity IDs or display names.
 # The native ESPHome `espectre` component has no default names, so its config keys count too.
 ENTITY_ROLES = {
@@ -30,7 +32,19 @@ ENTITY_ROLES = {
     "traffic_rx": ("sensor", ("traffic_rx_rate",)),
     "accepted": ("sensor", ("csi_accepted_rate",)),
     "occupancy": ("sensor", ("csi_temporal_occupancy", "csi_occupancy")),
+    "movement": ("sensor", ("movement_score", "movement_sensor", "movement")),
+    "detector": ("select", ("detection_profile", "detector_select")),
+    "csi_sample_spacing": ("select", ("csi_packet_spacing", "csi_sample_spacing_select")),
+    "calibrate": ("button", ("recalibrate", "recalibrate_button")),
+    "calibrating": ("binary_sensor", ("calibration_active", "calibration_active_sensor")),
 }
+SENSING_OPTIONS = {"detector": ("lightweight", "high_accuracy"), "csi_sample_spacing": ("half_slot", "distinct")}
+
+
+def supports_control(controls, setting, value):
+    if setting == "calibrate":
+        return value is None and controls.get("calibrate") and not controls.get("calibrating")
+    return setting in SENSING_OPTIONS and value in controls.get(setting, {}).get("options", [])
 
 
 class HomeAssistantError(RuntimeError):
@@ -76,7 +90,7 @@ def select_options(entity, states):
 
 def entity_value(entity, states, *, numeric=False):
     if not entity:
-        return {"value": None, "status": "missing", "updated_at": None}
+        return {"value": None, "status": "missing"}
     state = states.get(entity["entity_id"], {})
     value = state.get("state")
     status = "disabled" if entity.get("disabled_by") else "available"
@@ -92,8 +106,13 @@ def entity_value(entity, states, *, numeric=False):
         except (TypeError, ValueError):
             value, status = None, "unavailable"
     return {"value": value, "status": status,
-            "updated_at": state.get("last_reported") or state.get("last_updated"),
             "entity_id": entity["entity_id"]}
+
+
+def discovery_key(value):
+    """Use a full device UUID or hardware address, never a display name."""
+    key = str(value or "").lower().removeprefix("uuid:").replace("-", "").replace(":", "")
+    return key if re.fullmatch(r"[a-f0-9]{32}|[a-f0-9]{12}", key) else None
 
 
 def device_ip(device):
@@ -131,10 +150,9 @@ def device_chip(device):
     return "ESP32" if chips and not variants else None
 
 
-def build_inventory(devices, entities, state_list, areas):
+def build_inventory(devices, entities, state_list):
     """Return only ESPectre devices, with fail-closed control eligibility."""
     states = {state["entity_id"]: state for state in state_list}
-    area_names = {area["area_id"]: area["name"] for area in areas}
     grouped = {}
     for entity in entities:
         if entity.get("device_id"):
@@ -144,8 +162,9 @@ def build_inventory(devices, entities, state_list, areas):
         candidates, signals = {}, []
         for entity in grouped.get(device["id"], []):
             options = select_options(entity, states)
-            role = ("source" if TRAFFIC_SOURCE_MODES <= options else
-                    "spacing" if set(SAMPLE_SPACINGS) <= options else entity_role(entity))
+            role = "source" if TRAFFIC_SOURCE_MODES <= options else entity_role(entity)
+            if not role:
+                role = next((key for key, values in SENSING_OPTIONS.items() if set(values) == options), None)
             if role:
                 candidates.setdefault(role, []).append(entity)
             elif is_wifi_signal(entity, states):
@@ -157,17 +176,14 @@ def build_inventory(devices, entities, state_list, areas):
             candidates["rssi"] = signals[:1]
         roles = {key: values[0] for key, values in candidates.items() if len(values) == 1}
         fields = {key: entity_value(roles.get(key), states, numeric=key in
-                  {"generator", "traffic", "traffic_rx", "accepted", "occupancy", "rssi"})
-                  for key in ("source", "spacing", "rssi", *ENTITY_ROLES)}
+                  {"generator", "traffic", "traffic_rx", "accepted", "occupancy", "rssi", "movement"})
+                  for key in ("source", "rssi", *ENTITY_ROLES)}
         # The source select offers `external` next to the internal packet modes.
         control = fields["source"]
         options = select_options(roles.get("source", {}), states)
         # Keep the firmware's order; it differs by chip, for example without `wifi_raw`.
         modes = [option for option in states.get(roles.get("source", {}).get("entity_id"), {})
                  .get("attributes", {}).get("options", []) if isinstance(option, str)]
-        internal_mode = control["value"] if control["value"] not in {None, "external"} else None
-        fields["ownership"] = dict(control, value=None if control["value"] is None else
-                                   ("external" if control["value"] == "external" else "internal"))
         reason = None
         if device.get("disabled_by"):
             reason = "Device is disabled in Home Assistant."
@@ -183,16 +199,23 @@ def build_inventory(devices, entities, state_list, areas):
         can_refresh = bool(refresh and not refresh.get("disabled_by") and refresh_state
                            and refresh_state.get("state") != "unavailable"
                            and not device.get("disabled_by"))
+        controls = {}
+        for key, allowed in SENSING_OPTIONS.items():
+            value = fields[key]["value"]
+            if value in allowed:
+                offered = select_options(roles[key], states)
+                controls[key] = {"value": value, "options": [v for v in allowed if v in offered]}
+        calibrate = roles.get("calibrate", {})
+        button_state = states.get(calibrate.get("entity_id"))
+        controls["calibrate"] = bool(fields["detector"]["value"] == "lightweight" and button_state
+                                     and button_state.get("state") != "unavailable" and not calibrate.get("disabled_by"))
+        controls["calibrating"] = fields["calibrating"]["value"] == "on"
         result.append({
             "id": device["id"], "name": device.get("name_by_user") or device.get("name") or device["id"],
-            "area": area_names.get(device.get("area_id")),
             "ip_address": device_ip(device),
             "chip": device_chip(device),
-            "integration": ", ".join(sorted({e.get("platform", "") for e in
-                                            grouped.get(device["id"], [])})),
             "fields": fields, "can_control": reason is None, "reason": reason,
-            "can_refresh": can_refresh, "internal_mode": internal_mode, "modes": modes,
-            "can_set_spacing": reason is None and fields["spacing"]["value"] in SAMPLE_SPACINGS,
+            "can_refresh": can_refresh, "modes": modes, "sensing_controls": controls,
         })
     return sorted(result, key=lambda row: (row["name"].casefold(), row["id"]))
 
@@ -263,6 +286,62 @@ class Connection:
         finally:
             self.pending.pop(command_id, None)
 
+    async def discovery_snapshot(self, wanted):
+        """Return registry IP matches and advertised UPnP hardware at each IPv4 address."""
+        records = {}
+        try:
+            async with asyncio.timeout(1.5):
+                await asyncio.gather(*(self.command(kind + "/subscribe_discovery")
+                                       for kind in ("zeroconf", "ssdp")), return_exceptions=True)
+                while True:
+                    event = await self.events.get()
+                    if event is None:
+                        break
+                    for item in event.get("remove", []):
+                        records.pop(item.get("name") or (item.get("ssdp_st"), item.get("ssdp_location")), None)
+                    for item in event.get("add", []):
+                        hardware = None
+                        if item.get("ssdp_location"):
+                            name = (item.get("ssdp_st"), item["ssdp_location"])
+                            keys = {discovery_key(item.get("ssdp_udn")),
+                                    discovery_key(str(item.get("ssdp_usn", "")).split("::")[0])}
+                            addresses = [device_ip({"configuration_url": item["ssdp_location"]})]
+                            upnp = item.get("upnp") or {}
+                            hardware = upnp.get("modelName"), upnp.get("manufacturer")
+                        elif item.get("type"):
+                            properties = item.get("properties") or {}
+                            if properties.get("md") == "Google Cast Group":
+                                continue
+                            name = item["name"]
+                            keys = {discovery_key(properties.get(k)) for k in ("id", "uuid", "mac", "mac_address")}
+                            keys.add(advertised_device_id(item["type"], item.get("port"), properties))
+                            addresses = item.get("ip_addresses", [])
+                        else:
+                            continue
+                        ips = set()
+                        for value in addresses:
+                            try:
+                                ips.add(str(ipaddress.IPv4Address(value)))
+                            except (ValueError, TypeError):
+                                continue
+                        records[name] = (keys & wanted, ips, hardware)
+        except (HomeAssistantError, TimeoutError):
+            pass
+        matches = {}
+        hardware_by_ip = {}
+        for keys, ips, hardware in records.values():
+            if hardware:
+                for ip in ips:
+                    hardware_by_ip.setdefault(ip, []).append(hardware)
+            for key in keys:
+                matches.setdefault(key, set()).update(ips)
+        return matches, hardware_by_ip
+
+    async def registry_snapshot(self):
+        return await asyncio.gather(self.command("config/device_registry/list"),
+                                    self.command("config/entity_registry/list"),
+                                    self.command("get_states"))
+
     async def inventory(self):
         if not self.dhcp_started:
             self.dhcp_started = True
@@ -272,14 +351,11 @@ class Connection:
             except (HomeAssistantError, TimeoutError):
                 # DHCP is optional; controls and other diagnostics remain available.
                 pass
-        devices = await self.command("config/device_registry/list")
-        entities = await self.command("config/entity_registry/list")
-        areas = await self.command("config/area_registry/list")
-        states = await self.command("get_states")
+        devices, entities, states = await self.registry_snapshot()
         network_addresses(devices, self.addresses)
         if self.enrich:
-            await self.enrich(devices, entities, states, areas)
-        return devices, entities, states, areas
+            await self.enrich(devices, entities, states)
+        return devices, entities, states
 
 
 class HomeAssistant:
@@ -287,29 +363,27 @@ class HomeAssistant:
         self.token = token
         self.endpoint = endpoint
         self.confirmation_timeout = confirmation_timeout
-        self.models = {}
-        # Last internal packet seen per device, restored when leaving external.
-        self.internal_modes = {}
+        self.esphome_metadata = {}
 
-    async def enrich(self, session, devices, entities, states, areas):
-        """Read ESPHome's original model, which HA may replace with project.name."""
-        eligible = {row["id"] for row in build_inventory(devices, entities, states, areas)}
+    async def enrich(self, session, devices, entities, states):
+        """Read the configured host and original chip model from ESPHome diagnostics."""
+        eligible = {row["id"] for row in build_inventory(devices, entities, states)}
         entries = {}
         for entity in entities:
             if entity.get("platform") == "esphome" and entity.get("config_entry_id"):
                 entries.setdefault(entity.get("device_id"), set()).add(entity["config_entry_id"])
         active = {entry for values in entries.values() for entry in values}
-        self.models = {key: value for key, value in self.models.items() if key in active}
+        self.esphome_metadata = {key: value for key, value in self.esphome_metadata.items() if key in active}
         base = self.endpoint.rsplit("/", 1)[0].replace("ws:", "http:", 1).replace("wss:", "https:", 1)
         for device in devices:
             candidates = entries.get(device["id"], set()) & set(device.get("config_entries", []))
-            if device["id"] not in eligible or device_chip(device) or len(candidates) != 1:
+            if device["id"] not in eligible or len(candidates) != 1 or (device_chip(device) and device_ip(device)):
                 continue
             entry = next(iter(candidates))
             now = asyncio.get_running_loop().time()
-            cached = self.models.get(entry)
+            cached = self.esphome_metadata.get(entry)
             if not cached or cached[0] <= now or cached[1] != device.get("sw_version"):
-                model = None
+                model = address = None
                 try:
                     async with session.get(
                         base + "/api/diagnostics/config_entry/" + quote(entry, safe=""),
@@ -318,14 +392,21 @@ class HomeAssistant:
                     ) as response:
                         if response.status == 200:
                             payload = await response.json()
-                            info = payload["data"]["storage_data"]["device_info"]
-                            model = device_chip({"model": info["model"]})
-                except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError):
+                            diagnostics = payload.get("data") or {}
+                            info = diagnostics.get("storage_data", {}).get("device_info", {})
+                            model = device_chip({"model": info.get("model")})
+                            host = diagnostics.get("config", {}).get("data", {}).get("host")
+                            if isinstance(host, str):
+                                address = str(ipaddress.IPv4Address(host))
+                except (aiohttp.ClientError, TimeoutError, ValueError, AttributeError, TypeError):
                     # Metadata is optional; never prevent controls or leak diagnostics.
                     pass
-                cached = (now + (3600 if model else 60), device.get("sw_version"), model)
-                self.models[entry] = cached
-            device["_esphome_model"] = cached[2]
+                cached = (now + 60, device.get("sw_version"), model, address)
+                self.esphome_metadata[entry] = cached
+            if not device_chip(device):
+                device["_esphome_model"] = cached[2]
+            if cached[3] and not device_ip(device) and sum(entry in entries.get(key, ()) for key in eligible) == 1:
+                device["_network_ip"] = cached[3]
 
     @asynccontextmanager
     async def connect(self):
@@ -340,8 +421,8 @@ class HomeAssistant:
                         await websocket.send_json({"type": "auth", "access_token": self.token})
                         if (await websocket.receive_json()).get("type") != "auth_ok":
                             raise HomeAssistantError("Home Assistant API authorization failed.")
-                    async def enrich(devices, entities, states, areas):
-                        await self.enrich(session, devices, entities, states, areas)
+                    async def enrich(devices, entities, states):
+                        await self.enrich(session, devices, entities, states)
                     connection = Connection(websocket, enrich)
                     try:
                         yield connection
@@ -350,72 +431,49 @@ class HomeAssistant:
         except (aiohttp.ClientError, TimeoutError, ValueError, TypeError) as error:
             raise HomeAssistantError("Home Assistant is unavailable or timed out. The panel reconnects by itself.") from error
 
-    async def snapshot(self):
+    async def set_source(self, device_id, mode, *, before_write=None):
+        """Resolve the current HA select, apply the mode, and verify device state."""
+        await self.set_control(device_id, "source", mode, before_write=before_write)
+
+    async def set_control(self, device_id, key, value, *, before_write=None):
         async with self.connect() as connection:
-            return build_inventory(*(await connection.inventory()))
-
-    async def act(self, device_ids, mode):
-        """Select `mode` on each device, or `internal` for the internal source it last used."""
-        def choose(device_id, row):
-            if row["internal_mode"]:
-                self.internal_modes[device_id] = row["internal_mode"]
-            option = self.internal_modes.get(device_id, "ping") if mode == "internal" else mode
-            return option, None if option in row["modes"] else "This device does not offer " + option + "."
-        return await self.select(device_ids, "source", choose)
-
-    async def set_spacing(self, device_ids, spacing):
-        """Select the CSI sample spacing on each device that exposes it."""
-        def choose(_device_id, row):
-            return spacing, None if row["can_set_spacing"] else "This device has no packet spacing setting."
-        return await self.select(device_ids, "spacing", choose)
-
-    async def select(self, device_ids, field, choose):
-        """Write one select per device, then confirm it from the returned state.
-
-        Resolve fresh registry entries; never accept entity IDs or services from the browser."""
-        async with self.connect() as connection:
-            inventory = await connection.inventory()
-            rows = {row["id"]: row for row in build_inventory(*inventory)}
-            results, pending = [], {}
-            for device_id in device_ids:
-                row = rows.get(device_id)
-                result = {"id": device_id, "status": "error", "message": "Device is no longer available."}
-                results.append(result)
-                if row is None:
-                    continue
-                if not row["can_control"]:
-                    result["message"] = row["reason"]
-                    continue
-                option, problem = choose(device_id, row)
-                result["option"] = option
-                if problem:
-                    result["message"] = problem
-                    continue
-                if row["fields"][field]["value"] == option:
-                    result.update(status="unchanged", message="Already " + option + ".")
-                    continue
-                entity_id = row["fields"][field]["entity_id"]
-                try:
-                    await connection.command("call_service", domain="select", service="select_option",
-                                             target={"entity_id": entity_id}, service_data={"option": option})
-                except HomeAssistantError:
-                    result["message"] = "Home Assistant rejected the action."
-                    continue
-                result.update(status="unconfirmed", message="Sent, but not confirmed yet. This clears when the device confirms.")
-                pending[entity_id] = (result, option)
+            devices, entities, states = await connection.registry_snapshot()
+            rows = build_inventory(devices, entities, states)
+            row = next((row for row in rows if row["id"] == device_id), None)
+            if row is None:
+                raise HomeAssistantError("Device is no longer available.")
+            if not row["can_control"]:
+                raise HomeAssistantError(row["reason"])
+            if key == "source":
+                if value not in row["modes"]:
+                    raise HomeAssistantError(f"{row['name']} does not offer {value}.")
+            elif not supports_control(row["sensing_controls"], key, value):
+                raise HomeAssistantError("This sensor does not currently offer the requested sensing control.")
+            entity = row["fields"][key]["entity_id"]
+            if key == "calibrate":
+                await connection.command("call_service", domain="button", service="press",
+                                         target={"entity_id": entity}, service_data={})
+                return {**row["sensing_controls"], "calibrating": True}
+            if row["fields"][key]["value"] == value:
+                return row["sensing_controls"]
+            if before_write:
+                before_write(row["fields"][key]["value"])
+            await connection.command("call_service", domain="select", service="select_option",
+                                     target={"entity_id": entity}, service_data={"option": value})
             deadline = asyncio.get_running_loop().time() + self.confirmation_timeout
             while True:
                 states = await connection.command("get_states")
-                for state in states:
-                    if state["entity_id"] in pending and state.get("state") == pending[state["entity_id"]][1]:
-                        result, option = pending.pop(state["entity_id"])
-                        result.update(status="confirmed", message="Now " + option + ".")
-                if not pending or asyncio.get_running_loop().time() >= deadline:
-                    break
+                if any(state["entity_id"] == entity and state.get("state") == value for state in states):
+                    if key != "source":
+                        confirmed = build_inventory(devices, entities, states)
+                        for item in confirmed:
+                            if item["id"] == device_id:
+                                return item["sensing_controls"]
+                        raise HomeAssistantError("Device is no longer available.")
+                    return
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise HomeAssistantError(f"{row['name']} did not confirm {value}.")
                 await asyncio.sleep(0.25)
-            devices, entities, _, areas = inventory
-            return {"results": results, "devices": build_inventory(devices, entities, states, areas),
-                    "read_at": datetime.now(timezone.utc).isoformat()}
 
 
 class HomeAssistantFeed:
@@ -465,12 +523,12 @@ class HomeAssistantFeed:
                 await asyncio.sleep(2)
 
     async def session(self, connection):
-        for event_type in ("state_changed", "device_registry_updated", "entity_registry_updated", "area_registry_updated"):
+        for event_type in ("state_changed", "device_registry_updated", "entity_registry_updated"):
             await connection.command("subscribe_events", event_type=event_type)
         inventory = await connection.inventory()
-        devices, entities, state_list, areas = inventory
+        devices, entities, state_list = inventory
         states = {state["entity_id"]: state for state in state_list}
-        rows = build_inventory(devices, entities, list(states.values()), areas)
+        rows = build_inventory(devices, entities, list(states.values()))
         self.publish({"devices": rows})
 
         async def diagnostics():
@@ -505,7 +563,7 @@ class HomeAssistantFeed:
                     # Registry reads happen only at connection and on registry changes.
                     refresh.cancel()
                     await asyncio.gather(refresh, return_exceptions=True)
-                    devices, entities, state_list, areas = await connection.inventory()
+                    devices, entities, state_list = await connection.inventory()
                     states = {state["entity_id"]: state for state in state_list}
                 else:
                     data = event.get("data", {})
@@ -523,7 +581,7 @@ class HomeAssistantFeed:
                         states.pop(entity_id, None)
                     else:
                         states[entity_id] = state
-                rows = build_inventory(devices, entities, list(states.values()), areas)
+                rows = build_inventory(devices, entities, list(states.values()))
                 self.publish({"devices": rows})
                 if refresh.done():
                     refresh = asyncio.create_task(diagnostics())

@@ -12,7 +12,7 @@ libusb-package==1.0.30.1 ; sys_platform == "darwin"  # bundled libusb for native
 pyusb==1.3.1 ; sys_platform == "darwin"
 
 # Host-side CLI/runtime dependencies exercised in tests
--r tools/ha_traffic_generator_addon/requirements.txt  # Home Assistant panel and internal API client
+-r tools/home_assistant_addon/requirements.txt  # Home Assistant panel and internal API client
 paho-mqtt==2.1.0        # required by ESPHome 2026.11.1
 click==8.5.0            # required by ESPHome 2026.11.1
 requests==2.34.2        # required by ESPHome 2026.11.1

@@ -19,15 +19,15 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from urllib.error import HTTPError
 
 import numpy as np
 import pytest
 
-from tools.ha_traffic_generator_addon import espectre_traffic_generator
-from tools.ha_traffic_generator_addon import traffic as traffic_addon
-from tools.ha_traffic_generator_addon import ha_client, panel
+from tools.home_assistant_addon import espectre_traffic_generator
+from tools.home_assistant_addon import traffic as traffic_addon
+from tools.home_assistant_addon import ha_client, panel
 from tools.traffic_generator_docker import devices as standalone_devices
 from tools.traffic_generator_docker import server as standalone
 from tools.lib import dataset_metadata
@@ -1178,13 +1178,14 @@ _TRAFFIC_SOURCE_OPTIONS = ["ping", "dns", "dns_tcp", "wifi_raw", "external"]
 
 def _ha_panel_inventory(platform="esphome", version=3, source="ping"):
     devices = [{"id": "sensor-a", "name": "ESPectre kitchen", "name_by_user": "Kitchen",
-                "manufacturer": "ESPectre" if platform == "mqtt" else "Espressif", "area_id": "kitchen"}]
+                "manufacturer": "ESPectre" if platform == "mqtt" else "Espressif"}]
     entities, states = [], []
-    values = {"source": source, "spacing": "half_slot", "refresh": "unknown",
+    values = {"source": source, "refresh": "unknown",
               "generator": "0", "traffic": "5", "traffic_rx": "100",
-              "accepted": "99.5", "occupancy": "98", "rssi": "-54"}
-    options = {"source": _TRAFFIC_SOURCE_OPTIONS, "spacing": ha_client.SAMPLE_SPACINGS}
-    roles = {"source": ("select", ("csi_traffic_source",)), "spacing": ("select", ("csi_packet_spacing",)),
+              "accepted": "99.5", "occupancy": "98", "rssi": "-54", "movement": "0.68",
+              "detector": "lightweight", "csi_sample_spacing": "half_slot", "calibrating": "off", "calibrate": "unknown"}
+    options = {"source": _TRAFFIC_SOURCE_OPTIONS, **ha_client.SENSING_OPTIONS}
+    roles = {"source": ("select", ("csi_traffic_source",)),
              **ha_client.ENTITY_ROLES, "rssi": ("sensor", ("wifi_rssi",))}
     for role, (domain, (suffix, *_)) in roles.items():
         name = suffix.replace("_", " ").title()
@@ -1202,37 +1203,29 @@ def _ha_panel_inventory(platform="esphome", version=3, source="ping"):
                        "attributes": {"options": list(options[role])} if role in options else
                        {"device_class": "signal_strength", "unit_of_measurement": "dBm"} if role == "rssi" else {},
                        "last_updated": "2026-09-19T10:00:00+00:00"})
-    return devices, entities, states, [{"area_id": "kitchen", "name": "Kitchen"}]
+    return devices, entities, states
 
 
 @pytest.mark.parametrize("platform,version", [("esphome", 1), ("esphome", 2), ("esphome", 3), ("mqtt", 1)])
 def test_ha_panel_recognizes_registry_identity_after_ha_renames(platform, version):
     inventory = _ha_panel_inventory(platform, version)
     row, = ha_client.build_inventory(*inventory)
-    assert row["name"] == row["area"] == "Kitchen"
+    assert row["name"] == "Kitchen"
     assert row["can_control"] and row["can_refresh"]
-    assert row["fields"]["ownership"]["value"] == "internal"
+    assert row["fields"]["source"]["value"] == "ping"
     assert row["fields"]["generator"]["value"] == 0
     assert row["fields"]["traffic"]["value"] == 5
     assert row["fields"]["traffic_rx"]["value"] == 100
     assert row["fields"]["accepted"]["value"] == 99.5
     assert row["fields"]["occupancy"]["value"] == 98
+    assert row["fields"]["movement"]["value"] == 0.68
+    assert row["sensing_controls"]["calibrate"]
     assert row["fields"]["rssi"]["value"] == -54
-
-
-@pytest.mark.parametrize("source,ownership,internal_mode", [
-    ("dns", "internal", "dns"), ("external", "external", None)])
-def test_ha_panel_derives_ownership_from_the_single_traffic_source_select(source, ownership, internal_mode):
-    row, = ha_client.build_inventory(*_ha_panel_inventory(source=source))
-    assert row["can_control"]
-    assert row["fields"]["ownership"]["value"] == ownership
-    assert row["fields"]["ownership"]["entity_id"] == "select.renamed_source"
-    assert row["internal_mode"] == internal_mode
 
 
 @pytest.mark.parametrize("manufacturer", ["ESPectre", "https://espectre.dev"])
 def test_ha_panel_excludes_supervisor_apps_from_sensor_inventory(manufacturer):
-    devices, entities, states, areas = _ha_panel_inventory("mqtt")
+    devices, entities, states = _ha_panel_inventory("mqtt")
     devices[0]["entry_type"] = None
     devices.append({
         "id": "traffic-app", "name": "ESPectre Traffic Generator",
@@ -1246,7 +1239,7 @@ def test_ha_panel_excludes_supervisor_apps_from_sensor_inventory(manufacturer):
         "disabled_by": "integration",
     })
 
-    row, = ha_client.build_inventory(devices, entities, states, areas)
+    row, = ha_client.build_inventory(devices, entities, states)
 
     assert row["id"] == "sensor-a"
     assert row["can_control"] and row["can_refresh"]
@@ -1298,7 +1291,7 @@ def test_ha_panel_dhcp_matches_mac_not_name_and_updates_addresses():
 
 @pytest.mark.parametrize("case", ["disabled", "device_disabled", "offline", "ambiguous", "options"])
 def test_ha_panel_rejects_unavailable_or_ambiguous_controls(case):
-    devices, entities, states, areas = _ha_panel_inventory("mqtt")
+    devices, entities, states = _ha_panel_inventory("mqtt")
     if case == "disabled":
         entities[0]["disabled_by"] = "user"
     elif case == "device_disabled":
@@ -1310,24 +1303,24 @@ def test_ha_panel_rejects_unavailable_or_ambiguous_controls(case):
         states.append(dict(states[0], entity_id="select.duplicate"))
     else:
         states[0]["attributes"]["options"] = ["ping", "dns", "dns_tcp"]
-    row, = ha_client.build_inventory(devices, entities, states, areas)
+    row, = ha_client.build_inventory(devices, entities, states)
     assert not row["can_control"]
     assert row["reason"]
 
 
 def test_ha_panel_recognizes_devices_only_by_traffic_source_options():
-    devices, entities, states, areas = _ha_panel_inventory()
+    devices, entities, states = _ha_panel_inventory()
     for entity in entities:
         entity["unique_id"] = "unrelated-identifier"
         entity["name"] = "CSI Accepted Rate"
-    row, = ha_client.build_inventory(devices, entities, states, areas)
+    row, = ha_client.build_inventory(devices, entities, states)
     assert row["can_control"] and not row["can_refresh"]
     assert row["fields"]["accepted"]["status"] == "missing"
     for options in (["ping", "dns"], ["internal", "external"]):
         changed = [dict(states[0], attributes={"options": options}), *states[1:]]
-        assert ha_client.build_inventory(devices, entities, changed, areas) == []
+        assert ha_client.build_inventory(devices, entities, changed) == []
     # HA gives disabled entities no state, so a disabled select hides the device.
-    assert ha_client.build_inventory(devices, entities, states[1:], areas) == []
+    assert ha_client.build_inventory(devices, entities, states[1:]) == []
 
 
 _UPSTREAM_ROLES = ["source", "generator", "traffic", "traffic_rx", "accepted", "occupancy"]
@@ -1370,7 +1363,7 @@ def _upstream_inventory(names=_UPSTREAM_RECOMMENDED, options=_TRAFFIC_SOURCE_OPT
                          "entity_category": category})
         states.append({"entity_id": entities[-1]["entity_id"], "state": str(-61 - index),
                        "attributes": {"device_class": "signal_strength", "unit_of_measurement": "dBm"}})
-    return devices, entities, states, []
+    return devices, entities, states
 
 
 @pytest.mark.parametrize("names,options,diagnostics,layout,refresh", [
@@ -1390,36 +1383,20 @@ def test_ha_panel_recognizes_the_upstream_esphome_component(names, options, diag
     assert row["can_control"] and row["reason"] is None and row["chip"] == "ESP32-C6"
     assert row["can_refresh"] == bool(refresh)
     assert row["fields"]["refresh"].get("entity_id") == ("button.living_room_refresh" if refresh else None)
-    assert row["fields"]["ownership"]["value"] == "internal" and row["internal_mode"] == "ping"
+    assert row["fields"]["source"]["value"] == "ping"
     assert row["fields"]["rssi"]["value"] == -61
     recognized = diagnostics and names is not _UPSTREAM_CUSTOM
     assert [row["fields"][role]["value"] for role in _UPSTREAM_ROLES[1:]] == (
         [100, 101, 3, 99, 97] if recognized else [None] * 5)
 
 
-def test_ha_panel_reads_the_packet_spacing_select_of_newer_upstream_versions():
-    """ESPHome after 2026.10 adds CSI Packet Spacing and Detection Profile selects."""
-    devices, entities, states, areas = _upstream_inventory(refresh="Refresh Diagnostics")
-    for role, name, options, value in (
-            ("profile", "Detection Profile", ["lightweight", "high_accuracy"], "lightweight"),
-            ("spacing", "CSI Packet Spacing", list(ha_client.SAMPLE_SPACINGS), "distinct")):
-        entities.append({"entity_id": f"select.living_room_{role}", "device_id": "upstream-a",
-                         "platform": "esphome", "unique_id": _upstream_unique_id("select", name, "v3")})
-        states.append({"entity_id": entities[-1]["entity_id"], "state": value,
-                       "attributes": {"options": options}})
-    row, = ha_client.build_inventory(devices, entities, states, areas)
-    assert row["can_control"] and row["can_refresh"] and row["can_set_spacing"]
-    assert row["fields"]["spacing"]["value"] == "distinct"
-    assert row["fields"]["ownership"]["entity_id"] == "select.living_room_source"
-
-
 def test_ha_panel_drops_a_field_that_two_upstream_entities_claim():
-    devices, entities, states, areas = _upstream_inventory()
+    devices, entities, states = _upstream_inventory()
     occupancy = entities[_UPSTREAM_ROLES.index("occupancy")]
     entities.append(dict(occupancy, entity_id="sensor.living_room_csi_occupancy",
                          unique_id="a0b1c2d3e4f5/0/sensor/CSI Occupancy"))
     states.append({"entity_id": "sensor.living_room_csi_occupancy", "state": "96", "attributes": {}})
-    row, = ha_client.build_inventory(devices, entities, states, areas)
+    row, = ha_client.build_inventory(devices, entities, states)
     assert row["fields"]["occupancy"]["status"] == "missing"
     assert row["fields"]["accepted"]["value"] == 99
 
@@ -1503,14 +1480,15 @@ class _PanelHomeAssistantServer:
                 result = {"context": {"id": "test"}}
             else:
                 index = {"config/device_registry/list": 0, "config/entity_registry/list": 1,
-                         "get_states": 2, "config/area_registry/list": 3}[kind]
+                         "get_states": 2}[kind]
                 result = self.inventory[index]
             await websocket.send_json({"id": command["id"], "type": "result", "success": True, "result": result})
         return websocket
 
 
 @pytest.mark.parametrize("status,payload,expected", [
-    (200, {"data": {"storage_data": {"device_info": {"model": "esp32-c3"}}}}, "ESP32-C3"),
+    (200, {"data": {"storage_data": {"device_info": {"model": "esp32-c3"}},
+                    "config": {"data": {"host": "192.168.1.30"}}}}, "ESP32-C3"),
     (200, {"data": {"storage_data": {"device_info": {"model": "esp32-s3"}}}}, "ESP32-S3"),
     (200, {"data": None}, None),
     (200, {"data": {}}, None),
@@ -1538,17 +1516,22 @@ def test_ha_panel_esphome_model_uses_optional_cached_diagnostics(status, payload
         async with TestServer(app) as server:
             ha = ha_client.HomeAssistant("test-supervisor-secret",
                                          endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"))
+            async def snapshot():
+                async with ha.connect() as connection:
+                    return ha_client.build_inventory(*(await connection.inventory()))
             for _ in range(2):
-                row, = await ha.snapshot()
+                row, = await snapshot()
                 assert row["chip"] == expected
+                if expected == "ESP32-C3":
+                    assert row["ip_address"] == "192.168.1.30"
                 assert row["can_control"]
             assert len(requests) == 1
             fake.inventory[0][0]["sw_version"] = "new firmware"
-            await ha.snapshot()
+            await snapshot()
             assert len(requests) == 2
             assert not any(call["type"] == "call_service" for call in fake.calls)
             fake.inventory[0][0]["model"] = "ESP32-C6"
-            assert (await ha.snapshot())[0]["chip"] == "ESP32-C6"
+            assert (await snapshot())[0]["chip"] == "ESP32-C6"
             assert len(requests) == 2
     asyncio.run(exercise())
 
@@ -1566,90 +1549,43 @@ def test_ha_panel_actions_use_internal_services_and_check_returned_state(outcome
             ha = ha_client.HomeAssistant("test-supervisor-secret",
                                          endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"),
                                          confirmation_timeout=0)
-            assert (await ha.snapshot())[0]["can_control"]
+            with pytest.raises(ha_client.HomeAssistantError, match="no longer available"):
+                await ha.set_source("unknown-device", "external")
+            with pytest.raises(ha_client.HomeAssistantError, match="does not offer"):
+                await ha.set_source("sensor-a", "unsupported")
             assert all(call["type"] != "call_service" for call in fake.calls)
-            data = await ha.act(["sensor-a", "unknown-device"], "external")
-            assert [result["status"] for result in data["results"]] == [outcome, "error"]
+            if outcome == "confirmed":
+                await ha.set_source("sensor-a", "external")
+                await ha.set_source("sensor-a", "external")
+            else:
+                message = "did not confirm" if outcome == "unconfirmed" else "rejected"
+                with pytest.raises(ha_client.HomeAssistantError, match=message):
+                    await ha.set_source("sensor-a", "external")
             writes = [call for call in fake.calls if call["type"] == "call_service"]
             assert len(writes) == 1
             assert writes[0]["target"] == {"entity_id": "select.renamed_source"}
             assert writes[0]["service_data"] == {"option": "external"}
-            assert "test-supervisor-secret" not in json.dumps(data)
-            assert "private details" not in json.dumps(data)
-            if outcome == "confirmed":
-                assert (await ha.act(["sensor-a"], "external"))["results"][0]["status"] == "unchanged"
-                assert (await ha.act(["sensor-a"], "internal"))["results"][0]["status"] == "confirmed"
     asyncio.run(exercise())
 
 
-def test_ha_panel_single_source_select_restores_the_previous_internal_packet():
+def test_ha_panel_sensing_controls_use_confirmed_ha_settings_and_gate_calibration():
     async def exercise():
         from aiohttp import web
         from aiohttp.test_utils import TestServer
         fake = _PanelHomeAssistantServer()
-        fake.inventory = _ha_panel_inventory(source="dns")
         app = web.Application()
         app.router.add_get("/core/websocket", fake.websocket)
         async with TestServer(app) as server:
             ha = ha_client.HomeAssistant("test-supervisor-secret",
-                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"),
-                                         confirmation_timeout=0)
-            assert (await ha.act(["sensor-a"], "external"))["results"][0]["status"] == "confirmed"
-            assert (await ha.act(["sensor-a"], "internal"))["results"][0]["status"] == "confirmed"
-            # Any option the select offers works directly, and `internal` keeps the last internal one.
-            assert (await ha.act(["sensor-a"], "wifi_raw"))["results"][0]["option"] == "wifi_raw"
-            assert (await ha.act(["sensor-a"], "external"))["results"][0]["status"] == "confirmed"
-            restored, = (await ha.act(["sensor-a"], "internal"))["results"]
-            assert restored["status"] == "confirmed" and restored["option"] == "wifi_raw"
-            rejected, = (await ha.act(["sensor-a"], "flood"))["results"]
-            assert rejected["status"] == "error" and rejected["option"] == "flood"
-            writes = [call for call in fake.calls if call["type"] == "call_service"]
-            assert [call["target"] for call in writes] == [{"entity_id": "select.renamed_source"}] * 5
-            assert [call["service_data"]["option"] for call in writes] == [
-                "external", "dns", "wifi_raw", "external", "wifi_raw"]
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("case", ["available", "unavailable", "missing", "device_disabled"])
-def test_ha_panel_offers_sample_spacing_only_through_a_usable_select(case):
-    devices, entities, states, areas = _ha_panel_inventory()
-    spacing = next(state for state in states if state["entity_id"] == "select.renamed_spacing")
-    if case == "unavailable":
-        spacing["state"] = "unavailable"
-    elif case == "missing":
-        entities = [entity for entity in entities if entity["entity_id"] != "select.renamed_spacing"]
-    elif case == "device_disabled":
-        devices[0]["disabled_by"] = "user"
-    row, = ha_client.build_inventory(devices, entities, states, areas)
-    assert row["can_set_spacing"] == (case == "available")
-    assert row["fields"]["spacing"]["value"] == ("half_slot" if case in {"available", "device_disabled"} else None)
-    # The traffic source select stays the device's control, whatever happens to the spacing select.
-    assert row["fields"]["source"]["entity_id"] == "select.renamed_source"
-
-
-def test_ha_panel_sets_sample_spacing_through_its_select_and_confirms_it():
-    async def exercise():
-        from aiohttp import web
-        from aiohttp.test_utils import TestServer
-        fake = _PanelHomeAssistantServer()
-        upstream = _upstream_inventory()
-        for index in range(3):
-            fake.inventory[index].extend(upstream[index])
-        app = web.Application()
-        app.router.add_get("/core/websocket", fake.websocket)
-        async with TestServer(app) as server:
-            ha = ha_client.HomeAssistant("test-supervisor-secret",
-                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"),
-                                         confirmation_timeout=0)
-            changed, unsupported = (await ha.set_spacing(["sensor-a", "upstream-a"], "distinct"))["results"]
-            assert changed["status"] == "confirmed" and changed["option"] == "distinct"
-            assert unsupported["status"] == "error"
-            assert (await ha.set_spacing(["sensor-a"], "distinct"))["results"][0]["status"] == "unchanged"
-            writes = [call for call in fake.calls if call["type"] == "call_service"]
-            assert [call["target"] for call in writes] == [{"entity_id": "select.renamed_spacing"}]
-            assert writes[0]["service_data"] == {"option": "distinct"}
-            source = next(state for state in fake.inventory[2] if state["entity_id"] == "select.renamed_source")
-            assert source["state"] == "ping"
+                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"))
+            controls = await ha.set_control("sensor-a", "csi_sample_spacing", "distinct")
+            assert controls["csi_sample_spacing"]["value"] == "distinct"
+            assert (await ha.set_control("sensor-a", "calibrate", None))["calibrating"]
+            controls = await ha.set_control("sensor-a", "detector", "high_accuracy")
+            assert controls["detector"]["value"] == "high_accuracy" and not controls["calibrate"]
+            with pytest.raises(ha_client.HomeAssistantError, match="sensing control"):
+                await ha.set_control("sensor-a", "calibrate", None)
+            assert sum(call.get("service") == "press" for call in fake.calls) == 1
     asyncio.run(exercise())
 
 
@@ -1665,31 +1601,780 @@ def test_ha_panel_controls_the_upstream_component_without_refresh():
             ha = ha_client.HomeAssistant("test-supervisor-secret",
                                          endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"),
                                          confirmation_timeout=0)
-            assert (await ha.act(["upstream-a"], "external"))["results"][0]["status"] == "confirmed"
-            assert (await ha.act(["upstream-a"], "internal"))["results"][0]["status"] == "confirmed"
+            await ha.set_source("upstream-a", "external")
+            await ha.set_source("upstream-a", "ping")
             writes = [call for call in fake.calls if call["type"] == "call_service"]
             assert [call["target"] for call in writes] == [{"entity_id": "select.living_room_source"}] * 2
             assert [call["service_data"] for call in writes] == [{"option": "external"}, {"option": "ping"}]
     asyncio.run(exercise())
 
 
-def test_ha_panel_http_routes_restrict_ingress_csrf_and_action_scope():
+class _MapGenerator:
+    def __init__(self):
+        self.targets = ["239.255.0.1"]
+        self.protocol, self.port, self.rate_pps = "udp", 5555, 100
+        self.running, self.error = True, None
+        self.sent_packets = self.send_errors = self.replies_received = 0
+
+    def stop(self):
+        self.running = False
+
+    def start(self):
+        self.running = True
+        for target in self.targets:
+            self.sent_by_target[target] += 1
+            self.sent_packets += 1
+
+
+class _MapHA:
+    def __init__(self, platform="esphome"):
+        from micro_espectre.protocol import _derive_device_id_from_mac
+
+        self.registry = ([], [], [])
+        self.direct_state = {}
+        self.identities = {}
+        for i, (key, name, chip) in enumerate([("study", "Study", "ESP32-C6"),
+                                               ("bed", "Bedroom", "ESP32-C5"),
+                                               ("hall", "Hallway", "ESP32-S3")], 1):
+            self.identities[key] = _derive_device_id_from_mac(bytes([2, 0, 0, 0, 0, i]))
+            devices, entities, states = _ha_panel_inventory(platform)
+            devices[0].update(id=key, name_by_user=name, model=chip, sw_version="3.2.0",
+                              configuration_url=f"http://192.168.1.{i}",
+                              connections=[["mac", f"02:00:00:00:00:0{i}"]])
+            for entity in entities:
+                entity["device_id"] = key
+            for record in [*entities, *states]:
+                record["entity_id"] += "_" + key
+            for base, additions in zip(self.registry, (devices, entities, states), strict=True):
+                base.extend(additions)
+            self.direct_state[key] = {"traffic_generator_mode": "ping", "traffic_generator_target_mac": "auto",
+                                      "csi_traffic_multicast_group": "239.255.0.1"}
+        self.registry[0].append({"id": "tv", "name": "Living room TV", "connections": [["mac", "02:00:00:00:00:10"]]})
+        self.registry[2].extend([{"entity_id": "device_tracker." + mac[-2:], "state": "home",
+                                  "attributes": {"mac": mac, "ap_mac": "02:00:00:00:01:01", "channel": 6}}
+                                 for mac in ["02:00:00:00:00:10", "02:00:00:00:00:20"]])
+
+    def connect(self):
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def connection():
+            yield self
+        return connection()
+
+    async def registry_snapshot(self):
+        return self.registry
+
+    async def discovery_snapshot(self, wanted):
+        return {}, {}
+
+    async def inventory(self):
+        return self.registry
+
+    async def set_source(self, key, mode, *, before_write=None):
+        previous = self.direct_state[key]["traffic_generator_mode"]
+        if before_write and previous != mode:
+            before_write(previous)
+        self.direct_state[key]["traffic_generator_mode"] = mode
+        for state in self.registry[2]:
+            if state["entity_id"] == "select.renamed_source_" + key:
+                state["state"] = mode
+
+    async def direct(self, _session, n, resource, patch=None):
+        key = n["id"]
+        if resource == "capabilities":
+            return {"protocol_version": "1.0", "operations": [{"name": "update_sensing"}],
+                    "features": {"traffic_generator_target_mac": key != "study"}}
+        if resource == "wifi":
+            return {"bssid": "02:00:00:00:01:01", "ssid": "Home AP", "channel": 6}
+        if resource == "health":
+            return {"uptime_s": 600}
+        if resource == "device":
+            return {"device_id": self.identities[key], "firmware": "3.2.0"}
+        assert resource == "sensing"
+        if patch:
+            self.direct_state[key].update(patch)
+            await self.set_source(key, patch["traffic_generator_mode"])
+            return {"accepted": True}
+        return self.direct_state[key].copy()
+
+
+def test_ha_panel_migrates_all_addresses_once_and_edits_without_registry(tmp_path):
+    from tools.home_assistant_addon import manager, map_settings
+
+    class Offline(_MapHA):
+        async def inventory(self):
+            raise ha_client.HomeAssistantError("Registry offline")
+
+    path = tmp_path / "manager.json"
+    old = {"protocol": "icmp", "targets": ["239.2.3.4", "192.168.10.8", "239.2.3.5"]}
+    map_settings.prepare_map(path, old)
+    shared = map_settings.prepare_map(path, old, "239.2.3.5")
+    assert shared["generator"]["targets"] == ["239.2.3.5", "192.168.10.8"]
+    map_settings.prepare_map(path, old)
+    app = manager.Manager(Offline(), _MapGenerator(), path)
+    assert app.generator.protocol == "icmp" and app.generator.targets == old["targets"]
+
+    async def exercise():
+        topo = await app.topology()
+        assert {n["ip_address"] for n in topo["nodes"] if n["kind"] == "address"} == set(old["targets"])
+        assert len(topo["edges"]) == 3 and topo["inventory_error"]
+        await app.apply({"action": "generator", "generator_mode": "udp-multicast"})
+        assert app.generator.targets == old["targets"]
+        await app.apply({"action": "generator", "generator_mode": "icmp-unicast"})
+        assert app.generator.targets == ["192.168.10.8"]
+        await app.apply({"action": "add_ip", "address": "192.168.10.9"})
+        await app.apply({"action": "remove_ip", "id": "ip:192.168.10.8"})
+        assert app.generator.targets == ["192.168.10.9"]
+        with pytest.raises(ValueError, match="IPv4"):
+            await app.apply({"action": "add_ip", "address": "wrong"})
+        await app.apply({"action": "generator", "generator_mode": "icmp-multicast"})
+        assert app.generator.targets == ["239.2.3.4"]
+        map_settings.prepare_map(path, old, "239.2.3.7")
+        restored = manager.Manager(Offline(), _MapGenerator(), path)
+        assert restored.generator.targets == ["239.2.3.7"]
+        await restored.apply({"action": "remove_ip", "id": "ip:192.168.10.9"})
+        map_settings.prepare_map(path, old)
+        empty = manager.Manager(Offline(), _MapGenerator(), path)
+        assert empty.generator.targets == [] and (await empty.topology())["members"] == []
+    asyncio.run(exercise())
+
+
+def test_ha_panel_migrates_existing_map_before_supervisor_defaults(tmp_path, monkeypatch):
+    from tools.home_assistant_addon import manager, map_settings
+
+    path = tmp_path / "manager.json"
+    settings = {"generator": {"mode": "udp-unicast", "protocol": "udp", "members": ["bed"],
+                              "targets": ["192.168.1.2"], "base": ["udp", ["239.1.1.1"]]},
+                "placed": ["tv"]}
+    path.write_text(json.dumps(settings))
+    map_settings.prepare_map(path, {"protocol": "icmp", "targets": ["192.168.1.9"]})
+    ha = _MapHA()
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator(), path)
+    assert app.generator.targets == ["192.168.1.2"] and app.generator.protocol == "udp"
+    assert app.group == "239.1.1.1" and app.state["placed"] == ["tv"]
+    assert app.state["generator"]["member_ips"] == {"bed": "192.168.1.2"}
+    asyncio.run(app.apply({"action": "detach", "id": "bed"}))
+    assert app.generator.targets == []
+
+
+def test_ha_panel_migration_resolves_known_external_ip_and_keeps_unknown(tmp_path, monkeypatch):
+    from tools.home_assistant_addon import manager, map_settings
+
+    ha = _MapHA()
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    path = tmp_path / "manager.json"
+    map_settings.prepare_map(path, {"targets": ["192.168.1.1", "192.168.1.99"]})
+    app = manager.Manager(ha, _MapGenerator(), path)
+
+    async def exercise():
+        await ha.set_source("study", "external")
+        topo = await app.topology()
+        assert topo["generator_mode"] == "udp-unicast"
+        assert topo["members"] == ["study", "ip:192.168.1.99"]
+        await app.apply({"action": "detach", "id": "study"})
+        assert app.generator.targets == ["192.168.1.99"]
+    asyncio.run(exercise())
+
+
+def test_ha_panel_fresh_map_has_no_recipients(tmp_path):
+    from tools.home_assistant_addon import map_settings
+
+    path = tmp_path / "manager.json"
+    network = {"port": 6000, "rate_pps": 30, "multicast_ttl": 2, "dscp": 10, "source_ip": "192.168.1.1"}
+    state = map_settings.prepare_map(path, network)
+    assert state["generator"]["mode"] == "icmp-multicast" and state["generator"]["protocol"] == "icmp"
+    assert state["generator"]["targets"] == [] and state["generator"]["members"] == []
+    options = traffic_addon.validate_options({**network, "targets": []}, allow_empty=True)
+    assert all(options[key] == value for key, value in network.items())
+    gen = espectre_traffic_generator.ExternalTrafficGenerator(**options)
+    with pytest.raises(ValueError, match="target"):
+        gen.start()
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="multicast"):
+        map_settings.prepare_map(path, {}, "192.168.1.1")
+    assert path.read_bytes() == before
+
+
+def test_ha_panel_manager_places_addressless_tv_without_offering_raw(monkeypatch):
+    from tools.home_assistant_addon import manager
+
+    ha = _MapHA()
+    devices, entities, _ = ha.registry
+    tv = next(d for d in devices if d["id"] == "tv")
+    tv.update(connections=[["upnp", "uuid:example"]], model="BRAVIA", manufacturer="Sony")
+    entities.append({"device_id": "tv", "entity_id": "media_player.bedroom", "platform": "cast"})
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator())
+
+    async def exercise():
+        topo = await app.topology()
+        assert any(n["id"] == "tv" for n in topo["inventory"])
+        await app.apply({"action": "add", "id": "tv"})
+        topo = await app.topology()
+        node = next(n for n in topo["nodes"] if n["id"] == "tv")
+        assert node["subtitle"] == "BRAVIA by Sony" and node["mac"] is None
+        assert "tv" not in topo["choices"]["bed"]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("source", ["cast", "ssdp", "mdns"])
+def test_ha_panel_manager_matches_discovery_then_resolves_neighbor(monkeypatch, tmp_path, source):
+    from tools.home_assistant_addon import manager
+
+    receiver = "aabb0000-0000-4000-8000-000000000033"
+    compact = receiver.replace("-", "")
+    ha = _MapHA()
+    devices, entities, _ = ha.registry
+    tv = next(d for d in devices if d["id"] == "tv")
+    tv.update(connections=[["upnp", "uuid:" + receiver]] if source == "ssdp" else [],
+              identifiers=[[source, receiver]] if source != "ssdp" else [])
+    entities.append({"device_id": "tv", "entity_id": "media_player.tv", "platform": "cast"})
+    neighbors = {}
+    probes = []
+    ip = "192.168.1.33"
+
+    async def lookup(wanted):
+        connection = object.__new__(ha_client.Connection)
+        connection.events = asyncio.Queue()
+
+        async def subscribe(command):
+            if command == "ssdp/subscribe_discovery":
+                if source == "ssdp":
+                    await connection.events.put({"add": [{"ssdp_usn": "uuid:" + receiver + "::type", "ssdp_st": "type",
+                                                         "ssdp_location": "http://" + ip + "/device.xml"}]})
+                return
+            assert command == "zeroconf/subscribe_discovery"
+            if source == "ssdp":
+                return
+            def record(uuid, addresses):
+                return {"name": uuid, "type": "_googlecast._tcp.local." if source == "cast" else "_http._tcp.local.",
+                        "properties": {"id": uuid},
+                        "ip_addresses": addresses}
+            await connection.events.put({"add": [record("other", ["192.168.1.9"]), record(compact, [ip, "fe80::1"])]})
+        connection.command = subscribe
+        return await connection.discovery_snapshot(wanted)
+
+    async def probe(target):
+        probes.append(target)
+        neighbors[target] = "02:00:00:00:00:33"
+
+    monkeypatch.setattr(ha, "discovery_snapshot", lookup)
+    monkeypatch.setattr(manager, "arp_cache", lambda: neighbors.copy())
+    monkeypatch.setattr(manager, "refresh_neighbor", probe)
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator(), tmp_path / "manager.json")
+
+    async def exercise():
+        await app.apply({"action": "add", "id": "tv"})
+        assert probes == [ip]
+        topo = await app.topology()
+        node = next(n for n in topo["nodes"] if n["id"] == "tv")
+        assert probes == [ip] and node["ip_address"] == ip and node["mac"] == neighbors[ip]
+        assert topo["choices"]["bed"]["tv"] == ["wifi_raw"]
+
+        # Neither the advertisement nor the ARP record is guaranteed on the next page load.
+        neighbors.clear()
+        tv.pop("_network_ip", None)
+        async def offline(_wanted):
+            return {}, {}
+        monkeypatch.setattr(ha, "discovery_snapshot", offline)
+        restarted = manager.Manager(ha, _MapGenerator(), tmp_path / "manager.json")
+        node = next(n for n in (await restarted.topology())["nodes"] if n["id"] == "tv")
+        assert node["ip_address"] is None and node["last_ip"] == ip and node["mac"] == "02:00:00:00:00:33"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("service,properties,upnp,expected", [
+    ("_device-info", {"model": "Xserve"}, [("DS118", "Synology Inc")], "DS118 by Synology Inc"),
+    ("_googlecast", {"md": "BRAVIA"}, [("BRAVIA", "Sony")], "BRAVIA by Sony"),
+    ("_ipp", {"usb_MDL": "Office", "usb_MFG": "Printer Co"}, [], "Office by Printer Co"),
+    ("_http", {"vendor": " Acme "}, [], "Acme"),
+    ("_hap", {"md": "Bridge"}, [], "Bridge"),
+    ("_device-info", {"model": "Xserve"}, [], "device.local"),
+    ("_http", {"model": "Bridge"}, [("Router", "Other")], "Bridge"),
+    ("_smb", {}, [("A", "Acme"), ("B", "Acme")], "Acme"),
+])
+def test_ha_panel_mdns_hardware_subtitles(monkeypatch, service, properties, upnp, expected):
+    from tools.home_assistant_addon import manager, network_discovery
+    ha = _MapHA()
+    ip = "192.168.1.88"
+    model, manufacturer = network_discovery.advertised_hardware(service + "._tcp.local.", properties)
+    record = {"id": "mdns:device.local", "name": "Device", "subtitle": "device.local",
+              "ip_address": ip, "model": model, "manufacturer": manufacturer}
+    discovery = SimpleNamespace(devices_on_network=AsyncMock(return_value=[record]))
+    monkeypatch.setattr(ha, "discovery_snapshot", AsyncMock(return_value=({}, {ip: upnp})))
+    monkeypatch.setattr(manager, "arp_cache", lambda: {ip: "02:00:00:00:00:88"})
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator(), discovery=discovery)
+    topo = asyncio.run(app.topology())
+    node = next(n for n in topo["inventory"] if n["id"] == record["id"])
+    assert node["subtitle"] == expected
+
+
+@pytest.mark.parametrize("mac,metadata,expected", [
+    ("00:11:32:00:00:01", {}, "Synology Incorporated"),
+    ("00:11:32:00:00:01", {"manufacturer": "Advertised brand"}, "Advertised brand"),
+    ("00:11:32:00:00:01", {"model": "Advertised model"}, "Advertised model"),
+    ("02:11:32:00:00:01", {}, "device.local"),
+    ("ac:de:48:00:00:01", {}, "device.local"),
+    ("00:50:c2:00:00:01", {}, "device.local"),
+])
+def test_ha_panel_mdns_mac_vendor_fallback(monkeypatch, mac, metadata, expected):
+    from tools.home_assistant_addon import manager
+    ha = _MapHA()
+    ip = "192.168.1.88"
+    record = {"id": "mdns:device.local", "name": "Device", "subtitle": "device.local",
+              "ip_address": ip, **metadata}
+    discovery = SimpleNamespace(devices_on_network=AsyncMock(return_value=[record]))
+    monkeypatch.setattr(manager, "arp_cache", lambda: {ip: mac})
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator(), discovery=discovery)
+    topo = asyncio.run(app.topology())
+    node = next(n for n in topo["inventory"] if n["id"] == record["id"])
+    assert node["subtitle"] == expected
+
+
+def test_ha_panel_network_devices_merge_place_and_survive_restart(monkeypatch, tmp_path):
+    from tools.home_assistant_addon import manager
+
+    ha = _MapHA()
+    path = tmp_path / "manager.json"
+    speaker = {"id": "mdns:speaker.local", "name": "Speaker", "ip_address": "192.168.1.88",
+               "subtitle": "speaker.local"}
+    mac = "02:00:00:00:00:88"
+    monkeypatch.setattr(manager, "arp_cache", lambda: {speaker["ip_address"]: mac})
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    discovery = SimpleNamespace(devices_on_network=AsyncMock(return_value=[speaker]))
+    app = manager.Manager(ha, _MapGenerator(), path, discovery=discovery)
+
+    async def exercise():
+        await app.apply({"action": "add", "id": speaker["id"]})
+        topo = await app.topology()
+        assert topo["choices"]["bed"][speaker["id"]] == ["wifi_raw"]
+        discovery.devices_on_network.return_value = []
+        restarted = manager.Manager(ha, _MapGenerator(), path, discovery=discovery)
+        node = next(n for n in (await restarted.topology())["nodes"] if n["id"] == speaker["id"])
+        assert node["ip_address"] is None and node["last_ip"] == speaker["ip_address"] and node["mac"] == mac
+        discovery.devices_on_network.return_value = [speaker]
+        ha.registry[0].extend([
+            {"id": "ha-speaker", "name": "Kitchen speaker", "connections": [["mac", mac]]},
+            {"id": "ha-speaker-ip", "configuration_url": "http://" + speaker["ip_address"]},
+            {"id": "no-address-1", "name": "Unknown"}, {"id": "no-address-2", "name": "Unknown"}])
+        topo = await restarted.topology()
+        shared = [n for n in topo["inventory"] if n.get("mac") == mac or n.get("ip_address") == speaker["ip_address"]]
+        node, = shared
+        assert node["id"] == "ha-speaker" and node in topo["nodes"]
+        assert set(node["aliases"]) == {"ha-speaker", "ha-speaker-ip", speaker["id"]}
+        assert sum(n["name"] == "Unknown" for n in topo["inventory"]) == 2
+        await restarted.apply({"action": "remove", "id": node["id"]})
+        assert not restarted.state["placed"] and not restarted.state["mdns"]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("source", ["ha", "local", "both", "conflict"])
+def test_ha_panel_links_native_mqtt_to_verified_discovery(monkeypatch, source):
+    from tools.home_assistant_addon import manager, network_discovery
+
+    ha = _MapHA(platform="mqtt")
+    sensor = ha.registry[0][1]
+    sensor.pop("configuration_url")
+    sensor["connections"] = []
+    sensor_id = ha.identities["bed"]
+    sensor["identifiers"] = [["mqtt", sensor_id]]
+    ip = "192.168.1.22"
+    service = "_espectre._tcp.local."
+    txt = {"DEVICE_ID": sensor_id, "txtvers": "1", "protovers": "1.0", "transport": "http",
+           "path": "/espectre/v1", "frontend": "native"}
+    host = "espectre-" + sensor_id + ".local"
+    local_record = {"id": "mdns:" + host, "ip_address": ip, "name": host, "subtitle": host,
+                    "device_id": network_discovery.advertised_device_id(service, manager.DIRECT_PORT, txt)}
+    local = [local_record] if source != "ha" else []
+    discovery = SimpleNamespace(devices_on_network=AsyncMock(return_value=local))
+
+    async def lookup(wanted):
+        connection = object.__new__(ha_client.Connection)
+        connection.command = AsyncMock()
+        connection.events = asyncio.Queue()
+        if source != "local":
+            addr = "192.168.1.24" if source == "conflict" else ip
+            connection.events.put_nowait({"add": [{"type": service, "name": host, "port": manager.DIRECT_PORT,
+                                                   "properties": txt, "ip_addresses": [addr]}]})
+        connection.events.put_nowait(None)
+        return await connection.discovery_snapshot(wanted)
+
+    monkeypatch.setattr(ha, "discovery_snapshot", lookup)
+    monkeypatch.setattr(manager, "arp_cache", lambda: {ip: "02:00:00:00:00:02"})
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator(), discovery=discovery)
+    topo = asyncio.run(app.topology())
+    node = next(n for n in topo["nodes"] if n["id"] == "bed")
+    if source == "conflict":
+        assert node["ip_address"] is None and not node.get("can_target")
+    else:
+        assert node["ip_address"] == ip and node["can_target"]
+        assert all(n["id"] != local_record["id"] for n in topo["inventory"])
+
+
+@pytest.mark.parametrize("identity", ["different_mac", "different_mqtt_id", "arp_only", "ambiguous_mqtt_ids"])
+def test_ha_panel_direct_requires_independent_registry_identity(monkeypatch, identity):
+    from tools.home_assistant_addon import manager
+
+    ha = _MapHA()
+    sensor = ha.registry[0][1]
+    if identity == "different_mac":
+        ha.identities["bed"] = ha.identities["hall"]
+    elif identity == "different_mqtt_id":
+        sensor["identifiers"] = [["mqtt", ha.identities["hall"]]]
+    elif identity == "ambiguous_mqtt_ids":
+        sensor["identifiers"] = [["mqtt", ha.identities[key]] for key in ("bed", "hall")]
+    else:
+        sensor["connections"] = []
+    monkeypatch.setattr(manager, "arp_cache", lambda: {"192.168.1.2": "02:00:00:00:00:02"})
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    topo = asyncio.run(manager.Manager(ha, _MapGenerator()).topology())
+    node = next(n for n in topo["nodes"] if n["id"] == "bed")
+    assert node["can_control"] and not node.get("can_target")
+    assert "wifi_raw" not in topo["choices"]["bed"][node["ap"]]
+
+
+def test_ha_panel_manager_recovers_sensor_ip_from_unique_arp_match(monkeypatch):
+    from tools.home_assistant_addon import manager
+
+    ha = _MapHA()
+    sensor = next(d for d in ha.registry[0] if d["id"] == "bed")
+    sensor.pop("configuration_url")
+    mac = sensor["connections"][0][1]
+    neighbors = {"192.168.1.30": mac}
+    monkeypatch.setattr(manager, "arp_cache", lambda: neighbors)
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator())
+
+    async def exercise():
+        topo = await app.topology()
+        node = next(n for n in topo["nodes"] if n["id"] == "bed")
+        assert node["ip_address"] == "192.168.1.30"
+        assert topo["choices"]["bed"][node["ap"]][0] == "wifi_raw"
+
+        neighbors["192.168.1.31"] = mac
+        topo = await app.topology()
+        node = next(n for n in topo["nodes"] if n["id"] == "bed")
+        assert node["ip_address"] is None
+        assert "wifi_raw" not in topo["choices"]["bed"][node["ap"]]
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_manager_unknown_peer_channel_and_registry_links(monkeypatch):
+    from tools.home_assistant_addon import manager
+    ha = _MapHA()
+    devices, _, states = ha.registry
+    tv = next(d for d in devices if d["id"] == "tv")
+    tv["identifiers"] = [["meross_lan", "a" * 32]]
+    tracker = next(s for s in states if s["entity_id"] == "device_tracker.10")
+    tracker["attributes"] = {"mac": tv["connections"][0][1]}
+    devices.append({"id": "router", "connections": [["mac", "02:00:00:00:01:01"]]})
+    slug = "local_espectre_traffic_generator"
+    devices.append({"id": "addon", "identifiers": [["hassio", slug]]})
+    calls = []
+
+    async def command(kind, **kwargs):
+        calls.append((kind, kwargs))
+        return {"response": {"response": {"payload": {"debug": {"network": {
+            "ssid": "Home AP", "gatewayMac": "02:00:00:00:01:01"}}}}}}
+
+    monkeypatch.setattr(ha, "command", command, raising=False)
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator())
+
+    async def exercise():
+        await app.apply({"action": "add", "id": "tv"})
+        topo = await app.topology()
+        nodes = {n["id"]: n for n in topo["nodes"]}
+        assert nodes["tv"]["ssid"] == "Home AP" and not nodes["tv"]["bssid"] and not nodes["tv"]["channel"]
+        assert nodes["tv"]["ha_device_id"] == "tv" and nodes["bed"]["ha_device_id"] == "bed"
+        assert nodes[nodes["bed"]["ap"]]["ha_device_id"] == "router"
+        assert nodes["ha"]["addon_devices"][slug] == "addon"
+        assert topo["choices"]["bed"]["tv"] == ["wifi_raw"] and "tv" not in topo["choices"]["study"]
+        await app.apply({"action": "path", "id": "bed", "peer": "tv"})
+        assert ha.direct_state["bed"]["traffic_generator_target_mac"] == tv["connections"][0][1]
+        tracker["attributes"].update(channel=11, bssid="02:00:00:00:01:01")
+        assert "tv" not in (await app.topology())["choices"]["bed"]
+        with pytest.raises(ValueError, match="compatible"):
+            await app.apply({"action": "path", "id": "bed", "peer": "tv"})
+        assert len(calls) == 1 and calls[0][1]["service_data"]["method"] == "GET"
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_manager_peer_paths_and_restore(monkeypatch, tmp_path):
+    from tools.home_assistant_addon import manager
+    ha, generator = _MapHA(), _MapGenerator()
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    monkeypatch.setattr(manager, "arp_cache", lambda: {"192.168.1.20": "02:00:00:00:00:20"})
+    path = tmp_path / "manager.json"
+    app = manager.Manager(ha, generator, path)
+
+    async def exercise():
+        await app.apply({"action": "add", "id": "tv"})
+        await app.apply({"action": "manual", "name": "Radio", "address": "192.168.1.20"})
+        for key in ("hall", "bed"):
+            await app.apply({"action": "path", "id": key, "peer": "tv"})
+        topo = await app.topology()
+        assert {e["from"] for e in topo["edges"] if e["to"] == "tv"} == {"hall", "bed"}
+        assert "tv" not in topo["choices"]["study"]
+        with pytest.raises(ValueError, match="compatible"):
+            await app.apply({"action": "path", "id": "study", "peer": "tv"})
+        radio = next(n["id"] for n in topo["nodes"] if n["name"] == "Radio")
+        await app.apply({"action": "path", "id": "hall", "peer": radio})
+        await app.apply({"action": "path", "id": "bed", "peer": "study"})
+        assert ha.direct_state["study"]["traffic_generator_mode"] == "external"
+        await app.apply({"action": "path", "id": "bed", "peer": "ha"})
+        assert ha.direct_state["study"]["traffic_generator_mode"] == "ping"
+        await app.apply({"action": "path", "id": "study", "peer": "ha"})
+        await app.apply({"action": "generator", "generator_mode": "icmp-unicast"})
+        assert generator.targets == ["192.168.1.2", "192.168.1.1"]
+        assert generator.protocol == "icmp"
+        restored = manager.Manager(ha, _MapGenerator(), path)
+        topo = await restored.topology()
+        assert topo["generator_mode"] == "icmp-unicast" and topo["members"] == ["bed", "study"]
+        assert {"from": "hall", "to": radio, "mode": "wifi_raw"} in topo["edges"]
+        await app.apply({"action": "generator", "generator_mode": "udp-multicast"})
+        assert generator.targets == ["239.255.0.1"]
+        for key in ("bed", "study"):
+            await app.apply({"action": "detach", "id": key})
+        assert not generator.running and generator.targets == []
+        await app.apply({"action": "remove", "id": radio})
+        assert ha.direct_state["hall"]["traffic_generator_mode"] == "ping"
+        assert radio not in app.state["manual"]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("replace_sender", [False, True])
+def test_ha_panel_path_uses_live_modes_and_rolls_back_live_state(monkeypatch, replace_sender):
+    from tools.home_assistant_addon import manager
+
+    ha = _MapHA()
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, _MapGenerator())
+
+    async def exercise():
+        await ha.set_source("study", "external")
+        try:
+            await app.map_view()
+            await app.full_map_ready.wait()
+            await ha.set_source("study", "dns")
+            path = {"action": "path", "id": "bed", "peer": "study"}
+            if replace_sender:
+                ha.identities["bed"] = ha.identities["hall"]
+                with pytest.raises(ValueError, match="identity"):
+                    await app.edit_map(path)
+                assert ha.direct_state["study"]["traffic_generator_mode"] == "dns"
+                assert ha.direct_state["bed"]["traffic_generator_mode"] == "ping"
+            else:
+                topo = await app.edit_map(path)
+                assert ha.direct_state["study"]["traffic_generator_mode"] == "external"
+                assert {"from": "bed", "to": "study", "mode": "wifi_raw"} in topo["edges"]
+        finally:
+            await app.close()
+    asyncio.run(exercise())
+
+
+def test_ha_panel_rejects_partially_sending_generator(monkeypatch, tmp_path):
+    from tools.home_assistant_addon import manager
+
+    ha, generator = _MapHA(), _MapGenerator()
+    monkeypatch.setattr(manager, "direct", ha.direct)
+    app = manager.Manager(ha, generator, tmp_path / "manager.json")
+    first = "192.168.1.2"
+
+    def send_only_to_first():
+        generator.running = True
+        generator.sent_by_target[first] += 1
+        generator.sent_packets += 1
+
+    async def exercise():
+        await app.apply({"action": "generator", "generator_mode": "udp-unicast"})
+        await app.apply({"action": "path", "id": "bed", "peer": "ha"})
+        previous = app.path.read_bytes()
+        monkeypatch.setattr(generator, "start", send_only_to_first)
+        with pytest.raises(ValueError, match=r"192\.168\.1\.3"):
+            await app.apply({"action": "path", "id": "hall", "peer": "ha"})
+        assert generator.targets == [first] and generator.running
+        assert ha.direct_state["hall"]["traffic_generator_mode"] == "ping"
+        assert app.path.read_bytes() == previous
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_manager_rolls_back_receiver_on_unconfirmed_sender(monkeypatch, tmp_path):
+    from tools.home_assistant_addon import manager
+    ha = _MapHA()
+
+    async def faulty(session, node, resource, patch=None):
+        if patch and patch.get("traffic_generator_mode") == "wifi_raw":
+            raise ValueError("Device busy")
+        return await ha.direct(session, node, resource, patch)
+
+    monkeypatch.setattr(manager, "direct", faulty)
+    app = manager.Manager(ha, _MapGenerator(), tmp_path / "manager.json")
+    with pytest.raises(ValueError, match="Device busy"):
+        asyncio.run(app.apply({"action": "path", "id": "hall", "peer": "study"}))
+    assert all(state["traffic_generator_mode"] == "ping" for state in ha.direct_state.values())
+    assert not app.path.exists()
+
+
+def test_ha_panel_map_loads_while_shared_address_discovery_is_pending(monkeypatch):
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        ha = _MapHA()
+        tv = next(d for d in ha.registry[0] if d["id"] == "tv")
+        uuid = "ab" * 16
+        tv.update(identifiers=[["cast", uuid]], connections=[])
+        ha.registry[1].append({"entity_id": "media_player.tv", "device_id": "tv"})
+        ha.registry[2].append({"entity_id": "media_player.tv", "state": "unavailable"})
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def discovery(wanted):
+            calls.append(wanted)
+            started.set()
+            await release.wait()
+            return {uuid: {"192.168.1.33"}}, {}
+
+        monkeypatch.setattr(ha, "discovery_snapshot", discovery)
+        monkeypatch.setattr(manager, "arp_cache", lambda: {"192.168.1.33": "02:00:00:00:00:33"})
+        monkeypatch.setattr(manager, "direct", ha.direct)
+        app = manager.Manager(ha, _MapGenerator())
+        try:
+            async with asyncio.timeout(2):
+                first, second = await asyncio.gather(app.map_view(), app.map_view())
+                await started.wait()
+                assert first is second and first["enriching"]
+                node = next(n for n in first["inventory"] if n["id"] == "tv")
+                assert node["unavailable"] and node["ip_address"] is None
+                assert await app.map_view() is first
+                release.set()
+                await app.full_map_ready.wait()
+                updated = await app.map_view()
+                node = next(n for n in updated["inventory"] if n["id"] == "tv")
+                assert node["ip_address"] == "192.168.1.33" and node["mac"] == "02:00:00:00:00:33"
+                assert not updated.get("enriching") and calls == [{uuid}]
+        finally:
+            await app.close()
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_direct_sensing_edits_confirm_state_and_check_current_capabilities(monkeypatch):
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        ha = _MapHA()
+        caps = {"protocol_version": "1.0", "operations": [{"name": "update_sensing"}, {"name": "recalibrate"}],
+                "features": {"csi_sample_spacing": True}}
+        ha.direct_state["bed"].update(detector="lightweight", csi_sample_spacing="half_slot", calibrating=False)
+        writes = []
+
+        async def direct(session, node, resource, patch=None, *, method=None):
+            if resource == "capabilities":
+                return caps
+            if patch or method == "POST":
+                writes.append((resource, patch, method))
+                ha.direct_state[node["id"]].update(patch or {"calibrating": True})
+                return {"accepted": True}
+            return await ha.direct(session, node, resource)
+
+        monkeypatch.setattr(manager, "direct", direct)
+        app = manager.Manager(ha, _MapGenerator())
+
+        async def edit(setting, **kwargs):
+            topology = await app.edit_map({"action": "sensing", "id": "bed", "setting": setting, **kwargs})
+            return next(n["sensing_controls"] for n in topology["nodes"] if n["id"] == "bed")
+
+        try:
+            await app.map_view()
+            await app.full_map_ready.wait()
+            assert (await edit("csi_sample_spacing", value="distinct"))["csi_sample_spacing"]["value"] == "distinct"
+            assert not (await edit("detector", value="high_accuracy"))["calibrate"]
+            with pytest.raises(ValueError):
+                await edit("calibrate")
+            assert (await edit("detector", value="lightweight"))["calibrate"]
+            assert (await edit("calibrate"))["calibrating"]
+            with pytest.raises(ValueError):
+                await edit("calibrate")
+            caps["features"]["csi_sample_spacing"] = False
+            with pytest.raises(ValueError):
+                await edit("csi_sample_spacing", value="half_slot")
+            ha.identities["bed"] = ha.identities["hall"]
+            with pytest.raises(ValueError, match="identity"):
+                await edit("detector", value="high_accuracy")
+            assert len(writes) == 4 and writes[-1] == ("sensing/calibrations", None, "POST")
+        finally:
+            await app.close()
+    asyncio.run(exercise())
+
+
+def test_ha_panel_edits_finish_during_discovery_and_preserve_confirmed_paths(monkeypatch):
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        ha = _MapHA()
+        monkeypatch.setattr(manager, "direct", ha.direct)
+        app = manager.Manager(ha, _MapGenerator())
+        pending, release = asyncio.Event(), asyncio.Event()
+        try:
+            async with asyncio.timeout(3):
+                await app.map_view()
+                await app.full_map_ready.wait()
+                await app.close()
+                collect = app.collect
+                calls = 0
+
+                async def delayed(**kwargs):
+                    nonlocal calls
+                    snapshot = await collect(**kwargs)
+                    calls += 1
+                    if calls == 1:
+                        pending.set()
+                        await release.wait()
+                    return snapshot
+
+                monkeypatch.setattr(app, "collect", delayed)
+                await app.map_view()
+                await pending.wait()
+                added = await app.edit_map({"action": "add", "id": "tv"})
+                assert "tv" in added["choices"]["bed"]
+                removed = await app.edit_map({"action": "remove", "id": "tv"})
+                assert all(n["id"] != "tv" for n in removed["nodes"])
+                await app.edit_map({"action": "add", "id": "tv"})
+                linked = await app.edit_map({"action": "path", "id": "bed", "peer": "tv"})
+                edge = {"from": "bed", "to": "tv", "mode": "wifi_raw"}
+                assert edge in linked["edges"] and linked is await app.map_view()
+                assert ha.direct_state["bed"]["traffic_generator_mode"] == "wifi_raw"
+                assert calls == 1
+                release.set()
+                while await app.map_view() is linked:
+                    await asyncio.sleep(0)
+                assert edge in (await app.map_view())["edges"]
+                removed = await app.edit_map({"action": "remove", "id": "tv"})
+                assert edge not in removed["edges"]
+                assert ha.direct_state["bed"]["traffic_generator_mode"] == "ping"
+        finally:
+            await app.close()
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_http_routes_restrict_ingress_csrf_and_action_scope(monkeypatch):
     async def exercise():
         from aiohttp.test_utils import TestClient, TestServer
-        class HA:
-            calls = []
-            async def snapshot(self):
-                return ha_client.build_inventory(*_ha_panel_inventory())
-            async def act(self, ids, action):
-                self.calls.append((ids, action))
-                return {"results": []}
-            async def set_spacing(self, ids, spacing):
-                self.calls.append((ids, "spacing", spacing))
-                return {"results": []}
-        generator = SimpleNamespace(running=True, targets=["239.255.0.1"], protocol="udp", port=5555,
-                                    rate_pps=100, sent_packets=10, send_errors=0,
-                                    replies_received=0)
-        ha = HA()
+        ha, generator = _MapHA(), _MapGenerator()
         async with TestClient(TestServer(panel.create_app(ha, generator))) as client:
             response = await client.get("/api/status", headers={"X-Forwarded-For": panel.INGRESS_ADDRESS})
             assert response.status == 403
@@ -1701,95 +2386,43 @@ def test_ha_panel_http_routes_restrict_ingress_csrf_and_action_scope():
             data = await response.json()
             assert "default-src 'self'" in response.headers["Content-Security-Policy"]
             headers = {"X-ESPectre-CSRF": data["csrf"]}
-            payload = {"device_ids": ["sensor-a"], "mode": "external"}
-            assert (await client.post("/api/action", json=payload)).status == 403
-            for invalid in [[], {}, dict(payload, service="turn_on"), dict(payload, mode="select.option"),
-                            dict(payload, mode="x" * 33), dict(payload, mode=""), dict(payload, mode=1),
-                            {"device_ids": ["sensor-a"], "action": "external"},
-                            dict(payload, device_ids=["sensor-a"] * 33), dict(payload, device_ids=[{}])]:
-                assert (await client.post("/api/action", json=invalid, headers=headers)).status == 400
-            assert not ha.calls
-            generator.running = False
-            assert (await client.post("/api/action", json=payload, headers=headers)).status == 409
-            generator.running = True
-            assert (await client.post("/api/action", json=payload, headers=headers)).status == 200
-            assert ha.calls == [(["sensor-a"], "external")]
-            spacing = {"device_ids": ["sensor-a"], "spacing": "distinct"}
-            assert (await client.post("/api/spacing", json=spacing)).status == 403
-            for invalid in [dict(spacing, spacing="tight"), dict(spacing, spacing=["distinct"]),
-                            dict(spacing, mode="external"), dict(spacing, device_ids=[])]:
-                assert (await client.post("/api/spacing", json=invalid, headers=headers)).status == 400
-            # Spacing does not depend on the generator, unlike external traffic.
-            generator.running = False
-            assert (await client.post("/api/spacing", json=spacing, headers=headers)).status == 200
-            assert ha.calls[1:] == [(["sensor-a"], "spacing", "distinct")]
-            assert (await client.get("/api/devices")).status == 200
+            payload = {"action": "add", "id": "tv"}
+            assert (await client.post("/api/map", json=payload)).status == 403
+            for invalid in [[], {}, dict(payload, service="turn_on"), dict(payload, action="call_service")]:
+                assert (await client.post("/api/map", json=invalid, headers=headers)).status == 400
+            async with client.app[panel.ACTION_LOCK]:
+                assert (await client.post("/api/map", json=payload, headers=headers)).status == 409
+            from tools.home_assistant_addon import manager
+            monkeypatch.setattr(manager, "direct", ha.direct)
+            assert (await client.post("/api/map", json=payload, headers=headers)).status == 200
+            topo = await (await client.get("/api/topology")).json()
+            assert any(n["id"] == "tv" for n in topo["nodes"])
     asyncio.run(exercise())
 
 
-def test_ha_panel_bulk_keeps_disabled_devices_unchanged():
-    async def exercise():
-        from aiohttp import web
-        from aiohttp.test_utils import TestServer
-        fake = _PanelHomeAssistantServer()
-        device = dict(fake.inventory[0][0], id="sensor-b", manufacturer="ESPectre")
-        fake.inventory[0].append(device)
-        entity = dict(fake.inventory[1][0], device_id="sensor-b", entity_id="select.disabled_source", disabled_by="user")
-        fake.inventory[1].append(entity)
-        app = web.Application()
-        app.router.add_get("/core/websocket", fake.websocket)
-        async with TestServer(app) as server:
-            ha = ha_client.HomeAssistant("test-supervisor-secret",
-                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"))
-            result = await ha.act(["sensor-a", "sensor-b"], "external")
-            assert [item["status"] for item in result["results"]] == ["confirmed", "error"]
-            writes = [call for call in fake.calls if call["type"] == "call_service"]
-            assert len(writes) == 1 and writes[0]["target"] == {"entity_id": "select.renamed_source"}
-            assert fake.inventory[1][-1]["disabled_by"] == "user"
-    asyncio.run(exercise())
+def test_ha_panel_generator_follows_recipients(monkeypatch):
+    from tools.home_assistant_addon import manager
 
-
-def test_ha_panel_generator_controls_preserve_panel_and_device_modes():
     async def exercise():
-        from aiohttp.test_utils import TestClient, TestServer
-        class HA:
-            async def snapshot(self):
-                return ha_client.build_inventory(*_ha_panel_inventory())
-            async def act(self, *_args):
-                raise AssertionError("Generator controls must not change device modes")
-        generator = espectre_traffic_generator.ExternalTrafficGenerator(["127.0.0.1"])
-        app = panel.create_app(HA(), generator, allowed_peer="127.0.0.1")
-        try:
-            async with TestClient(TestServer(app)) as client:
-                data = await (await client.get("/api/status")).json()
-                headers = {"X-ESPectre-CSRF": data["csrf"]}
-                assert (await client.get("/logo.png")).content_type == "image/png"
-                assert (await client.post("/api/generator", json={"action": "start"})).status == 403
-                for payload in [[], {}, {"action": []}, {"action": "restart"}, {"action": "start", "targets": []}]:
-                    assert (await client.post("/api/generator", json=payload, headers=headers)).status == 400
-                async with app[panel.ACTION_LOCK]:
-                    assert (await client.post("/api/generator", json={"action": "start"}, headers=headers)).status == 409
-                for operation in ["start", "start", "stop", "stop", "start", "stop"]:
-                    previous_sent = generator.sent_packets
-                    response = await client.post("/api/generator", json={"action": operation}, headers=headers)
-                    assert response.status == 200
-                    assert (await response.json())["generator"]["running"] is (operation == "start")
-                    assert not panel.generator_failed(app)
-                    assert generator.sent_packets >= previous_sent
-                    assert (await client.get("/")).status == 200
-                    snapshot = await (await client.get("/api/devices")).json()
-                    assert snapshot["devices"][0]["fields"]["ownership"]["value"] == "internal"
-                    if operation == "start":
-                        await asyncio.sleep(0.03)
-                    else:
-                        sent = generator.sent_packets
-                        await asyncio.sleep(0.03)
-                        assert generator.sent_packets == sent
-                assert generator.sent_packets > 0
-                app[panel.GENERATOR_STATE].expected_running = True
-                assert panel.generator_failed(app)
-        finally:
-            generator.stop()
+        ha, generator = _MapHA(), _MapGenerator()
+        generator.targets = []
+        generator.stop()
+        monkeypatch.setattr(manager, "direct", ha.direct)
+        app = panel.create_app(ha, generator)
+        routes = app[panel.MANAGER]
+        assert not panel.generator_failed(app)
+        for key in ("bed", "hall"):
+            await routes.apply({"action": "path", "id": key, "peer": "ha"})
+            assert generator.running and generator.targets
+        await routes.apply({"action": "detach", "id": "bed"})
+        assert generator.running
+        generator.stop()
+        assert panel.generator_failed(app)
+        await routes.apply({"action": "detach", "id": "hall"})
+        assert not generator.running and not generator.targets and not panel.generator_failed(app)
+        assert ha.direct_state["study"]["traffic_generator_mode"] == "ping"
+        assert all(ha.direct_state[k]["traffic_generator_mode"] == "wifi_raw" for k in ("bed", "hall"))
+
     asyncio.run(exercise())
 
 
@@ -2060,7 +2693,7 @@ def test_ha_panel_websocket_requires_csrf_and_streams_without_browser_polling():
                     async with asyncio.timeout(3):
                         while True:
                             data = await socket.receive_json()
-                            assert data["generator"]["sent_packets"] == 7
+                            assert data["generator"] == {"running": False, "has_recipients": True}
                             assert "test-supervisor-secret" not in json.dumps(data)
                             if data.get("devices") and data["devices"][0]["fields"]["accepted"]["value"] >= 100.5:
                                 assert data["devices"][0]["ip_address"] == "192.168.1.4"
@@ -2087,7 +2720,8 @@ def test_ha_panel_ha_failure_does_not_stop_udp_generator():
             app = panel.create_app(ha_client.HomeAssistant(""), generator, allowed_peer="127.0.0.1")
             async with TestClient(TestServer(app)) as client:
                 before = generator.sent_packets
-                assert (await client.get("/api/devices")).status == 503
+                topo = await (await client.get("/api/topology")).json()
+                assert topo["inventory_error"]
                 await asyncio.sleep(0.1)
                 assert generator.running and generator.sent_packets > before
                 assert (await client.get("/api/status")).status == 200

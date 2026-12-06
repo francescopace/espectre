@@ -8,7 +8,7 @@ ARG PYTHON_IMAGE=python:3.14-alpine@sha256:601e99e090cb08c2784a42395487709500bc3
 # Resolve wheels on the build platform, so arm64 images build without emulation.
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS dependencies
 ARG TARGETARCH
-COPY tools/ha_traffic_generator_addon/requirements.txt /requirements.txt
+COPY tools/home_assistant_addon/requirements.txt /requirements.txt
 COPY requirements.txt /repository-requirements.txt
 # Device discovery uses the CLI's zeroconf pin, so both stay on one version.
 RUN grep -E '^zeroconf==' /repository-requirements.txt | cut -d' ' -f1 >> /requirements.txt \
@@ -38,8 +38,8 @@ ENV PYTHONPATH=/opt/dependencies:/app/python \
     ESPECTRE_WEB_PORT=8099
 
 COPY --from=dependencies /dependencies /opt/dependencies
-COPY tools/ha_traffic_generator_addon/espectre_traffic_generator.py tools/ha_traffic_generator_addon/traffic.py tools/ha_traffic_generator_addon/icon.png /app/ha_traffic_generator_addon/
-COPY tools/ha_traffic_generator_addon/static/panel.css /app/ha_traffic_generator_addon/static/
+COPY tools/home_assistant_addon/espectre_traffic_generator.py tools/home_assistant_addon/traffic.py tools/home_assistant_addon/icon.png /app/home_assistant_addon/
+COPY tools/home_assistant_addon/static/panel.css /app/home_assistant_addon/static/
 COPY src/python/espectre_cli/__init__.py src/python/espectre_cli/device_discovery.py src/python/espectre_cli/device_transport.py /app/python/espectre_cli/
 COPY src/python/micro_espectre/__init__.py src/python/micro_espectre/protocol.py /app/python/micro_espectre/
 COPY tools/traffic_generator_docker/server.py tools/traffic_generator_docker/devices.py /app/traffic_generator_docker/

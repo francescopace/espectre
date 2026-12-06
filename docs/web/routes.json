@@ -236,7 +236,7 @@
       "group": "guides",
       "pathLabel": "Home Assistant",
       "title": "Build your Home Assistant dashboard | ESPectre",
-      "description": "Build the ESPectre Home Assistant dashboard for ESPHome or MQTT devices, and set up the traffic generator app.",
+      "description": "Build the ESPectre Home Assistant dashboard for ESPHome or MQTT devices, and set up ESPectre Manager.",
       "staticPath": "/guides/home-assistant/"
     },
     {

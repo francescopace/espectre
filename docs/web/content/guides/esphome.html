@@ -104,7 +104,7 @@ button:
   <ul class="checklist">
     <li><strong>Controls</strong> apply at runtime, without a new build. Numbers also cover <code>motion_on_hits</code> and <code>motion_off_hits</code>, and the selects also cover <code>csi_sample_spacing</code>. The <strong>Sensing</strong> switch pauses sensing and is restored after a reboot.</li>
     <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>traffic_rx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
-    <li><strong>The traffic generator app</strong> fills its panel from these entities when they use the names it expects. See the <a href="/guides/home-assistant/">Home Assistant guide</a>.</li>
+    <li><strong>ESPectre Manager</strong> uses these entities to show sensors on its map. See the <a href="/guides/home-assistant/">Home Assistant guide</a>.</li>
   </ul>
 
   <h2 id="esphome-radio">What the component changes in ESPHome</h2>

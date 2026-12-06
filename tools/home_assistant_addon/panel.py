@@ -8,44 +8,36 @@ import hmac
 import json
 import logging
 import os
-import re
 from pathlib import Path
 import secrets
 import signal
 import time
-from datetime import datetime, timezone
-from dataclasses import dataclass
 
 from aiohttp import web
 
 if __package__:
     from .espectre_traffic_generator import ExternalTrafficGenerator
-    from .ha_client import SAMPLE_SPACINGS, HomeAssistant, HomeAssistantError, HomeAssistantFeed
-    from .traffic import load_options
+    from .ha_client import HomeAssistant, HomeAssistantError, HomeAssistantFeed
+    from .manager import Manager
+    from .network_discovery import NetworkDiscovery
+    from .traffic import validate_options
 else:
     from espectre_traffic_generator import ExternalTrafficGenerator
-    from ha_client import SAMPLE_SPACINGS, HomeAssistant, HomeAssistantError, HomeAssistantFeed
-    from traffic import load_options
+    from ha_client import HomeAssistant, HomeAssistantError, HomeAssistantFeed
+    from manager import Manager
+    from network_discovery import NetworkDiscovery
+    from traffic import validate_options
 
 
 INGRESS_ADDRESS = "172.30.32.2"
-MODE_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,31}")
 STATIC = Path(__file__).with_name("static")
-HA = web.AppKey("ha", HomeAssistant)
 GENERATOR = web.AppKey("generator", ExternalTrafficGenerator)
 CSRF = web.AppKey("csrf", str)
+MANAGER = web.AppKey("manager", Manager)
 ACTION_LOCK = web.AppKey("action_lock", asyncio.Lock)
 ALLOWED_PEER = web.AppKey("allowed_peer", str)
 FEED = web.AppKey("feed", HomeAssistantFeed)
 STREAMS = web.AppKey("streams", set)
-
-@dataclass
-class GeneratorState:
-    expected_running: bool
-
-
-GENERATOR_STATE = web.AppKey("generator_state", GeneratorState)
-
 
 @web.middleware
 async def protect_ingress(request, handler):
@@ -72,20 +64,12 @@ async def protect_ingress(request, handler):
 
 
 def generator_status(generator):
-    return {"running": generator.running, "targets": list(generator.targets),
-            "protocol": generator.protocol, "port": generator.port, "rate_pps": generator.rate_pps,
-            "sent_packets": generator.sent_packets, "send_errors": generator.send_errors,
-            "replies_received": generator.replies_received}
+    return {"running": generator.running, "has_recipients": bool(generator.targets)}
 
 
 async def status(request):
     return web.json_response({"generator": generator_status(request.app[GENERATOR]),
                               "csrf": request.app[CSRF]})
-
-
-async def devices(request):
-    return web.json_response({"devices": await request.app[HA].snapshot(),
-                              "read_at": datetime.now(timezone.utc).isoformat()})
 
 
 async def stream(request):
@@ -134,48 +118,30 @@ async def close_feed(app):
     await asyncio.gather(*(socket.close(code=1001) for socket in sockets), return_exceptions=True)
     app[STREAMS].difference_update(sockets)
     await app[FEED].close()
+    await app[MANAGER].close()
 
 
-async def device_change(request, key, valid, message):
-    """Read device_ids and one option; reject anything else before touching Home Assistant."""
+async def topology(request):
+    return web.json_response(await request.app[MANAGER].map_view())
+
+
+async def map_action(request):
     try:
         payload = await request.json()
     except (ValueError, UnicodeDecodeError):
-        raise web.HTTPBadRequest(text="Expected a JSON object.") from None
-    if not isinstance(payload, dict) or set(payload) != {"device_ids", key}:
-        raise web.HTTPBadRequest(text=f"Expected device_ids and {key}.")
-    device_ids, option = payload["device_ids"], payload[key]
-    if (not valid(option)
-            or not isinstance(device_ids, list) or not 1 <= len(device_ids) <= 32
-            or any(not isinstance(value, str) or not value or len(value) > 128 for value in device_ids)
-            or len(set(device_ids)) != len(device_ids)):
-        raise web.HTTPBadRequest(text=message)
-    return device_ids, option
+        raise web.HTTPBadRequest(text="Expected a map action.") from None
 
-
-async def run_exclusive(request, change):
     lock = request.app[ACTION_LOCK]
     if lock.locked():
         raise web.HTTPConflict(text="Another action is in progress. Try again when it finishes.")
     async with lock:
-        return web.json_response(await change())
-
-
-async def action(request):
-    # Each device's select decides which modes it offers; this only bounds the input.
-    device_ids, mode = await device_change(
-        request, "mode", lambda mode: isinstance(mode, str) and MODE_PATTERN.fullmatch(mode),
-        "Select 1–32 unique devices and a traffic source.")
-    if mode == "external" and not request.app[GENERATOR].running:
-        raise web.HTTPConflict(text="The traffic generator is not running.")
-    return await run_exclusive(request, lambda: request.app[HA].act(device_ids, mode))
-
-
-async def spacing(request):
-    device_ids, value = await device_change(
-        request, "spacing", lambda value: value in SAMPLE_SPACINGS,
-        "Select 1–32 unique devices and a packet spacing.")
-    return await run_exclusive(request, lambda: request.app[HA].set_spacing(device_ids, value))
+        try:
+            result = await request.app[MANAGER].edit_map(payload)
+        except (ValueError, OSError, TimeoutError) as error:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": str(error) or "The operation timed out."}),
+                content_type="application/json") from error
+        return web.json_response({"ok": True, "topology": result})
 
 
 async def index(_request):
@@ -186,60 +152,42 @@ async def logo(_request):
     return web.FileResponse(Path(__file__).with_name("icon.png"))
 
 
-async def control_generator(request):
-    try:
-        payload = await request.json()
-    except (ValueError, UnicodeDecodeError):
-        raise web.HTTPBadRequest(text="Expected a JSON object.") from None
-    if (not isinstance(payload, dict) or set(payload) != {"action"}
-            or payload["action"] not in ("start", "stop")):
-        raise web.HTTPBadRequest(text="Expected start or stop.")
-    lock = request.app[ACTION_LOCK]
-    if lock.locked():
-        raise web.HTTPConflict(text="Another action is in progress.")
-    async with lock:
-        generator = request.app[GENERATOR]
-        expected = payload["action"] == "start"
-        await asyncio.to_thread(generator.start if expected else generator.stop)
-        request.app[GENERATOR_STATE].expected_running = expected
-        logging.info("Traffic generator %s requested from panel", payload["action"])
-        return web.json_response({"generator": generator_status(generator)})
-
-
 def generator_failed(app):
-    return app[GENERATOR_STATE].expected_running and not app[ACTION_LOCK].locked() and not app[GENERATOR].running
+    return bool(app[GENERATOR].targets) and not app[ACTION_LOCK].locked() and not app[GENERATOR].running
 
 
-def create_app(ha, generator, *, allowed_peer=INGRESS_ADDRESS):
+def create_app(ha, generator, *, allowed_peer=INGRESS_ADDRESS, state_path=None, discovery=None):
     app = web.Application(middlewares=[protect_ingress], client_max_size=16 * 1024)
-    app[HA], app[GENERATOR] = ha, generator
+    app[GENERATOR] = generator
     app[CSRF], app[ACTION_LOCK] = secrets.token_urlsafe(32), asyncio.Lock()
     app[ALLOWED_PEER] = allowed_peer
-    app[GENERATOR_STATE] = GeneratorState(generator.running)
     app[FEED] = HomeAssistantFeed(ha)
+    app[MANAGER] = Manager(ha, generator, state_path, discovery=discovery)
     app[STREAMS] = set()
     app.on_shutdown.append(close_feed)
     app.router.add_get("/", index)
     app.router.add_get("/logo.png", logo)
+    app.router.add_get("/api/topology", topology)
+    app.router.add_post("/api/map", map_action)
     app.router.add_get("/api/status", status)
-    app.router.add_get("/api/devices", devices)
     app.router.add_get("/api/stream", stream)
-    app.router.add_post("/api/action", action)
-    app.router.add_post("/api/spacing", spacing)
-    app.router.add_post("/api/generator", control_generator)
     # Serve only public assets, not configuration, sources, or /data.
     app.router.add_static("/static/", STATIC, show_index=False, follow_symlinks=False)
     return app
 
 
 async def serve():
-    options = load_options()
+    state_path = Path("/data/manager.json")
+    routing = json.loads(state_path.read_text())["generator"]
+    network = json.loads(Path("/data/options.json").read_text())
+    options = validate_options({**network, "protocol": routing["protocol"], "targets": routing["targets"]},
+                               allow_empty=True)
     ingress_port = int(os.environ["ESPECTRE_INGRESS_PORT"])
     if not 1 <= ingress_port <= 65535:
         raise ValueError("Supervisor did not assign a valid Ingress port")
     generator = ExternalTrafficGenerator(**options)
     ha = HomeAssistant(os.environ.get("SUPERVISOR_TOKEN", ""))
-    app = create_app(ha, generator)
+    app = create_app(ha, generator, state_path=state_path, discovery=NetworkDiscovery())
     runner = web.AppRunner(app, access_log=None, shutdown_timeout=10)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -248,9 +196,9 @@ async def serve():
     try:
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", ingress_port).start()
-        generator.start()
-        app[GENERATOR_STATE].expected_running = True
-        logging.info("Traffic generator started: %s", json.dumps(options))
+        if generator.targets:
+            generator.start()
+        logging.info("Traffic generator settings: %s", json.dumps(options))
         logging.info("Panel ready through Home Assistant Ingress on port %s", ingress_port)
         next_report = time.monotonic() + 60
         reported_errors = 0

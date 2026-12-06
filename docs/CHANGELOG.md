@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### New features
 
+- **ESPectre Manager.** The Home Assistant add-on (0.5.0) now provides a live sensing map. Drag between devices to configure compatible paths, select generator recipients, and inspect sensor diagnostics. The map imports the previous protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings remain in Configuration. Sensor details show whole-number rates. The map replaces the bulk controls and their action, spacing, and device-list endpoints.
 - **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in the Web Monitor to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
 - **Diagnostic report.** Added a **Generate report** button to the Web Monitor. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
 - **CSI collection.** The `collect` command now shows how many CSI packets your computer receives per second. Use `--no-udp` when another device generates the traffic. To record CSI over a supported native USB Serial/JTAG port, add `--transport usb --usb-port PORT`. You can combine both options.

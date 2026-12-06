@@ -51,11 +51,11 @@ For direct Null Data at MCS0, configure the transmitter bandwidth explicitly wit
 
 For hardware validation, see the [external radio and peer sensing checks](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#external-radio-and-peer-sensing-validation).
 
-On 64-bit Home Assistant OS, the **ESPectre Traffic Generator** add-on sends pings or UDP markers and provides a panel for switching ESPHome and Native MQTT devices between internal and external mode. Match its `rate_pps` to the device’s `csi_target_pps`. On other Linux hosts, including Home Assistant Container, the [Docker image](../tools/traffic_generator_docker/README.md) sends the same traffic and controls device modes through Direct HTTP.
+On 64-bit Home Assistant OS, the **ESPectre Manager** add-on sends pings or UDP markers and provides a panel for switching ESPHome and Native MQTT devices between internal and external mode. Match its `rate_pps` to the device’s `csi_target_pps`. On other Linux hosts, including Home Assistant Container, the [Docker image](../tools/traffic_generator_docker/README.md) sends the same traffic and controls device modes through Direct HTTP.
 
-To capture one receiver using the generator’s multicast traffic, leave it running and use `./espectre collect --target RECEIVER_IP --no-udp --pps RATE`, with `RATE` set to the generator’s rate. The default CLI sender adds unicast UDP markers to that receiver, which can accept both sources in external mode. To use the CLI as the sole source, pause the group sender or replace its multicast target with the individual IP addresses of the other receivers. See the [generator configuration](../tools/ha_traffic_generator_addon/DOCS.md#configuration).
+To capture one receiver using the generator’s multicast traffic, leave it running and use `./espectre collect --target RECEIVER_IP --no-udp --pps RATE`, with `RATE` set to the generator’s rate. The default CLI sender adds unicast UDP markers to that receiver, which can accept both sources in external mode. To use the CLI as the sole source, pause the group sender or replace its multicast target with the individual IP addresses of the other receivers. See the [generator configuration](../tools/home_assistant_addon/DOCS.md#configuration).
 
-The host generator sends multicast with TTL 8, so it can cross up to seven routers where multicast routing is set up. Set `multicast_ttl` to 1 to keep it on the local network. See [switches, VLANs, and routed networks](../tools/ha_traffic_generator_addon/DOCS.md#switches-vlans-and-routed-networks).
+The host generator sends multicast with TTL 8, so it can cross up to seven routers where multicast routing is set up. Set `multicast_ttl` to 1 to keep it on the local network. See [switches, VLANs, and routed networks](../tools/home_assistant_addon/DOCS.md#switches-vlans-and-routed-networks).
 
 Broadcast traffic does not give reliable HT20 CSI; use unicast or multicast. Ports and markers are defined in [external CSI traffic](API.md#external-csi-traffic), and host commands in [`collect`](CLI.md#collect).
 
@@ -80,7 +80,7 @@ Each device runs its own detector and publishes its own motion state. There is n
 
 The device and host generators send packets at an even rate and avoid bursts after delays. Delivery errors can lower the measured rate, but the runtime keeps your target and source.
 
-IP traffic is marked with DSCP 46 by default. The host generator lets you set another value from 0 to 63; see [DSCP marking](../tools/ha_traffic_generator_addon/DOCS.md#advanced-dscp-marking). Better delivery is not guaranteed. The measurements behind this choice are in [2026-08-23-standardize-managed-csi-traffic-sources.md](adr/2026-08-23-standardize-managed-csi-traffic-sources.md).
+IP traffic is marked with DSCP 46 by default. The host generator lets you set another value from 0 to 63; see [DSCP marking](../tools/home_assistant_addon/DOCS.md#advanced-dscp-marking). Better delivery is not guaranteed. The measurements behind this choice are in [2026-08-23-standardize-managed-csi-traffic-sources.md](adr/2026-08-23-standardize-managed-csi-traffic-sources.md).
 
 ### Network impact and airtime
 

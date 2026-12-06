@@ -69,7 +69,7 @@ config.detection_algorithm = espectre::DetectionAlgorithm::HIGH_ACCURACY;</code>
         <tr><th scope="row">Ping (ICMP)</th><td>The default. Sends ping requests and measures CSI from the replies. Keep it when CSI arrives regularly.</td></tr>
         <tr><th scope="row">DNS (UDP) / DNS (TCP)</th><td>Alternatives when the router blocks or limits ping. The destination must answer DNS queries over the selected protocol.</td></tr>
         <tr><th scope="row">Wi-Fi raw</th><td>Sends Wi-Fi frames directly and measures CSI from their acknowledgments. Unavailable on ESP32-C6.</td></tr>
-        <tr><th scope="row">External device</th><td>Receives traffic from another device, such as the <a href="/guides/home-assistant/#ha-traffic-generator">Home Assistant traffic generator app</a>. The external sender must stay running for sensing to continue.</td></tr>
+        <tr><th scope="row">External device</th><td>Receives traffic from another device, such as Home Assistant running <a href="/guides/home-assistant/#ha-traffic-generator">ESPectre Manager</a>. The external sender must stay running for sensing to continue.</td></tr>
       </tbody>
     </table></div>
     <p>In <a href="/tools/monitor/">Live motion</a>, open <em>Advanced sensing settings</em> and choose <em>Wi-Fi traffic source</em>. The device saves your choice and never switches sources on its own. Changing the source restarts Lightweight calibration.</p>
