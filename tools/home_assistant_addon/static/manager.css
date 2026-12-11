@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+.manager { --violet: light-dark(#6742b5,#c3a5ff); --radio: light-dark(#00796e,#6edbd1); border:1px solid var(--border); border-radius:14px; background:var(--card); overflow:hidden; }
+.map-header,.manager aside header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.map-header { padding:14px 18px; border-bottom:1px solid var(--border); }
+.map-layout { display:grid; grid-template-columns:minmax(0,1fr); }
+.map-layout:has(aside:not([hidden])) { grid-template-columns:minmax(0,1fr) minmax(230px,30%); }
+.map-canvas { position:relative; isolation:isolate; min-width:0; background-color:var(--bg); background-image:radial-gradient(var(--border) 1px,transparent 1px); background-size:16px 16px; }
+#connections { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:-1; }
+.map-lane { display:flex; justify-content:space-evenly; flex-wrap:wrap; gap:32px 12px; padding:24px 12px; }
+.map-node { touch-action:none; display:grid; grid-template-columns:24px minmax(0,1fr); align-content:center; align-items:center; gap:4px 8px; width:clamp(112px,17vw,160px); min-height:58px; background:var(--card); color:var(--text); text-align:left; overflow-wrap:anywhere; cursor:grab; }
+.map-node img,.node-icon { width:24px; height:24px; object-fit:contain; }
+.map-node,.inventory-row [data-place],.map-pointer-active,.map-pointer-active * { -webkit-user-select:none; user-select:none; }
+.manager .device-subtitle { display:block; color:var(--muted); font-size:12px; font-weight:400; line-height:1.3; }
+.map-node .device-subtitle { grid-column:1/-1; }
+.node-icon { color:var(--muted); fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+.map-node.active { outline:2px solid var(--violet); }
+.map-node.peer { border-color:var(--violet); }
+.map-node.target { outline:2px dashed var(--radio); }
+.map-node.over { outline:3px solid var(--radio); }
+.map-node .metrics { grid-column:1/-1; display:grid; gap:2px; font-size:12px; font-weight:400; }
+.metrics:not(:empty) { border-top:1px solid var(--border); padding-top:4px; }
+.metrics span { display:flex; justify-content:space-between; gap:6px; }
+.metrics b { text-align:end; }
+.metrics .low,.manager .csi-warning { color:light-dark(#984800,#ffc47c); }
+#connections .wire { stroke:var(--radio); stroke-width:2.4; fill:none; stroke-linejoin:round; }
+#connections .raw { stroke:var(--violet); }
+#connections .faded { opacity:.32; }
+#connections .highlight { stroke-width:4; }
+#connections .drag-wire { stroke:var(--accent); stroke-dasharray:6 4; }
+#connections marker path { fill:context-stroke; }
+.manager aside { min-width:0; padding:16px; border-left:1px solid var(--border); }
+.manager aside header h2 { overflow-wrap:anywhere; }
+.manager aside h3 { font-size:14px; margin:14px 0 6px; }
+.manager aside hr { border:0; border-top:1px solid var(--border); margin:18px 0 0; }
+.manager aside dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 8px; font-size:13px; }
+.manager aside dt { color:var(--muted); }
+.manager aside dd { margin:0; text-align:end; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.manager .ha-device-link { display:inline-block; margin:4px 0 8px; color:var(--accent); text-underline-offset:3px; }
+.manager aside label { display:block; margin:8px 0; }
+.manager aside select,.manager aside input:not([type=checkbox]) { display:block; width:100%; margin-top:3px; border:1px solid var(--border); border-radius:6px; padding:8px; background:var(--card); color:var(--text); }
+.manager .peer-link,.manager .inventory-row { display:flex; justify-content:space-between; align-items:center; gap:6px; width:100%; margin:4px 0; text-align:left; overflow-wrap:anywhere; }
+.manager .inventory-row button { touch-action:none; }
+.map-hint,#map-status { margin:0; padding:8px 16px; font-size:13px; }
+.map-hint { color:var(--muted); border-top:1px solid var(--border); }
+#map-status:empty { display:none; }
+@media(max-width:720px){.map-layout:has(aside:not([hidden])){grid-template-columns:1fr}.manager aside{border:0;border-top:1px solid var(--border)}}

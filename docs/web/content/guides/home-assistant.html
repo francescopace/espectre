@@ -4,125 +4,160 @@
 -->
 <article class="article guide-article" data-page-toc data-page-path="guides">
     <span class="guide-tag">HOME ASSISTANT · 8 MIN READ</span>
-    <h1>Build your Home Assistant dashboard</h1>
-    <p class="article-lead">Build a dashboard for motion, movement history, and sensor controls. Optionally, add the traffic generator app to send traffic to your sensors from Home Assistant.</p>
+    <h1>ESPectre Manager for Home Assistant</h1>
+    <p class="article-lead">Use ESPectre Manager in Home Assistant to see which Wi-Fi link each sensor uses, change its traffic source, and check whether it receives enough packets to sense motion. If you only want a dashboard, go straight to the <a href="#ha-dashboard">optional dashboard setup</a>.</p>
 
     <details class="page-toc">
       <summary>Sections</summary>
-      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#ha-before">Requirements</a><a href="#ha-prefix">Find entity IDs</a><a href="#ha-create">Create the dashboard</a><a href="#ha-template">Paste the template</a><a href="#ha-result">Verify the result</a><a href="#ha-traffic-generator">Traffic generator app</a><a href="#ha-troubleshooting">Troubleshooting</a></nav>
+      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#ha-traffic-generator">Read the sensing map</a><a href="#ha-before">Manager requirements</a><a href="#ha-install">Install and open the manager</a><a href="#ha-add-devices">Add devices to the map</a><a href="#ha-path">Choose a sensing path</a><a href="#ha-tv-path">Create a sensing path to a Wi-Fi TV</a><a href="#ha-check">Check reception and motion</a><a href="#ha-dashboard">Optional Home Assistant dashboard</a><a href="#ha-troubleshooting">Troubleshooting</a></nav>
     </details>
 
-    <h2 id="ha-before">Before you start</h2>
-    <ul class="checklist">
-      <li>Your ESPectre device is in Home Assistant through ESPHome or MQTT (Native firmware). Micro-ESPectre does not work with Home Assistant.</li>
-      <li>The device appears under <em>Settings → Devices &amp; services</em>, and its Motion Detected and Movement Score entities show values.</li>
-      <li>You are a Home Assistant administrator, which is needed to create dashboards.</li>
-    </ul>
-    <div class="note">Starting from a blank board? Follow the <a href="/guides/setup/">setup guide</a> first. With Native firmware, the device and Home Assistant must use the same MQTT broker; Home Assistant discovery is on by default.</div>
-
+    <h2 id="ha-traffic-generator">Read the sensing map</h2>
+    <p>Follow the arrows to see where packets travel. In this example, Home Assistant sends one multicast ping stream through the access point to the hall and kitchen sensors. The studio sensor uses Wi-Fi Raw to reach the same access point, while the office sensor uses a <a href="#ha-tv-path">Wi-Fi Raw path to a TV</a>. Select any device to highlight its connections.</p>
     <figure>
-      <img src="/assets/images/guides/home-assistant-dashboard-card.avif" alt="An ESP32 sending sensing data to a dashboard in Home Assistant" width="1068" height="600" loading="eager">
-      <figcaption>ESPectre provides motion, control, and diagnostic entities. The template puts them on one dashboard.</figcaption>
+      <a href="/assets/images/guides/manager-map.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-map.avif" alt="Hall and Kitchen receive multicast ping through Home Wi-Fi. Studio sends Wi-Fi Raw to Home Wi-Fi, and Office sends Wi-Fi Raw to Office TV." width="1650" height="902" loading="eager"></a>
+      <figcaption>Example network in ESPectre Manager. Each sensor card shows its traffic mode and, when available, its sensing coverage.</figcaption>
     </figure>
 
-    <h2 id="ha-prefix">Step 1 — Find your entity IDs</h2>
-    <p>The dashboard template starts from entity IDs with the prefix <code>espectre_</code>. Official ESPHome images add the last three MAC bytes, so that prefix becomes <code>espectre_a1b2c3_</code> and every <code>espectre_</code> in the template has to change. A custom or older ESPHome device still named <code>espectre</code> can keep the template as it is. With MQTT, Home Assistant creates each entity ID the first time it sees the entity, and keeps any later renames; see <a href="https://www.home-assistant.io/integrations/mqtt/#naming-of-mqtt-entities" target="_blank" rel="noopener">Naming of MQTT entities</a>.</p>
-    <ol class="steps-list">
-      <li><h3>Open the entity list</h3><p>Go to <em>Settings → Devices &amp; services → Entities</em>, then filter for your ESPectre device.</p></li>
-      <li><h3>Identify the active entities</h3><p>Open <em>Movement Score</em>, check that it belongs to the right device and shows a value, and copy its full entity ID.</p></li>
-      <li><h3>Check whether one prefix is enough</h3><p>If the ID ends in <code>movement_score</code>, the part before it is the prefix for the whole template. If it ends in something like <code>movement_score_2</code>, you have to check and replace each entity ID on the dashboard one by one.</p></li>
-    </ol>
-    <div class="table-wrap"><table>
-      <caption class="sr-only">How Home Assistant entity IDs affect the dashboard template</caption>
-      <thead><tr><th scope="col">Situation</th><th scope="col">Movement Score example</th><th scope="col">Dashboard change</th></tr></thead>
-      <tbody>
-        <tr><td>Official ESPHome image</td><td><code>sensor.espectre_a1b2c3_movement_score</code></td><td>Replace <code>espectre_</code> with <code>espectre_a1b2c3_</code></td></tr>
-        <tr><td>ESPHome name <code>espectre</code>, without a MAC suffix</td><td><code>sensor.espectre_movement_score</code></td><td>No prefix change</td></tr>
-        <tr><td>Default Native device name</td><td><code>sensor.espectre_c3_f61093_movement_score</code></td><td>Replace <code>espectre_</code> with <code>espectre_c3_f61093_</code></td></tr>
-        <tr><td>Entity-ID collision</td><td><code>sensor.espectre_c3_f61093_movement_score_2</code></td><td>Replace each affected complete entity ID</td></tr>
-      </tbody>
-    </table></div>
-    <p>These are only examples: the chip, device ID, device name, renames, and older entities all change the final ID, so always copy it from Home Assistant. If you see both an entity and an <code>_2</code> copy, Home Assistant has two entities that wanted the same ID. The suffix is not part of the prefix and can differ between entities; use only the entities of the device that is online now.</p>
+    <h2 id="ha-before">Manager requirements</h2>
+    <p>ESPectre Manager works with these sensor configurations:</p>
+    <ul class="checklist">
+      <li><strong>ESPectre ESPHome frontend.</strong> Add the sensor through the ESPHome integration in Home Assistant.</li>
+      <li><strong>ESPectre Native frontend.</strong> Use MQTT discovery and connect the sensor and Home Assistant to the same MQTT broker.</li>
+      <li><strong>ESPectre component built into ESPHome.</strong> If you maintain your own ESPHome YAML, expose the traffic source and the diagnostics you want to see on the map, then add the device through the ESPHome integration. See the <a href="/guides/esphome/#esphome-entities">built-in component guide for entity configuration</a>.</li>
+    </ul>
+    <p>The ESPHome and Native frontends need ESPectre 3.0 or later (prereleases included). In <em>Settings → Devices &amp; services</em>, open the sensor and enable its traffic entities so the manager can change its path. For a new board, follow the <a href="/guides/setup/">setup guide</a>.</p>
+    <p>Installing the manager requires 64-bit Home Assistant OS (<code>aarch64</code> or <code>amd64</code>), an administrator account, and Internet access. On Home Assistant Container, the <a href="https://github.com/francescopace/espectre/blob/main/tools/traffic_generator_docker/README.md" target="_blank" rel="noopener">standalone Docker generator</a> can supply external traffic.</p>
 
-    <details class="article-details" id="ha-recreate-ids">
-      <summary>Troubleshooting: recreate duplicate MQTT entity IDs</summary>
-      <div class="article-details-body">
-    <p>Use this only with MQTT (Native firmware), when old entities keep causing <code>_2</code> IDs. Dashboards and history use entity IDs, so write down the current IDs and back up the dashboard first.</p>
+    <h2 id="ha-install">Install and open the manager</h2>
     <ol class="steps-list">
-      <li><h3>Keep only one publisher</h3><p>Turn off every old ESPectre device with the same identity. Keep the device you want to use off too, until the cleanup is done.</p></li>
-      <li><h3>Find this device's discovery topics</h3><p>With an MQTT client such as MQTT Explorer, look at the retained topics <code>homeassistant/&lt;component&gt;/&lt;object-id&gt;/config</code>. Check the device identifier, device name, and <code>unique_id</code> in each message to find the ones for your device.</p></li>
-      <li><h3>Remove only the matching configurations</h3><p>Publish an empty retained message to each of those topics. Home Assistant then removes the entity; wait for the old entities to disappear. Do not clear <code>homeassistant/#</code> or other devices' topics.</p></li>
-      <li><h3>Publish one clean entity set</h3><p>Turn the device back on. It announces itself again, and Home Assistant recreates the entities, now without <code>_2</code>.</p></li>
-      <li><h3>Verify before editing the dashboard</h3><p>Check that every new entity belongs to the right device, shows a value, and has the expected prefix. Then update the dashboard with those IDs.</p></li>
+      <li><h3>Add the app repository</h3><p>Go to <em>Settings → Apps → Install app → ⋮ → Repositories</em>. Add <code>https://github.com/francescopace/espectre</code> and close the dialog.</p></li>
+      <li><h3>Install ESPectre Manager</h3><p>Search for <em>ESPectre Manager</em> and select <em>Install</em>. If it does not appear, select <em>⋮ → Check for updates</em>.</p></li>
+      <li><h3>Open the map</h3><p>On the <a href="/assets/images/guides/traffic-generator-info.avif?v=123c9d1c784b" target="_blank" rel="noopener">Info tab</a>, enable <em>Start on boot</em> and <em>Watchdog</em>, select <em>Start</em>, then <em>Open Web UI</em>. Enable <em>Show in sidebar</em> to reopen the map from the Home Assistant sidebar.</p></li>
     </ol>
-    <div class="note">If you only want cleaner names, just rename each entity ID in its settings. Home Assistant keeps the rename, so no reset is needed.</div>
+
+    <h2 id="ha-add-devices">Add devices to the map</h2>
+    <p>Open <em>Devices</em> in the top-right corner of the map. To use a TV, speaker, or other Wi-Fi device as a destination, first place it on the map.</p>
+    <ul class="checklist">
+      <li><strong>Already in Home Assistant.</strong> Find the device under <em>Home Assistant devices</em> and select <em>Add</em> next to its name. In the example below, select <em>Add</em> beside <em>Office TV</em>. The TV appears on the map, and its button changes to <em>Remove</em>.</li>
+      <li><strong>Discovered on your network.</strong> Check <em>Discovered on the network (mDNS)</em>. If your device is listed there, select <em>Add</em> on its row.</li>
+      <li><strong>Add a new device manually.</strong> Under <em>Manual devices</em>, enter a name and the device’s Wi-Fi MAC address, then select <em>Add manual device</em>. You can also enter its local IPv4 address if the manager can resolve it to a MAC address. If that fails, use the Wi-Fi MAC shown in the device’s wireless network settings.</li>
+    </ul>
+    <figure>
+      <a href="/assets/images/guides/manager-add-devices.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-add-devices.avif" alt="Devices panel with an Add button beside Office TV in Home Assistant devices and the manual form filled in for Guest speaker." width="1650" height="1029" loading="lazy"></a>
+      <figcaption>Office TV is ready to add from Home Assistant. The filled-in form shows how to place a different device, Guest speaker, using its Wi-Fi MAC.</figcaption>
+    </figure>
+
+    <h2 id="ha-path">Choose a sensing path</h2>
+    <p>Drag between a sensor and the device you want to use, or select the sensor and choose <em>Sensing path</em> in its details. Changing the path replaces the previous one.</p>
+    <ul class="checklist">
+      <li><strong>Use the sensor’s own traffic.</strong> Connect the sensor to its associated access point, then choose an available <em>Protocol</em>, such as Wi-Fi Raw or ping. A sensor that supports Wi-Fi Raw transmission can also use another Wi-Fi device as its destination.</li>
+      <li><strong>Send traffic from Home Assistant.</strong> Select <em>Home Assistant</em> on the map, choose <em>Generator protocol</em>, and tick a sensor under <em>Recipients</em>. The sensor switches to external traffic. The generator starts with the first recipient and stops when you remove the last.</li>
+    </ul>
+    <figure>
+      <a href="/assets/images/guides/manager-generator.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-generator.avif" alt="Home Assistant details with Multicast ping selected and both Hall sensor and Kitchen sensor checked under Recipients." width="1650" height="977" loading="lazy"></a>
+      <figcaption>The hall and kitchen sensors share one multicast stream. The office and studio sensors generate their own Wi-Fi Raw traffic.</figcaption>
+    </figure>
+    <p>Choose <em>Multicast ping</em> to share one stream among receivers running ESPectre 3.1.0 or later, or the component built into ESPHome 2026.11 or later. Choose <em>Unicast ping</em> for older receivers or when multicast cannot reach them. Reserve unicast addresses in DHCP.</p>
+    <p>For a receiver outside Home Assistant, enter its IPv4 address and select <em>Add recipient</em>. On the receiver, set the traffic source to <code>external</code>. In <a href="/tools/monitor/">Motion detection</a>, open <em>Advanced sensing settings</em> and set <em>Wi-Fi traffic source</em> to <em>External device</em>.</p>
+    <details class="article-details">
+      <summary>Generator settings</summary>
+      <div class="article-details-body">
+        <p>Home Assistant must be able to reach receivers by ping or, for UDP, on the configured port (default <code>5555</code>). In the app’s <em>Configuration</em> tab, match the rate to the sensors’ target rate (default 100 packets per second). For multicast, match the receiver group. An empty group uses <code>239.255.0.1</code> on a new installation or keeps the imported group after an upgrade. Save and restart the app after changing these options.</p>
+        <figure>
+          <a href="/assets/images/guides/traffic-generator-config.avif?v=62222e6b9d9f" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-config.avif?v=62222e6b9d9f" alt="ESPectre Manager Configuration tab showing the multicast group, destination UDP port, packet rate, source IPv4 address, multicast TTL, and DSCP traffic class" width="996" height="1073" loading="lazy"></a>
+          <figcaption>The app’s configuration tab includes the multicast group, UDP port, and packet rate.</figcaption>
+        </figure>
       </div>
     </details>
 
-    <h2 id="ha-create">Step 2 — Create an empty dashboard</h2>
+    <h3 id="ha-tv-path">Create a sensing path to a Wi-Fi TV</h3>
+    <p>To reproduce the <em>Office sensor → Office TV</em> path on the map, connect the TV by Wi-Fi on the same band and channel as the ESPectre sensor. The sensor sends the traffic and reports motion. The TV only needs its Wi-Fi connection.</p>
+    <p>Use a sensor that supports Wi-Fi Raw transmission. ESP32-C6 supports Wi-Fi Raw only as a receiver. If the sender runs ESPectre firmware, it needs version 3.3.0 or later to let Home Assistant change its destination MAC. If you use your own YAML with the component built into ESPHome 2026.12 or later, add the traffic source select and destination text entity from the <a href="https://github.com/francescopace/espectre/blob/main/tools/home_assistant_addon/DOCS.md#the-esphome-espectre-component" target="_blank" rel="noopener">sender configuration example</a>, then update the device.</p>
     <ol class="steps-list">
-      <li><h3>Add the dashboard</h3><p>Go to <em>Settings → Dashboards</em>, select <em>Add dashboard</em>, and choose <em>New dashboard from scratch</em>.</p></li>
-      <li><h3>Name it</h3><p>Use a name such as <em>ESPectre</em>, choose whether to show it in the sidebar, and select <em>Create</em>.</p></li>
-      <li><h3>Take control</h3><p>Open the new dashboard and select the edit button. If Home Assistant asks, use the three-dot menu to take control. The template uses the <em>Sections</em> view.</p></li>
+      <li><h3>Place the TV on the map</h3><p>If its card is missing, <a href="#ha-add-devices">add the TV from the Devices panel</a>.</p></li>
+      <li><h3>Connect the sensor to the TV</h3><p>Drag from the sensor to the TV, or open the sensor’s details and choose the TV under <em>Sensing path</em>. The arrow should point from the sensor to the TV, and the sensor card should show <em>Wi-Fi Raw</em>.</p></li>
+      <li><h3>Test the link</h3><p>Select the sensor and check that <em>Accepted CSI</em> is above zero and the card shows <em>Sensing</em> coverage. Then walk between the sensor and the TV and watch <em>Movement</em>.</p></li>
     </ol>
-    <p>See also Home Assistant's <a href="https://www.home-assistant.io/dashboards/dashboards/" target="_blank" rel="noopener">dashboard guide</a> and <a href="https://www.home-assistant.io/dashboards/sections/" target="_blank" rel="noopener">Sections view reference</a>.</p>
+    <p>If the TV is on the map but unavailable as a path, check its Wi-Fi MAC, band, and channel. In Home Assistant, enable the sensor’s <em>CSI Traffic Source</em> and <em>CSI Traffic Target MAC</em> entities. The external ESPHome component calls the destination <em>Wi-Fi Raw Destination</em>.</p>
 
-    <h2 id="ha-template">Step 3 — Paste the template</h2>
-    <ol class="steps-list">
-      <li><h3>Copy the YAML</h3><p>Open the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/examples/home-assistant-dashboard.yaml" target="_blank" rel="noopener">ESPectre dashboard template</a>, select <em>Raw</em>, and copy all of it.</p></li>
-      <li><h3>Open the raw editor</h3><p>In the dashboard editor, open the three-dot menu, select <em>Raw configuration editor</em>, replace everything with the copied YAML, and save.</p></li>
-      <li><h3>Replace the prefix</h3><p>If your prefix from Step&nbsp;1 is not <code>espectre_</code>, replace every <code>espectre_</code> with it, and save again.</p></li>
-      <li><h3>Fix numbered IDs</h3><p>If an entity ends in <code>_2</code> or another number, replace its full ID on its dashboard row. Do not add the number to the prefix.</p></li>
-    </ol>
-    <div class="note">Do not change the part before the dot: Motion Detected and Calibration Active stay <code>binary_sensor</code>, Movement Score stays <code>sensor</code>, Threshold stays <code>number</code>, Recalibrate stays <code>button</code>, and so on.</div>
-
-    <h2 id="ha-result">Step 4 — Verify the result</h2>
-    <p>The first column shows motion, a Movement Score bar, and the last 30 minutes of movement against the threshold. The second column has the detection controls and the most useful diagnostics for installation.</p>
-    <ul class="checklist">
-      <li>Move in the room: Motion should change and Movement Score should update.</li>
-      <li>The Threshold line should appear in the graph once the device has sent its value.</li>
-      <li>Select <em>Refresh Diagnostics</em> to fill in Generator Rate, Traffic TX Rate, Traffic RX Rate, CSI Admitted Rate, WiFi RSSI, and WiFi Channel. They update only when you ask.</li>
-      <li>Press Recalibrate only when the room can stay still. Calibration Active stays on while Lightweight calibration is running.</li>
-    </ul>
-
-    <h2 id="ha-traffic-generator">Optional — Run the traffic generator app</h2>
-    <p>The <strong>ESPectre Traffic Generator</strong> is a Home Assistant app (formerly called an add-on) that sends a steady stream of packets from Home Assistant to your sensors. In external mode, several sensors share one multicast stream instead of each sending its own requests to the router. Its sidebar panel switches ESPHome and Native MQTT devices between their own (internal) traffic and this external traffic. You don't need the dashboard above to use it.</p>
-    <p>You need 64-bit Home Assistant OS (<code>aarch64</code> or <code>amd64</code>), an administrator account, Internet access for the installation, and ESPectre 3.0 firmware (prereleases included). Home Assistant must reach the devices by ping, or on UDP port <code>5555</code>. Ping to the multicast group needs ESPectre 3.1.0 or later. Container, Core, Supervised, and 32-bit installations are not supported. On Home Assistant Container, run the <a href="https://github.com/francescopace/espectre/blob/main/tools/traffic_generator_docker/README.md" target="_blank" rel="noopener">Docker image</a> instead: it sends the same traffic, and its own web UI finds your sensors and switches them to external traffic.</p>
-
-    <h3>Install and start the app</h3>
-    <ol class="steps-list">
-      <li><h3>Add the repository</h3><p>Open <em>Settings → Apps → Install app</em>, then select <em>⋮ → Repositories</em>. Add <code>https://github.com/francescopace/espectre</code> and close the dialog.</p></li>
-      <li><h3>Install ESPectre Traffic Generator</h3><p>Search for the app and select <em>Install</em>. If it does not appear, select <em>⋮ → Check for updates</em>. The first installation can take a few minutes.</p></li>
-      <li><h3>Start it with the defaults</h3><p>Check <em>Configuration</em> against the settings below. On <em>Info</em>, enable <em>Start on boot</em> and <em>Watchdog</em>, and select <em>Start</em>. Enable <em>Show in sidebar</em>, or select <em>Open Web UI</em>.</p></li>
-    </ol>
-    <!-- Screenshot source: https://github.com/user-attachments/assets/ad355e81-23cd-42d4-83aa-08133cfd1531 -->
+    <h2 id="ha-check">Check reception and motion</h2>
+    <p>Select the receiving sensor. <em>Received</em> counts incoming packets per second. <em>Accepted CSI</em> counts those with valid CSI. The card’s <em>Sensing</em> percentage shows how often usable samples cover the sensing window. The card flags coverage below 70%. Once calibration finishes, walk across the path and watch <em>Movement</em> in the details and <em>Motion Detected</em> in Home Assistant.</p>
     <figure>
-      <a href="/assets/images/guides/traffic-generator-info.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-info.avif" alt="ESPectre Traffic Generator Info tab with Start on boot, Watchdog, Show in sidebar, and Open Web UI controls" width="1068" height="723" loading="lazy"></a>
-      <figcaption>Start the app and add ESPectre Traffic to the sidebar from the Info tab. Select a screenshot to see it at full size.</figcaption>
+      <a href="/assets/images/guides/manager-sensor.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-sensor.avif" alt="Hall sensor details show 100 packets received per second, 98 accepted for sensing, and a movement reading of 12%." width="1650" height="965" loading="lazy"></a>
+      <figcaption>The hall sensor has 96% sensing coverage in this example. Movement is a separate reading and can stay low in a quiet room.</figcaption>
     </figure>
+    <p>If <em>Accepted CSI</em> stays at zero, check the selected path. For external traffic, verify the recipient and protocol. For Wi-Fi Raw, check the peer’s band and channel. For more help, see the <a href="https://github.com/francescopace/espectre/blob/main/tools/home_assistant_addon/DOCS.md" target="_blank" rel="noopener">manager’s operator guide</a>.</p>
 
-    <h3>Check the traffic settings</h3>
-    <p>For a first test, keep <em>Target addresses</em> at <code>239.255.0.1</code> and the rate at <code>100</code> packets per second per target. Leave <em>Source IPv4 address</em> empty. The address, port, and rate must match the devices' external traffic settings; the app does not change them.</p>
-    <p>Set <em>Traffic type</em> to <code>icmp</code> when your sensors run ESPectre 3.1.0 or later. Each sensor answers every ping, and that reply keeps it transmitting while it measures, so an empty room stays quiet. With <code>udp</code>, the default, the sensors send almost nothing back, and the access point can then degrade the signal they measure: an empty room may show motion. Choose <code>udp</code> only to save airtime, or for older firmware on the multicast group. The UDP port, <code>5555</code>, applies only to <code>udp</code>.</p>
-    <p>If multicast does not reach your sensors, list their IPv4 addresses instead, and reserve those addresses in your router. Never send to a sensor both by multicast and by its IP, or from two generators at once. Save and restart the app after changing options.</p>
-    <!-- Screenshot source: https://github.com/user-attachments/assets/f76b0fc0-d770-40d7-8d82-6807fd1de6c7 -->
-    <figure>
-      <a href="/assets/images/guides/traffic-generator-config.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-config.avif" alt="Traffic generator Configuration tab showing multicast target 239.255.0.1, UDP port 5555, 100 packets per second, and an empty source address" width="1068" height="873" loading="lazy"></a>
-      <figcaption>Default settings for a multicast stream. The app's Documentation tab covers the advanced network options.</figcaption>
-    </figure>
+    <section aria-labelledby="ha-dashboard">
+      <h2 id="ha-dashboard">Optional Home Assistant dashboard</h2>
+      <p>This YAML dashboard shows motion history and sensor controls using the entities that ESPHome or MQTT discovery adds to Home Assistant. It works independently of ESPectre Manager. You can use either one on its own or use both together.</p>
+      <p>To follow these steps, sign in as a Home Assistant administrator and check that your sensor’s entities appear under <em>Settings → Devices &amp; services → Entities</em>.</p>
 
-    <h3>Switch devices to external traffic</h3>
-    <ol class="steps-list">
-      <li><h3>Find your devices</h3><p>Open <em>ESPectre Traffic</em>. The panel lists the devices already in Home Assistant through ESPHome or MQTT. If a device or its controls are missing, check the integration and enable its traffic entities under <em>Settings → Devices &amp; services → Entities</em>.</p></li>
-      <li><h3>Select External</h3><p>Set a device's <em>Traffic source</em> to <em>External</em>, or select several devices, pick a source below the table, and select <em>Apply</em>. Then confirm. The source survives restarts. Any other source, or <em>Previous internal source</em> in bulk, switches the device back to its own traffic.</p></li>
-      <li><h3>Verify reception and sensing</h3><p>Check <em>RX / s</em>, <em>CSI / s</em>, and <em>Occupancy</em>; the panel refreshes them while it is open. <em>Generator / s</em> is zero in external mode, and <em>TX / s</em> and <em>RX / s</em> count all the device's network traffic. Occupancy here means how much valid CSI the detector receives. Wait until calibration is done, in the device's entities or <a href="/tools/monitor/">Motion detection</a>, then walk through the room and check Motion Detected.</p></li>
-    </ol>
-    <!-- Screenshot source: https://github.com/user-attachments/assets/3701bf3b-38fd-484a-b821-47755c2cc61e -->
-    <figure>
-      <a href="/assets/images/guides/traffic-generator-panel.avif" target="_blank" rel="noopener"><img src="/assets/images/guides/traffic-generator-panel.avif" alt="ESPectre Traffic panel with two devices in external mode, traffic and CSI rates, occupancy, Wi-Fi RSSI, and Internal buttons" width="1068" height="471" loading="lazy"></a>
-      <figcaption>Two devices receiving external traffic. The screenshots show version 0.2.0, shared in <a href="https://github.com/francescopace/espectre/issues/168#issuecomment-5746145460" target="_blank" rel="noopener">the original feature request, issue #168</a>.</figcaption>
-    </figure>
-    <div class="note"><em>Stop</em> pauses the traffic but does not change device modes, so switch sensors back to an internal source if they must keep sensing without the app. Sent packets do not prove that devices received them. For missing CSI, VLANs, and other network issues, see the <a href="https://github.com/francescopace/espectre/blob/main/tools/ha_traffic_generator_addon/DOCS.md" target="_blank" rel="noopener">app documentation</a>. Matter devices can receive the traffic: open <a href="/tools/monitor/">Motion detection</a>, expand <em>Advanced sensing settings</em>, and set <em>Wi-Fi traffic source</em> to <em>External device</em>.</div>
+      <h3 id="ha-prefix">Step 1 — Find your entity IDs</h3>
+      <p>The dashboard template starts from entity IDs with the prefix <code>espectre_</code>. Official ESPHome images add the last three MAC bytes, so that prefix becomes <code>espectre_a1b2c3_</code> and every <code>espectre_</code> in the template has to change. A custom or older ESPHome device still named <code>espectre</code> can keep the template as it is. With MQTT, Home Assistant creates each entity ID the first time it sees the entity, and keeps any later renames; see <a href="https://www.home-assistant.io/integrations/mqtt/#naming-of-mqtt-entities" target="_blank" rel="noopener">Naming of MQTT entities</a>.</p>
+      <ol class="steps-list">
+        <li><strong>Open the entity list</strong><p>Go to <em>Settings → Devices &amp; services → Entities</em>, then filter for your ESPectre device.</p></li>
+        <li><strong>Identify the active entities</strong><p>Open <em>Movement Score</em>, check that it belongs to the right device and shows a value, and copy its full entity ID.</p></li>
+        <li><strong>Check whether one prefix is enough</strong><p>If the ID ends in <code>movement_score</code>, the part before it is the prefix for the whole template. If it ends in something like <code>movement_score_2</code>, you have to check and replace each entity ID on the dashboard one by one.</p></li>
+      </ol>
+      <div class="table-wrap"><table>
+        <caption class="sr-only">How Home Assistant entity IDs affect the dashboard template</caption>
+        <thead><tr><th scope="col">Situation</th><th scope="col">Movement Score example</th><th scope="col">Dashboard change</th></tr></thead>
+        <tbody>
+          <tr><td>Official ESPHome image</td><td><code>sensor.espectre_a1b2c3_movement_score</code></td><td>Replace <code>espectre_</code> with <code>espectre_a1b2c3_</code></td></tr>
+          <tr><td>ESPHome name <code>espectre</code>, without a MAC suffix</td><td><code>sensor.espectre_movement_score</code></td><td>No prefix change</td></tr>
+          <tr><td>Default Native device name</td><td><code>sensor.espectre_c3_f61093_movement_score</code></td><td>Replace <code>espectre_</code> with <code>espectre_c3_f61093_</code></td></tr>
+          <tr><td>Entity-ID collision</td><td><code>sensor.espectre_c3_f61093_movement_score_2</code></td><td>Replace each affected complete entity ID</td></tr>
+        </tbody>
+      </table></div>
+      <p>These are only examples: the chip, device ID, device name, renames, and older entities all change the final ID, so always copy it from Home Assistant. If you see both an entity and an <code>_2</code> copy, Home Assistant has two entities that wanted the same ID. The suffix is not part of the prefix and can differ between entities; use only the entities of the device that is online now.</p>
+
+      <details class="article-details" id="ha-recreate-ids">
+        <summary>Troubleshooting: recreate duplicate MQTT entity IDs</summary>
+        <div class="article-details-body">
+      <p>Use this only with MQTT (Native firmware), when old entities keep causing <code>_2</code> IDs. Dashboards and history use entity IDs, so write down the current IDs and back up the dashboard first.</p>
+      <ol class="steps-list">
+        <li><strong>Keep only one publisher</strong><p>Turn off every old ESPectre device with the same identity. Keep the device you want to use off too, until the cleanup is done.</p></li>
+        <li><strong>Find this device's discovery topics</strong><p>With an MQTT client such as MQTT Explorer, look at the retained topics <code>homeassistant/&lt;component&gt;/&lt;object-id&gt;/config</code>. Check the device identifier, device name, and <code>unique_id</code> in each message to find the ones for your device.</p></li>
+        <li><strong>Remove only the matching configurations</strong><p>Publish an empty retained message to each of those topics. Home Assistant then removes the entity; wait for the old entities to disappear. Do not clear <code>homeassistant/#</code> or other devices' topics.</p></li>
+        <li><strong>Publish one clean entity set</strong><p>Turn the device back on. It announces itself again, and Home Assistant recreates the entities, now without <code>_2</code>.</p></li>
+        <li><strong>Verify before editing the dashboard</strong><p>Check that every new entity belongs to the right device, shows a value, and has the expected prefix. Then update the dashboard with those IDs.</p></li>
+      </ol>
+      <div class="note">If you only want cleaner names, just rename each entity ID in its settings. Home Assistant keeps the rename, so no reset is needed.</div>
+        </div>
+      </details>
+
+      <h3 id="ha-create">Step 2 — Create an empty dashboard</h3>
+      <ol class="steps-list">
+        <li><strong>Add the dashboard</strong><p>Go to <em>Settings → Dashboards</em>, select <em>Add dashboard</em>, and choose <em>New dashboard from scratch</em>.</p></li>
+        <li><strong>Name it</strong><p>Use a name such as <em>ESPectre</em>, choose whether to show it in the sidebar, and select <em>Create</em>.</p></li>
+        <li><strong>Take control</strong><p>Open the new dashboard and select the edit button. If Home Assistant asks, use the three-dot menu to take control. The template uses the <em>Sections</em> view.</p></li>
+      </ol>
+      <p>See also Home Assistant's <a href="https://www.home-assistant.io/dashboards/dashboards/" target="_blank" rel="noopener">dashboard guide</a> and <a href="https://www.home-assistant.io/dashboards/sections/" target="_blank" rel="noopener">Sections view reference</a>.</p>
+
+      <h3 id="ha-template">Step 3 — Paste the template</h3>
+      <ol class="steps-list">
+        <li><strong>Copy the YAML</strong><p>Open the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/examples/home-assistant-dashboard.yaml" target="_blank" rel="noopener">ESPectre dashboard template</a>, select <em>Raw</em>, and copy all of it.</p></li>
+        <li><strong>Open the raw editor</strong><p>In the dashboard editor, open the three-dot menu, select <em>Raw configuration editor</em>, replace everything with the copied YAML, and save.</p></li>
+        <li><strong>Replace the prefix</strong><p>If your prefix from Step&nbsp;1 is not <code>espectre_</code>, replace every <code>espectre_</code> with it, and save again.</p></li>
+        <li><strong>Fix numbered IDs</strong><p>If an entity ends in <code>_2</code> or another number, replace its full ID on its dashboard row. Do not add the number to the prefix.</p></li>
+      </ol>
+      <div class="note">Do not change the part before the dot: Motion Detected and Calibration Active stay <code>binary_sensor</code>, Movement Score stays <code>sensor</code>, Threshold stays <code>number</code>, Recalibrate stays <code>button</code>, and so on.</div>
+
+      <h3 id="ha-result">Step 4 — Verify the result</h3>
+      <p>The first column shows motion, a Movement Score bar, and the last 30 minutes of movement against the threshold. The second column has the detection controls and the most useful diagnostics for installation.</p>
+      <figure>
+        <a href="/assets/images/guides/home-assistant-dashboard.png" target="_blank" rel="noopener"><img src="/assets/images/guides/home-assistant-dashboard.png" alt="ESPectre dashboard in Home Assistant with the movement chart on the left and the threshold, calibration, and diagnostic controls on the right." width="1343" height="604" loading="lazy"></a>
+        <figcaption>This screenshot shows an earlier calibration switch. The current template has a <em>Recalibrate</em> button and a separate <em>Calibration Active</em> indicator.</figcaption>
+      </figure>
+      <ul class="checklist">
+        <li>Move in the room: Motion should change and Movement Score should update.</li>
+        <li>The Threshold line should appear in the graph once the device has sent its value.</li>
+        <li>Select <em>Refresh Diagnostics</em> to fill in Generator Rate, Traffic TX Rate, Traffic RX Rate, CSI Admitted Rate, WiFi RSSI, and WiFi Channel. They update only when you ask.</li>
+        <li>Press Recalibrate only when the room can stay still. Calibration Active stays on while Lightweight calibration is running.</li>
+      </ul>
+    </section>
 
     <h2 id="ha-troubleshooting">Troubleshooting</h2>
     <div class="mini-cards">

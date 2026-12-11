@@ -7,7 +7,7 @@ import socket
 import sys
 import time
 
-from tools.ha_traffic_generator_addon.espectre_traffic_generator import (
+from tools.home_assistant_addon.espectre_traffic_generator import (
     ExternalTrafficGenerator,
     configure_socket,
 )

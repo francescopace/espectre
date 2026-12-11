@@ -232,20 +232,20 @@
       "staticPath": "/guides/detectors/"
     },
     {
-      "name": "guide-home-assistant",
-      "group": "guides",
-      "pathLabel": "Home Assistant",
-      "title": "Build your Home Assistant dashboard | ESPectre",
-      "description": "Build the ESPectre Home Assistant dashboard for ESPHome or MQTT devices, and set up the traffic generator app.",
-      "staticPath": "/guides/home-assistant/"
-    },
-    {
       "name": "guide-esphome",
       "group": "guides",
       "pathLabel": "ESPHome",
       "title": "Use the ESPectre component built into ESPHome | ESPectre",
       "description": "Add ESPectre motion sensing to an ESPHome YAML with the component built into ESPHome: options, entities, and current limits.",
       "staticPath": "/guides/esphome/"
+    },
+    {
+      "name": "guide-home-assistant",
+      "group": "guides",
+      "pathLabel": "Home Assistant",
+      "title": "ESPectre Manager for Home Assistant | ESPectre",
+      "description": "Use ESPectre Manager in Home Assistant to map Wi-Fi sensing paths, choose traffic sources, and check reception. An optional dashboard shows motion history directly from Home Assistant entities.",
+      "staticPath": "/guides/home-assistant/"
     },
     {
       "name": "guide-micropython",

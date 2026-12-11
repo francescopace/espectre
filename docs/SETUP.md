@@ -55,9 +55,9 @@ If the browser cannot reach the device, see [Device not reachable](TROUBLESHOOTI
 
 ### Optional: external traffic generator
 
-On 64-bit Home Assistant OS, the **ESPectre Traffic Generator** add-on can send sensing traffic instead of each device's internal generator. Its panel switches ESPHome and Native MQTT devices to external traffic and shows CSI diagnostics. For Matter, open [Motion detection](https://espectre.dev/tools/monitor/), expand **Advanced sensing settings**, and set **Wi-Fi traffic source** to **External**.
+On 64-bit Home Assistant OS, the **ESPectre Manager** add-on can send sensing traffic instead of each device's internal generator. Its map configures sensing paths, selects external traffic recipients, and shows live CSI diagnostics for ESPHome and Native MQTT devices. For Matter, open [Motion detection](https://espectre.dev/tools/monitor/), expand **Advanced sensing settings**, and set **Wi-Fi traffic source** to **External**.
 
-Match the add-on's `rate_pps` to the device's `csi_target_pps`, then check the CSI rate and sensing readiness in Motion detection. See the [add-on documentation](../tools/ha_traffic_generator_addon/DOCS.md) for installation and options, and [external sources](CSI.md#external-sources) for how external traffic works.
+Match the add-on's `rate_pps` to the device's `csi_target_pps`, then check the CSI rate and sensing readiness in Motion detection. See the [add-on documentation](../tools/home_assistant_addon/DOCS.md) for installation and options, and [external sources](CSI.md#external-sources) for how external traffic works.
 
 On Home Assistant Container, or without Home Assistant, run the [Docker image](../tools/traffic_generator_docker/README.md) instead. Its web UI finds devices on the network and switches them to external traffic.
 

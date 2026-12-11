@@ -18,23 +18,23 @@ def load_options(path="/data/options.json"):
         return validate_options(json.load(options_file))
 
 
-def validate_options(options):
+def target_address(value):
+    try:
+        addr = ipaddress.IPv4Address(str(value).strip())
+    except ValueError:
+        raise ValueError("targets must contain only IPv4 addresses") from None
+    if addr.is_unspecified or addr.is_loopback or addr.is_link_local or addr.is_reserved:
+        raise ValueError(f"target is not routable: {addr}")
+    return str(addr)
+
+
+def validate_options(options, *, allow_empty=False):
     """Validate add-on or standalone options; return generator keyword arguments."""
-    if not isinstance(options.get("targets"), list):
+    raw_targets = options.get("targets")
+    if not isinstance(raw_targets, list):
         raise ValueError("targets must be a list of IPv4 addresses")
-    targets = []
-    for raw_target in options["targets"]:
-        try:
-            target = ipaddress.ip_address(str(raw_target).strip())
-        except ValueError:
-            raise ValueError("targets must contain only IPv4 addresses") from None
-        if target.version != 4:
-            raise ValueError("targets must contain only IPv4 addresses")
-        if (target.is_unspecified or target.is_loopback or target.is_link_local
-                or target.is_reserved):
-            raise ValueError(f"target is not routable: {target}")
-        targets.append(str(target))
-    if not targets:
+    targets = [target_address(value) for value in raw_targets]
+    if not targets and not allow_empty:
         raise ValueError("at least one target is required")
 
     port = options.get("port")

@@ -26,6 +26,7 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates
 - Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
 - Build official ESPHome images on an ESPHome release whose built-in component takes every sensing control, which starts with 2026.11, and remove the external component once those images match it in the browser tools and the CLI
+- [x] Replace the Home Assistant traffic generator with ESPectre Manager, which configures sensing paths and traffic sources from a map
 
 **Exit criteria**: the detector passes its data and performance gates, C++ and Python agree, all frontends report presence the same way, and the documentation says clearly what presence cannot tell. If a candidate misses a gate, record why in the [feature analysis](FEATURES.md) and move to the next one; the release waits until one passes. Official ESPHome images use the built-in component, and the browser tools and the CLI work with them as they do with 3.2 images.
 
@@ -47,7 +48,7 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 
 **Limits**: no account, relay, or Internet connection needed. Devices share only results and health, never raw CSI or unnecessary radio identifiers.
 
-**Today**: v3 devices have a stable identity and can find each other to help the browser discover them. They do not share rooms, trust, traffic, or sensing events yet.
+**Today**: v3 devices have a stable identity and can find each other to help the browser discover them. ESPectre Manager configures their sensing paths centrally from Home Assistant. Devices do not yet coordinate rooms, trust, or sensing events on their own.
 
 **Scope**:
 
@@ -160,7 +161,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last update: **November 29, 2026**
+Last update: **December 11, 2026**
 
 For discussion and proposed changes:
 

@@ -194,7 +194,7 @@ The `traffic_generator_mode_select` entity changes the source at runtime, includ
 
 ### External traffic mode
 
-On Home Assistant OS, the ESPectre Traffic Generator add-on can send the traffic and switch devices to external mode from its panel. See the [web guide](https://espectre.dev/guides/home-assistant/#ha-traffic-generator) and the [add-on documentation](../../../../tools/ha_traffic_generator_addon/DOCS.md).
+On Home Assistant OS, ESPectre Manager can send the traffic and switch devices to external mode from its panel. See the [web guide](https://espectre.dev/guides/home-assistant/#ha-traffic-generator) and the [add-on documentation](../../../../tools/home_assistant_addon/DOCS.md).
 
 To use external traffic in YAML:
 

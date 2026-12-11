@@ -1,6 +1,6 @@
 # ESPectre Traffic Generator for Docker
 
-This container sends sensing traffic to ESPectre devices in external mode. Its web UI sets up the traffic, finds the devices on the network, and switches their traffic source. Use it with Home Assistant Container, or without Home Assistant. It runs the same generator as the [Home Assistant app](../ha_traffic_generator_addon/DOCS.md), which is easier on Home Assistant OS.
+This container sends sensing traffic to ESPectre devices in external mode. Its web UI sets up the traffic, finds the devices on the network, and switches their traffic source. Use it with Home Assistant Container, or without Home Assistant. It runs the same generator as the [Home Assistant app](../home_assistant_addon/DOCS.md), which is easier on Home Assistant OS.
 
 ## Requirements
 
@@ -28,7 +28,7 @@ Open `http://<host>:8099` and sign in with the token. The traffic starts with th
 
 ## Use the web UI
 
-- **Settings**: **Save and apply** checks the values, restarts the traffic with them, and resets the counters. The options are the same as the app's; see [configuration](../ha_traffic_generator_addon/DOCS.md#configuration). Unlike the app, the container sends ping by default.
+- **Settings**: **Save and apply** checks the values, restarts the traffic with them, and resets the counters. The options are the same as the app's; see [configuration](../home_assistant_addon/DOCS.md#configuration). Unlike the app, the container sends ping by default.
 - **Start** and **Stop**: **Stop** pauses the traffic. Device modes stay as they are, so sensors in external mode get no traffic until you start it again. Restarting the container starts the traffic.
 - **Status**: packets sent per second and in total, send errors, and, with ping, the replies from the devices. Replies are the easiest way to tell that the devices receive the traffic.
 
@@ -83,7 +83,7 @@ The data folder holds `settings.json`, `devices.json` with the addresses you add
 - **A device is missing:** check that it runs ESPectre's own ESPHome, Native, or Matter firmware, that the container uses host networking, and that mDNS reaches it. Otherwise add it by its IPv4 address.
 - **No sign-in token in the log:** it is printed only when the token is created. Read `ui_token` in the data folder, or set `ESPECTRE_UI_TOKEN`.
 - **Failed with an ICMP socket error:** the host does not allow ping sockets. Set **Traffic type** to UDP markers and [open an issue](https://github.com/francescopace/espectre/issues) with the log.
-- **Packets sent, but no replies or no CSI on the devices:** check that the devices are in external mode and that the container uses host networking; `docker inspect -f '{{.HostConfig.NetworkMode}}' espectre-traffic-generator` must print `host`. For multicast, VLANs, and firewalls, see [switches, VLANs, and routed networks](../ha_traffic_generator_addon/DOCS.md#switches-vlans-and-routed-networks) and the app's [troubleshooting](../ha_traffic_generator_addon/DOCS.md#troubleshooting).
+- **Packets sent, but no replies or no CSI on the devices:** check that the devices are in external mode and that the container uses host networking; `docker inspect -f '{{.HostConfig.NetworkMode}}' espectre-traffic-generator` must print `host`. For multicast, VLANs, and firewalls, see [switches, VLANs, and routed networks](../home_assistant_addon/DOCS.md#switches-vlans-and-routed-networks) and the app's [troubleshooting](../home_assistant_addon/DOCS.md#troubleshooting).
 - **Two generators reach the same receiver:** To capture using the container’s multicast traffic, leave it running and use `./espectre collect --target RECEIVER_IP --no-udp --pps RATE` with the container’s rate. If the CLI or the Home Assistant app will supply the receiver instead, select **Stop** to pause the container’s generator for all targets. To keep serving other receivers, replace the multicast group in **Settings** with just their unicast IP addresses and select **Save and apply**. The device table controls sensing modes. **Settings** controls the generator’s destinations.
 
 ## Build the image

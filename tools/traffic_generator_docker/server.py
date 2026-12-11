@@ -17,13 +17,13 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
-ADDON = Path(__file__).resolve().parent.parent / "ha_traffic_generator_addon"
+ADDON = Path(__file__).resolve().parent.parent / "home_assistant_addon"
 STATIC = Path(__file__).with_name("static")
 
 if __package__:
-    from ..ha_traffic_generator_addon.espectre_traffic_generator import (
+    from ..home_assistant_addon.espectre_traffic_generator import (
         DSCP, MULTICAST_TTL, PORT, RATE, ExternalTrafficGenerator)
-    from ..ha_traffic_generator_addon.traffic import validate_options
+    from ..home_assistant_addon.traffic import validate_options
     from .devices import INTERNAL, SAMPLE_SPACINGS, TRAFFIC_MODES, DeviceRegistry, RejectedInput
 else:
     sys.path.insert(0, str(ADDON))
