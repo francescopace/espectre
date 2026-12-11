@@ -17,6 +17,7 @@
 #include "diagnostics_button.h"
 #include "espectre.h"
 #include "motion_hits_number.h"
+#include "raw_destination_text.h"
 #include "recalibrate_button.h"
 #include "sample_spacing_select.h"
 #include "sensing_switch.h"
@@ -195,10 +196,33 @@ void test_espectre_component_direct_client_enables_live_telemetry(void) {
 }
 
 void test_esphome_raw_destination_uses_shared_direct_contract(void) {
+  struct Destination : public ESpectreRawDestinationText {
+    using ESpectreRawDestinationText::control;
+  } destination;
   frontend_runtime_shim::state.capabilities.supports_traffic_target_mac = true;
   ESpectreComponentProbe component;
+  ESpectreTrafficModeSelect source;
+  esphome::text_sensor::TextSensor group;
+  esphome::sensor::Sensor port;
+  component.set_csi_traffic_multicast_group("239.4.5.6");
+  auto &runtime = frontend_runtime_shim::state;
+  runtime.override_config_on_setup = true;
+  runtime.setup_config = component.runtime_.config();
+  runtime.setup_config.device_id = derive_runtime_device_id();
+  runtime.setup_config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+  runtime.setup_config.csi_traffic_udp_port = 6100U;
+  runtime.setup_config.traffic_generator_target_mac = "02:00:00:00:00:11";
+  component.set_traffic_generator_mode_select(&source);
+  component.set_multicast_group_sensor(&group);
+  component.set_udp_port_sensor(&port);
+  destination.set_parent(&component);
+  component.set_raw_destination_text(&destination);
   component.setup();
   TEST_ASSERT_FALSE(component.is_failed());
+  TEST_ASSERT_EQUAL_STRING("external", source.get_state().c_str());
+  TEST_ASSERT_EQUAL_STRING("02:00:00:00:00:11", destination.state.c_str());
+  TEST_ASSERT_EQUAL_STRING("239.4.5.6", group.state.c_str());
+  TEST_ASSERT_EQUAL_FLOAT(6100.0f, port.get_state());
   const auto catalog = component.direct_bridge_.handle_request_(DirectRequest{"caps", "capabilities", "{}"});
   TEST_ASSERT_TRUE(catalog.find("\"traffic_generator_target_mac\":true") != std::string::npos);
   const auto result = component.direct_bridge_.handle_request_(DirectRequest{
@@ -206,6 +230,11 @@ void test_esphome_raw_destination_uses_shared_direct_contract(void) {
   TEST_ASSERT_TRUE(result.find("\"accepted\":true") != std::string::npos);
   const auto state = component.direct_bridge_.handle_request_(DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
   TEST_ASSERT_TRUE(state.find("\"traffic_generator_target_mac\":\"10:b4:1d:e8:ec:00\"") != std::string::npos);
+  TEST_ASSERT_EQUAL_STRING("10:b4:1d:e8:ec:00", destination.state.c_str());
+  destination.control("auto");
+  TEST_ASSERT_EQUAL_STRING("auto", destination.state.c_str());
+  destination.control("invalid");
+  TEST_ASSERT_EQUAL_STRING("auto", destination.state.c_str());
 }
 
 void test_esphome_sample_spacing_uses_shared_direct_contract(void) {

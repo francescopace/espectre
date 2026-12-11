@@ -8,5 +8,10 @@ external_components:
       path: ../components
     components: [ espectre ]
 
+text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: WiFi BSSID
+
 dashboard_import:
   package_import_url: github://francescopace/espectre/src/cpp/frontend/esphome/examples/${example_config}@main

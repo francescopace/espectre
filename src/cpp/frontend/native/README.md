@@ -81,11 +81,13 @@ Home Assistant discovery is enabled in published firmware and can be disabled wi
 
 | Entity | Behavior |
 | --- | --- |
+| Sensing | Switch sensing on or off. Motion Detected and Movement Score show `unknown` while sensing is stopped or waiting for valid readings. |
 | Motion Detected | Filtered movement-state edges |
 | Movement Score | Each detector evaluation |
 | Threshold and hit counts | Retained state and writable control |
 | Detection Profile | `lightweight` or `high_accuracy` |
 | CSI Traffic Source | Runtime traffic control: `ping`, `dns`, `dns_tcp`, `wifi_raw`, or `external` |
+| CSI Traffic Target MAC | On Wi-Fi Raw senders using the `auto` or `lltf` capture profile, enter a peer’s unicast MAC or `auto` for the associated AP. Home Assistant displays the confirmed MAC in uppercase. |
 | CSI Packet Spacing | Runtime CSI sample spacing: `half_slot` or `distinct` |
 | Recalibrate | Configuration button that starts recalibration |
 | Calibration Active | Diagnostic binary sensor that reports whether the runtime is calibrating |

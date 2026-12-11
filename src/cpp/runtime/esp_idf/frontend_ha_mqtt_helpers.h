@@ -96,6 +96,14 @@ struct FrontendHaMqttSettings {
   std::string device_name;
   /** Device model in the Home Assistant device registry. */
   std::string model;
+  /** Retained protocol state shared by Home Assistant sensing controls. */
+  std::string sensing_state_topic;
+  /** Protocol command request topic used by Home Assistant sensing controls. */
+  std::string command_request_topic;
+  /** Whether the device supports setting a Wi-Fi Raw destination. */
+  bool supports_traffic_target_mac{false};
+  /** Whether the configured CSI capture policy permits Wi-Fi Raw traffic. */
+  bool profile_allows_wifi_raw{true};
 };
 
 /** One retained discovery message. */

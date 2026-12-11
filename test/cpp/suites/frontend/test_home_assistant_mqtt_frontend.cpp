@@ -4,9 +4,12 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "native_frontend_test_support.h"
+#include "runtime/protocol_json.h"
+#include <regex>
 
 void test_native_frontend_mqtt_connect_publishes_ha_discovery_and_subscribes_birth_topics(void) {
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
+  frontend_runtime_shim::state.capabilities.supports_traffic_target_mac = false;
   MockMqttTransport mqtt;
   EspectreDeviceConfig config;
   config.device_id = 0x0000111122223333ULL;
@@ -23,6 +26,7 @@ void test_native_frontend_mqtt_connect_publishes_ha_discovery_and_subscribes_bir
 
   mqtt_transport_mock::state.publishes.clear();
   mqtt.emit_connection(true);
+  TEST_ASSERT_TRUE(has_mqtt_publish("homeassistant/text/native_0000111122223333_traffic_generator_target_mac/config", ""));
 
   TEST_ASSERT_TRUE(std::any_of(mqtt_transport_mock::state.subscriptions.begin(),
                                mqtt_transport_mock::state.subscriptions.end(),
@@ -367,6 +371,9 @@ void test_native_frontend_defers_initial_ha_state_until_sensing_is_ready(void) {
   frontend.loop();
   TEST_ASSERT_FALSE(has_mqtt_publish("espectre/v1/devices/0000111122223333/ha/motion_on_hits/state"));
 
+  TEST_ASSERT_TRUE(has_mqtt_publish(espectre_topic(config, "ha/motion/state"), "None"));
+  TEST_ASSERT_TRUE(has_mqtt_publish(espectre_topic(config, "ha/movement/state"), "None"));
+
   // The controller refreshes its cached snapshot from the backend each loop and
   // emits readiness from that poll, so the test must make the backend ready.
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
@@ -379,6 +386,71 @@ void test_native_frontend_defers_initial_ha_state_until_sensing_is_ready(void) {
   mqtt_transport_mock::state.publishes.clear();
   frontend.loop();
   TEST_ASSERT_TRUE(mqtt_transport_mock::state.publishes.empty());
+}
+
+void test_native_frontend_ha_sensing_switch_invalidates_and_restores_motion(void) {
+  frontend_runtime_shim::state.snapshot = make_ready_snapshot();
+  frontend_runtime_shim::state.capabilities.supports_traffic_target_mac = false;
+  MockMqttTransport mqtt;
+  EspectreDeviceConfig config;
+  config.device_id = 0x112233445566ULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  NativeFrontend frontend(&mqtt);
+  frontend.set_device_config(config);
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+
+  const std::string entity = "homeassistant/switch/native_0000112233445566_sensing/config";
+  const std::string sensing = espectre_topic(config, "sensing");
+  const std::string motion = espectre_topic(config, "ha/motion/state");
+  const std::string movement = espectre_topic(config, "ha/movement/state");
+  TEST_ASSERT_TRUE(has_mqtt_publish(entity));
+  const auto &discovery = mqtt_transport_mock::state.publishes.at(mqtt_publish_index(entity));
+  TEST_ASSERT_TRUE(discovery.retain);
+  TEST_ASSERT_EQUAL_STRING("Sensing", extract_json_string(discovery.payload, "name").c_str());
+  TEST_ASSERT_EQUAL_STRING(sensing.c_str(), extract_json_string(discovery.payload, "state_topic").c_str());
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config, "commands/request").c_str(),
+                           extract_json_string(discovery.payload, "command_topic").c_str());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, "value_json.enabled"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, "'command': 'update_sensing', 'enabled': value == 'ON'"));
+  TEST_ASSERT_TRUE(has_mqtt_publish(motion, "ON"));
+
+  mqtt_transport_mock::state.publishes.clear();
+  frontend.on_motion_state_changed(frontend.snapshot());
+  frontend.on_live_telemetry(frontend.snapshot());
+  mqtt.emit_command(R"({"command_id":"stop","command":"update_sensing","enabled":false})");
+  TEST_ASSERT_FALSE(frontend.runtime_.services_armed());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(sensing, R"("enabled":false)"));
+  frontend_runtime_shim::state.snapshot.ready_to_publish = false;
+  frontend_runtime_shim::state.emit_threshold_on_next_loop = true;
+  frontend.loop();
+  TEST_ASSERT_TRUE(has_mqtt_publish(motion, "None"));
+  TEST_ASSERT_TRUE(has_mqtt_publish(movement, "None"));
+  TEST_ASSERT_FALSE(has_mqtt_publish(motion, "ON"));
+  TEST_ASSERT_FALSE(has_mqtt_publish(movement, "2.7500"));
+
+  mqtt_transport_mock::state.publishes.clear();
+  mqtt.emit_message("homeassistant/status", "online");
+  TEST_ASSERT_TRUE(has_mqtt_publish(entity));
+  TEST_ASSERT_TRUE(has_mqtt_publish(motion, "None"));
+  TEST_ASSERT_TRUE(has_mqtt_publish(movement, "None"));
+
+  mqtt_transport_mock::state.publishes.clear();
+  mqtt.emit_command(R"({"command_id":"start","command":"update_sensing","enabled":true})");
+  TEST_ASSERT_TRUE(frontend.runtime_.services_armed());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(sensing, R"("enabled":true)"));
+  frontend.loop();
+  TEST_ASSERT_FALSE(has_mqtt_publish(motion));
+  TEST_ASSERT_FALSE(has_mqtt_publish(movement));
+  frontend_runtime_shim::state.snapshot = make_ready_snapshot();
+  frontend_runtime_shim::state.snapshot.motion_state = MotionState::IDLE;
+  frontend_runtime_shim::state.snapshot.movement_metric = 0.125f;
+  frontend_runtime_shim::state.emit_threshold_on_next_loop = true;
+  frontend.loop();
+  TEST_ASSERT_TRUE(has_mqtt_publish(motion, "OFF"));
+  TEST_ASSERT_TRUE(has_mqtt_publish(movement, "0.1250"));
 }
 
 void test_native_frontend_ha_entities_follow_esphome_cadences(void) {
@@ -633,6 +705,76 @@ void test_native_frontend_ha_csi_sample_spacing_select_follows_runtime(void) {
   TEST_ASSERT_TRUE(has_mqtt_publish("espectre/v1/devices/0000abcdeffedcba/ha/csi_sample_spacing/state", "half_slot"));
 }
 
+void test_native_frontend_ha_raw_destination_uses_protocol_topics(void) {
+  frontend_runtime_shim::state.snapshot = make_ready_snapshot();
+  frontend_runtime_shim::state.capabilities.supports_traffic_target_mac = true;
+  MockMqttTransport mqtt;
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000abcdeffedcbaULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  config.topic_prefix = "custom";
+  NativeFrontend frontend(&mqtt);
+  frontend.set_device_config(config);
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+  const char *entity = "homeassistant/text/native_0000abcdeffedcba_traffic_generator_target_mac/config";
+  const std::string sensing = espectre_topic(config, "sensing");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, espectre_topic(config, "commands/request").c_str()));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, sensing.c_str()));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, "value_json.traffic_generator_target_mac"));
+  const auto &discovery = mqtt_transport_mock::state.publishes.at(mqtt_publish_index(entity));
+  TEST_ASSERT_TRUE(discovery.retain);
+  TEST_ASSERT_EQUAL_STRING("CSI Traffic Target MAC", extract_json_string(discovery.payload, "name").c_str());
+  TEST_ASSERT_EQUAL_STRING("native_0000abcdeffedcba_traffic_generator_target_mac",
+                           extract_json_string(discovery.payload, "unique_id").c_str());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, R"("min":4)"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, R"("max":17)"));
+  const std::regex pattern(extract_json_string(discovery.payload, "pattern"));
+  for (const char *candidate : {"auto", "02:00:00:00:00:ab", "AC:DE:48:00:00:01", "00:00:00:00:00:01"}) {
+    TEST_ASSERT_TRUE_MESSAGE(std::regex_match(candidate, pattern), candidate);
+  }
+  for (const char *candidate : {"AUTO", "02:00:00:00:00", "02-00-00-00-00-ab", "02:gg:00:00:00:10"}) {
+    TEST_ASSERT_FALSE_MESSAGE(std::regex_match(candidate, pattern), candidate);
+  }
+  mqtt.emit_command(R"({"command_id":"ha-test","command":"update_sensing","traffic_generator_target_mac":"02:00:00:00:00:AB"})");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(sensing, R"("traffic_generator_target_mac":"02:00:00:00:00:ab")"));
+  for (const char *invalid : {"00:00:00:00:00:00", "01:00:5e:00:00:01", "FF:FF:FF:FF:FF:FF"}) {
+    mqtt_transport_mock::state.publishes.clear();
+    mqtt.emit_command(std::string(R"({"command_id":"invalid","command":"update_sensing","traffic_generator_target_mac":")")
+                      + invalid + R"("})");
+    TEST_ASSERT_TRUE(has_mqtt_publish_containing(espectre_topic(config, "commands/result"), R"("accepted":false)"));
+    TEST_ASSERT_EQUAL_STRING("02:00:00:00:00:ab", frontend.runtime_.config().traffic_generator_target_mac.c_str());
+  }
+  mqtt.emit_command(R"({"command_id":"ha-auto","command":"update_sensing","traffic_generator_target_mac":"auto"})");
+  TEST_ASSERT_EQUAL_STRING("auto", frontend.runtime_.config().traffic_generator_target_mac.c_str());
+}
+
+void test_native_frontend_ha_ht_vht_removes_retained_raw_destination(void) {
+  frontend_runtime_shim::state.capabilities.supports_traffic_control = true;
+  frontend_runtime_shim::state.capabilities.supports_traffic_target_mac = true;
+  MockMqttTransport mqtt;
+  NativeFrontend frontend(&mqtt);
+  EspectreDeviceConfig device;
+  device.device_id = 0x0000abcdeffedcbaULL;
+  device.mqtt_scheme = "mqtt";
+  device.mqtt_host = "localhost";
+  device.mqtt_port = 1883U;
+  frontend.set_device_config(device);
+  RuntimeConfig config;
+  config.csi_capture_policy = CsiCapturePolicy::HT_VHT;
+  frontend.set_runtime_config(config);
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+  const char *target = "homeassistant/text/native_0000abcdeffedcba_traffic_generator_target_mac/config";
+  TEST_ASSERT_TRUE(has_mqtt_publish(target, ""));
+  TEST_ASSERT_TRUE(mqtt_transport_mock::state.publishes.at(mqtt_publish_index(target)).retain);
+  const char *source = "homeassistant/select/native_0000abcdeffedcba_csi_traffic_source/config";
+  TEST_ASSERT_TRUE(has_mqtt_publish(source));
+  TEST_ASSERT_FALSE(has_mqtt_publish_containing(source, "wifi_raw"));
+}
+
 void test_native_frontend_ha_detector_command_updates_canonical_config(void) {
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
   MockMqttTransport mqtt;
@@ -746,6 +888,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_ha_birth_message_republishes_discovery_and_state);
   RUN_TEST(test_native_frontend_retries_the_complete_ha_snapshot_after_queue_backpressure);
   RUN_TEST(test_native_frontend_defers_initial_ha_state_until_sensing_is_ready);
+  RUN_TEST(test_native_frontend_ha_sensing_switch_invalidates_and_restores_motion);
   RUN_TEST(test_native_frontend_ha_entities_follow_esphome_cadences);
   RUN_TEST(test_native_frontend_ha_threshold_command_updates_runtime);
   RUN_TEST(test_native_frontend_ha_motion_hits_commands_update_runtime);
@@ -753,6 +896,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_ha_calibrate_command_respects_manual_recalibration_capability);
   RUN_TEST(test_native_frontend_ha_traffic_control_commands_update_runtime);
   RUN_TEST(test_native_frontend_ha_csi_sample_spacing_select_follows_runtime);
+  RUN_TEST(test_native_frontend_ha_raw_destination_uses_protocol_topics);
+  RUN_TEST(test_native_frontend_ha_ht_vht_removes_retained_raw_destination);
   RUN_TEST(test_native_frontend_ha_detector_command_updates_canonical_config);
   RUN_TEST(test_native_frontend_ha_diagnostics_button_publishes_cached_sample);
   RUN_TEST(test_native_frontend_motion_edge_publishes_ready_ha_motion);

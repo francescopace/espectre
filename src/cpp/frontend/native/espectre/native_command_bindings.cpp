@@ -89,7 +89,6 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
         }
         this->owner_.set_device_config(updated_config);
         this->owner_.mqtt_frontend_->home_assistant().schedule_discovery();
-        this->owner_.mqtt_frontend_->home_assistant().publish_current_state();
         if (message != nullptr && message->empty()) {
           *message = "device label updated";
         }

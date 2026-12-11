@@ -5,6 +5,8 @@
  */
 #include "native_frontend_test_support.h"
 
+#include <cstring>
+
 #include "esp_wifi.h"
 #include "protocol_json.h"
 
@@ -305,6 +307,44 @@ void test_native_frontend_does_not_publish_motion_without_ready_csi(void) {
   const auto sensing = direct.emit_request(
       DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
   TEST_ASSERT_TRUE(sensing.find("\"ready\":false") != std::string::npos);
+}
+
+void test_native_mqtt_tracks_the_associated_bssid_without_direct() {
+  MockMqttTransport mqtt;
+  NativeFrontend frontend(&mqtt, nullptr, nullptr);
+  EspectreDeviceConfig config;
+  config.device_id = 0x1234567812345678ULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883;
+  frontend.set_device_config(config);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  NativeFrontend::WifiProvisioningInfo saved;
+  saved.ssid = "Lab";
+  saved.bssid = "AA:BB:CC:DD:EE:FF";
+  frontend.set_wifi_provisioning_info(saved);
+  g_esp_wifi_mock.get_ap_info_result = ESP_ERR_WIFI_NOT_CONNECT;
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+  auto check_retained_wifi = [&](const char *expected) {
+    const int index = mqtt_publish_index(espectre_topic(config, "wifi").c_str());
+    TEST_ASSERT_TRUE(index >= 0);
+    const auto &publication = mqtt_transport_mock::state.publishes[static_cast<size_t>(index)];
+    TEST_ASSERT_TRUE(publication.retain);
+    TEST_ASSERT_TRUE(publication.payload.find(R"("ssid":)") == std::string::npos);
+    TEST_ASSERT_TRUE(publication.payload.find(R"("ip":)") == std::string::npos);
+    TEST_ASSERT_TRUE(publication.payload.find(R"("pinned_bssid":)") == std::string::npos);
+    TEST_ASSERT_TRUE(publication.payload.find(expected) != std::string::npos);
+  };
+  check_retained_wifi(R"("bssid":"")");
+  mqtt_transport_mock::state.publishes.clear();
+  g_esp_wifi_mock.get_ap_info_result = ESP_OK;
+  const uint8_t associated_bssid[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  std::memcpy(g_esp_wifi_mock.current_ap_info.bssid, associated_bssid, sizeof(associated_bssid));
+  frontend.set_device_info(info);
+  check_retained_wifi(R"("bssid":"02:11:22:33:44:55")");
 }
 
 void test_native_frontend_direct_exposes_portal_reads_without_secrets(void) {
@@ -772,6 +812,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_peer_discovery_drops_completion_after_wifi_loss_and_shutdown);
   RUN_TEST(test_native_frontend_direct_updates_bssid_and_mqtt_without_returning_secrets);
   RUN_TEST(test_native_frontend_does_not_publish_motion_without_ready_csi);
+  RUN_TEST(test_native_mqtt_tracks_the_associated_bssid_without_direct);
   RUN_TEST(test_native_frontend_direct_exposes_portal_reads_without_secrets);
   RUN_TEST(test_native_frontend_keeps_direct_available_for_a_legacy_mqtt_endpoint);
   RUN_TEST(test_native_frontend_direct_set_sensing_is_correlated);

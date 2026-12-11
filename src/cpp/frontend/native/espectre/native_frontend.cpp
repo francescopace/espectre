@@ -52,6 +52,9 @@ void NativeFrontend::set_device_config(const EspectreDeviceConfig &config) {
 void NativeFrontend::set_device_info(const EspectreDeviceInfo &info) {
   device_info_ = info;
   direct_frontend_->refresh_identity();
+  if (mqtt_frontend_->connected()) {
+    mqtt_frontend_->publish_message("wifi", direct_frontend_->wifi_payload(true), true);
+  }
 }
 
 void NativeFrontend::set_peer_discovery_service(IPeerDiscoveryService *service) {
@@ -150,7 +153,8 @@ void NativeFrontend::shutdown() {
 }
 
 void NativeFrontend::on_sensing_readiness_changed(const RuntimeSnapshot &snapshot) {
-  (void) snapshot;
+  if (!snapshot.ready_to_publish) runtime_events_.clear();
+  mqtt_frontend_->home_assistant().schedule_state();
   if (runtime_.operation_state() != RuntimeOperationState::RAW_COLLECTION) {
     publish_runtime_status_state_();
   }

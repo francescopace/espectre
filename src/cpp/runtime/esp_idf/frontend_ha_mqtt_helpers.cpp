@@ -49,6 +49,18 @@ std::string build_discovery_topic(const char *component, const std::string &pref
   return prefix + "/" + component + "/" + object_id + "/config";
 }
 
+void append_json_raw_pair(std::string *out, const char *key, const char *raw, bool first = false) {
+  if (out == nullptr || key == nullptr || raw == nullptr) {
+    return;
+  }
+  if (!first) {
+    out->append(",");
+  }
+  append_json_string(out, key);
+  out->append(":");
+  out->append(raw);
+}
+
 void append_discovery_device(std::string *out, const FrontendHaMqttSettings &settings, const EspectreDeviceInfo &info) {
   if (out == nullptr) {
     return;
@@ -84,6 +96,47 @@ std::string build_motion_discovery_payload(const FrontendHaMqttSettings &setting
   append_json_pair(&out, "payload_on", "ON");
   append_json_pair(&out, "payload_off", "OFF");
   append_json_pair(&out, "device_class", "motion");
+  append_discovery_device(&out, settings, info);
+  out.push_back('}');
+  return out;
+}
+
+std::string build_sensing_switch_payload(const FrontendHaMqttSettings &settings, const EspectreDeviceInfo &info,
+                                        const std::string &object_id) {
+  std::string out = "{";
+  append_json_pair(&out, "name", "Sensing", true);
+  append_json_pair(&out, "unique_id", object_id.c_str());
+  append_json_pair(&out, "entity_category", "config");
+  append_json_pair(&out, "state_topic", settings.sensing_state_topic.c_str());
+  append_json_pair(&out, "value_template", "{{ 'ON' if value_json.enabled else 'OFF' }}");
+  append_json_pair(&out, "command_topic", settings.command_request_topic.c_str());
+  append_json_pair(&out, "command_template",
+                   "{{ {'command_id': 'ha-sensing-' ~ now().strftime('%Y%m%d%H%M%S%f'), "
+                   "'command': 'update_sensing', 'enabled': value == 'ON'} | to_json }}");
+  append_discovery_availability(&out, settings);
+  append_discovery_device(&out, settings, info);
+  out.push_back('}');
+  return out;
+}
+
+std::string build_traffic_target_discovery_payload(const FrontendHaMqttSettings &settings,
+                                                   const EspectreDeviceInfo &info, const std::string &object_id) {
+  std::string out = "{";
+  append_json_pair(&out, "name", "CSI Traffic Target MAC", true);
+  append_json_pair(&out, "unique_id", object_id.c_str());
+  append_json_pair(&out, "entity_category", "config");
+  append_json_pair(&out, "state_topic", settings.sensing_state_topic.c_str());
+  append_json_pair(&out, "value_template",
+                   "{% set mac = value_json.traffic_generator_target_mac | default('') %}"
+                   "{{ mac if mac == 'auto' else mac | upper }}");
+  append_json_pair(&out, "command_topic", settings.command_request_topic.c_str());
+  append_json_pair(&out, "command_template",
+                   "{{ {'command_id': 'ha-mac-' ~ now().strftime('%Y%m%d%H%M%S%f'), "
+                   "'command': 'update_sensing', 'traffic_generator_target_mac': value} | to_json }}");
+  append_json_raw_pair(&out, "min", "4");
+  append_json_raw_pair(&out, "max", "17");
+  append_json_pair(&out, "pattern", "^(auto|([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})$");
+  append_discovery_availability(&out, settings);
   append_discovery_device(&out, settings, info);
   out.push_back('}');
   return out;
@@ -173,18 +226,6 @@ std::string build_diagnostics_button_discovery_payload(const FrontendHaMqttSetti
   append_discovery_device(&out, settings, info);
   out.push_back('}');
   return out;
-}
-
-void append_json_raw_pair(std::string *out, const char *key, const char *raw, bool first = false) {
-  if (out == nullptr || key == nullptr || raw == nullptr) {
-    return;
-  }
-  if (!first) {
-    out->append(",");
-  }
-  append_json_string(out, key);
-  out->append(":");
-  out->append(raw);
 }
 
 std::string build_threshold_discovery_payload(const FrontendHaMqttSettings &settings, const EspectreDeviceInfo &info) {
@@ -298,7 +339,7 @@ std::string build_traffic_generator_mode_discovery_payload(const FrontendHaMqttS
   append_json_string(&out, "dns");
   out.push_back(',');
   append_json_string(&out, "dns_tcp");
-  if (runtime_traffic_generator_mode_supported(TrafficGeneratorMode::WIFI_RAW)) {
+  if (settings.profile_allows_wifi_raw && runtime_traffic_generator_mode_supported(TrafficGeneratorMode::WIFI_RAW)) {
     out.push_back(',');
     append_json_string(&out, RUNTIME_TRAFFIC_GENERATOR_MODE_WIFI_RAW_NAME);
   }
@@ -356,6 +397,9 @@ FrontendHaMqttSettings build_frontend_ha_mqtt_settings(const EspectreDeviceConfi
   settings.discovery_prefix = CONFIG_ESPECTRE_HA_DISCOVERY_PREFIX;
   settings.birth_topic = kHomeAssistantBirthTopic;
   settings.availability_topic = espectre_topic(config, "health");
+  settings.sensing_state_topic = espectre_topic(config, "sensing");
+  settings.command_request_topic = espectre_topic(config, "commands/request");
+  settings.supports_traffic_target_mac = info.supports_traffic_target_mac;
   settings.availability_template = kStatusAvailabilityTemplate;
   settings.motion_state_topic = ha_entity_base_topic(config, "motion/state");
   settings.movement_state_topic = ha_entity_base_topic(config, "movement/state");
@@ -428,6 +472,12 @@ bool build_frontend_ha_discovery_message(
     };
     return true;
   }
+  if (!settings.command_request_topic.empty() && index-- == 0U) {
+    const std::string id = settings.ha_object_prefix + "_sensing";
+    *message = {build_discovery_topic("switch", settings.discovery_prefix, id),
+                build_sensing_switch_payload(settings, info, id)};
+    return true;
+  }
   for (const FrontendHaDiagnosticSensor &sensor : settings.diagnostic_sensors) {
     if (index-- == 0U) {
       *message = FrontendHaDiscoveryMessage{
@@ -484,6 +534,14 @@ bool build_frontend_ha_discovery_message(
       };
       return true;
     }
+  }
+  if (!settings.ha_object_prefix.empty() && index-- == 0U) {
+    const std::string id = settings.ha_object_prefix + "_traffic_generator_target_mac";
+    // Clear the retained discovery record if a firmware or profile change removes Wi-Fi Raw.
+    const bool writable = settings.profile_allows_wifi_raw && settings.supports_traffic_target_mac;
+    *message = {build_discovery_topic("text", settings.discovery_prefix, id),
+                writable ? build_traffic_target_discovery_payload(settings, info, id) : ""};
+    return true;
   }
   if (supports_csi_sample_spacing) {
     if (index-- == 0U) {

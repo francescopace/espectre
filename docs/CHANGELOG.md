@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### New features
 
+- **Native MQTT discovery.** Home Assistant exposes a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` when sensing stops and resume reporting when sensing is ready. Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile expose **CSI Traffic Target MAC** to change their Wi-Fi Raw destination. The retained `wifi` payload now includes the associated AP’s `bssid`.
+- **ESPHome external component.** Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile add a **Wi-Fi Raw Destination** text to change their Wi-Fi Raw destination from Home Assistant. Every device also reports **CSI Traffic Multicast Group** and **CSI Traffic UDP Port** as diagnostic entities. The source examples add a **WiFi BSSID** entity.
 - **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in the Web Monitor to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
 - **Diagnostic report.** Added a **Generate report** button to the Web Monitor. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
 - **CSI collection.** The `collect` command now shows how many CSI packets your computer receives per second. Use `--no-udp` when another device generates the traffic. To record CSI over a supported native USB Serial/JTAG port, add `--transport usb --usb-port PORT`. You can combine both options.
