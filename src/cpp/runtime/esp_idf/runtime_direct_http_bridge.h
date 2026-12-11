@@ -21,6 +21,7 @@
 #include "raw_csi_session_controller.h"
 #include "runtime/runtime_diagnostics.h"
 #include "runtime/runtime_event_mailbox.h"
+#include "runtime/runtime_sensing_schema.h"
 #include "runtime_frontend_controller.h"
 
 #include <atomic>
@@ -117,6 +118,12 @@ struct RuntimeControlSink {
    * start as `busy`.
    */
   bool queued{false};
+  /**
+   * Largest motion hit count the owner accepts, capped at
+   * `RUNTIME_MOTION_HITS_MAX`. The bridge lists it in `capabilities` and
+   * refuses a larger count before any field of the request applies.
+   */
+  uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
 };
 
 /** Apply or clear the ESP-IDF station BSSID pin through a Wi-Fi state-machine restart. */

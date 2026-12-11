@@ -181,15 +181,7 @@ config ESPECTRE_EVALUATION_INTERVAL_MS
     range 10 10000
     default 250
 
-config ESPECTRE_MOTION_ON_HITS
-    int "Motion-on hits"
-    range 1 20
-    default 4
-
-config ESPECTRE_MOTION_OFF_HITS
-    int "Motion-off hits"
-    range 1 20
-    default 3
+rsource "motion_hits/Kconfig.projbuild"
 
 config ESPECTRE_LOWPASS_ENABLED
     bool "Enable low-pass filter"

@@ -7,7 +7,7 @@
 
 #include "nvs.h"
 #include "nvs_helpers.h"
-#include "runtime/runtime_sensing_schema.h"
+#include "runtime/runtime_config_validation.h"
 
 namespace espectre {
 
@@ -16,11 +16,6 @@ namespace {
 constexpr const char *kNamespace = ESPECTRE_NVS_NAMESPACE;
 constexpr const char *kMotionOnHitsKey = "motion_on";
 constexpr const char *kMotionOffHitsKey = "motion_off";
-
-bool motion_hits_valid(uint8_t motion_on_hits, uint8_t motion_off_hits) {
-  return motion_on_hits >= RUNTIME_MOTION_HITS_MIN && motion_on_hits <= RUNTIME_MOTION_HITS_MAX &&
-         motion_off_hits >= RUNTIME_MOTION_HITS_MIN && motion_off_hits <= RUNTIME_MOTION_HITS_MAX;
-}
 
 }  // namespace
 

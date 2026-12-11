@@ -39,8 +39,8 @@ Python tests run on at most four workers, because the replay tests get slower wi
 ### SDK validation
 
 - `test/cpp/suites/runtime/test_sdk_surface.cpp` checks that everything documented is reachable through `espectre_sdk.h` and that the defaults match.
-- `test/python/contracts/test_sdk_surface_invariants.py` checks the generated ESPHome schema, blocks frontends from using private SDK headers, and checks that every public header is documented in the API reference and in [public headers](docs/SDK.md#public-headers).
-- After changing the sensing schema, run `.venv/bin/python .github/scripts/generate_esphome_schema.py` (`--check` only verifies).
+- `test/python/contracts/test_sdk_surface_invariants.py` checks the generated frontend settings, blocks frontends from using private SDK headers, and checks that every public header is documented in the API reference and in [public headers](docs/SDK.md#public-headers).
+- Edit motion hit limits in `src/cpp/runtime/runtime_sensing_schema.h`. To regenerate ESPHome, Kconfig, MicroPython, and web settings after a schema change, run `.venv/bin/python .github/scripts/generate_esphome_schema.py` (`--check` only verifies). If the generated web asset changes, [refresh its cache hash and rebuild the pages](docs/web/README.md#sources-and-generated-pages).
 - To check the packaged component and example, follow [package and validate](docs/RELEASING.md#package-and-validate).
 
 ## Pull requests

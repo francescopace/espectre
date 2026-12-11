@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "runtime_sensing_schema.h"
+
 namespace espectre {
 
 inline bool validate_runtime_float(float value, float min_value, float max_value) {
@@ -24,6 +26,11 @@ inline bool validate_runtime_uint32(uint32_t value, uint32_t min_value, uint32_t
 
 inline bool validate_runtime_uint8(uint8_t value, uint8_t min_value, uint8_t max_value) {
   return value >= min_value && value <= max_value;
+}
+
+inline bool motion_hits_valid(uint8_t on_hits, uint8_t off_hits) {
+  return validate_runtime_uint8(on_hits, RUNTIME_MOTION_HITS_MIN, RUNTIME_MOTION_HITS_MAX) &&
+         validate_runtime_uint8(off_hits, RUNTIME_MOTION_HITS_MIN, RUNTIME_MOTION_HITS_MAX);
 }
 
 }  // namespace espectre

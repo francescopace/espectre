@@ -735,7 +735,7 @@ void test_entity_commands_validate_parameters_before_runtime_callbacks(void) {
   TEST_ASSERT_FALSE(component.set_threshold_runtime(-0.1f));
   TEST_ASSERT_FALSE(component.set_threshold_runtime(1.1f));
   TEST_ASSERT_FALSE(component.set_motion_hits_runtime(0U, 1U));
-  TEST_ASSERT_FALSE(component.set_motion_hits_runtime(1U, 21U));
+  TEST_ASSERT_FALSE(component.set_motion_hits_runtime(1U, 0U));
   TEST_ASSERT_FALSE(component.set_detection_algorithm_runtime("invalid"));
   TEST_ASSERT_EQUAL(threshold_calls, frontend_runtime_shim::state.set_threshold_calls);
   TEST_ASSERT_EQUAL(motion_calls, frontend_runtime_shim::state.set_motion_hits_calls);
@@ -760,9 +760,11 @@ void test_motion_hits_number_behaviors_cover_parent_and_no_parent_paths(void) {
   component.set_motion_on_hits_number(&motion_on_number);
   component.set_motion_off_hits_number(&motion_off_number);
 
-  motion_on_number.control(6.0f);
+  motion_on_number.control(257.0f);
+  TEST_ASSERT_EQUAL(0, frontend_runtime_shim::state.set_motion_hits_calls);
+  motion_on_number.control(RUNTIME_MOTION_HITS_MAX);
   TEST_ASSERT_EQUAL(1, frontend_runtime_shim::state.set_motion_hits_calls);
-  TEST_ASSERT_EQUAL_UINT8(6U, frontend_runtime_shim::state.last_motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(RUNTIME_MOTION_HITS_MAX, frontend_runtime_shim::state.last_motion_on_hits);
 
   motion_off_number.control(4.0f);
   TEST_ASSERT_EQUAL(2, frontend_runtime_shim::state.set_motion_hits_calls);

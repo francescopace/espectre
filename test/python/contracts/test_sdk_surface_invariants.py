@@ -410,10 +410,10 @@ def test_frontends_use_only_public_sdk_headers() -> None:
     assert not violations, "Frontend includes private SDK headers: " + ", ".join(violations)
 
 
-def test_esphome_schema_matches_the_public_sdk_contract() -> None:
-    """Python validation and firmware compilation must use the same sensing contract."""
+def test_frontend_settings_match_the_public_sdk_contract() -> None:
+    """Every generated frontend setting must match the SDK sensing contract."""
     import runpy
 
     generator = runpy.run_path(str(REPO_ROOT / ".github" / "scripts" / "generate_esphome_schema.py"))
-    output = CPP_ROOT / "frontend" / "esphome" / "components" / "espectre" / "sensing_schema.py"
-    assert output.read_text(encoding="utf-8") == generator["render_schema"]()
+    for path, expected in generator["generated_files"]().items():
+        assert path.read_text(encoding="utf-8") == expected, path

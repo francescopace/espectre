@@ -16,9 +16,30 @@
 #include "esp_netif.h"
 #include "sdkconfig.h"
 
+#include <type_traits>
+#include <utility>
+
 namespace esphome::espectre_direct {
 
 static const char *const TAG = "espectre_direct";
+
+namespace {
+
+// SDK releases through 3.2.x have no motion_hits_max and accept counts up to 20, as the built-in component does.
+template<typename Sink, typename = void> struct HasMotionHitsMax : std::false_type {};
+template<typename Sink>
+struct HasMotionHitsMax<Sink, std::void_t<decltype(std::declval<Sink &>().motion_hits_max)>> : std::true_type {};
+
+template<typename Sink> void set_motion_hits_max(Sink &sink, uint8_t max_hits) {
+  if constexpr (HasMotionHitsMax<Sink>::value) {
+    sink.motion_hits_max = max_hits;
+  } else {
+    (void) sink;
+    (void) max_hits;
+  }
+}
+
+}  // namespace
 
 namespace {
 
@@ -121,6 +142,11 @@ bool ESPectreDirect::start_() {
     parent->request_threshold(threshold);
     return true;
   };
+#ifndef ESPECTRE_DIRECT_MOTION_HITS_MAX
+#error "The built-in espectre component no longer exposes MOTION_HITS_MAX"
+#endif
+  // The bridge lists this limit and refuses larger counts before applying the request.
+  set_motion_hits_max(sink, ESPECTRE_DIRECT_MOTION_HITS_MAX);
   sink.motion_hits = [parent](uint8_t on_hits, uint8_t off_hits, std::string *) {
     parent->request_motion_on_hits(on_hits);
     parent->request_motion_off_hits(off_hits);

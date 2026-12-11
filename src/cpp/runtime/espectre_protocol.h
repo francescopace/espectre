@@ -241,6 +241,12 @@ struct EspectreCapabilityProfile {
    * when `SET_SENSING` is advertised only for the other sensing fields.
    */
   bool sensing_enabled_writable{true};
+  /**
+   * Largest motion hit count listed in `limits.motion_hits` while
+   * `SET_MOTION_HITS` is advertised. Values above `RUNTIME_MOTION_HITS_MAX`
+   * or below `RUNTIME_MOTION_HITS_MIN` are listed as `RUNTIME_MOTION_HITS_MAX`.
+   */
+  uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
 
   /** Whether a capability is advertised. */
   bool supports(EspectreDirectMethod method) const {
@@ -408,7 +414,7 @@ struct EspectreCommand {
   /** `update_sensing` threshold, on the 0..1 scale. */
   float threshold{0.0f};
   bool has_threshold{false};
-  /** `update_sensing` hit counts, 1..20 each; sent together. */
+  /** `update_sensing` hit counts, sent together within the SDK motion hit range. */
   uint8_t motion_on_hits{0U};
   uint8_t motion_off_hits{0U};
   bool has_motion_hits{false};

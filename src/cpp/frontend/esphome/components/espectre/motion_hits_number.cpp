@@ -31,6 +31,10 @@ void ESpectreMotionHitsNumber::control(float value) {
   if (this->parent_ == nullptr) {
     return;
   }
+  if (!std::isfinite(value) || value < ::espectre::RUNTIME_MOTION_HITS_MIN || value > ::espectre::RUNTIME_MOTION_HITS_MAX) {
+    this->republish_state();
+    return;
+  }
   const uint8_t rounded = static_cast<uint8_t>(std::lround(value));
   const uint8_t motion_on_hits = this->motion_on_ ? rounded : this->parent_->get_motion_on_hits();
   const uint8_t motion_off_hits = this->motion_on_ ? this->parent_->get_motion_off_hits() : rounded;

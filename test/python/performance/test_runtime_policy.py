@@ -11,6 +11,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 import pytest
 
 from detector_interface import MotionState
+from motion_hit_limits import MOTION_HITS_MIN, MOTION_HITS_MAX
 import config
 from runtime_policy import PacketTimingTracker, RuntimeMotionPolicy, derive_detector_timing
 from temporal_csi_sampler import (
@@ -344,6 +345,13 @@ class TestTemporalReplayCadence:
 
 
 class TestRuntimeMotionPolicy:
+    def test_motion_hits_use_sdk_bounds(self):
+        for on, off in [(MOTION_HITS_MIN, MOTION_HITS_MAX), (MOTION_HITS_MAX, MOTION_HITS_MIN)]:
+            policy = RuntimeMotionPolicy(motion_on_hits=on, motion_off_hits=off)
+            assert (policy.motion_on_hits, policy.motion_off_hits) == (on, off)
+        policy = RuntimeMotionPolicy(motion_on_hits=MOTION_HITS_MAX + 1, motion_off_hits=MOTION_HITS_MIN - 1)
+        assert (policy.motion_on_hits, policy.motion_off_hits) == (MOTION_HITS_MAX, MOTION_HITS_MIN)
+
     def test_detector_window_covers_the_configured_duration(self):
         timing = derive_detector_timing(10_723, 1_000)
 

@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 using namespace espectre;
 
@@ -535,6 +536,53 @@ void test_bridge_reports_and_confirms_only_effective_sensing_settings(void) {
   TEST_ASSERT_EQUAL(8, owner.config().motion_on_hits);
 }
 
+void test_guest_motion_hit_limit_is_listed_and_enforced_before_applying(void) {
+  RuntimeFrontendController owner;
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  service_mock::MockDirectHttpService service;
+  RuntimeDirectHttpBridge bridge;
+  int threshold_calls = 0;
+  std::vector<unsigned> applied;
+  RuntimeControlSink sink;
+  sink.threshold = [&threshold_calls](float, std::string *) {
+    threshold_calls++;
+    return true;
+  };
+  sink.motion_hits = [&applied](uint8_t on, uint8_t off, std::string *) {
+    applied.push_back(on);
+    applied.push_back(off);
+    return true;
+  };
+  sink.motion_hits_max = 20U;
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, bridge_config(), sink));
+  const DirectRequest capabilities{"", "capabilities", "{}", "", "GET"};
+  TEST_ASSERT_TRUE(contains(service.emit_request(capabilities), R"("limits":{"motion_hits":{"min":1,"max":20}})"));
+
+  const DirectRequest too_many{"", "update_sensing", R"({"threshold":0.4,"motion_on_hits":4,"motion_off_hits":21})"};
+  const std::string refused = service.emit_request(too_many);
+  TEST_ASSERT_TRUE(contains(refused, R"("code":"invalid_params")"));
+  TEST_ASSERT_EQUAL(0, threshold_calls);
+  TEST_ASSERT_TRUE(applied.empty());
+
+  const DirectRequest at_limit{"", "update_sensing", R"({"motion_on_hits":20,"motion_off_hits":1})"};
+  TEST_ASSERT_TRUE(contains(service.emit_request(at_limit), R"("accepted":true)"));
+  TEST_ASSERT_EQUAL(2U, applied.size());
+  TEST_ASSERT_EQUAL(20U, applied[0]);
+  TEST_ASSERT_EQUAL(1U, applied[1]);
+}
+
+void test_owned_bridge_lists_the_sdk_motion_hit_limit(void) {
+  RuntimeFrontendController owner;
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  service_mock::MockDirectHttpService service;
+  RuntimeDirectHttpBridge bridge;
+  TEST_ASSERT_TRUE(bridge.setup(&service, &owner, bridge_config()));
+  const DirectRequest capabilities{"", "capabilities", "{}", "", "GET"};
+  const std::string expected = "\"limits\":{\"motion_hits\":{\"min\":" + std::to_string(RUNTIME_MOTION_HITS_MIN) +
+                               ",\"max\":" + std::to_string(RUNTIME_MOTION_HITS_MAX) + "}}";
+  TEST_ASSERT_TRUE(contains(service.emit_request(capabilities), expected.c_str()));
+}
+
 void test_reused_bridge_releases_previous_peer_discovery(void) {
   class Discovery : public IPeerDiscoveryService {
    public:
@@ -602,6 +650,8 @@ int process(void) {
   RUN_TEST(test_raw_controller_detaches_capture_and_pending_notifications);
   RUN_TEST(test_raw_detach_refuses_a_queued_open_from_its_stop_callback);
   RUN_TEST(test_bridge_reports_and_confirms_only_effective_sensing_settings);
+  RUN_TEST(test_guest_motion_hit_limit_is_listed_and_enforced_before_applying);
+  RUN_TEST(test_owned_bridge_lists_the_sdk_motion_hit_limit);
   RUN_TEST(test_reused_bridge_releases_previous_peer_discovery);
   RUN_TEST(test_destroyed_bridge_leaves_no_callback_in_the_service);
   RUN_TEST(test_raw_capture_reports_paused_sensing);

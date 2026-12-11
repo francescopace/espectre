@@ -52,13 +52,13 @@ void test_runtime_motion_hits_store_round_trips_and_validates_values(void) {
   TEST_ASSERT_FALSE(has_saved_value);
   TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, load_runtime_motion_hits(nullptr, &motion_off_hits, &has_saved_value));
   TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, save_runtime_motion_hits(0U, RUNTIME_MOTION_OFF_HITS_DEFAULT));
-  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, save_runtime_motion_hits(RUNTIME_MOTION_ON_HITS_DEFAULT, 21U));
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, save_runtime_motion_hits(RUNTIME_MOTION_ON_HITS_DEFAULT, 0U));
 
-  TEST_ASSERT_EQUAL(ESP_OK, save_runtime_motion_hits(7U, 5U));
+  TEST_ASSERT_EQUAL(ESP_OK, save_runtime_motion_hits(RUNTIME_MOTION_HITS_MAX, RUNTIME_MOTION_HITS_MAX));
   TEST_ASSERT_EQUAL(ESP_OK, load_runtime_motion_hits(&motion_on_hits, &motion_off_hits, &has_saved_value));
   TEST_ASSERT_TRUE(has_saved_value);
-  TEST_ASSERT_EQUAL_UINT8(7U, motion_on_hits);
-  TEST_ASSERT_EQUAL_UINT8(5U, motion_off_hits);
+  TEST_ASSERT_EQUAL_UINT8(RUNTIME_MOTION_HITS_MAX, motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(RUNTIME_MOTION_HITS_MAX, motion_off_hits);
 
   TEST_ASSERT_EQUAL(ESP_OK, clear_runtime_motion_hits());
   TEST_ASSERT_EQUAL(ESP_OK, load_runtime_motion_hits(&motion_on_hits, &motion_off_hits, &has_saved_value));

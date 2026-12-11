@@ -68,6 +68,7 @@ SDK_REQUIRED_PATHS = (
     Path("src/cpp/runtime/esp_idf/runtime_sensing_kconfig.cpp"),
     Path("src/cpp/runtime/esp_idf/espectre_config/CMakeLists.txt"),
     Path("src/cpp/runtime/esp_idf/espectre_config/Kconfig.projbuild"),
+    Path("src/cpp/runtime/esp_idf/espectre_config/motion_hits/Kconfig.projbuild"),
     Path("src/cpp/runtime/esp_idf/espectre_config/espectre_config_stub.c"),
 )
 SDK_ROOTS = (

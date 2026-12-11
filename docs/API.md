@@ -87,6 +87,7 @@ Mutations return a result object:
 | `features.csi` | boolean | Whether `GET /csi` is available |
 | `features.traffic_generator_target_mac` | boolean, optional | Whether `update_sensing` accepts a raw destination MAC; absent means unsupported |
 | `features.csi_sample_spacing` | boolean, optional | Whether `update_sensing` accepts `csi_sample_spacing`; absent means unsupported |
+| `limits.motion_hits` | object, optional | `{min, max}`, the integers that `update_sensing` accepts for `motion_on_hits` and `motion_off_hits`. Listed when the device accepts both fields. Firmware before 3.3.0 does not list it and accepts `1` through `20` |
 | `csi` | object, optional | CSI endpoint, framing versions, queue parameters, and external traffic settings |
 | `csi.usb_serial_jtag` | boolean, optional | When true, the client can select native USB delivery for a [CSI collection session](#csi-collection). |
 
@@ -231,7 +232,7 @@ Operations reject unknown fields. Routes described as taking no parameters accep
 | `enabled` | boolean |
 | `detector` | `lightweight` or `high_accuracy` |
 | `threshold` | finite number in `[0.0, 1.0]` |
-| `motion_on_hits`, `motion_off_hits` | integers from `1` through `20`; both must be present together |
+| `motion_on_hits`, `motion_off_hits` | integers within `limits.motion_hits`, at most `1` through `255`; both must be present together |
 | `traffic_generator_mode` | `ping`, `dns`, `dns_tcp`, `wifi_raw` (see [compatibility limits](CSI.md#compatibility-limits)), or `external` |
 | `traffic_generator_target_mac` | `auto` or a nonzero, colon-separated unicast MAC; requires `features.traffic_generator_target_mac` |
 | `csi_sample_spacing` | `half_slot` or `distinct`; requires `features.csi_sample_spacing` |

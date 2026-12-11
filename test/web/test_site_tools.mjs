@@ -371,7 +371,7 @@ function loadDeviceHttpRuntime({ renderDiagnostics = false } = {}) {
     });
     runSiteScript('docs/web/assets/js/espectre-direct.js', context);
     context.DirectProtocolClient = context.window.ESPectreDirectClient;
-    for (const file of ['device-session', 'occupancy-comparison', 'monitor-tool', 'configure-tool', 'direct-discovery']) {
+    for (const file of ['device-session', 'occupancy-comparison', 'motion-hit-limits', 'monitor-tool', 'configure-tool', 'direct-discovery']) {
         runSiteScript(`docs/web/assets/js/${file}.js`, context);
     }
     context.applySysinfo = (snapshot) => context.evaluateConfigVerification(snapshot);
@@ -1590,7 +1590,7 @@ function loadDemoMonitor() {
         monitorEditOrCancel() {}, startMonitorDeviceNameEdit() {},
         monitorPublishCommand() { assert.fail('Demo must not send device commands'); },
     });
-    for (const file of ['device-session', 'occupancy-comparison', 'monitor-tool']) {
+    for (const file of ['device-session', 'occupancy-comparison', 'motion-hit-limits', 'monitor-tool']) {
         runSiteScript(`docs/web/assets/js/${file}.js`, context);
     }
     const state = vm.runInContext('conn', context);
@@ -1611,6 +1611,19 @@ function loadDemoMonitor() {
             context.connectDemo();
             connect();
         },
+        connectDirect(capabilities) {
+            const requests = [];
+            context.testClient = { connected: true, capabilities, request: async (method, resource, params) => {
+                requests.push([method, resource, params.motion_on_hits, params.motion_off_hits]);
+                return {};
+            } };
+            vm.runInContext("directClient = testClient; conn.mode = 'direct'", context);
+            context.applySensingSnapshot({});
+            return requests;
+        },
+        limits: context.window.ESPectreMotionHitLimits,
+        maxima: () => [element('sense-motion-on').max, element('sense-motion-off').max].map(Number),
+        limitNoticeHidden: () => element('sense-motion-hits-help').hidden,
         hits: () => [element('sense-motion-on').value, element('sense-motion-off').value].map(Number),
         setHits(on, off) {
             element('sense-motion-on').value = String(on);
@@ -1639,7 +1652,33 @@ function loadDemoMonitor() {
     return demo;
 }
 
-describe('Demo motion hits', () => {
+describe('Monitor motion hits', () => {
+    it('limits writes to the range the connected device lists', () => {
+        const monitor = loadDemoMonitor();
+        const capped = monitor.connectDirect({ limits: { motion_hits: { min: 1, max: 20 } } });
+        assert.deepEqual(monitor.maxima(), [20, 20]);
+        assert.equal(monitor.limitNoticeHidden(), false);
+        monitor.setHits(21, 20);
+        monitor.setHits(20, 240);
+        monitor.setHits(20, 1);
+        assert.deepEqual(capped, [['patch', 'sensing', 20, 1]]);
+
+        const full = monitor.connectDirect({ limits: { motion_hits: monitor.limits } });
+        assert.deepEqual(monitor.maxima(), [monitor.limits.max, monitor.limits.max]);
+        assert.equal(monitor.limitNoticeHidden(), true);
+        monitor.setHits(1, monitor.limits.max);
+        assert.deepEqual(full, [['patch', 'sensing', 1, monitor.limits.max]]);
+    });
+
+    it('treats a device that lists no motion hit limits as accepting up to 20', () => {
+        const monitor = loadDemoMonitor();
+        for (const capabilities of [{}, { limits: { motion_hits: { min: 1, max: monitor.limits.max + 1 } } }]) {
+            monitor.connectDirect(capabilities);
+            assert.deepEqual(monitor.maxima(), [20, 20]);
+            assert.equal(monitor.limitNoticeHidden(), false);
+        }
+    });
+
     it('requires consecutive opposite readings before changing state', () => {
         const demo = loadDemoMonitor();
         demo.setHits(3, 2);
@@ -1650,7 +1689,7 @@ describe('Demo motion hits', () => {
 
     it('applies the bounds of the accepted hit range', () => {
         const demo = loadDemoMonitor();
-        for (const count of [1, 20]) {
+        for (const count of [demo.limits.min, demo.limits.max]) {
             demo.setHits(count, count);
             for (const above of [true, false]) {
                 for (let i = 1; i <= count; i++) assert.equal(demo.sample(above), i === count ? above : !above);
@@ -1672,7 +1711,10 @@ describe('Demo motion hits', () => {
         demo.setHits(5, 6);
         demo.reapplySnapshot();
         assert.deepEqual(demo.hits(), [5, 6]);
-        demo.setHits(0, 21);
+        demo.setHits(0, 1);
+        demo.reapplySnapshot();
+        assert.deepEqual(demo.hits(), [5, 6]);
+        demo.setHits(demo.limits.min, demo.limits.max + 1);
         demo.reapplySnapshot();
         assert.deepEqual(demo.hits(), [5, 6]);
     });

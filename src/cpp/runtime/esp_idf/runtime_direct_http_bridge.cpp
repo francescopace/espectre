@@ -108,6 +108,10 @@ bool RuntimeDirectHttpBridge::setup_(IDirectHttpService *service,
   config_changed_ = std::move(config_changed);
   guest_ = sink != nullptr;
   sink_ = guest_ ? *sink : runtime_sink_();
+  if (sink_.motion_hits_max < RUNTIME_MOTION_HITS_MIN) {
+    sink_.motion_hits_max = RUNTIME_MOTION_HITS_MAX;
+  }
+  sink_.motion_hits_max = std::min(sink_.motion_hits_max, RUNTIME_MOTION_HITS_MAX);
   if (guest_ && sink_.recalibrate) {
     // The runtime refuses a second calibration, and the owner could not report that.
     FrontendRecalibrateCallback owner_recalibrate = std::move(sink_.recalibrate);
@@ -384,6 +388,14 @@ std::string RuntimeDirectHttpBridge::handle_request_(const DirectRequest &reques
       {},
       sink_.sensing_enabled,
       [this](const RuntimeControlUpdate &update, std::string *message) {
+        if (update.has_motion_hits &&
+            (update.motion_on_hits > sink_.motion_hits_max || update.motion_off_hits > sink_.motion_hits_max)) {
+          if (message != nullptr) {
+            *message = "motion hit counts must be in " + std::to_string(RUNTIME_MOTION_HITS_MIN) + "-" +
+                       std::to_string(sink_.motion_hits_max);
+          }
+          return false;
+        }
         return runtime_->validate_control_update(update, message);
       },
       sink_.traffic_generator_target_mac,
@@ -555,6 +567,7 @@ EspectreCapabilityProfile RuntimeDirectHttpBridge::capability_profile_() const {
   profile.set(Method::SET_DEVICE_LABEL, static_cast<bool>(config_.device_label_setter));
   profile.set(Method::SET_THRESHOLD, runtime_capabilities.supports_runtime_threshold_updates);
   profile.set(Method::SET_MOTION_HITS, runtime_capabilities.supports_runtime_motion_hits_updates);
+  profile.motion_hits_max = sink_.motion_hits_max;
   profile.set(Method::SET_DETECTOR, runtime_capabilities.supports_runtime_detector_selection);
   profile.set(Method::RECALIBRATE, runtime_capabilities.supports_manual_recalibration);
   profile.set(Method::SET_TRAFFIC_GENERATOR_MODE, runtime_capabilities.supports_traffic_control);

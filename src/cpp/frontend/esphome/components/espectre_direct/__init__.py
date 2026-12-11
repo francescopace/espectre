@@ -97,6 +97,10 @@ async def to_code(config):
     cg.add(var.set_parent(parent))
     cg.add(var.set_port(config[CONF_PORT]))
     cg.add(var.set_raw_csi(config[CONF_RAW_CSI]))
+    # ESPHome 2026.10 has no motion hit controls; the C++ side requires this from 2026.11.
+    motion_hits_max = getattr(espectre, "MOTION_HITS_MAX", None)
+    if motion_hits_max is not None:
+        cg.add_define("ESPECTRE_DIRECT_MOTION_HITS_MAX", motion_hits_max)
 
     sdk = config.get(CONF_SDK, {})
     if CONF_PATH in sdk:

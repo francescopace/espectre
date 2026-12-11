@@ -348,6 +348,7 @@
     function syncSensingControls() {
         occupancyComparison.sync();
         syncTrafficGeneratorOptions();
+        syncMotionHitLimits();
         const detector = document.getElementById('sense-detector')?.value;
         const trafficMode = document.getElementById('sense-generator-mode')?.value;
         $$('[data-device-command]').forEach((panel) => {

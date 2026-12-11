@@ -487,8 +487,7 @@ bool EspIdfRuntime::set_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_h
   if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
     return false;
   }
-  if (motion_on_hits < RUNTIME_MOTION_HITS_MIN || motion_on_hits > RUNTIME_MOTION_HITS_MAX ||
-      motion_off_hits < RUNTIME_MOTION_HITS_MIN || motion_off_hits > RUNTIME_MOTION_HITS_MAX) {
+  if (!motion_hits_valid(motion_on_hits, motion_off_hits)) {
     ESPECTRE_LOGW(RUNTIME_TAG,
              "Rejected invalid motion hits on=%u off=%u (range=%u-%u)",
              static_cast<unsigned>(motion_on_hits),

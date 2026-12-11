@@ -235,8 +235,8 @@ Set these `RuntimeConfig` fields before setup. The defaults are those of a plain
 | `csi_traffic_udp_port` | `uint16_t` | `5555` | UDP port for `EXTERNAL_HOST` traffic |
 | `csi_traffic_multicast_group` | `std::string` | `"239.255.0.1"` | Multicast group for `EXTERNAL_HOST` traffic; empty disables it. Unicast to the device still works |
 | `evaluation_interval_ms` | `uint32_t` | `250` | `10-10000` ms between detector evaluations |
-| `motion_on_hits` | `uint8_t` | `4` | `1-20` consecutive hits to switch to motion |
-| `motion_off_hits` | `uint8_t` | `3` | `1-20` consecutive hits to switch back to idle |
+| `motion_on_hits` | `uint8_t` | `4` | Consecutive motion readings required to report motion. See the [accepted range for both counts](API.md#sensing-update-and-calibration). |
+| `motion_off_hits` | `uint8_t` | `3` | Consecutive idle readings required to clear motion |
 | `lowpass_enabled` | `bool` | `false` | Low-pass filter |
 | `lowpass_cutoff` | `float` | `11.0` | `5.0-20.0` Hz, tuned for 100 pps |
 | `hampel_enabled` | `bool` | `true` | Hampel outlier filter |

@@ -1072,6 +1072,36 @@
         }
     }
 
+    // Devices that do not list limits.motion_hits accept counts up to 20.
+    const LEGACY_MOTION_HITS_MAX = 20;
+
+    function motionHitLimits() {
+        const sdk = window.ESPectreMotionHitLimits;
+        if (conn.mode !== 'direct') return sdk;
+        const declared = directClient?.capabilities?.limits?.motion_hits;
+        const valid = (value) => Number.isInteger(value) && value >= sdk.min && value <= sdk.max;
+        if (!valid(declared?.min) || !valid(declared?.max) || declared.min > declared.max) {
+            return { min: sdk.min, max: LEGACY_MOTION_HITS_MAX };
+        }
+        return { min: declared.min, max: declared.max };
+    }
+
+    function syncMotionHitLimits() {
+        const { min, max } = motionHitLimits();
+        for (const id of ['sense-motion-on', 'sense-motion-off']) {
+            const input = document.getElementById(id);
+            if (input) {
+                input.min = min;
+                input.max = max;
+            }
+        }
+        const help = document.getElementById('sense-motion-hits-help');
+        if (help) {
+            help.textContent = `This device accepts up to ${max} readings.`;
+            help.hidden = max >= window.ESPectreMotionHitLimits.max;
+        }
+    }
+
     function monitorInit() {
         occupancyComparison.init();
         const diagnostics = $('.device-live-diagnostics');
@@ -1101,11 +1131,16 @@
                 'Detection mode updated.'
             );
         });
+        const motionOnInput = document.getElementById('sense-motion-on');
+        const motionOffInput = document.getElementById('sense-motion-off');
+        syncMotionHitLimits();
         const applyMotionHits = () => {
-            const motionOnHits = Number(document.getElementById('sense-motion-on').value);
-            const motionOffHits = Number(document.getElementById('sense-motion-off').value);
-            if (![motionOnHits, motionOffHits].every((value) => Number.isInteger(value) && value >= 1 && value <= 20)) {
-                toast('Use a whole number from 1 to 20 for each advanced motion setting.');
+            const min = Number(motionOnInput.min);
+            const max = Number(motionOnInput.max);
+            const motionOnHits = Number(motionOnInput.value);
+            const motionOffHits = Number(motionOffInput.value);
+            if (![motionOnHits, motionOffHits].every((value) => Number.isInteger(value) && value >= min && value <= max)) {
+                toast(`Enter a whole number from ${min} to ${max} for each reading count.`);
                 return;
             }
             runSensingCommand(
@@ -1115,8 +1150,9 @@
                 () => setDemoMotionHits(motionOnHits, motionOffHits)
             );
         };
-        document.getElementById('sense-motion-on').addEventListener('change', applyMotionHits);
-        document.getElementById('sense-motion-off').addEventListener('change', applyMotionHits);
+        for (const input of [motionOnInput, motionOffInput]) {
+            input.addEventListener('change', applyMotionHits);
+        }
         $('.js-sense-recalibrate').addEventListener('click', beginCalibration);
         document.getElementById('sense-generator-mode').addEventListener('change', () => {
             const trafficGeneratorMode = document.getElementById('sense-generator-mode').value;

@@ -13,6 +13,7 @@
 #include "esp_err.h"
 #include "esp_idf_runtime.h"
 #include "runtime/runtime_config_utils.h"
+#include "runtime/runtime_config_validation.h"
 #include "runtime/runtime_time.h"
 #include "runtime_detector_store.h"
 #include "runtime_guest_access.h"
@@ -273,8 +274,7 @@ bool RuntimeFrontendController::set_threshold(float threshold) {
 }
 
 bool RuntimeFrontendController::set_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_hits) {
-  if (motion_on_hits < RUNTIME_MOTION_HITS_MIN || motion_on_hits > RUNTIME_MOTION_HITS_MAX ||
-      motion_off_hits < RUNTIME_MOTION_HITS_MIN || motion_off_hits > RUNTIME_MOTION_HITS_MAX) {
+  if (!motion_hits_valid(motion_on_hits, motion_off_hits)) {
     return false;
   }
   const bool staged_motion_on_hits =

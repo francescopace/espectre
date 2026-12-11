@@ -5,9 +5,11 @@
 try:
     from src.config import EVALUATION_INTERVAL_MS, SEGMENTATION_WINDOW_SIZE_MS
     from src.detector_interface import MotionState
+    from src.motion_hit_limits import MOTION_HITS_MIN, MOTION_HITS_MAX
 except ImportError:
     from config import EVALUATION_INTERVAL_MS, SEGMENTATION_WINDOW_SIZE_MS
     from detector_interface import MotionState
+    from motion_hit_limits import MOTION_HITS_MIN, MOTION_HITS_MAX
 
 
 UINT32_MODULUS = 1 << 32
@@ -37,8 +39,8 @@ class RuntimeMotionPolicy:
     ):
         self.evaluation_interval_ms = max(1, int(evaluation_interval_ms))
         self.evaluation_interval_us = self.evaluation_interval_ms * 1000
-        self.motion_on_hits = max(1, int(motion_on_hits))
-        self.motion_off_hits = max(1, int(motion_off_hits))
+        self.motion_on_hits = max(MOTION_HITS_MIN, min(MOTION_HITS_MAX, int(motion_on_hits)))
+        self.motion_off_hits = max(MOTION_HITS_MIN, min(MOTION_HITS_MAX, int(motion_off_hits)))
         self.segmentation_window_size_ms = max(1, int(segmentation_window_size_ms))
         self.segmentation_window_us = self.segmentation_window_size_ms * 1000
         self._last_arrival_us = None

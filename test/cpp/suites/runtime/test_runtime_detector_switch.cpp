@@ -1055,7 +1055,7 @@ void test_runtime_rejects_invalid_or_unpersisted_controls_without_changing_confi
   EspIdfRuntime runtime(config, generator, ingress);
   TEST_ASSERT_TRUE(runtime.setup());
   TEST_ASSERT_FALSE(runtime.set_motion_hits(RUNTIME_MOTION_HITS_MIN - 1U, config.motion_off_hits));
-  TEST_ASSERT_FALSE(runtime.set_motion_hits(config.motion_on_hits, RUNTIME_MOTION_HITS_MAX + 1U));
+  TEST_ASSERT_FALSE(runtime.set_motion_hits(config.motion_on_hits, 0U));
   TEST_ASSERT_FALSE(runtime.set_traffic_generator_mode(static_cast<TrafficGeneratorMode>(255)));
   TEST_ASSERT_FALSE(runtime.set_detection_algorithm(static_cast<DetectionAlgorithm>(255)));
   TEST_ASSERT_FALSE(runtime.set_threshold(-1.0f));

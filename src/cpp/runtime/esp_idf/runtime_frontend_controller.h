@@ -233,9 +233,8 @@ class RuntimeFrontendController : private IRuntimeListener {
    * Set the hit filter.
    *
    * @param motion_on_hits Consecutive above-threshold evaluations to report
-   *        motion (1..20). Higher trades latency for fewer false positives.
-   * @param motion_off_hits Consecutive below-threshold evaluations to clear it
-   *        (1..20).
+   *        motion. Higher trades latency for fewer false positives.
+   * @param motion_off_hits Consecutive below-threshold evaluations to clear it.
    * @return false when either value is out of range, or when the runtime is up
    *         and does not advertise
    *         `RuntimeCapabilities::supports_runtime_motion_hits_updates`.

@@ -84,8 +84,8 @@ At boot, the threshold starts from the selected profile's SDK default: High Accu
 | `movement_sensor` | sensor | `Movement Score` | Current movement score (0.0–1.0), published every `evaluation_interval_ms` |
 | `motion_sensor` | binary_sensor | `Motion Detected` | Edge-driven motion state; resets to idle when sensing stops or CSI restarts |
 | `threshold_number` | number | `Threshold` | Runtime probability threshold (0.0–1.0) |
-| `motion_on_hits_number` | number | `Motion On Hits` | Runtime motion-on debounce count (1–20) |
-| `motion_off_hits_number` | number | `Motion Off Hits` | Runtime motion-off debounce count (1–20) |
+| `motion_on_hits_number` | number | `Motion On Hits` | Consecutive motion readings required to report motion. See the [accepted range for both counts](../../../../docs/API.md#sensing-update-and-calibration). |
+| `motion_off_hits_number` | number | `Motion Off Hits` | Consecutive idle readings required to clear motion |
 | `detector_select` | select | `Detection Profile` | Runtime `lightweight` / `high_accuracy` selection |
 | `traffic_generator_target_mac_text` | text | `Wi-Fi Raw Destination` | Set a peer MAC or `auto` for the associated AP. Available on Wi-Fi Raw senders using `auto` or `lltf`. |
 | `traffic_generator_mode_select` | select | `CSI Traffic Source` | Runtime `ping` / `dns` (UDP) / `dns_tcp` / `wifi_raw` / `external` selection |
@@ -259,6 +259,8 @@ The add-on serves the device and sensing resources, live events, CSI collection,
 |---------|-------------------------------|
 | 2026.10 | Recalibration and the traffic source |
 | 2026.11 and later | Also threshold, motion hits, detection profile, packet spacing, and the sensing switch, each when its entity type is in the YAML |
+
+Direct accepts the motion hit counts that the built-in ESPHome component accepts, even when you select a newer SDK, and lists that range in its capabilities.
 
 The device name, the access point pin, the Wi-Fi settings, and MQTT are not available through the add-on. Manage them in the YAML.
 

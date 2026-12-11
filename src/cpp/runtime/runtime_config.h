@@ -144,9 +144,9 @@ struct RuntimeConfig {
   uint64_t device_id{0U};
   /** Detector evaluation cadence in milliseconds. */
   uint32_t evaluation_interval_ms{RUNTIME_EVALUATION_INTERVAL_MS_DEFAULT};
-  /** Consecutive above-threshold evaluations before reporting motion (1..20). */
+  /** Consecutive above-threshold evaluations before reporting motion. */
   uint8_t motion_on_hits{RUNTIME_MOTION_ON_HITS_DEFAULT};
-  /** Consecutive below-threshold evaluations before clearing motion (1..20). */
+  /** Consecutive below-threshold evaluations before clearing motion. */
   uint8_t motion_off_hits{RUNTIME_MOTION_OFF_HITS_DEFAULT};
   /** Enable the low-pass filter on the turbulence stream. Off by default. */
   bool lowpass_enabled{RUNTIME_LOWPASS_ENABLED_DEFAULT};

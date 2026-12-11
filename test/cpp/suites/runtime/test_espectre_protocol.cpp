@@ -21,6 +21,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 
 using namespace espectre;
@@ -100,16 +101,21 @@ void test_frontend_protocol_extensions_share_capabilities_routing_and_validation
   TEST_ASSERT_FALSE(validate_protocol_extension(conflicting));
 }
 
+static std::string motion_hit_parameters(unsigned on, unsigned off) {
+  return "{\"motion_on_hits\":" + std::to_string(on) + ",\"motion_off_hits\":" + std::to_string(off) + "}";
+}
+
 void test_sdk_validators_reject_out_of_range_parameters_before_dispatch(void) {
   size_t route_count = 0U;
   const auto *routes = espectre_api_routes(&route_count);
   for (size_t i = 0U; i < route_count; ++i) {
     if (routes[i].kind != EspectreApiRouteKind::STREAM) TEST_ASSERT_TRUE(routes[i].validate != nullptr);
   }
-  for (const char *parameters : {
+  for (const std::string &parameters : std::initializer_list<std::string>{
            "{\"threshold\":-0.01}", "{\"threshold\":1.01}",
            "{\"motion_on_hits\":0,\"motion_off_hits\":1}",
-           "{\"motion_on_hits\":1,\"motion_off_hits\":21}",
+           motion_hit_parameters(RUNTIME_MOTION_HITS_MAX + 1U, RUNTIME_MOTION_HITS_MIN),
+           motion_hit_parameters(RUNTIME_MOTION_HITS_MIN, RUNTIME_MOTION_HITS_MAX + 1U),
            "{\"detector\":\"high_accuracy\",\"threshold\":2}"}) {
     EspectreCommand command;
     std::string direct_error;
@@ -604,12 +610,13 @@ void test_parse_espectre_command_parses_info_and_threshold_commands(void) {
   TEST_ASSERT_EQUAL_FLOAT(0.25f, command.threshold);
 
   TEST_ASSERT_TRUE(parse_espectre_command(
-      "{\"command_id\":\"x-motion\",\"command\":\"update_sensing\",\"motion_on_hits\":6,\"motion_off_hits\":4}",
+      espectre_command_request_payload("x-motion", "update_sensing",
+          motion_hit_parameters(RUNTIME_MOTION_HITS_MIN, RUNTIME_MOTION_HITS_MAX)),
       &command,
       &error, &frontend_ota_protocol()));
   TEST_ASSERT_TRUE(command.has_motion_hits);
-  TEST_ASSERT_EQUAL_UINT8(6U, command.motion_on_hits);
-  TEST_ASSERT_EQUAL_UINT8(4U, command.motion_off_hits);
+  TEST_ASSERT_EQUAL_UINT8(RUNTIME_MOTION_HITS_MIN, command.motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(RUNTIME_MOTION_HITS_MAX, command.motion_off_hits);
 
   TEST_ASSERT_TRUE(parse_espectre_command(
       "{\"command_id\":\"x-detector\",\"command\":\"update_sensing\",\"detector\":\"high_accuracy\"}",
@@ -696,7 +703,10 @@ void test_parse_espectre_command_rejects_missing_command_and_invalid_threshold(v
 
   TEST_ASSERT_FALSE(parse_espectre_command(
       "{\"command_id\":\"test\",\"command\":\"update_sensing\",\"motion_on_hits\":\"abc\",\"motion_off_hits\":2}", &command, &error, &frontend_ota_protocol()));
-  TEST_ASSERT_EQUAL_STRING("invalid motion hits (accepted: motion_on_hits and motion_off_hits in 1-20)", error.c_str());
+  const std::string hit_error = "invalid motion hits (accepted: motion_on_hits and motion_off_hits in " +
+                                std::to_string(RUNTIME_MOTION_HITS_MIN) + "-" +
+                                std::to_string(RUNTIME_MOTION_HITS_MAX) + ")";
+  TEST_ASSERT_EQUAL_STRING(hit_error.c_str(), error.c_str());
 
   TEST_ASSERT_FALSE(parse_espectre_command(
       "{\"command_id\":\"test\",\"command\":\"update_sensing\",\"detector\":\"pca\"}", &command, &error, &frontend_ota_protocol()));
@@ -904,14 +914,14 @@ void test_direct_http_request_reuses_transport_neutral_command_validation(void) 
   std::string error;
 
   TEST_ASSERT_TRUE(parse_direct_http_request(
-      "PATCH", "/espectre/v1/sensing", "{\"motion_on_hits\":6,\"motion_off_hits\":4}",
+      "PATCH", "/espectre/v1/sensing", motion_hit_parameters(RUNTIME_MOTION_HITS_MAX, RUNTIME_MOTION_HITS_MIN),
       &request,
       &error, &frontend_ota_protocol()));
   TEST_ASSERT_TRUE(direct_http_request_to_command(request, &command, &error, &frontend_ota_protocol()));
   TEST_ASSERT_TRUE(command.command_id.empty());
   TEST_ASSERT_EQUAL_STRING("update_sensing", command.command.c_str());
-  TEST_ASSERT_EQUAL_UINT8(6U, command.motion_on_hits);
-  TEST_ASSERT_EQUAL_UINT8(4U, command.motion_off_hits);
+  TEST_ASSERT_EQUAL_UINT8(RUNTIME_MOTION_HITS_MAX, command.motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(RUNTIME_MOTION_HITS_MIN, command.motion_off_hits);
 
   request.command = "update_sensing";
   request.params = "{\"threshold\":\"0.5\"}";
@@ -1584,6 +1594,24 @@ void test_raw_target_validation_is_shared_by_direct_and_mqtt(void) {
   TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find("\"traffic_generator_target_mac\":true") != std::string::npos);
 }
 
+static std::string motion_hit_limits(unsigned max) {
+  return "\"limits\":{\"motion_hits\":{\"min\":" + std::to_string(RUNTIME_MOTION_HITS_MIN) +
+         ",\"max\":" + std::to_string(max) + "}}";
+}
+
+void test_capabilities_list_motion_hit_limits_with_the_motion_hits_capability(void) {
+  EspectreCapabilityProfile profile;
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find("\"limits\"") == std::string::npos);
+  profile.set(EspectreDirectMethod::SET_MOTION_HITS);
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(RUNTIME_MOTION_HITS_MAX)) !=
+                   std::string::npos);
+  profile.motion_hits_max = 20U;
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(20U)) != std::string::npos);
+  profile.motion_hits_max = 0U;
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(RUNTIME_MOTION_HITS_MAX)) !=
+                   std::string::npos);
+}
+
 void test_sample_spacing_is_shared_by_direct_and_mqtt_and_gated_by_capability(void) {
   for (const char *spacing : {"half_slot", "distinct", "HALF_SLOT", "", "auto"}) {
     const bool valid = std::string(spacing) == "half_slot" || std::string(spacing) == "distinct";
@@ -1633,6 +1661,7 @@ void test_sample_spacing_is_shared_by_direct_and_mqtt_and_gated_by_capability(vo
 int process(void) {
   UNITY_BEGIN();
   RUN_TEST(test_raw_target_validation_is_shared_by_direct_and_mqtt);
+  RUN_TEST(test_capabilities_list_motion_hit_limits_with_the_motion_hits_capability);
   RUN_TEST(test_sample_spacing_is_shared_by_direct_and_mqtt_and_gated_by_capability);
   RUN_TEST(test_engine_read_commands_require_the_matching_capability_and_a_payload);
   RUN_TEST(test_engine_wifi_commands_flag_wifi_changes_except_a_scan);

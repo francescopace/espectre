@@ -26,6 +26,7 @@
 #include "runtime_diagnostics_protocol.h"
 #include "runtime_sensing_schema.h"
 #include "runtime_config_utils.h"
+#include "runtime_config_validation.h"
 
 namespace espectre {
 
@@ -593,9 +594,11 @@ bool validate_sdk_command_parameters(const std::vector<JsonObjectField> &fields,
       if (!number_field("motion_on_hits", &on_token) || !number_field("motion_off_hits", &off_token) ||
           !parse_uint8_value(on_token, &parsed.motion_on_hits) ||
           !parse_uint8_value(off_token, &parsed.motion_off_hits) ||
-          parsed.motion_on_hits < RUNTIME_MOTION_HITS_MIN || parsed.motion_on_hits > RUNTIME_MOTION_HITS_MAX ||
-          parsed.motion_off_hits < RUNTIME_MOTION_HITS_MIN || parsed.motion_off_hits > RUNTIME_MOTION_HITS_MAX) {
-        return reject("invalid motion hits (accepted: motion_on_hits and motion_off_hits in 1-20)");
+          !motion_hits_valid(parsed.motion_on_hits, parsed.motion_off_hits)) {
+        const std::string message = "invalid motion hits (accepted: motion_on_hits and motion_off_hits in " +
+                                    std::to_string(RUNTIME_MOTION_HITS_MIN) + "-" +
+                                    std::to_string(RUNTIME_MOTION_HITS_MAX) + ")";
+        return reject(message.c_str());
       }
       parsed.has_motion_hits = true;
     }
@@ -986,6 +989,16 @@ std::string espectre_capabilities_payload(const EspectreDeviceConfig &config,
     out += ",\"csi_sample_spacing\":true";
   }
   out += "}";
+  if (capabilities.supports(EspectreDirectMethod::SET_MOTION_HITS)) {
+    const uint8_t max_hits = capabilities.motion_hits_max >= RUNTIME_MOTION_HITS_MIN
+                                 ? std::min(capabilities.motion_hits_max, RUNTIME_MOTION_HITS_MAX)
+                                 : RUNTIME_MOTION_HITS_MAX;
+    out += ",\"limits\":{\"motion_hits\":{\"min\":";
+    out += std::to_string(static_cast<unsigned>(RUNTIME_MOTION_HITS_MIN));
+    out += ",\"max\":";
+    out += std::to_string(static_cast<unsigned>(max_hits));
+    out += "}}";
+  }
   if (supports_raw_csi) {
     out += ",\"csi\":{\"endpoint\":\"/espectre/v1/csi\","
            "\"transport\":\"http\",\"protocol_version\":";

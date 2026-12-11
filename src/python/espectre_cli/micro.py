@@ -51,6 +51,7 @@ MICRO_DEVICE_RELATIVE_FILES = [
     "threshold.py",
     "detector_interface.py",
     "runtime_motion_policy.py",
+    "motion_hit_limits.py",
     "runtime_diagnostics.py",
     "runtime_main.py",
     "temporal_csi_sampler.py",

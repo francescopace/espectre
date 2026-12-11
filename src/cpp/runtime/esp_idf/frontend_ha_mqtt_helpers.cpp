@@ -261,8 +261,8 @@ std::string build_motion_hits_discovery_payload(const FrontendHaMqttSettings &se
   append_json_pair(&out, "state_topic", state_topic.c_str());
   append_json_pair(&out, "command_topic", command_topic.c_str());
   append_discovery_availability(&out, settings);
-  append_json_raw_pair(&out, "min", "1");
-  append_json_raw_pair(&out, "max", "20");
+  append_json_raw_pair(&out, "min", std::to_string(RUNTIME_MOTION_HITS_MIN).c_str());
+  append_json_raw_pair(&out, "max", std::to_string(RUNTIME_MOTION_HITS_MAX).c_str());
   append_json_raw_pair(&out, "step", "1");
   append_json_pair(&out, "mode", "box");
   append_json_pair(&out, "entity_category", "config");

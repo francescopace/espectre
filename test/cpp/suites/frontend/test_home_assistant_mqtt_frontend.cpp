@@ -123,7 +123,8 @@ void test_native_frontend_mqtt_connect_publishes_ha_discovery_and_subscribes_bir
                                  return publish.topic ==
                                             "homeassistant/number/native_0000111122223333_motion_on_hits/config" &&
                                         publish.retain &&
-                                        publish.payload.find("\"name\":\"Motion On Hits\"") != std::string::npos;
+                                        publish.payload.find("\"name\":\"Motion On Hits\"") != std::string::npos &&
+                                        publish.payload.find("\"max\":" + std::to_string(RUNTIME_MOTION_HITS_MAX) + ",") != std::string::npos;
                                }));
   TEST_ASSERT_TRUE(std::any_of(mqtt_transport_mock::state.publishes.begin(),
                                mqtt_transport_mock::state.publishes.end(),
@@ -131,7 +132,8 @@ void test_native_frontend_mqtt_connect_publishes_ha_discovery_and_subscribes_bir
                                  return publish.topic ==
                                             "homeassistant/number/native_0000111122223333_motion_off_hits/config" &&
                                         publish.retain &&
-                                        publish.payload.find("\"name\":\"Motion Off Hits\"") != std::string::npos;
+                                        publish.payload.find("\"name\":\"Motion Off Hits\"") != std::string::npos &&
+                                        publish.payload.find("\"max\":" + std::to_string(RUNTIME_MOTION_HITS_MAX) + ",") != std::string::npos;
                                }));
   TEST_ASSERT_TRUE(std::any_of(mqtt_transport_mock::state.publishes.begin(),
                                mqtt_transport_mock::state.publishes.end(),
