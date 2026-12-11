@@ -65,7 +65,11 @@ def test_project_firmware_preserves_and_refreshes_stale_pinned_sources(
     )
     source_path.write_text("variable prototype\n", encoding="utf-8")
 
-    stamp_path = micro_firmware._prepare_micropython_patch_revision(micropython_dir)
+    revision = micro_firmware.MICROPYTHON_PATCH_REVISION
+    c5_profile = f"{revision}:c5"
+    stamp_path = micropython_dir / ".espectre-patch-revision"
+    stamp_path.write_text(revision + "\n", encoding="utf-8")
+    micro_firmware._prepare_micropython_patch_revision(micropython_dir, c5_profile)
 
     assert source_path.read_text(encoding="utf-8") == "pinned\n"
     assert not stamp_path.exists()
@@ -75,6 +79,19 @@ def test_project_firmware_preserves_and_refreshes_stale_pinned_sources(
     )
     assert "variable prototype" in backup_path.read_text(encoding="utf-8")
 
+    source_path.write_text("C5 dual-band settings\n", encoding="utf-8")
+    stamp_path.write_text(c5_profile + "\n", encoding="utf-8")
+    micro_firmware._prepare_micropython_patch_revision(micropython_dir, c5_profile)
+    assert source_path.read_text(encoding="utf-8") == "C5 dual-band settings\n"
+    assert not stamp_path.exists()
+
+    stamp_path.write_text(c5_profile + "\n", encoding="utf-8")
+    micro_firmware._prepare_micropython_patch_revision(micropython_dir, f"{revision}:c6")
+    assert source_path.read_text(encoding="utf-8") == "pinned\n"
+    assert not stamp_path.exists()
+    backups = [p.read_text(encoding="utf-8") for p in micropython_dir.parent.glob("*.patch")]
+    assert any("C5 dual-band settings" in diff for diff in backups)
+    assert "variable prototype" in backup_path.read_text(encoding="utf-8")
 
 def _commit_fixture(repository: Path, message: str) -> str:
     subprocess.run(["git", "-C", str(repository), "add", "-A"], check=True)
@@ -735,7 +752,7 @@ def test_micro_build_tracks_sdk_changes_and_return_to_checkout(
     )
     monkeypatch.setattr(
         micro_firmware, "_prepare_micropython_patch_revision",
-        lambda dest: dest / ".espectre-patch-revision",
+        lambda dest, _profile: dest / ".espectre-patch-revision",
     )
     for name in vars(micro_firmware):
         if name.startswith("_configure_project_"):

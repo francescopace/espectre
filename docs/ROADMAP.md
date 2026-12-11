@@ -29,7 +29,7 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] Before releasing ESPectre v3.3.0, replace the ESPHome `dev` dependency in [requirements.txt](../requirements.txt) with an exact stable 2026.12.x version that includes the SDK 3.2.2 update. Run the [mDNS alignment test](../test/python/contracts/test_ci_pipeline.py) against that release to confirm that Native and Matter pin the same `espressif/mdns` version
 - [ ] Build the official ESPHome images with that stable version and verify that the browser tools and CLI support the same sensing controls as the 3.2.x images
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
-- [ ] Pin the exact stable upstream MicroPython release that includes the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725) and supports ESP-IDF 6.1.1. Rebuild all six targets with that release
+- [ ] Replace the development MicroPython pin with the first stable upstream release whose tag contains commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six Micro-ESPectre targets with ESP-IDF 6.1.1 before releasing ESPectre v3.3.0
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager, which configures sensing paths and traffic sources from a map
 

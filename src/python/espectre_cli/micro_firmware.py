@@ -29,13 +29,13 @@ from .idf import (
 )
 from .idf_container import IDF_DOCKER_IMAGE_DIGEST, IDF_VERSION, container_sdk_root, run_toolchain_container
 
-# Use the tested ESP-IDF 6.1 port from MicroPython PR 19725 until it lands upstream.
-MICROPYTHON_REPOSITORY = "https://github.com/cumin777/micropython.git"
-MICROPYTHON_COMMIT = "6a7b29f99cf62687c385f62765a42c511caaa3a0"
+# Pin the upstream ESP-IDF 6.1 port until its first stable MicroPython release.
+MICROPYTHON_REPOSITORY = "https://github.com/micropython/micropython.git"
+MICROPYTHON_COMMIT = "d7af18cf8077fff38365961bd4d5ac8d17cd0212"
 MICROPYTHON_FIRMWARE_BUILD = MICROPYTHON_COMMIT[:12]
 MICROPYTHON_LIB_REPOSITORY = "https://github.com/micropython/micropython-lib.git"
 MICROPYTHON_LIB_COMMIT = "ee4bb8ff139e24c42b739935fbd8ec7c4d061e02"
-MICROPYTHON_PATCH_REVISION = "idf61-lock-verification-v1"
+MICROPYTHON_PATCH_REVISION = "idf61-upstream-vfs-v1"
 PROJECT_FIRMWARE_PROJECT_NAME = "micro-espectre"
 PROJECT_FIRMWARE_BOARDS = {
     "esp32": "ESP32_MICRO_ESPECTRE",
@@ -137,14 +137,16 @@ def _checkout_pinned_repository(url: str, commit: str, destination: Path) -> Non
     )
 
 
-def _prepare_micropython_patch_revision(micropython_dir: Path) -> Path:
-    """Restore the pinned sources once when the project patch set changes."""
+def _prepare_micropython_patch_revision(micropython_dir: Path, patch_profile: str) -> Path:
+    """Restore the shared checkout when the patch revision or target changes."""
     stamp_path = micropython_dir / ".espectre-patch-revision"
     if (
         stamp_path.is_file()
         and stamp_path.read_text(encoding="utf-8").strip()
-        == MICROPYTHON_PATCH_REVISION
+        == patch_profile
     ):
+        # A failed patch pass must retry from the pinned sources.
+        stamp_path.unlink()
         return stamp_path
 
     source_diff = subprocess.run(
@@ -158,9 +160,13 @@ def _prepare_micropython_patch_revision(micropython_dir: Path) -> Path:
             micropython_dir.parent
             / f"micropython-before-{MICROPYTHON_PATCH_REVISION}.patch"
         )
+        if backup_path.exists() and backup_path.read_text(encoding="utf-8") != source_diff:
+            digest = hashlib.sha256(source_diff.encode("utf-8")).hexdigest()[:16]
+            backup_path = backup_path.with_stem(f"{backup_path.stem}-{digest}")
         if not backup_path.exists():
             backup_path.write_text(source_diff, encoding="utf-8")
 
+    stamp_path.unlink(missing_ok=True)
     subprocess.run(
         [
             "git",
@@ -174,7 +180,6 @@ def _prepare_micropython_patch_revision(micropython_dir: Path) -> Path:
         ],
         check=True,
     )
-    stamp_path.unlink(missing_ok=True)
     return stamp_path
 
 
@@ -221,8 +226,10 @@ def _configure_project_vfs(micropython_dir: Path) -> None:
     """Size the dynamic filesystem within the flash range registered with IDF."""
     path = micropython_dir / "ports" / "esp32" / "main.c"
     source = path.read_text(encoding="utf-8")
-    original = "esp_flash_get_physical_size(NULL, &flash_size);"
-    replacement = "esp_flash_get_size(NULL, &flash_size);"
+    original = """    // Query the physical size of the SPI flash and store it in the size
+    // variable of the global, default SPI flash handle.
+    esp_flash_get_physical_size(NULL, &esp_flash_default_chip->size);"""
+    replacement = "    // Keep the flash size configured by ESP-IDF as the upper bound for the VFS."
     if replacement in source:
         return
     if source.count(original) != 1:
@@ -1487,7 +1494,8 @@ def _build_project_firmware_locked(
         MICROPYTHON_LIB_COMMIT,
         micropython_lib_dir,
     )
-    patch_stamp_path = _prepare_micropython_patch_revision(micropython_dir)
+    patch_profile = f"{MICROPYTHON_PATCH_REVISION}:{chip}"
+    patch_stamp_path = _prepare_micropython_patch_revision(micropython_dir, patch_profile)
     _configure_project_identity(micropython_dir)
     _configure_project_vfs(micropython_dir)
     _configure_project_csi_capture(micropython_dir, chip)
@@ -1499,7 +1507,7 @@ def _build_project_firmware_locked(
     _configure_project_s2_usb_serial(micropython_dir)
     if chip == "c5":
         _configure_project_wifi_band_mode(micropython_dir)
-    patch_stamp_path.write_text(MICROPYTHON_PATCH_REVISION + "\n", encoding="utf-8")
+    patch_stamp_path.write_text(patch_profile + "\n", encoding="utf-8")
     _stage_firmware_support(source_dir, support_root)
     _write_manifest(manifest_path)
 

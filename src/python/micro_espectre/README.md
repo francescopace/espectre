@@ -8,7 +8,7 @@ The deployed runtime provides Lightweight detection and calibration, internal pi
 
 The device does not deploy the High Accuracy ML detector, ML weights, MQTT, Home Assistant discovery, runtime detector switching, raw CSI streaming, OTA, or configuration mutations. The High Accuracy and pure-Python Lightweight implementations live under `tools/lib/` for host-side research and C++/Python validation; `micro deploy` does not copy them to the device.
 
-The 3.3 development firmware pins commit `6a7b29f99cf6` from the [MicroPython ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). It builds for ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6, and senses as a normal Wi-Fi client (no promiscuous mode). For placement and the first check, see [sensor placement](../../../docs/SETUP.md#sensor-placement). Before recording people, read [data privacy](../../../docs/ML_DATA_COLLECTION.md#data-privacy).
+The 3.3 development firmware pins [upstream MicroPython commit `d7af18cf8077`](https://github.com/micropython/micropython/commit/d7af18cf8077fff38365961bd4d5ac8d17cd0212), which adds ESP-IDF 6.1 support. It builds for ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6, and senses as a normal Wi-Fi client (no promiscuous mode). For placement and the first check, see [sensor placement](../../../docs/SETUP.md#sensor-placement). Before recording people, read [data privacy](../../../docs/ML_DATA_COLLECTION.md#data-privacy).
 
 ## Build and deploy
 
@@ -151,7 +151,7 @@ The firmware links `ESPECTRE_CORE_SOURCES` and `ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC
 
 Board profiles under [boards/](firmware/boards/) contain the memory, Wi-Fi, and peripheral build choices. Classic ESP32 uses smaller Wi-Fi queues and omits lwIP IRAM placement to preserve heap. Bluetooth, ESP-NOW, asyncio, and Ethernet are disabled in the maintained profile.
 
-The [component lockfiles](firmware/lockfiles/) pin the ESP-IDF dependencies for each target. The build checks the resolved lock against the repository copy. Docker uses a separate CMake build directory for each chip and toolchain image. Refresh the lockfiles when updating the MicroPython port, ESP-IDF, or the component manifests.
+The [component lockfiles](firmware/lockfiles/) pin the ESP-IDF dependencies for each target. The build checks the resolved lock against the repository copy. When you switch chips, the CLI reapplies the target's patches to the pinned MicroPython sources. Docker uses a separate CMake build directory for each chip and toolchain image. Refresh the lockfiles when updating the MicroPython port, ESP-IDF, or the component manifests.
 
 The `Micro-ESPectre > Advanced task scheduling` Kconfig menu controls native HTTPD and traffic priorities through `CONFIG_ESPECTRE_DIRECT_HTTPD_TASK_PRIORITY` and `CONFIG_ESPECTRE_TRAFFIC_TASK_PRIORITY`. Both accept `1..10` and default to `1`; board overrides require validation. MicroPython sets the VM task priority.
 
