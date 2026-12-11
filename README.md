@@ -38,17 +38,17 @@ ESPectre detects changes in the radio environment. It does not identify people, 
 
 ## Quick start
 
-The quickest way needs only a browser. Use desktop Chrome 151 or later; Edge can flash, but Device settings and Monitor may not work in it.
+The quickest way needs only a browser. Use desktop Chrome 151 or later; Edge can flash, but Device settings and Motion detection may not work in it.
 
 1. Open [Flash](https://espectre.dev/tools/flash/) in desktop Chrome or Edge.
 2. Connect a [supported ESP32](#supported-hardware) over USB, then choose a firmware and release channel.
 3. Complete on-screen Wi-Fi provisioning, or commission Matter with a supported controller.
 4. Optionally, open [Device settings](https://espectre.dev/tools/device-settings/) to pin a preferred access point or set up MQTT.
-5. Open [Monitor](https://espectre.dev/tools/monitor/) to watch motion, tune detection, and inspect the device.
+5. Open [Motion detection](https://espectre.dev/tools/monitor/) to watch motion, tune detection, and inspect the device.
 
 To find your devices on the network, use **Find devices** in the browser tools or `./espectre devices`. See the [discovery reference](docs/DISCOVERY.md) for requirements and limits.
 
-![ESPectre Monitor](docs/web/assets/images/guides/sensing-dashboard.png)
+![ESPectre Motion detection](docs/web/assets/images/guides/sensing-dashboard.png)
 
 > **Matter status:** pairing, occupancy updates, and automations are tested with Google Home, Apple Home, and Home Assistant. Amazon Alexa and Samsung SmartThings are not tested yet. Google Home needs a one-time [Developer Console setup](src/cpp/frontend/matter/README.md#google-home-with-community-images).
 > See [Matter controller compatibility](src/cpp/frontend/matter/README.md#matter-controller-compatibility) for the current matrix.

@@ -23,7 +23,7 @@ The runtime never switches source on its own. Low occupancy is reported as a dia
 
 `wifi_raw` measures CSI on the ACKs answering its Null Data frames. With `traffic_generator_target_mac: auto` (default), it sends to the currently associated AP at 6 Mbps and refreshes that destination after every reconnect, roam, or BSSID pin change. An explicit MAC matching the associated BSSID uses the same AP-directed frames. For any other explicit unicast MAC, it sends directly to that peer at MCS0 with long GI (HT20 on 2.4 GHz, VHT20 on C5 5 GHz), clears ToDS/FromDS, and uses a wildcard BSSID. This lets another ESPectre in `external` receive the matching HT20 or VHT20 frames while the transmitter keeps sensing ACKs in LLTF. Both devices must use the same channel. An explicit destination does not follow the AP. No generator role or promiscuous mode is needed.
 
-If the driver rejects the selected rate, `wifi_raw` does not start. It ignores the IP destination. Set the MAC through the SDK or Monitor → Advanced sensing settings; see [traffic destination](SDK.md#traffic-destination) and the [compatibility limits](#compatibility-limits).
+If the driver rejects the selected rate, `wifi_raw` does not start. It ignores the IP destination. Set the MAC through the SDK or Motion detection → Advanced sensing settings; see [traffic destination](SDK.md#traffic-destination) and the [compatibility limits](#compatibility-limits).
 
 #### Transmit rate
 
@@ -74,7 +74,7 @@ Keep both devices connected to Wi-Fi on the same channel (2.4 GHz, or 5 GHz with
 
 For a C5/C6 pair, use C5 as A and C6 as B. C6 measures the incoming padded HT20 Null Data frames, and C5 measures the ACKs returned by C6. C6 cannot be A because its ACK CSI acquisition is unsupported; see [compatibility limits](#compatibility-limits).
 
-Each device runs its own detector and publishes its own motion state. There is no fused pair state or spatial boundary. An oval around the endpoints is only a placement sketch: reflected paths can make movement outside it visible, and movement inside it can still be missed. Stop other external traffic sources feeding B while evaluating the direct link, and test both desired and unwanted detection areas. The [two-device placement guide](https://espectre.dev/guides/placement/#placement-pair) covers the Monitor setup and room test; [traffic destination](SDK.md#traffic-destination) covers configuration interfaces and validation.
+Each device runs its own detector and publishes its own motion state. There is no fused pair state or spatial boundary. An oval around the endpoints is only a placement sketch: reflected paths can make movement outside it visible, and movement inside it can still be missed. Stop other external traffic sources feeding B while evaluating the direct link, and test both desired and unwanted detection areas. The [two-device placement guide](https://espectre.dev/guides/placement/#placement-pair) covers the Motion detection setup and room test; [traffic destination](SDK.md#traffic-destination) covers configuration interfaces and validation.
 
 ### Pacing
 

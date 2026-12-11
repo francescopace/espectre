@@ -24,7 +24,7 @@
     <tbody>
       <tr><td>Install</td><td>Part of ESPHome</td><td>Official images, or <code>external_components</code> from GitHub</td></tr>
       <tr><td>Entities</td><td>Only the ones you add, with the names you choose</td><td>A full set, ready for the Home Assistant dashboard</td></tr>
-      <tr><td>Browser tools and CLI</td><td>With the <code>espectre_direct</code> add-on</td><td>Monitor, Device settings, and <code>./espectre</code></td></tr>
+      <tr><td>Browser tools and CLI</td><td>With the <code>espectre_direct</code> add-on</td><td>Motion detection, Device settings, and <code>./espectre</code></td></tr>
       <tr><td>Updates</td><td>With each ESPHome release</td><td>With each ESPectre release, signed for official images</td></tr>
     </tbody>
   </table></div>
@@ -118,7 +118,7 @@ button:
 
   <h2 id="esphome-limits">Current limits</h2>
   <ul class="checklist">
-    <li>The built-in component has no Direct API of its own. Add the <code>espectre_direct</code> add-on for Monitor, Find devices, CSI collection, and the <code>./espectre</code> device commands; the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-component-built-into-esphome" target="_blank" rel="noopener">ESPHome guide</a> shows how.</li>
+    <li>The built-in component has no Direct API of its own. Add the <code>espectre_direct</code> add-on for Motion detection, Find devices, CSI collection, and the <code>./espectre</code> device commands; the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-component-built-into-esphome" target="_blank" rel="noopener">ESPHome guide</a> shows how.</li>
     <li>With ESPHome 2026.10, the add-on changes only the traffic source and starts a recalibration. Threshold, motion hits, detection profile, packet spacing, and the sensing switch need ESPHome 2026.11. The device name, the access point pin, the Wi-Fi settings, and MQTT stay in your YAML.</li>
   </ul>
   <p>For every option and platform, see the <a href="https://esphome.io/components/espectre/" target="_blank" rel="noopener">ESPHome documentation</a>.</p>

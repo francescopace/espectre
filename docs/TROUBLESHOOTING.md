@@ -17,7 +17,7 @@ Most problems can be fixed from the browser: the [troubleshooting guide](https:/
 
 ## Check the sensing input
 
-The detector needs a steady supply of valid CSI (channel state information, the Wi-Fi measurement it works on). Open Live motion or the device logs and read the packet rates from left to right:
+The detector needs a steady supply of valid CSI (channel state information, the Wi-Fi measurement it works on). Open Motion detection or the device logs and read the packet rates from left to right:
 
 | Observation | Check next |
 |-------------|------------|
@@ -48,7 +48,7 @@ On Native boards that use the USB Serial/JTAG console, logs are best effort: whe
 1. If traffic or accepted packets are missing, see [No CSI or insufficient input](#no-csi-or-insufficient-input).
 2. If packets arrive but occupancy stays low, check [Bluetooth](#bluetooth-reduces-csi-occupancy), [LAN restrictions](#lan-traffic-blocked), and [roaming on mesh networks](#mesh-wi-fi-instability).
 3. Recheck [placement](SETUP.md#sensor-placement) before changing detector settings.
-4. On a busy channel, packets can arrive in back-to-back pairs after short gaps, and `csi_excess_pps` then stays close to `csi_missing_slots_pps`. Set `csi_sample_spacing` to `distinct` so the earlier packet of each pair can fill the empty slot: use **Packet spacing** in Monitor → Advanced sensing settings, the CSI Packet Spacing entity in Home Assistant, or `csi_sample_spacing` in the ESPHome YAML. If occupancy does not rise within a minute, go back to `half_slot`. See [temporal admission](ALGORITHMS.md#temporal-admission).
+4. On a busy channel, packets can arrive in back-to-back pairs after short gaps, and `csi_excess_pps` then stays close to `csi_missing_slots_pps`. Set `csi_sample_spacing` to `distinct` so the earlier packet of each pair can fill the empty slot: use **Packet spacing** in Motion detection → Advanced sensing settings, the CSI Packet Spacing entity in Home Assistant, or `csi_sample_spacing` in the ESPHome YAML. If occupancy does not rise within a minute, go back to `half_slot`. See [temporal admission](ALGORITHMS.md#temporal-admission).
 5. Once occupancy is stable, repeat the quiet-and-motion test.
 
 Keep `csi_target_pps` at its default of `100`. Changing it changes detector timing (see [detector timing](ALGORITHMS.md#detector-timing)). Lowering the threshold does not fix missing input.
@@ -136,11 +136,11 @@ Once connected, go back to [Check the sensing input](#check-the-sensing-input).
 
 ## Diagnostic report
 
-In [Live motion](https://espectre.dev/tools/monitor/), expand **Diagnostics** and select **Generate report**. The monitor samples CSI occupancy, packet rates, and Wi-Fi signal for 30 seconds. It includes the latest motion observed on this connection and its fault events. The report uses the diagnostic fields advertised by the connected firmware. If no samples arrive, the report still includes device state and marks sampling as `no_samples`. A measured rate of zero is a valid sample.
+In [Motion detection](https://espectre.dev/tools/monitor/), expand **Diagnostics** and select **Generate report**. The tool samples CSI occupancy, packet rates, and Wi-Fi signal for 30 seconds. It includes the latest motion observed on this connection and its fault events. The report uses the diagnostic fields advertised by the connected firmware. If no samples arrive, the report still includes device state and marks sampling as `no_samples`. A measured rate of zero is a valid sample.
 
 The browser masks device and network identifiers before displaying the preview. Review it, then select **Copy fenced JSON** to paste it into an issue, or **Download JSON** to save a file.
 
-On a Direct device with adjustable detector, traffic source, and packet spacing, open **Motion settings** in Live motion and select **Auto-tune** below **Advanced sensing settings** to measure CSI occupancy in High Accuracy. The Auto-tune dialog shows the current step, the pair being tested, the number of fresh samples, and the time left in the measurement. The estimated testing time includes a range for optional confirmation. Keep the tab open. You can close the dialog and choose **View progress** to return. The monitor measures the original pair first, then tries each supported source with both spacing modes. It includes external traffic only if that source was already selected. Each 30-second measurement needs at least 20 fresh readings. The median describes typical occupancy, and P10 is the 10th percentile.
+On a Direct device with adjustable detector, traffic source, and packet spacing, open **Motion settings** in Motion detection and select **Auto-tune** below **Advanced sensing settings** to measure CSI occupancy in High Accuracy. The Auto-tune dialog shows the current step, the pair being tested, the number of fresh samples, and the time left in the measurement. The estimated testing time includes a range for optional confirmation. Keep the tab open. You can close the dialog and choose **View progress** to return. The tool measures the original pair first, then tries each supported source with both spacing modes. It includes external traffic only if that source was already selected. Each 30-second measurement needs at least 20 fresh readings. The median describes typical occupancy, and P10 is the 10th percentile.
 
 The monitor prefers `wifi_raw` when its median is at most one percentage point below the leading result and its P10 is at most five points lower. Raw Wi-Fi sends a Null Data frame and receives a Wi-Fi ACK, which costs less [airtime than ping or DNS](CSI.md#network-impact-and-airtime). A switch to raw at comparable occupancy must also meet those limits against the original settings. For an occupancy improvement, the median must rise by at least two percentage points, or P10 by that amount with the median within half a point of the original.
 

@@ -92,7 +92,7 @@ When no frame arrives for `CSI_LINK_RECOVERY_TIMEOUT_MS`, Micro first rearms CSI
 
 ## Supported Direct HTTP operations
 
-Micro-ESPectre provides read-only status and diagnostics, motion events, and manual recalibration. Open Monitor using the device IP or `espectre-<device-id>.local`, or discover the endpoint with:
+Micro-ESPectre provides read-only status and diagnostics, motion events, and manual recalibration. Open Motion detection using the device IP or `espectre-<device-id>.local`, or discover the endpoint with:
 
 ```bash
 ./espectre devices --frontend micro
@@ -102,7 +102,7 @@ The [API reference](../../../docs/API.md) defines the shared resource payloads a
 
 An unavailable snapshot returns an application JSON result with HTTP `503`. Some failures before application dispatch return plain text. Check the HTTP status and `Content-Type` before parsing JSON.
 
-Only one Monitor or SSE client can connect at a time. Micro publishes only `motion` events and sends a `: heartbeat` comment every 10 seconds, with no replay. It retains one in-flight event of at most 4,096 bytes and one queued heartbeat. The stream uses `Cache-Control: no-store` and closes after a send error. A peer close or reset does not increment `direct_http.send_failures`; timeout and backpressure failures do.
+Only one Motion detection page or SSE client can connect at a time. Micro publishes only `motion` events and sends a `: heartbeat` comment every 10 seconds, with no replay. It retains one in-flight event of at most 4,096 bytes and one queued heartbeat. The stream uses `Cache-Control: no-store` and closes after a send error. A peer close or reset does not increment `direct_http.send_failures`; timeout and backpressure failures do.
 
 Micro publishes its DNS-SD record but cannot answer the bootstrap name or `GET /espectre/v1/devices`. Browser Auto-discovery can list it when a Native, ESPHome, or Matter responder is on the LAN. Without a responder, enter the private device IP or unique `espectre-<device-id>.local` hostname, or use a remembered endpoint. See [browser bootstrap](../../../docs/DISCOVERY.md#browser-bootstrap) for the shared discovery contract.
 
@@ -131,9 +131,9 @@ Use the [troubleshooting guide](../../../docs/TROUBLESHOOTING.md) for browser co
 
 Run `./espectre micro deploy` again, restart the board, and check discovery with `./espectre devices --frontend micro`. If the application still does not start, use `./espectre micro verify` to check CSI firmware support, the MicroPython version, required bytecode, and `config_local.mpy`.
 
-### Monitor cannot open the event stream
+### Motion detection cannot open the event stream
 
-Micro-ESPectre retains one SSE client. Close any previous Monitor tab or client before reconnecting with the private IP or unique `.local` hostname.
+Micro-ESPectre retains one SSE client. Close any previous Motion detection tab or client before reconnecting with the private IP or unique `.local` hostname.
 
 ### Wi-Fi never becomes ready
 

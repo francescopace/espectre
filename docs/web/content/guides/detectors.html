@@ -44,7 +44,7 @@
         <p>Connect to the broker and select the device. The change applies at once and survives reboots:</p>
         <pre class="code"><code>./espectre mqtt --broker 192.168.1.20
 espectre&gt; update_sensing detector=high_accuracy</code></pre>
-        <p>Check that the shell reports an accepted result, then open <a href="/tools/monitor/">Live motion</a> on the same device and verify <em>Detection mode</em>. MQTT clients can also read <code>detector</code> from the retained <code>sensing</code> topic. Use <code>update_sensing detector=lightweight</code> to switch back.</p>
+        <p>Check that the shell reports an accepted result, then open <a href="/tools/monitor/">Motion detection</a> on the same device and verify <em>Detection mode</em>. MQTT clients can also read <code>detector</code> from the retained <code>sensing</code> topic. Use <code>update_sensing detector=lightweight</code> to switch back.</p>
       </div>
       <div class="code-tab-panel" id="detectors-esphome-panel" role="tabpanel" aria-labelledby="detectors-esphome-tab" data-detector-interface="esphome" hidden>
         <p>Home Assistant shows a detector selector, and the choice is saved. In YAML, <code>detection_algorithm</code> sets the profile to use until you pick one:</p>
@@ -52,7 +52,7 @@ espectre&gt; update_sensing detector=high_accuracy</code></pre>
   detection_algorithm: lightweight  # or high_accuracy</code></pre>
       </div>
       <div class="code-tab-panel" id="detectors-matter-panel" role="tabpanel" aria-labelledby="detectors-matter-tab" data-detector-interface="matter" hidden>
-        <p>Published Matter images start with Lightweight. Open <a href="/tools/monitor/">Live motion</a> to switch profile; the change applies at once and survives reboots. Your own builds can also set the starting profile in the ESP-IDF configuration.</p>
+        <p>Published Matter images start with Lightweight. Open <a href="/tools/monitor/">Motion detection</a> to switch profile; the change applies at once and survives reboots. Your own builds can also set the starting profile in the ESP-IDF configuration.</p>
       </div>
       <div class="code-tab-panel" id="detectors-sdk-panel" role="tabpanel" aria-labelledby="detectors-sdk-tab" data-detector-interface="sdk" hidden>
         <p>Set the detector in the runtime configuration before starting ESPectre:</p>
@@ -72,7 +72,7 @@ config.detection_algorithm = espectre::DetectionAlgorithm::HIGH_ACCURACY;</code>
         <tr><th scope="row">External device</th><td>Receives traffic from another device, such as the <a href="/guides/home-assistant/#ha-traffic-generator">Home Assistant traffic generator app</a>. The external sender must stay running for sensing to continue.</td></tr>
       </tbody>
     </table></div>
-    <p>In <a href="/tools/monitor/">Live motion</a>, open <em>Advanced sensing settings</em> and choose <em>Wi-Fi traffic source</em>. The device saves your choice and never switches sources on its own. Changing the source restarts Lightweight calibration.</p>
+    <p>In <a href="/tools/monitor/">Motion detection</a>, open <em>Advanced sensing settings</em> and choose <em>Wi-Fi traffic source</em>. The device saves your choice and never switches sources on its own. Changing the source restarts Lightweight calibration.</p>
     <p>Check <em>CSI occupancy</em> in Diagnostics: it shows how much of the detector window contains usable measurements. A high packet count alone does not guarantee regular CSI, and High Accuracy also needs enough input before it can detect motion. For missing or irregular input, follow the <a href="/guides/troubleshooting/#trouble-calibration">traffic troubleshooting steps</a>.</p>
 
     <h2 id="detectors-evidence">Measured results</h2>

@@ -16,9 +16,9 @@
     </details>
 
     <h2 id="trouble-diagnostics">Start with the diagnostics</h2>
-    <p>Most problems come from missing Wi-Fi input, not from the detector. Open <a href="/tools/monitor/">Live motion</a>, connect to the device, and open <em>Diagnostics</em>. Read the tiles in order: the first one that looks wrong points to the cause.</p>
+    <p>Most problems come from missing Wi-Fi input, not from the detector. Open <a href="/tools/monitor/">Motion detection</a>, connect to the device, and open <em>Diagnostics</em>. Read the tiles in order: the first one that looks wrong points to the cause.</p>
     <div class="table-wrap"><table>
-      <caption class="sr-only">How to read the Live motion diagnostics</caption>
+      <caption class="sr-only">How to read the Motion detection diagnostics</caption>
       <thead><tr><th scope="col">Tile</th><th scope="col">Healthy value</th><th scope="col">If not</th></tr></thead>
       <tbody>
         <tr><td>Traffic TX</td><td>About 100 per second</td><td>Check the Wi-Fi connection. With Wi-Fi raw, TX and RX stay low; that is expected.</td></tr>
@@ -35,7 +35,7 @@
     <h2 id="trouble-calibration">Calibration never finishes</h2>
     <p>Lightweight Detection calibrates on about ten seconds of clean input, and without input it never finishes. The usual cause is a router that blocks or limits ping, the traffic the sensor uses by default. <em>Traffic RX</em> is then far below <em>Traffic TX</em>, and <em>CSI occupancy</em> stays low. Change the traffic source:</p>
     <ol class="steps-list">
-      <li><h3>Open the advanced settings</h3><p>In Live motion, open <em>Advanced sensing settings</em> under <em>Motion settings</em>.</p></li>
+      <li><h3>Open the advanced settings</h3><p>In Motion detection, open <em>Advanced sensing settings</em> under <em>Motion settings</em>.</p></li>
       <li><h3>Switch to Wi-Fi raw</h3><p>Set <em>Wi-Fi traffic source</em> to <em>Wi-Fi raw</em>. With <em>Destination MAC</em> set to <em>Automatic (AP)</em>, it talks to the access point directly, so routers rarely block it. It is not offered on ESP32-C6.</p></li>
       <li><h3>Check occupancy</h3><p>In <em>Diagnostics</em>, <em>CSI occupancy</em> should rise above 70%. With Wi-Fi raw, judge by occupancy only.</p></li>
       <li><h3>Try DNS if needed</h3><p>If occupancy stays low, try <em>DNS (UDP)</em>, then <em>DNS (TCP)</em>, and keep the one with the highest occupancy.</p></li>
@@ -50,7 +50,7 @@
       <article><h3>Bluetooth</h3><ul><li>Bluetooth and Wi-Fi share the same radio, so Bluetooth scanning pushes measurements into bursts.</li><li>Compare with Bluetooth turned off.</li><li>For an ESPHome Bluetooth proxy, use the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#bluetooth-proxy-and-csi-occupancy" target="_blank" rel="noopener">tested proxy settings</a>.</li></ul></article>
       <article><h3>Mesh Wi-Fi</h3><ul><li>Roaming between access points interrupts sensing.</li><li>In <a href="/tools/device-settings/">Device settings</a>, scan for access points, choose a <em>Preferred access point</em>, and save.</li><li>Choose <em>Automatic (strongest available)</em> to remove the pin.</li></ul></article>
       <article><h3>Weak or blocked link</h3><ul><li>Check <em>Wi-Fi RSSI</em> in Diagnostics.</li><li>Keep the sensor away from metal and from the edge of coverage.</li><li>Review the <a href="/guides/placement/">sensor placement</a>.</li></ul></article>
-      <article><h3>Busy channel</h3><ul><li>On a crowded channel, packets can arrive in pairs after short gaps, which leaves empty slots.</li><li>In the <a href="/tools/monitor/">Monitor</a>, open <em>Advanced sensing settings</em> and set <em>Packet spacing</em> to <em>Distinct timestamps</em>. In Home Assistant, use the <em>CSI Packet Spacing</em> entity.</li><li>Watch occupancy for a minute. If it does not rise, set it back to <em>Half slot</em>.</li></ul></article>
+      <article><h3>Busy channel</h3><ul><li>On a crowded channel, packets can arrive in pairs after short gaps, which leaves empty slots.</li><li>In <a href="/tools/monitor/">Motion detection</a>, open <em>Advanced sensing settings</em> and set <em>Packet spacing</em> to <em>Distinct timestamps</em>. In Home Assistant, use the <em>CSI Packet Spacing</em> entity.</li><li>Watch occupancy for a minute. If it does not rise, set it back to <em>Half slot</em>.</li></ul></article>
     </div>
 
     <h2 id="trouble-false-motion">False motion in an empty room</h2>
@@ -92,6 +92,6 @@
     </ul>
 
     <h2 id="trouble-help">Still stuck?</h2>
-    <p><a href="https://github.com/francescopace/espectre/issues" target="_blank" rel="noopener">Open an issue on GitHub</a> with your board, firmware, and version. You can use <strong>Diagnostic report</strong> in <a href="/tools/monitor/">Live motion</a> to sample key rates and bundle a privacy-redacted diagnostic JSON ready to paste into your issue. The <a href="https://github.com/francescopace/espectre/blob/main/docs/TROUBLESHOOTING.md" target="_blank" rel="noopener">troubleshooting reference</a> explains the log line, the configuration options, and external traffic.</p>
+    <p><a href="https://github.com/francescopace/espectre/issues" target="_blank" rel="noopener">Open an issue on GitHub</a> with your board, firmware, and version. You can use <strong>Diagnostic report</strong> in <a href="/tools/monitor/">Motion detection</a> to sample key rates and bundle a privacy-redacted diagnostic JSON ready to paste into your issue. The <a href="https://github.com/francescopace/espectre/blob/main/docs/TROUBLESHOOTING.md" target="_blank" rel="noopener">troubleshooting reference</a> explains the log line, the configuration options, and external traffic.</p>
 
   </article>

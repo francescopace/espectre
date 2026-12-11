@@ -8,8 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - **Native MQTT discovery.** Home Assistant exposes a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` when sensing stops and resume reporting when sensing is ready. Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile expose **CSI Traffic Target MAC** to change their Wi-Fi Raw destination. The retained `wifi` payload now includes the associated AP’s `bssid`.
 - **ESPHome external component.** Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile add a **Wi-Fi Raw Destination** text to change their Wi-Fi Raw destination from Home Assistant. Every device also reports **CSI Traffic Multicast Group** and **CSI Traffic UDP Port** as diagnostic entities. The source examples add a **WiFi BSSID** entity.
-- **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in the Web Monitor to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
-- **Diagnostic report.** Added a **Generate report** button to the Web Monitor. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
+- **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in Motion detection to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
+- **Diagnostic report.** Added a **Generate report** button to Motion detection. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
 - **CSI collection.** The `collect` command now shows how many CSI packets your computer receives per second. Use `--no-udp` when another device generates the traffic. To record CSI over a supported native USB Serial/JTAG port, add `--transport usb --usb-port PORT`. You can combine both options.
 
 ### SDK additions
@@ -26,8 +26,8 @@ All three additions are backward compatible at the source level. Existing integr
 - **Collection timing.** `collect` could start before the device was receiving CSI, and decoding could delay outgoing UDP markers. It now waits for fresh samples and sends markers on a separate schedule to keep the requested pace.
 - **USB collection on macOS.** `collect` can recover a stale USB Serial/JTAG connection after a board reset by re-enumerating the selected receiver.
 - **Raw CSI buffer.** The device reserved space for larger records than it sends. Standard captures now leave 1,536 more bytes of RAM available on the device.
-- **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so the Web Monitor can show live events and generate diagnostic reports.
-- **Web Monitor demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
+- **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so Motion detection can show live events and generate diagnostic reports.
+- **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
 - **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1 and the ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
 
 ---

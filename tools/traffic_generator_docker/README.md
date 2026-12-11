@@ -58,7 +58,7 @@ The container reads the devices every three seconds, and only while someone has 
 
 Run the container on the same host as Home Assistant Container, both with host networking. The web UI port `8099` does not clash with Home Assistant's `8123`, and the container never talks to Home Assistant.
 
-ESPectre's ESPHome devices and Native devices with MQTT Discovery also show their traffic source in Home Assistant, so you can switch them in either place. The web UI shows a change made in Home Assistant at its next reading. Matter devices have no traffic source in Home Assistant: switch them in the web UI or in [Monitor](https://espectre.dev/tools/monitor/).
+ESPectre's ESPHome devices and Native devices with MQTT Discovery also show their traffic source in Home Assistant, so you can switch them in either place. The web UI shows a change made in Home Assistant at its next reading. Matter devices have no traffic source in Home Assistant: switch them in the web UI or in [Motion detection](https://espectre.dev/tools/monitor/).
 
 ## Environment variables
 

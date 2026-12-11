@@ -744,10 +744,10 @@
                 }
                 setDeviceView('live');
                 completeLiveConnectionNavigation();
-                toast('Live motion started.');
+                toast('Motion detection started.');
             } catch (error) {
-                console.warn('Could not start live motion:', error);
-                toast('Live motion could not start. Check the connection and try again.');
+                console.warn('Could not start motion detection:', error);
+                toast('Motion detection could not start. Check the connection and try again.');
             }
             return;
         }

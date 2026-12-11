@@ -55,9 +55,9 @@ If the browser cannot reach the device, see [Device not reachable](TROUBLESHOOTI
 
 ### Optional: external traffic generator
 
-On 64-bit Home Assistant OS, the **ESPectre Traffic Generator** add-on can send sensing traffic instead of each device's internal generator. Its panel switches ESPHome and Native MQTT devices to external traffic and shows CSI diagnostics. For Matter, open [Monitor](https://espectre.dev/tools/monitor/), expand **Advanced sensing settings**, and set **Wi-Fi traffic source** to **External**.
+On 64-bit Home Assistant OS, the **ESPectre Traffic Generator** add-on can send sensing traffic instead of each device's internal generator. Its panel switches ESPHome and Native MQTT devices to external traffic and shows CSI diagnostics. For Matter, open [Motion detection](https://espectre.dev/tools/monitor/), expand **Advanced sensing settings**, and set **Wi-Fi traffic source** to **External**.
 
-Match the add-on's `rate_pps` to the device's `csi_target_pps`, then check the CSI rate and sensing readiness in Monitor. See the [add-on documentation](../tools/ha_traffic_generator_addon/DOCS.md) for installation and options, and [external sources](CSI.md#external-sources) for how external traffic works.
+Match the add-on's `rate_pps` to the device's `csi_target_pps`, then check the CSI rate and sensing readiness in Motion detection. See the [add-on documentation](../tools/ha_traffic_generator_addon/DOCS.md) for installation and options, and [external sources](CSI.md#external-sources) for how external traffic works.
 
 On Home Assistant Container, or without Home Assistant, run the [Docker image](../tools/traffic_generator_docker/README.md) instead. Its web UI finds devices on the network and switches them to external traffic.
 
@@ -67,11 +67,11 @@ Keep the device out of metal enclosures and away from heavy obstacles. With the 
 
 If that link misses the area you want to monitor, two ESPectre devices let you choose both ends of a direct sensing link without moving the AP. Set one to `external` and the other to `wifi_raw`, with `traffic_generator_target_mac` set to the external device's Wi-Fi station MAC. Both still need Wi-Fi connectivity on the same channel. Follow [placement with two ESPectre devices](https://espectre.dev/guides/placement/#placement-pair) for the browser steps, and [two-device sensing](CSI.md#two-device-sensing) for firmware requirements. This setup lets you test different geometries; it does not guarantee an isolated detection zone.
 
-Open [Monitor](https://espectre.dev/tools/monitor/) at the chosen spot and check that CSI packets arrive steadily and occupancy stays high. With a pair, check each device separately. The [placement guide](https://espectre.dev/guides/placement/) covers room layouts, RSSI ranges, and a repeatable test for missed movement and detections outside the intended area.
+Open [Motion detection](https://espectre.dev/tools/monitor/) at the chosen spot and check that CSI packets arrive steadily and occupancy stays high. With a pair, check each device separately. The [placement guide](https://espectre.dev/guides/placement/) covers room layouts, RSSI ranges, and a repeatable test for missed movement and detections outside the intended area.
 
 ## Check the first detection
 
-The default Lightweight profile calibrates at startup. If you moved the device after the first boot, restart it in its final position. Keep the room quiet until Monitor shows that calibration is complete and the detector is ready.
+The default Lightweight profile calibrates at startup. If you moved the device after the first boot, restart it in its final position. Keep the room quiet until Motion detection shows that calibration is complete and the detector is ready.
 
 High Accuracy skips calibration but still needs a few seconds of valid CSI before it is ready. See [detection profile](TROUBLESHOOTING.md#detection-profile) to choose between the two.
 

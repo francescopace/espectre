@@ -16,7 +16,7 @@
     <ul class="checklist">
       <li>A supported Espressif board from the <a href="/guides/hardware/">hardware guide</a>.</li>
       <li>A USB cable that carries data, not only power. Charge-only cables are the most common setup problem, so try another cable first if in doubt.</li>
-      <li>Chrome 151 or later on a desktop computer. Edge can flash the board, but Device settings and Live motion may not work in it. Firefox and Safari cannot flash from the browser.</li>
+      <li>Chrome 151 or later on a desktop computer. Edge can flash the board, but Device settings and Motion detection may not work in it. Firefox and Safari cannot flash from the browser.</li>
     </ul>
 
     <figure>
@@ -107,7 +107,7 @@ python -m pip install -r requirements.txt</code></pre>
         <ol class="steps-list">
           <li><h3>Set up Wi-Fi over USB</h3><p>After flashing, the installer checks the board. If it has no Wi-Fi settings yet, a Wi-Fi form opens in the page; otherwise the installer finishes directly.</p></li>
           <li><h3>Open Device settings</h3><p>Go to <a href="/tools/device-settings/">Device settings</a>. Enter the device IP address if the installer showed one, or use Auto-discovery. There you can rename the device, check its Wi-Fi connection, choose an access point, and set up MQTT.</p><p>To change the Wi-Fi network or password, use the installer over USB. Resetting Wi-Fi disconnects the device until you set it up again over USB. To reset Wi-Fi without a browser, hold BOOT for 3 seconds.</p></li>
-          <li><h3>Start sensing</h3><p>Open <a href="/tools/monitor/">Live motion</a> and connect to the same device to see detection without a broker. Set up MQTT only if you need Home Assistant or another automation system.</p></li>
+          <li><h3>Start sensing</h3><p>Open <a href="/tools/monitor/">Motion detection</a> and connect to the same device to see detection without a broker. Set up MQTT only if you need Home Assistant or another automation system.</p></li>
         </ol>
         <section class="code-tab-subsection" aria-labelledby="setup-native-mqtt-shell">
           <h4 id="setup-native-mqtt-shell" class="subheading">Tune from the MQTT shell</h4>

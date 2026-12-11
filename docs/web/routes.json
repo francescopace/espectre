@@ -151,8 +151,8 @@
     {
       "name": "tool-monitor",
       "group": "tools",
-      "pathLabel": "Monitor",
-      "title": "Monitor | ESPectre",
+      "pathLabel": "Motion detection",
+      "title": "Motion detection | ESPectre",
       "description": "View ESPectre motion live, adjust detection settings, recalibrate the room, and inspect device diagnostics.",
       "staticPath": "/tools/monitor/",
       "analyticsName": "monitor"

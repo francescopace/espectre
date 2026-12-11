@@ -359,7 +359,7 @@ Commands go to the device's `commands/request` topic and results come back on `c
 
 The built-in OTA default comes from `native build --ota-channel release|preview|develop`, or the `NATIVE_OTA_CHANNEL` variable; it is `release` otherwise.
 
-Browser tools such as Flash, Device settings, Monitor, and Theremin are on [espectre.dev](https://espectre.dev).
+Browser tools such as Flash, Device settings, Motion detection, and Theremin are on [espectre.dev](https://espectre.dev).
 
 ## Utility commands
 

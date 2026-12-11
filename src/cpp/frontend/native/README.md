@@ -4,7 +4,7 @@ Native is the standalone ESP-IDF firmware for Direct HTTP, optional MQTT, Home A
 
 ## Getting started
 
-Follow the [setup guide](../../../../docs/SETUP.md) to select a supported board, flash Native, provision Wi-Fi, and check sensing. Wi-Fi alone is enough to use Device settings and Monitor. Add MQTT in Device settings when you need Home Assistant MQTT Discovery or broker-based clients.
+Follow the [setup guide](../../../../docs/SETUP.md) to select a supported board, flash Native, provision Wi-Fi, and check sensing. Wi-Fi alone is enough to use Device settings and Motion detection. Add MQTT in Device settings when you need Home Assistant MQTT Discovery or broker-based clients.
 
 ### Local ESP-IDF workflow
 
@@ -37,7 +37,7 @@ Use the receiver’s Direct address and native serial port in the [collection co
 
 ## Direct HTTP
 
-After Wi-Fi connects, run `./espectre devices --frontend native` to find the Direct endpoint. Use Device settings for configuration and OTA, and Monitor for sensing controls and diagnostics. The endpoint never returns stored Wi-Fi or MQTT passwords.
+After Wi-Fi connects, run `./espectre devices --frontend native` to find the Direct endpoint. Use Device settings for configuration and OTA, and Motion detection for sensing controls and diagnostics. The endpoint never returns stored Wi-Fi or MQTT passwords.
 
 See the [API reference](../../../../docs/API.md) for resources, events, limits, and security; the [discovery reference](../../../../docs/DISCOVERY.md) for endpoint discovery; and [`collect` command](../../../../docs/CLI.md#collect) for raw CSI collection. For a local browser-tool build, enable `CONFIG_ESPECTRE_DIRECT_DEV_ORIGINS_ENABLED` and follow [local preview](../../../../docs/web/README.md#local-preview); published firmware leaves loopback origins disabled.
 
@@ -66,7 +66,7 @@ Every target defaults to `auto`, which uses the bands the radio has: 2.4 GHz on 
 
 ## Optional MQTT and Home Assistant
 
-MQTT is disabled until configured. It runs alongside Direct HTTP, and broker failures do not disable Direct sensing. The browser Monitor always uses Direct HTTP.
+MQTT is disabled until configured. It runs alongside Direct HTTP, and broker failures do not disable Direct sensing. Motion detection in the browser always uses Direct HTTP.
 
 In Device settings, enter the scheme, host, and port separately:
 
@@ -138,7 +138,7 @@ Check that:
 - the credentials are valid;
 - your client subscribes to the [documented topics](../../../../docs/API.md#mqtt-topics).
 
-For `mqtts`, the broker certificate must be signed by a public authority and match the hostname. Monitor keeps working over Direct in the meantime.
+For `mqtts`, the broker certificate must be signed by a public authority and match the hostname. Motion detection keeps working over Direct in the meantime.
 
 ## Implementation map
 
