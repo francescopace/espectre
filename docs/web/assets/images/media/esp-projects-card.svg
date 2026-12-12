@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="534" height="300" viewBox="0 0 534 300">
+  <rect width="534" height="300" fill="#f3f5f2"/>
+  <!-- Official mark from the imakethings.fyi/esp-projects site header -->
+  <svg x="39.5" y="101.5" width="97" height="97" viewBox="0 0 30 30" color="#1c2b36">
+    <rect x="2" y="5" width="26" height="20" rx="3" fill="none" stroke="currentColor" stroke-width="2.5"/>
+    <circle cx="9" cy="12" r="2" fill="#a8662a"/>
+    <circle cx="15" cy="12" r="2" fill="#a8662a"/>
+    <circle cx="21" cy="12" r="2" fill="#a8662a"/>
+    <circle cx="9" cy="18" r="2" fill="currentColor"/>
+    <circle cx="15" cy="18" r="2" fill="currentColor"/>
+    <circle cx="21" cy="18" r="2" fill="currentColor"/>
+  </svg>
+  <text x="156" y="170.5" fill="#1c2b36" font-family="'Atkinson Hyperlegible', system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="57" font-weight="700">ESP Projects</text>
+</svg>
