@@ -24,7 +24,7 @@
 <link rel="icon" type="image/svg+xml" href="/assets/images/brand/espectre-logo.svg?v=5c234009f6c5">
 <link rel="alternate icon" type="image/png" href="/assets/images/brand/favicon.png">
 <style>html[data-frame-guard] { visibility: hidden; }</style>
-<link rel="stylesheet" href="/assets/css/styles.css?v=65af86ecc0ed">
+<link rel="stylesheet" href="/assets/css/styles.css?v=9e41b357faae">
 <noscript><style>html[data-frame-guard] { visibility: visible; }</style></noscript>
 <script src="/assets/js/route-bootstrap.js?v=58f6de142a63"></script>
 <script src="/assets/js/espectre-direct.js?v=803d1ecd9aaa" defer></script>
@@ -32,14 +32,9 @@
 <script src="/assets/js/route-registry.js?v=9031c8877a5c" defer></script>
 <script src="/assets/js/navigation.js?v=25f9cd8c252d" defer></script>
 <script src="/assets/js/analytics.js?v=256ebe816e42" defer></script>
-<script src="/assets/js/flash-tool.js?v=cbd3e9f624b3" defer></script>
-<script src="/assets/js/device-session.js?v=bca2efc369a4" defer></script>
+<script src="/assets/js/device-session.js?v=f25d928d7e04" defer></script>
 <script src="/assets/js/direct-discovery.js?v=aefc9b6f5113" defer></script>
-<script src="/assets/js/configure-tool.js?v=33c023773bdf" defer></script>
-<script src="/assets/js/occupancy-comparison.js?v=b6293edd0d4e" defer></script>
-<script src="/assets/js/motion-hit-limits.js?v=d87f6cd90567" defer></script>
-<script src="/assets/js/monitor-tool.js?v=dd91305bb43c" defer></script>
-<script src="/assets/js/app.js?v=1360f3b25505" defer></script>
+<script src="/assets/js/app.js?v=0944c107b5e4" defer></script>
 </head>
 <body>
 
@@ -315,6 +310,12 @@
 </main>
 
 <!-- ============================== Tools ============================== -->
+<template id="device-tool-scripts">
+  <script src="/assets/js/configure-tool.js?v=82684e7648ea"></script>
+  <script src="/assets/js/motion-hit-limits.js?v=d87f6cd90567"></script>
+  <script src="/assets/js/monitor-tool.js?v=9dd7f7d8f657"></script>
+</template>
+
 <main class="js-page page-narrow" data-page="tools" hidden>
   <div class="js-static-content">
     <p class="guide-loading">Loading tools…</p>
@@ -322,7 +323,8 @@
 </main>
 
 <!-- ============================== Flash ============================== -->
-<main class="js-page page-narrow page-tool" data-page="tool-flash" data-page-path="tools" hidden>
+<main class="js-page page-narrow page-tool" data-page="tool-flash" data-page-path="tools"
+  data-script-src="/assets/js/flash-tool.js?v=79e8a5664743" hidden>
   <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Install ESPectre</span></div>
   <div class="js-static-content">
     <p class="guide-loading">Loading installer…</p>
@@ -338,7 +340,8 @@
 </main>
 
 <!-- ============================== Motion detection ============================== -->
-<main class="js-page page-narrow page-tool" data-page="tool-monitor" data-page-path="tools" hidden>
+<main class="js-page page-narrow page-tool" data-page="tool-monitor" data-page-path="tools"
+  data-script-src="/assets/js/occupancy-comparison.js?v=1254352f118c" hidden>
   <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Motion detection</span></div>
   <div class="js-static-content">
     <p class="guide-loading">Loading motion detection…</p>
@@ -365,7 +368,7 @@
 
 <!-- ============================== Game ============================== -->
 <main class="js-page page-narrow page-tool" data-page="tool-game" data-page-path="tools"
-  data-script-src="/assets/js/game-tool.js?v=28896fd96117" hidden>
+  data-script-src="/assets/js/game-tool.js?v=7fed7d545741" hidden>
   <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Game</span></div>
   <div class="js-static-content">
     <p class="guide-loading">Loading game…</p>
@@ -670,7 +673,7 @@
 </footer>
 
 <div class="modal-backdrop js-config-clear-modal" hidden>
-  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="config-clear-title" aria-describedby="config-clear-description" tabindex="-1">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="config-clear-title" aria-describedby="config-clear-description config-clear-warning" tabindex="-1">
     <div class="modal-head">
       <div>
         <span class="modal-kicker js-config-clear-kicker">Device configuration</span>
@@ -679,9 +682,9 @@
       <button type="button" class="modal-close js-config-clear-cancel" aria-label="Cancel configuration removal">×</button>
     </div>
     <p class="modal-description js-config-clear-description" id="config-clear-description"></p>
-    <div class="modal-warning js-config-clear-warning"></div>
+    <div class="modal-warning js-config-clear-warning" id="config-clear-warning"></div>
     <div class="modal-actions">
-      <button type="button" class="btn-ghost js-config-clear-cancel">Cancel</button>
+      <button type="button" class="btn-ghost js-config-clear-cancel" id="config-clear-cancel">Cancel</button>
       <button type="button" class="btn-danger js-config-clear-confirm">Remove configuration</button>
     </div>
   </section>

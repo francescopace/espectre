@@ -92,6 +92,7 @@
         customElements.define('espectre-connection-picker', ConnectionPickerElement);
     }
 
+    let deviceToolsReady = false;
     const conn = {
         mode: null,             // 'direct' | 'demo'
         status: 'disconnected', // disconnected | connecting | connected
@@ -130,6 +131,7 @@
     let demoTimer = null;
     let demoSysinfoSnapshot = null;
     let demoInputEnergy = 0;
+    let demoMotionPulse = null;
     let demoPendingMotionHits = 0;
     let connectionCalloutTimer = null;
     let directCalloutVisible = false;
@@ -346,7 +348,7 @@
     }
 
     function syncSensingControls() {
-        occupancyComparison.sync();
+        if (typeof occupancyComparison !== 'undefined') occupancyComparison.sync();
         syncTrafficGeneratorOptions();
         syncMotionHitLimits();
         const detector = document.getElementById('sense-detector')?.value;
@@ -558,28 +560,21 @@
         renderConnection();
     }
 
-    function startConfigureDeviceNameEdit() {
-        startDeviceNameEdit('configure');
-    }
-
-    function cancelConfigureDeviceNameEdit() {
-        cancelDeviceNameEdit('configure');
-    }
-
-    function saveConfigureDeviceNameOnBlur() {
-        return saveDeviceNameOnBlur('configure');
-    }
-
-    function startMonitorDeviceNameEdit() {
-        startDeviceNameEdit('monitor');
-    }
-
-    function cancelMonitorDeviceNameEdit() {
-        cancelDeviceNameEdit('monitor');
-    }
-
-    function saveMonitorDeviceNameOnBlur() {
-        return saveDeviceNameOnBlur('monitor');
+    function bindDeviceNameEditor(surface) {
+        const { trigger, input } = deviceNameEditorElements(surface);
+        trigger.addEventListener('click', () => startDeviceNameEdit(surface));
+        input.addEventListener('blur', () => saveDeviceNameOnBlur(surface));
+        input.addEventListener('keydown', (event) => {
+            // Some IMEs report the final composition key after compositionend.
+            if (event.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                input.blur();
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelDeviceNameEdit(surface);
+            }
+        });
     }
 
     function adoptDeviceId(deviceId) {
@@ -882,6 +877,13 @@
 
     /* ----------------------------------------------------------- demo mode */
 
+    function simulateDemoMotion() {
+        if (conn.mode !== 'demo' || !hasLiveDetection() || !demoSysinfoSnapshot) return;
+        // Allow a second for the smoothed score to rise before counting the requested readings.
+        const riseTicks = Math.ceil(1000 / evaluationIntervalMs());
+        demoMotionPulse = { route, remaining: riseTicks + demoSysinfoSnapshot.motion_on_hits };
+    }
+
     function demoMotionState(movement) {
         const candidate = movement >= conn.threshold;
         if (candidate === conn.motion) {
@@ -919,6 +921,7 @@
             conn.threshold = 0.5;
             conn.movement = 0.04;
             conn.motion = false;
+            demoMotionPulse = null;
             demoPendingMotionHits = 0;
             conn.connectedAt = Date.now();
             setStatus('connected');
@@ -979,10 +982,13 @@
             const demoTickSec = evaluationIntervalMs() / 1000;
             demoTimer = setInterval(() => {
                 t += demoTickSec;
-                const gameDemoActive = route === 'tool-game' && game.phase !== 'idle' && game.phase !== 'done';
+                const gameReady = route === 'tool-game' && typeof game !== 'undefined';
+                const gameDemoActive = gameReady && game.phase !== 'idle' && game.phase !== 'done';
                 const idle = 0.035 + Math.sin(t * 0.8) * 0.01 + Math.sin(t * 1.9) * 0.004;
-                const gameManualFlight = route === 'tool-game' && game.manualFlight ? 1 : 0;
-                const target = Math.min(1, idle + Math.max(demoInputEnergy, gameManualFlight) * 0.95);
+                const gameManualFlight = gameReady && game.manualFlight ? 1 : 0;
+                const pulse = demoMotionPulse ? 1 : 0;
+                if (demoMotionPulse && --demoMotionPulse.remaining === 0) demoMotionPulse = null;
+                const target = Math.min(1, idle + Math.max(demoInputEnergy, gameManualFlight, pulse) * 0.95);
                 const smoothingTau = gameDemoActive ? 0.29 : 0.49;
                 const smoothing = 1 - Math.exp(-demoTickSec / smoothingTau);
                 conn.movement += (target - conn.movement) * smoothing;
@@ -1036,8 +1042,12 @@
 
     /* ----------------------------------------------------- shared teardown */
 
+    function usbSetupActive() {
+        return typeof flash !== 'undefined' && Boolean(flash.usbDialog);
+    }
+
     function disconnect() {
-        if (flash.usbDialog && typeof window.flashDisconnect === 'function') {
+        if (usbSetupActive() && typeof window.flashDisconnect === 'function') {
             void window.flashDisconnect();
             return;
         }
@@ -1103,6 +1113,7 @@
         directClient = null;
         demoSysinfoSnapshot = null;
         demoInputEnergy = 0;
+        demoMotionPulse = null;
         demoPendingMotionHits = 0;
         demoPointer.id = null;
         demoPointer.x = null;
@@ -1159,6 +1170,32 @@
 
     let dropdownOpen = false;
 
+    function syncModalOpenState() {
+        const openModals = Array.from(document.querySelectorAll('.modal-backdrop'))
+            .filter((modal) => !modal.hidden);
+        const openModal = openModals.at(-1) || null;
+        document.body.classList.toggle('modal-open', Boolean(openModal));
+
+        document.querySelectorAll('[data-modal-inert="true"]').forEach((element) => {
+            element.inert = false;
+            delete element.dataset.modalInert;
+        });
+        if (!openModal) return;
+
+        let modalBranch = openModal;
+        while (modalBranch && modalBranch !== document.body) {
+            const parent = modalBranch.parentElement;
+            if (!parent) break;
+            Array.from(parent.children).forEach((sibling) => {
+                if (!(sibling instanceof HTMLElement)
+                        || sibling === modalBranch || sibling.inert) return;
+                sibling.inert = true;
+                sibling.dataset.modalInert = 'true';
+            });
+            modalBranch = parent;
+        }
+    }
+
     function flashUnsupportedMessage() {
         if (browserSupport.mobile) {
             return 'USB flashing is not available on mobile. Use desktop Chrome or Edge.';
@@ -1195,9 +1232,11 @@
     }
 
     function renderConnection() {
+        if (!deviceToolsReady) return;
         const connected = conn.status === 'connected';
+        if (demoMotionPulse && demoMotionPulse.route !== route) demoMotionPulse = null;
         document.body.classList.toggle('demo-mode', connected && conn.mode === 'demo');
-        const usbConnected = Boolean(flash.usbDialog);
+        const usbConnected = usbSetupActive();
         const displayedConnected = usbConnected || connected;
         const displayedConnecting = !usbConnected && conn.status === 'connecting';
         const displayedMode = usbConnected ? 'usb' : conn.mode;

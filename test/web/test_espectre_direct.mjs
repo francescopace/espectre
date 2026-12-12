@@ -342,7 +342,10 @@ describe('Peer discovery schema v2', () => {
         assert.equal(snapshot.devices[0].mac_address, '02:aa:bb:cc:dd:ee');
     });
 
-    it('uses one bootstrap GET without opening SSE or querying capabilities', async () => {
+    it('uses a single bootstrap GET on browsers without Promise.withResolvers', async (context) => {
+        const withResolvers = Promise.withResolvers;
+        context.after(() => { Promise.withResolvers = withResolvers; });
+        Promise.withResolvers = undefined;
         const calls = installHttpFixture({ resultFor: (_method, resource) => {
             assert.equal(resource, 'devices');
             return peerDiscoveryScenarios.multiFrontend;

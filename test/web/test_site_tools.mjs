@@ -15,7 +15,7 @@ import { AnsiUp } from '../../docs/web/node_modules/ansi_up/ansi_up.js';
 import { build } from '../../docs/web/node_modules/esbuild/lib/main.js';
 import serialConfig from '../../docs/web/esbuild.config.mjs';
 import { SERIAL_PACKET_HEADER, ImprovSerialMessageType, ImprovSerialCurrentState } from '../../docs/web/node_modules/@improv-wifi/serial-sdk/dist/const.js';
-import { read, routeManifest, runSiteScript, toolContent } from './fixtures/site_test_helpers.mjs';
+import { index, read, routeManifest, runSiteScript, toolContent } from './fixtures/site_test_helpers.mjs';
 import { peer, result } from './fixtures/peer_discovery_fixture.mjs';
 
 function loadFlashRuntime(globals = {}) {
@@ -170,37 +170,125 @@ describe('tool reliability analytics', () => {
         });
     }
 
+    it('loads shared scripts on the first tool visit and requests only the active tool extras', async () => {
+        const source = read('docs/web/assets/js/app.js');
+        const template = index.match(/<template id="device-tool-scripts">([\s\S]*?)<\/template>/)[1];
+        const shared = [...template.matchAll(/<script src="([^"]+)"/g)].map(([, src]) => src);
+        const extras = new Map([...index.matchAll(/<main\b[^>]*data-page="([^"]+)"[^>]*data-script-src="([^"]+)"/g)]
+            .map(([, page, src]) => [page, src]));
+        const shell = index.replace(template, '');
+        for (const src of [...shared, ...extras.values()]) {
+            assert.ok(!shell.includes(`<script src="${src}"`), `${src} must stay off the initial load path`);
+        }
+        const requests = [];
+        const context = vm.createContext({
+            deviceToolsReady: false,
+            $: selector => selector === '#device-tool-scripts'
+                ? { content: { querySelectorAll: () => shared.map(src => ({ getAttribute: () => src })) } }
+                : { dataset: { scriptSrc: extras.get(selector.match(/data-page="([^"]+)"/)[1]) } },
+            loadScriptOnce: async src => { requests.push(src); },
+        });
+        vm.runInContext(source.slice(source.indexOf('    const toolInitializers ='), source.indexOf('    async function ensureActiveToolScripts(')), context);
+        await context.loadToolScript('home');
+        await context.loadToolScript('tools');
+        assert.deepEqual(requests, []);
+        await context.loadToolScript('tool-monitor');
+        assert.ok(shared.length && extras.has('tool-monitor'));
+        assert.deepEqual(requests.splice(0), [...shared, extras.get('tool-monitor')]);
+        await context.loadToolScript('tool-flash');
+        assert.ok(extras.has('tool-flash'));
+        assert.deepEqual(requests, [extras.get('tool-flash')]);
+    });
+
     it('reports lazy-script and initializer failures while allowing a retry', async () => {
         const source = read('docs/web/assets/js/app.js');
+        const container = { dataset: {} };
+        const window = { ESPectreRouteManifest: routeManifest };
+        runSiteScript('docs/web/assets/js/route-registry.js', vm.createContext({ window, URL }));
+        const routeRegistry = window.ESPectreRoutes;
+        const path = routeRegistry.get('tool-game').staticPath;
         const context = vm.createContext({
-            window: {}, errorType, conn: {}, demoSysinfoSnapshot: null,
-            $: () => ({ dataset: { scriptSrc: '/assets/js/game-tool.js' } }),
+            window, errorType, conn: {}, demoSysinfoSnapshot: null,
+            deviceToolsReady: true, console: { warn() {} },
+            $: selector => selector.includes('.js-static-content') ? container
+                : { dataset: { scriptSrc: '/assets/js/game-tool.js' } },
             toolNameForRoute: () => 'game',
-            toolInitializers: { 'tool-game': 'initGame' }, initializedToolRoutes: new Set(),
-            loadStaticContent: async () => true,
+            routeRegistry, location: new URL(path, routeRegistry.siteOrigin),
+            navigateToRoute: (route) => { context.destination = route; },
+            fetch: async () => ({ ok: true, text: async () => toolContent.game }),
             loadScriptOnce: async () => { throw new TypeError('private URL'); },
             cfgRefreshDevice: async () => { context.refreshes += 1; },
             refreshes: 0,
             events: []
         });
         vm.runInContext('const track = (name, params) => events.push({ name, params });', context);
-        vm.runInContext(source.slice(source.indexOf('    function toolScriptUrl('), source.indexOf('    async function ensureActiveToolScripts(')), context);
-        vm.runInContext(source.slice(source.indexOf('    async function prepareRouteContent('), source.indexOf('    /*', source.indexOf('    async function prepareRouteContent('))), context);
-        await assert.rejects(context.prepareRouteContent('tool-game'));
+        const start = source.indexOf('    const staticContentCache =');
+        const end = source.indexOf('    /*', source.indexOf('    function interceptCanonicalLinks('));
+        vm.runInContext(source.slice(start, end), context);
+        assert.equal(await context.prepareRouteContent('tool-game'), false);
+
+        const click = (markup) => {
+            const href = markup.match(/href="([^"]+)"/)[1];
+            assert.equal(href, path);
+            const link = { getAttribute: () => href, hasAttribute: name => markup.includes(name) };
+            let prevented = false;
+            context.interceptCanonicalLinks({
+                button: 0, target: { closest: () => link }, preventDefault() { prevented = true; }
+            });
+            return prevented;
+        };
+        const fallback = container.innerHTML.match(/<a\b[^>]*>/)[0];
+        assert.equal(click(fallback), false, 'The browser must follow the standalone link');
+        assert.equal(context.destination, undefined);
+        assert.equal(click(`<a href="${path}">`), true, 'Ordinary tool links stay in the SPA');
+        assert.equal(context.destination, 'tool-game');
+
+        assert.equal(vm.runInContext("initializedToolRoutes.has('tool-game')", context), false);
         assert.equal(context.events.at(-1).params.stage, 'script');
         context.loadScriptOnce = async () => {};
         await assert.rejects(context.prepareRouteContent('tool-game'));
         assert.equal(context.events.at(-1).params.stage, 'initialization');
-        context.window.initGame = () => {};
+        context.window.gameInit = () => {};
         assert.equal(context.refreshes, 0, 'A page that failed to load does not refresh the device');
         assert.equal(await context.prepareRouteContent('tool-game'), true);
         assert.equal(context.events.length, 2);
-        assert.ok(context.initializedToolRoutes.has('tool-game'));
+        assert.ok(vm.runInContext("initializedToolRoutes.has('tool-game')", context));
         // A page that loads after the device connected missed its snapshots.
         assert.equal(context.refreshes, 1);
         assert.equal(await context.prepareRouteContent('tool-game'), true);
         assert.equal(context.refreshes, 1);
         assert.doesNotMatch(JSON.stringify(context.events), /private URL|game-tool\.js/);
+    });
+});
+
+describe('Demo game controls', () => {
+    it('releases manual flight when the canvas or window loses focus before keyup', () => {
+        const canvas = new EventTarget();
+        const context = vm.createContext({
+            window: new EventTarget(), document: new EventTarget(), Image: EventTarget,
+            route: 'tool-game', conn: { mode: 'demo' }, demoInputEnergy: 0,
+            $: selector => selector === '.js-game-canvas' ? canvas : Object.assign(new EventTarget(), { setAttribute() {} })
+        });
+        runSiteScript('docs/web/assets/js/game-tool.js', context);
+        context.gameInit();
+        const game = vm.runInContext('game', context);
+        game.phase = 'running';
+        const keydown = key => canvas.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key }));
+
+        for (const [key, target] of [['ArrowUp', canvas], [' ', context.window]]) {
+            assert.equal(keydown(key), false);
+            assert.equal(game.flightActive, true);
+            assert.equal(keydown('Tab'), true);
+            target.dispatchEvent(new Event('blur'));
+            assert.equal(game.manualFlight, false);
+            assert.equal(game.flightActive, false);
+            assert.equal(context.demoInputEnergy, 0);
+        }
+
+        canvas.dispatchEvent(new Event('pointerdown'));
+        assert.equal(game.flightActive, true);
+        canvas.dispatchEvent(new Event('pointercancel'));
+        assert.equal(game.flightActive, false);
     });
 });
 
@@ -419,6 +507,45 @@ function rawTargetFields(runtime) {
     runtime.context.document.getElementById = (id) => fields[id] || null;
     return { select, refresh, manual };
 }
+
+describe('device name editing', () => {
+    for (const surface of ['monitor', 'configure']) {
+        it(`leaves Enter and Escape to the IME until composition ends in ${surface}`, () => {
+            const { context, run } = loadDeviceHttpRuntime();
+            const saved = [];
+            const trigger = Object.assign(new EventTarget(), { setAttribute() {}, focus() {} });
+            const input = Object.assign(new EventTarget(), {
+                focus() {}, select() {}, blur() { this.dispatchEvent(new Event('blur')); }
+            });
+            context.deviceNameEditorElements = () => ({ trigger, input, editor: { setAttribute() {} }, display: {} });
+            context.requestAnimationFrame = fn => fn();
+            context.renderConnection = () => context.renderDeviceNameEditor(surface);
+            context.cfgSaveDeviceLabel = label => { saved.push(label); return true; };
+            run("Object.assign(conn, { mode: 'demo', status: 'connected', deviceConfigSupported: true })");
+            context.bindDeviceNameEditor(surface);
+            const keydown = (key, options) => input.dispatchEvent(
+                Object.assign(new Event('keydown', { cancelable: true }), { key, ...options })
+            );
+
+            trigger.dispatchEvent(new Event('click'));
+            input.value = '書';
+            for (const key of ['Enter', 'Escape']) {
+                assert.ok(keydown(key, { isComposing: true }));
+                assert.ok(keydown(key, { isComposing: false, keyCode: 229 }));
+                assert.equal(input.hidden, false);
+                assert.equal(input.value, '書');
+            }
+            keydown('Escape');
+            assert.equal(input.hidden, true);
+            assert.deepEqual(saved, []);
+
+            trigger.dispatchEvent(new Event('click'));
+            input.value = '書斎';
+            keydown('Enter');
+            assert.deepEqual(saved, ['書斎']);
+        });
+    }
+});
 
 describe('device HTTP request budgets', () => {
     it('discovers raw destinations only on click, replaces results, and preserves the configured MAC', async () => {
@@ -1000,7 +1127,7 @@ describe('High Accuracy occupancy comparison', () => {
             progress.push(get('.js-occ-progress').value);
             estimates.add(get('.js-occ-eta').textContent);
             if (progress.length === 2) {
-                get('.js-occ-close').click();
+                dialog.close();
                 assert.equal(dialog.open, false);
                 get('.js-occ-start').click();
                 assert.ok(dialog.open);
@@ -1015,7 +1142,7 @@ describe('High Accuracy occupancy comparison', () => {
         assert.equal(get('.js-occ-confirm').dataset.state, 'skipped');
         assert.equal(get('.js-occ-recover').dataset.state, 'done');
         assert.ok(get('.js-occ-measure').hidden);
-        get('.js-occ-close').click();
+        get('.js-occ-dialog').close();
         const writes = f.writes.length;
         await get('.js-occ-start').click();
         assert.ok(get('.js-occ-dialog').open);
@@ -1320,12 +1447,8 @@ describe('Web Monitor diagnostic report', () => {
             if (!elements.has(selector)) {
                 elements.set(selector, {
                     textContent: '',
-                    style: {},
                     hidden: false,
                     disabled: false,
-                    attributes: new Map(),
-                    setAttribute(name, val) { this.attributes.set(name, String(val)); },
-                    getAttribute(name) { return this.attributes.get(name); },
                     focus() { this.focused = true; }
                 });
             }
@@ -1372,19 +1495,22 @@ describe('Web Monitor diagnostic report', () => {
         runSiteScript('docs/web/assets/js/browser-support.js', runtime.context);
         const reportPromise = runtime.context.monitorStartDiagnosticReport({
             sampleDurationSec: 1,
-            sampleIntervalMs: 1000
+            sampleIntervalMs: 500
         });
 
         assert.equal(element('.js-mon-report-start').disabled, true);
         assert.equal(element('.js-mon-report-progress').hidden, false);
+        assert.equal(element('.js-mon-report-track').value, 0);
 
+        await runtime.nextTimer();
+        assert.equal(element('.js-mon-report-track').value, 50);
         await runtime.nextTimer();
         const report = await reportPromise;
 
         assert.equal(element('.js-mon-report-progress').hidden, true);
         assert.equal(element('.js-mon-report-result').hidden, false);
         assert.equal(element('.js-mon-report-start').disabled, false);
-        assert.equal(element('.js-mon-report-track').getAttribute('aria-valuenow'), '100');
+        assert.equal(element('.js-mon-report-track').value, 100);
         assert.equal(element('.js-mon-report-copy').focused, true);
 
         const json = element('.js-mon-report-preview').textContent;
@@ -1424,6 +1550,7 @@ describe('Web Monitor diagnostic report', () => {
 
         const pendingPromise = runtime.context.monitorStartDiagnosticReport({ sampleDurationSec: 5, sampleIntervalMs: 1000 });
         assert.equal(element('.js-mon-report-progress').hidden, false);
+        assert.equal(element('.js-mon-report-track').value, 0);
         runtime.context.monitorCancelDiagnosticReport();
         assert.equal(element('.js-mon-report-progress').hidden, true);
         assert.equal(element('.js-mon-report-start').disabled, false);
@@ -1587,7 +1714,7 @@ function loadDemoMonitor() {
         requestAnimationFrame: () => 1, cancelAnimationFrame() {},
         toast() {}, track() {}, cancelDirectDiscovery() {},
         evaluateConfigVerification() {},
-        monitorEditOrCancel() {}, startMonitorDeviceNameEdit() {},
+        monitorEditOrCancel() {},
         monitorPublishCommand() { assert.fail('Demo must not send device commands'); },
     });
     for (const file of ['device-session', 'occupancy-comparison', 'motion-hit-limits', 'monitor-tool']) {
@@ -1603,9 +1730,16 @@ function loadDemoMonitor() {
     context.applySysinfo = context.applySensingSnapshot;
     context.applyRemoteThreshold = (threshold) => { state.threshold = Number(threshold); };
     context.monitorInit();
+    vm.runInContext("route = 'tool-monitor'", context);
 
     const demo = {
         state,
+        simulateMotion: context.simulateDemoMotion,
+        nextReading() {
+            now += context.evaluationIntervalMs();
+            tick();
+            return vm.runInContext('monitor.points.at(-1)', context);
+        },
         connect() {
             state.status = 'disconnected';
             context.connectDemo();
@@ -1639,9 +1773,7 @@ function loadDemoMonitor() {
         sample(above) {
             state.movement = above ? 1 : 0;
             vm.runInContext(`demoInputEnergy = ${above ? 1 : 0}`, context);
-            now += context.evaluationIntervalMs();
-            tick();
-            const point = vm.runInContext('monitor.points.at(-1)', context);
+            const point = demo.nextReading();
             assert.equal(point.m >= point.t, above, 'Hits must not alter the movement score');
             assert.equal(point.on, state.motion, 'Chart and live state must agree');
             return point.on;
@@ -1653,6 +1785,28 @@ function loadDemoMonitor() {
 }
 
 describe('Monitor motion hits', () => {
+    it('simulates a finite pulse through the normal threshold and reading counts', () => {
+        for (const tool of ['monitor', 'theremin']) {
+            assert.match(toolContent[tool], /<button\b[^>]*type="button"[^>]*\bjs-simulate-motion\b[^>]*>/);
+        }
+        const demo = loadDemoMonitor();
+        const onHits = 12;
+        const offHits = 2;
+        demo.setHits(onHits, offHits);
+        demo.simulateMotion();
+        const readings = Array.from({ length: 32 }, () => demo.nextReading());
+        const rise = readings.findIndex(p => p.m >= p.t);
+        const fall = readings.findIndex((p, i) => i > rise && p.m < p.t);
+        assert.ok(rise >= 0 && fall >= rise + onHits);
+        assert.equal(readings.findIndex(p => p.on), rise + onHits - 1);
+        assert.equal(readings.findIndex((p, i) => i >= fall && !p.on), fall + offHits - 1);
+        assert.equal(demo.state.motion, false);
+
+        demo.simulateMotion();
+        demo.connect();
+        assert.ok(Array.from({ length: onHits }, () => demo.nextReading()).every(p => p.m < p.t));
+    });
+
     it('limits writes to the range the connected device lists', () => {
         const monitor = loadDemoMonitor();
         const capped = monitor.connectDirect({ limits: { motion_hits: { min: 1, max: 20 } } });
@@ -1937,7 +2091,8 @@ describe('website tool contracts', () => {
                 return [];
             },
         };
-        const core = loadFlashCore({ document, HTMLElement: FakeHTMLElement });
+        const { context: core } = loadDeviceHttpRuntime();
+        Object.assign(core, { document, HTMLElement: FakeHTMLElement });
 
         core.syncModalOpenState();
         assert.equal(body.classList.contains('modal-open'), true);

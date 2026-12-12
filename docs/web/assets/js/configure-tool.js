@@ -495,7 +495,7 @@
         configClearReturnFocus = returnFocus || document.activeElement;
         modal.hidden = false;
         syncModalOpenState();
-        $('.js-config-clear-confirm').focus();
+        document.getElementById('config-clear-cancel').focus();
         return new Promise((resolve) => { configClearResolve = resolve; });
     }
 
@@ -771,7 +771,7 @@
         $$('.js-firmware-update-copy').forEach((el) => { el.textContent = copy; });
         $$('.js-firmware-update-notice').forEach((el) => {
             el.dataset.otaStatus = status;
-            el.hidden = conn.mode === 'demo' || Boolean(flash.usbDialog) || otaSupported === false;
+            el.hidden = conn.mode === 'demo' || usbSetupActive() || otaSupported === false;
         });
     }
 
@@ -934,16 +934,5 @@
         document.getElementById('cfg-mqtt-preset').addEventListener('change', (event) => {
             applyConfigureMqttPreset(event.currentTarget.value);
         });
-        $('.js-configure-name-trigger').addEventListener('click', startConfigureDeviceNameEdit);
-        const nameInput = $('.js-configure-name-input');
-        nameInput.addEventListener('blur', () => { saveConfigureDeviceNameOnBlur(); });
-        nameInput.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                nameInput.blur();
-            } else if (event.key === 'Escape') {
-                event.preventDefault();
-                cancelConfigureDeviceNameEdit();
-            }
-        });
+        bindDeviceNameEditor('configure');
     }

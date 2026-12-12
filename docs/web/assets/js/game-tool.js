@@ -1079,7 +1079,7 @@
     }
 
     function gameDemoFlight(active, event) {
-        if (conn.mode !== 'demo' || !['idle', 'ready', 'running'].includes(game.phase)) return;
+        if (conn.mode !== 'demo' || (active && game.phase === 'done')) return;
         if (event) event.preventDefault();
         game.manualFlight = active;
         demoInputEnergy = active ? 1 : 0;
@@ -1098,16 +1098,17 @@
         });
         canvas.addEventListener('pointerup', (event) => gameDemoFlight(false, event));
         canvas.addEventListener('pointercancel', (event) => gameDemoFlight(false, event));
-        document.addEventListener('keydown', (event) => {
+        const handleFlightKey = (event) => {
             if (route !== 'tool-game' || (event.key !== ' ' && event.key !== 'ArrowUp')) return;
-            if (document.activeElement !== canvas) return;
-            gameDemoFlight(true, event);
-        });
-        document.addEventListener('keyup', (event) => {
-            if (route !== 'tool-game' || (event.key !== ' ' && event.key !== 'ArrowUp')) return;
-            if (document.activeElement !== canvas) return;
-            gameDemoFlight(false, event);
-        });
+            gameDemoFlight(event.type === 'keydown', event);
+        };
+        const releaseFlight = () => {
+            if (game.manualFlight) gameDemoFlight(false);
+        };
+        canvas.addEventListener('keydown', handleFlightKey);
+        canvas.addEventListener('keyup', handleFlightKey);
+        canvas.addEventListener('blur', releaseFlight);
+        window.addEventListener('blur', releaseFlight);
         window.addEventListener('resize', gameResizeCanvas);
         document.addEventListener('fullscreenchange', gameOnFullscreenChange);
         document.addEventListener('webkitfullscreenchange', gameOnFullscreenChange);

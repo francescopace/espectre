@@ -558,10 +558,10 @@
         } catch (error) {
             flash.dependency = null;
             const failure = new Error(
-                'The Web Serial installer is unavailable. Stage the browser dependencies, then reload.'
+                'The Web Serial installer is unavailable. Stage the browser dependencies, then reload.',
+                { cause: error }
             );
             failure.name = 'WebSerialBundleError';
-            failure.cause = error;
             track('tool_load_error', {
                 tool_name: 'flash', stage: 'dependency', error_type: failure.name
             });
@@ -2200,32 +2200,6 @@
         await flashInstall();
     }
 
-    function syncModalOpenState() {
-        const openModals = Array.from(document.querySelectorAll('.modal-backdrop'))
-            .filter((modal) => !modal.hidden);
-        const openModal = openModals.at(-1) || null;
-        document.body.classList.toggle('modal-open', Boolean(openModal));
-
-        document.querySelectorAll('[data-modal-inert="true"]').forEach((element) => {
-            element.inert = false;
-            delete element.dataset.modalInert;
-        });
-        if (!openModal) return;
-
-        let modalBranch = openModal;
-        while (modalBranch && modalBranch !== document.body) {
-            const parent = modalBranch.parentElement;
-            if (!parent) break;
-            Array.from(parent.children).forEach((sibling) => {
-                if (!(sibling instanceof HTMLElement)
-                        || sibling === modalBranch || sibling.inert) return;
-                sibling.inert = true;
-                sibling.dataset.modalInert = 'true';
-            });
-            modalBranch = parent;
-        }
-    }
-
     function flashCloseFlowDialog() {
         const modal = $('.js-flash-flow-modal');
         if (!modal || modal.hidden) return;
@@ -2271,7 +2245,7 @@
         flash.eraseDialogReturnFocus = document.activeElement;
         modal.hidden = false;
         syncModalOpenState();
-        $('.js-flash-erase-confirm').focus();
+        document.getElementById('flash-erase-cancel').focus();
         return new Promise((resolve) => { flash.eraseDialogResolve = resolve; });
     }
 
@@ -2416,6 +2390,6 @@
         readInstalledFirmwareInfo: flashReadInstalledFirmwareInfo,
         espImageLength: flashEspImageLength,
         preservedParts: flashPreservedParts,
-        syncModalOpenState,
+        syncModalOpenState: () => syncModalOpenState(),
         consoleLimit: FLASH_CONSOLE_LIMIT
     });

@@ -333,7 +333,7 @@
     }
 
     function syncDiagnosticsPolling() {
-        const canPoll = !occupancyComparison.busy() && diagnosticsPanelOpen()
+        const canPoll = diagnosticsPanelOpen() && !occupancyComparison.busy()
             && (conn.mode === 'demo' || conn.mode === 'direct');
         if (!canPoll) {
             stopDiagnosticsPolling();
@@ -822,7 +822,6 @@
 
         const progressEl = $('.js-mon-report-progress');
         const trackEl = $('.js-mon-report-track');
-        const barEl = $('.js-mon-report-bar');
         const statusEl = $('.js-mon-report-status');
         const resultEl = $('.js-mon-report-result');
         const previewEl = $('.js-mon-report-preview');
@@ -830,8 +829,7 @@
 
         if (progressEl) progressEl.hidden = false;
         if (resultEl) resultEl.hidden = true;
-        if (barEl) barEl.style.width = '0%';
-        if (trackEl) trackEl.setAttribute('aria-valuenow', '0');
+        if (trackEl) trackEl.value = 0;
         if (statusEl) statusEl.textContent = `Sampling diagnostics (0/${sampleDurationSec}s)…`;
 
         const samples = {
@@ -918,8 +916,7 @@
                 if (collected) samplesCollected++;
                 const elapsedMs = Date.now() - startedAt;
                 const pct = Math.min(100, Math.round(100 * elapsedMs / durationMs));
-                if (barEl) barEl.style.width = `${pct}%`;
-                if (trackEl) trackEl.setAttribute('aria-valuenow', String(pct));
+                if (trackEl) trackEl.value = pct;
                 if (statusEl) statusEl.textContent = `Sampling diagnostics (${Math.min(Math.floor(elapsedMs / 1000), sampleDurationSec)}/${sampleDurationSec}s)…`;
 
                 const remainingMs = durationMs - elapsedMs;
@@ -1109,18 +1106,7 @@
             diagnostics.addEventListener('toggle', syncDiagnosticsPolling);
         }
         $('.js-device-edit-connectivity').addEventListener('click', monitorEditOrCancel);
-        $('.js-monitor-name-trigger').addEventListener('click', startMonitorDeviceNameEdit);
-        const nameInput = $('.js-monitor-name-input');
-        nameInput.addEventListener('blur', () => { saveMonitorDeviceNameOnBlur(); });
-        nameInput.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                nameInput.blur();
-            } else if (event.key === 'Escape') {
-                event.preventDefault();
-                cancelMonitorDeviceNameEdit();
-            }
-        });
+        bindDeviceNameEditor('monitor');
         bindThresholdControls();
         document.getElementById('sense-detector').addEventListener('change', () => {
             const detector = document.getElementById('sense-detector').value;

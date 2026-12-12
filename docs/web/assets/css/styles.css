@@ -2191,9 +2191,13 @@ body.modal-open { overflow: hidden; }
 .live-calibration p { margin: 2px 0 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
 .live-auto-tune { margin-top: 12px; }
 .live-auto-tune .live-calibration button { flex-shrink: 0; }
-body:has(.auto-tune-dialog[open]) { overflow: hidden; }
 .auto-tune-dialog { width: min(520px, calc(100% - 24px)); margin: auto; color: var(--text); overscroll-behavior: contain; }
-.auto-tune-dialog::backdrop { background: rgba(8, 12, 20, .56); backdrop-filter: blur(6px); }
+.auto-tune-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(8, 12, 20, .56);
+  backdrop-filter: blur(6px);
+}
 .auto-tune-dialog h2[tabindex="-1"]:focus { outline: none; }
 .auto-tune-steps { margin: 0; padding: 0; list-style: none; counter-reset: tune-step; }
 .auto-tune-steps li { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; counter-increment: tune-step; }
@@ -2271,14 +2275,21 @@ body:has(.auto-tune-dialog[open]) { overflow: hidden; }
 .diag-report-track {
   width: 100%;
   height: 6px;
-  background: var(--surface-soft, rgba(0, 0, 0, 0.06));
-  border-radius: 999px;
-  overflow: hidden;
 }
-.diag-report-bar {
-  height: 100%;
-  background: var(--accent);
-  transition: width 0.3s ease;
+@media (forced-colors: none) {
+  .diag-report-track {
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    overflow: clip;
+    background: var(--surface-soft, rgba(0, 0, 0, 0.06));
+  }
+  .diag-report-track::-webkit-progress-bar { background: transparent; }
+  .diag-report-track::-webkit-progress-value {
+    background: var(--accent);
+    transition: inline-size var(--report-transition, 0.3s) ease;
+  }
+  .diag-report-track::-moz-progress-bar { background: var(--accent); }
 }
 .diag-report-status {
   font-size: 12px;
@@ -2349,7 +2360,13 @@ body:has(.auto-tune-dialog[open]) { overflow: hidden; }
 .theremin-stage .tool-note, .game-stage .tool-note { margin: 0; }
 .demo-mode [data-demo-motion] { touch-action: none; user-select: none; }
 .demo-motion-hint { display: none; }
-.demo-mode .demo-motion-hint { display: block; }
+.demo-mode .demo-motion-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+.theremin-stage .demo-motion-hint { justify-content: center; }
 
 /* Game */
 
@@ -4066,8 +4083,8 @@ body:has(.auto-tune-dialog[open]) { overflow: hidden; }
   .scrolly-caption,
   .scrolly-nav span,
   .scrolly-cue,
-  .scrolly-skip,
-  .diag-report-bar { transition: none; }
+  .scrolly-skip { transition: none; }
+  .diag-report-track { --report-transition: 0s; }
   .scene-ui-dot,
   .pulse,
   .spinner,

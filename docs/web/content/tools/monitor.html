@@ -55,7 +55,10 @@
             <div class="device-motion-score"><span class="stat-label">Movement score</span><strong class="js-mon-move">—</strong></div>
           </div>
           <canvas class="mon-chart js-mon-chart" height="210" data-demo-motion></canvas>
-          <p class="tool-note demo-motion-hint">Drag on the chart to simulate motion.</p>
+          <p class="tool-note demo-motion-hint">
+            <button type="button" class="btn-secondary btn-sm js-simulate-motion">Simulate motion</button>
+            or drag on the chart.
+          </p>
           <p class="tool-note">The line shows the last 60 seconds. Motion starts when the movement score crosses the threshold.</p>
         </section>
         <section class="panel">
@@ -147,9 +150,7 @@
               <span class="diag-report-status js-mon-report-status" role="status" aria-live="polite">Sampling diagnostics (0/30s)…</span>
               <button type="button" class="btn-ghost btn-sm js-mon-report-cancel" aria-label="Cancel diagnostic report sampling">Cancel</button>
             </div>
-            <div class="diag-report-track js-mon-report-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Diagnostic sampling progress">
-              <div class="diag-report-bar js-mon-report-bar" style="width: 0%"></div>
-            </div>
+            <progress class="diag-report-track js-mon-report-track" max="100" value="0" aria-label="Diagnostic sampling progress"></progress>
           </div>
           <div class="diag-report-result js-mon-report-result" hidden>
             <div class="diag-report-result-header">
@@ -168,10 +169,10 @@
 </div>
 
 <dialog id="auto-tune-dialog" class="modal-card auto-tune-dialog js-occ-dialog" aria-labelledby="auto-tune-heading">
-  <div class="modal-head">
+  <form method="dialog" class="modal-head">
     <h2 id="auto-tune-heading" tabindex="-1" autofocus>Auto-tune CSI occupancy</h2>
-    <button type="button" class="modal-close js-occ-close" aria-label="Close auto-tune">×</button>
-  </div>
+    <button type="submit" class="modal-close" aria-label="Close auto-tune">×</button>
+  </form>
   <p class="modal-description">Keep this tab open while the device tests. You can hide this window and return to it from Motion settings.</p>
   <ol class="auto-tune-steps js-occ-steps" aria-label="Auto-tune steps">
     <li><span>Prepare device</span><small class="js-occ-prepare"></small></li>

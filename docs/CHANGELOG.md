@@ -31,6 +31,8 @@ All four additions are backward compatible at the source level. Existing integra
 - **Raw CSI buffer.** The device reserved space for larger records than it sends. Standard captures now leave 1,536 more bytes of RAM available on the device.
 - **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so Motion detection can show live events and generate diagnostic reports.
 - **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
+- **Website performance.** Browser tools now load on demand, reducing the size of the homepage’s initial JavaScript by 47% before compression.
+- **Browser accessibility.** Improved keyboard navigation, confirmation dialogs for destructive actions, progress indicators, and text input. You can now simulate motion with the keyboard in the Monitor and Theremin demos.
 - **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1 and the ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
 
 ---

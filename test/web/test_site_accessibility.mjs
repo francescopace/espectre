@@ -8,8 +8,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInNewContext } from 'node:vm';
-import { browserSupportSource, index, routeManifest, toolContent, toolFragments } from './fixtures/site_test_helpers.mjs';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
+import { browserSupportSource, index, routeManifest, runSiteScript, toolContent, toolFragments } from './fixtures/site_test_helpers.mjs';
 
 describe('website accessibility and UX contracts', () => {
     it('exposes navigation controls and live status regions', () => {
@@ -33,6 +33,50 @@ describe('website accessibility and UX contracts', () => {
         const labels = [...`${index}\n${toolFragments}`.matchAll(/<label\b([^>]*)>/g)];
         assert.ok(labels.length > 0);
         for (const [, attributes] of labels) assert.match(attributes, /\bfor="[^"]+"/);
+    });
+
+    it('focuses Cancel and resolves destructive confirmations without Promise.withResolvers', async () => {
+        let focusedId;
+        const context = createContext({
+            window: {}, configClearResolve: null, configClearReturnFocus: null,
+            document: { getElementById: (id) => ({ focus() { focusedId = id; } }) },
+            $: () => ({}),
+        });
+        runInContext('delete Promise.withResolvers', context);
+        runSiteScript('docs/web/assets/js/flash-tool.js', context);
+        runSiteScript('docs/web/assets/js/configure-tool.js', context);
+        context.syncModalOpenState = () => {};
+        for (const [html, name, open, close] of [
+            [index, 'config-clear', () => context.openConfigClearDialog('wifi'), context.closeConfigClearDialog],
+            [toolContent.flash, 'flash-erase', context.flashConfirmEraseDialog, context.flashCloseEraseDialog],
+        ]) {
+            const dialog = html.split(`js-${name}-modal`)[1].split('</section>')[0];
+            const describedBy = dialog.match(/aria-describedby="([^"]+)"/)[1].split(/\s+/);
+            for (const role of ['modal-description', 'modal-warning']) {
+                const element = dialog.match(new RegExp(`<[^>]*class="[^"]*\\b${role}\\b[^"]*"[^>]*>`))[0];
+                assert.ok(describedBy.includes(element.match(/\bid="([^"]+)"/)[1]), `${name} ${role}`);
+            }
+            const actions = dialog.split('class="modal-actions"')[1];
+            const cancel = actions.match(new RegExp(`<button\\b[^>]*\\bjs-${name}-cancel\\b[^>]*>`))[0];
+            for (const confirmed of [false, true]) {
+                focusedId = null;
+                const decision = open();
+                assert.equal(focusedId, cancel.match(/\bid="([^"]+)"/)[1]);
+                close(confirmed);
+                assert.equal(await decision, confirmed);
+            }
+        }
+    });
+
+    it('provides named native controls for diagnostic progress and closing Auto-tune', () => {
+        const progress = toolContent.monitor.match(/<progress\b[^>]*\bjs-mon-report-track\b[^>]*>/)?.[0];
+        assert.match(progress, /\bmax="100"/);
+        assert.match(progress, /\baria-label="[^"]+"/);
+
+        const dialog = toolContent.monitor.match(/<dialog\b[^>]*\bjs-occ-dialog\b[^>]*>(.*?)<\/dialog>/s)?.[1];
+        const form = dialog?.match(/<form\b[^>]*method="dialog"[^>]*>(.*?)<\/form>/s)?.[1];
+        const close = form?.match(/<button\b[^>]*type="submit"[^>]*>/)?.[0];
+        assert.match(close, /\baria-label="[^"]+"/);
     });
 
     it('keeps narrative scene relationships consistent', () => {

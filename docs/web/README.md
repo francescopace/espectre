@@ -30,7 +30,7 @@ To connect from localhost, build firmware with `CONFIG_ESPECTRE_DIRECT_DEV_ORIGI
 | `index.html`, `404.html` | SPA entry point and fallback page |
 | [web_page_shell.py](../../.github/scripts/web_page_shell.py) | Shared layout for generated pages |
 
-Edit fragments and shared sources, not the generated `index.html` files in route directories. The SPA and static-page builder use the same route manifest. Keep `app.js` last among the core deferred scripts so it can bind their initializers.
+Edit fragments and shared sources, not the generated `index.html` files in route directories. The SPA and static-page builder use the same route manifest. Keep `app.js` last among the core deferred scripts. In `index.html`, the `device-tool-scripts` template lists the settings and telemetry scripts shared by the interactive tools. Each tool can add its own script with `data-script-src`. The SPA fetches the required scripts alongside the HTML fragment on first use and reuses them across visits.
 
 The changelog build uses Python Markdown from `requirements.txt` and writes both `content/changelog.html` and `/changelog/index.html`. Edit `docs/CHANGELOG.md`; both generated files stay untracked. Release headings have stable `release-<version>` anchors, with dots replaced by hyphens, and work in progress is labelled Unreleased. Relative documentation links resolve against their release tag, or `develop` for unreleased notes. The roadmap links to this page. The authored `/guides/ml-data-collection/` guide covers recording and contributing datasets; `docs/ML_DATA_COLLECTION.md` remains the detailed reference.
 
@@ -43,7 +43,7 @@ CI checks the committed HTML with `python3 .github/scripts/web_asset_versions.py
 
 Generated pages include section indexes and related-page navigation in their initial HTML. JavaScript enhances these controls without inserting navigation after first paint. Keep section IDs stable so inbound links and generated indexes remain valid.
 
-Internal navigation keeps the current page visible while the destination fragment loads, then switches to the populated page. While it waits, the previous page is inert and a fixed progress bar shows that navigation has started. At startup a fixed loading status appears while the destination loads, and the footer stays hidden until the populated page is revealed. This also applies when refreshing a page reached through the SPA. Only the latest navigation may reveal a destination or move focus. Keep loading states and asynchronously updated release badges from shifting visible content.
+Internal navigation keeps the current page visible while the destination fragment loads, then switches to the populated page. While it waits, the previous page is inert and a fixed progress bar shows that navigation has started. At startup a fixed loading status appears while the destination loads, and the footer stays hidden until the populated page is revealed. This also applies when refreshing a page reached through the SPA. If a fragment or script fails to load, the recovery link opens the standalone page directly in the browser. Only the latest navigation may reveal a destination or move focus. Keep loading states and asynchronously updated release badges from shifting visible content.
 
 Routes use canonical paths; legacy hash links remain supported. The deployment build generates the sitemap from the route manifest and staged SDK channels.
 
@@ -62,7 +62,13 @@ The main implementation entry points are:
 - [espectre-direct.js](assets/js/espectre-direct.js) and [device-session.js](assets/js/device-session.js): Direct HTTP, SSE, and the device session shared by the live tools.
 - [app.js](assets/js/app.js): routing, tool initialization, and interface behavior.
 
-In Demo mode, the Monitor applies the configured motion-on and motion-off reading counts to state transitions and chart highlighting. The movement score stays unchanged. These settings remain active while navigating between tools and reset when a new demo session starts.
+In the Monitor and Device settings, select the device name to edit it. Press Enter or leave the field to save, or press Escape to cancel. While an input method editor is composing text, Enter and Escape control composition.
+
+In Demo mode, select **Simulate motion** in the Monitor or Theremin to generate a short burst of movement. You can also move the pointer or drag on the chart or pitch display. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight.
+
+The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.
+
+The confirmation dialogs for clearing Wi-Fi settings, removing MQTT settings, and erasing device data focus **Cancel** when they open. Select the destructive action explicitly to proceed.
 
 The Monitor's Destination MAC menu offers Automatic (AP) and discovered ESPectre sensors, with no manual address entry. A configured MAC remains selected even when its sensor has not been discovered. The menu searches only when its refresh button is clicked. Every click starts a fresh discovery through the connected device, without caching or reusing Find devices results. Search progress appears only on the refresh button, as with the BSSID refresh in Device settings. A failed search, or one that finds no other sensor, shows a short notice. Leaving the Monitor or changing the connection discards the results while preserving the configured MAC, or `auto` when none is configured. The discovery contract and receiver requirements are described in the [discovery reference](../DISCOVERY.md#client-validation-and-fallback).
 

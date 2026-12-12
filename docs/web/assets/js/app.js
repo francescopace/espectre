@@ -337,7 +337,7 @@
     function setRoute(next, { force = false, focus = true } = {}) {
         const target = normalizedRouteName(next);
         if (!force && target === route) return;
-        if (route === 'tool-flash' && target !== route
+        if (route === 'tool-flash' && target !== route && initializedToolRoutes.has(route)
                 && typeof window.flashRouteLeave === 'function' && !window.flashRouteLeave()) {
             history.replaceState(
                 { espectreRoute: route }, '', routeHistoryUrl(route)
@@ -346,8 +346,8 @@
         }
         cancelDirectDiscovery({ clear: true });
         const previousRoute = route;
-        if (previousRoute === 'tool-monitor' && target !== previousRoute) cancelRawTrafficDiscovery();
-        if (previousRoute === 'tool-configure' && target !== previousRoute) {
+        if (previousRoute === 'tool-monitor' && target !== previousRoute) window.cancelRawTrafficDiscovery?.();
+        if (previousRoute === 'tool-configure' && target !== previousRoute && deviceToolsReady) {
             cancelWifiScan();
             // Re-read resources without SSE updates on the next settings visit.
             const session = directClient && directResourceSessions.get(directClient);
@@ -404,10 +404,17 @@
     }
 
     async function loadToolScript(routeName) {
+        if (!Object.hasOwn(toolInitializers, routeName)) return;
+        // All device tools share settings, telemetry, and the active session.
+        const scripts = deviceToolsReady ? [] : Array.from(
+            $('#device-tool-scripts').content.querySelectorAll('script[src]'),
+            script => script.getAttribute('src')
+        );
         const src = toolScriptUrl(routeName);
-        if (!src) return;
+        if (src) scripts.push(src);
         try {
-            await loadScriptOnce(src);
+            await Promise.all(scripts.map(url => loadScriptOnce(url)));
+            deviceToolsReady = true;
         } catch (error) {
             track('tool_load_error', {
                 tool_name: toolNameForRoute(routeName), stage: 'script', error_type: errorType(error)
@@ -420,6 +427,15 @@
         await loadToolScript(route);
     }
 
+    async function fetchFragment(url) {
+        if (!staticContentCache.has(url)) {
+            const response = await fetch(url, { cache: 'no-cache' });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            staticContentCache.set(url, await response.text());
+        }
+        return staticContentCache.get(url);
+    }
+
     function loadStaticContent(route) {
         const container = $(`[data-page="${route}"] .js-static-content`);
         if (!container || container.dataset.loaded === 'true') return Promise.resolve(true);
@@ -429,13 +445,16 @@
         if (!contentPath || !definition?.staticPath) return Promise.resolve(false);
         const contentUrl = `/${contentPath}`;
         const load = (async () => {
+            let scriptFailed = false;
             try {
-                if (!staticContentCache.has(contentUrl)) {
-                    const response = await fetch(contentUrl, { cache: 'no-cache' });
-                    if (!response.ok) throw new Error('HTTP ' + response.status);
-                    staticContentCache.set(contentUrl, await response.text());
-                }
-                container.innerHTML = staticContentCache.get(contentUrl);
+                const [html] = await Promise.all([
+                    fetchFragment(contentUrl),
+                    loadToolScript(route).catch(error => {
+                        scriptFailed = true;
+                        throw error;
+                    })
+                ]);
+                container.innerHTML = html;
                 if (window.initPageTocs) window.initPageTocs(container);
                 if (window.initPagePaths) window.initPagePaths(container);
                 if (window.initSdkDownloadVersions) window.initSdkDownloadVersions(container);
@@ -445,14 +464,14 @@
                 container.dataset.loaded = 'true';
                 return true;
             } catch (error) {
-                console.warn('Static content fetch failed:', error);
-                if (routeRegistry.groupOf(route) === 'tools') {
+                console.warn('Page loading failed:', error);
+                if (!scriptFailed && routeRegistry.groupOf(route) === 'tools') {
                     track('tool_load_error', {
                         tool_name: toolNameForRoute(route), stage: 'content', error_type: errorType(error)
                     });
                 }
                 container.innerHTML = '<p class="guide-loading">This page could not be loaded. '
-                    + '<a href="' + definition.staticPath + '">Open the standalone page</a>.</p>';
+                    + '<a href="' + definition.staticPath + '" data-standalone>Open the standalone page</a>.</p>';
                 return false;
             }
         })();
@@ -465,7 +484,6 @@
         const ready = await loadStaticContent(route);
         const initializerName = toolInitializers[route];
         if (!ready || !initializerName || initializedToolRoutes.has(route)) return ready;
-        await loadToolScript(route);
         try {
             const initializer = window[initializerName];
             if (typeof initializer !== 'function') {
@@ -498,7 +516,7 @@
         if (event.defaultPrevented || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         const link = event.target.closest('a[href]');
-        if (!link) return;
+        if (!link || link.hasAttribute('data-standalone')) return;
         const href = link.getAttribute('href');
         const staticTarget = routeRegistry.staticTargetForHref(href, location.href);
         if (staticTarget) {
@@ -567,9 +585,10 @@
         const message = $('.js-connection-callout-message');
         if (title) title.textContent = demo ? 'Demo mode' : 'Device connected';
         if (message) {
-            message.textContent = demo
-                ? 'Move the pointer, or drag on the chart or pitch display, to simulate motion.'
-                : 'ESPectre is ready to use.';
+            const canSimulate = route === 'tool-monitor' || route === 'tool-theremin';
+            message.textContent = !demo ? 'ESPectre is ready to use.'
+                : canSimulate ? 'Select Simulate motion, move the pointer, or drag on the display.'
+                    : 'Move the pointer to simulate motion.';
         }
         el.hidden = (!demo && !direct) || dropdownOpen;
     }
@@ -788,6 +807,10 @@
                 void runConnectionAction(() => startDetection(startButton.dataset.liveTransport || ''));
                 return;
             }
+            if (event.target.closest('.js-simulate-motion')) {
+                simulateDemoMotion();
+                return;
+            }
             const demoButton = event.target.closest('.js-demo');
             if (demoButton) {
                 void runConnectionAction(() => connectDemo(
@@ -818,15 +841,13 @@
         sharedDialogsInit();
         sharedToolControlsInit();
         $('.js-header-connect').addEventListener('click', () => {
-            void runConnectionAction(() => {
-                window.selectMonitorTransport('direct');
-                if (route === 'tool-monitor') {
-                    document.getElementById('monitor-direct-endpoint')?.focus();
-                    return;
-                }
-                pendingLiveDestination = '';
-                navigateToRoute('tool-monitor');
-            });
+            window.selectMonitorTransport?.('direct');
+            if (route === 'tool-monitor') {
+                document.getElementById('monitor-direct-endpoint')?.focus();
+                return;
+            }
+            pendingLiveDestination = '';
+            navigateToRoute('tool-monitor');
         });
         $('.js-disconnect').addEventListener('click', disconnect);
         $('.js-dropdown-toggle').addEventListener('click', (event) => {
@@ -857,19 +878,20 @@
     document.addEventListener('espectre:analytics-enabled', () => {
         if (window.trackRouteView) window.trackRouteView(route, { sendPageView: false });
         if (conn.readyState) markToolReady(conn.readyState);
-        if (monitor.readyState && typeof window.markMonitorReady === 'function') {
+        if (deviceToolsReady && monitor.readyState && typeof window.markMonitorReady === 'function') {
             window.markMonitorReady(monitor.readyState);
         }
         if (conn.mode === 'direct' && directClient && typeof window.cfgRefreshDevice === 'function') {
             window.cfgRefreshDevice();
         }
-        if (route === 'tool-flash') {
+        if (route === 'tool-flash' && initializedToolRoutes.has(route)) {
             void prepareRouteContent(route).then((ready) => {
                 if (ready && route === 'tool-flash') flashRefresh();
             });
         }
     });
     document.addEventListener('visibilitychange', () => {
+        if (!deviceToolsReady) return;
         syncDiagnosticsPolling();
         if (document.hidden) {
             cancelWifiScan();
@@ -877,7 +899,7 @@
         }
     });
     window.addEventListener('pagehide', (event) => {
-        if (event.persisted) return;
+        if (event.persisted || !deviceToolsReady) return;
         if (typeof window.flashCleanup === 'function') void window.flashCleanup();
         if (typeof window.rawCsiStop === 'function') void window.rawCsiStop('page_exit');
         if (typeof window.reportGameAbandon === 'function') {

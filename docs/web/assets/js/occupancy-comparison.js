@@ -187,7 +187,7 @@ const occupancyComparison = (() => {
     }
 
     function score(values) {
-        const sorted = [...values].sort((a, b) => a - b);
+        const sorted = values.toSorted((a, b) => a - b);
         const quantile = q => {
             const pos = (sorted.length - 1) * q;
             return sorted[Math.floor(pos)] + (sorted[Math.ceil(pos)] - sorted[Math.floor(pos)]) * (pos % 1);
@@ -427,7 +427,6 @@ const occupancyComparison = (() => {
             if (!active && !saved(conn.deviceId) && !(view && same(view))) return start('compare');
             sync();
         });
-        $('.js-occ-close')?.addEventListener('click', () => dialog.close());
         $('.js-occ-again')?.addEventListener('click', () => start('compare'));
         for (const action of ['restore', 'apply']) {
             $('.js-occ-' + action)?.addEventListener('click', () => start(action));
