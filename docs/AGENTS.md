@@ -14,13 +14,14 @@
 
 ## Topic Owners
 
-- Use `CLI.md`, `src/python/micro_espectre/README.md`, the relevant frontend README, and `./espectre --help` for CLI syntax and operator workflows.
-- Use `SETUP.md` for installation, initial configuration, sensor placement, the first detection check, and the USB versus OTA workflow for signed published firmware; use the website troubleshooting guide (`web/content/guides/troubleshooting.html`) for symptom-based fixes through the browser tools, and `TROUBLESHOOTING.md` for the device log, configuration options, external traffic, and CLI workflows.
-- Use `SDK.md` for SDK installation, shared configuration, and essential integration rules. Public header comments and `src/cpp/sdk_integration.dox` own detailed API and integration contracts in the generated reference. Use `CSI.md` for traffic sources and CSI acquisition, and `ARCHITECTURE.md` for code layout, layer responsibilities, and execution flow. Keep public messages, operations, external traffic markers, and stream formats in `API.md`, and discovery contracts in `DISCOVERY.md`.
-- Use `ALGORITHMS.md`, `FEATURES.md`, `ML_DATA_COLLECTION.md`, and `ML_TRAINING.md` for detector behavior, feature inventory, collection, and training workflows.
-- Use `performance/README.md`, `LITERATURE.md`, and `../data/auto_generated/DATASET_QUALITY_CHECK.md` for benchmark status, external research, collection backlog, and dataset quality.
-- Use `RELEASING.md` for maintainer procedures covering firmware signing, SDK packaging, and publication.
-- Use `ROADMAP.md` for product outcomes, gates, and sequencing, and `adr/*.md` for durable decisions.
+- Use `CLI.md` and the relevant frontend README for CLI workflows (`src/python/micro_espectre/README.md` for Micro-ESPectre). Verify syntax with `./espectre --help`.
+- Use `SETUP.md` for installation, configuration, placement, first detection, and USB versus OTA for signed releases.
+- Put browser fixes by symptom in `web/content/guides/troubleshooting.html` and device log, configuration, external traffic, and CLI diagnostics in `TROUBLESHOOTING.md`.
+- Keep installation, shared configuration, and integration basics in `SDK.md`. Edit public header comments and `src/cpp/sdk_integration.dox` for the detailed SDK reference.
+- Use `ARCHITECTURE.md` for layers and execution, `CSI.md` for traffic sources and capture, `API.md` for messages, operations, traffic markers, and stream formats, and `DISCOVERY.md` for discovery.
+- Use `ALGORITHMS.md` for detector behavior, `ML_DATA_COLLECTION.md` for collection, and `ML_TRAINING.md` for training and validation.
+- See the [research and validation map](../README.md#datasets-models-and-validation) for feature analysis and literature. Consult the benchmark and dataset quality reports for the collection backlog.
+- Document firmware signing, SDK packaging, and publication in `RELEASING.md`.
 
 ## Durable Records
 

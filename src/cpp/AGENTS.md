@@ -6,7 +6,7 @@
 - Keep shared `core` and `runtime` code frontend-agnostic.
 - Follow ESPHome component conventions only inside `frontend/esphome/`. Do not assume ESPHome-specific patterns apply to Matter, Native, Arduino, or shared runtime code.
 - Use `ESPECTRE_LOGD`, `ESPECTRE_LOGI`, `ESPECTRE_LOGW`, and `ESPECTRE_LOGE` in shared `core` and `runtime` code so frontends own the logging backend. Frontend-specific ESP-IDF code may use `ESP_LOG*` directly. Do not add blocking work in firmware `loop()` paths or callbacks.
-- Keep Wi-Fi event handlers and CSI callbacks log-free: record state with `PendingEvent` (`runtime/pending_event.h`) and act in `loop()`. Logging from the `sys_evt` task once overflowed its stack.
+- Keep Wi-Fi event handlers and CSI callbacks log-free and defer processing to `loop()`. Use `PendingEvent` when only the latest value matters. Use `PendingQueue` for ordered events or individual frames and handle overflow explicitly. Logging from the `sys_evt` task once overflowed its stack.
 - Place algorithms and the CSI format in `core/`, platform-agnostic contracts in `runtime/`, ESP-IDF, FreeRTOS, or lwIP code in `runtime/esp_idf/`, and single-frontend code in `frontend/<name>/`.
 - Portable shims may live in `runtime/`, or in `core/` when `core` depends on them, only when they guard SDK includes behind `ESP_PLATFORM` or `__has_include` and degrade cleanly on host builds.
 - Headers in `core/` and `runtime/` must not include headers from `runtime/esp_idf/`.
@@ -24,7 +24,7 @@
 - First-party frontends must use public SDK headers and support `ESPECTRE_SDK_ROOT` to build against an extracted SDK bundle. Keep firmware-only sources, including Improv Serial, in the frontend source lists.
 - Adding a public type requires updating the facade include and the `Doxyfile` INPUT list in the same change. `test/python/contracts/test_sdk_surface_invariants.py` checks the public surface, and SDK reference generation verifies that every supported header appears in the generated XML. Keep `docs/SDK.md` focused on installation and integration; detailed contracts belong in public header comments and `sdk_integration.dox`.
 - Forward declarations are acceptable, but every public definition must still arrive through the facade. A type an integrator can name in a signature but cannot construct is a broken surface.
-- Adding or changing a member of `IRuntimeListener` or a boundary interface breaks external implementers. Give new members a default implementation, or take the break deliberately and record it in the active changelog section.
+- Follow the [SDK versioning policy](../../docs/SDK.md#versioning) for `IRuntimeListener` and other public interfaces. Give new callbacks a default implementation in minor releases. Reserve breaking changes to released stable APIs for major releases and include migration notes in `docs/CHANGELOG.md`.
 - Document accessors that silently degrade when a build-time option is disabled. Prefer removing a cheap build-time gate over hiding available data.
 - Document a member fully or with a brief alone. `WARN_NO_PARAMDOC` is an error, so do not leave partial `@param` documentation.
 
@@ -40,14 +40,8 @@ After changing the published surface, run:
 
 ## Detection And Calibration Parity
 
-- After changing shared detection or calibration behavior, run the owning regression tests and any additional gates listed in [README.md](../../test/cpp/README.md#source-ownership), followed by the Python performance targets and the C++/Python report comparison:
-
-```bash
-.venv/bin/pytest test/python/performance/test_validation_real_data.py::TestPerformanceMetrics -q --tb=short
-.venv/bin/python tools/generate_performance_report.py
-```
-
-- The report generator runs the C++ replay suites, compares their aggregate metrics with Python, and regenerates `docs/performance/README.md`. Separate passing suites do not establish parity. Use the primary corpus and keep the comparison enabled; `--check-current` checks artifact freshness without running parity. See [README.md](../../test/cpp/README.md#performance-report-parity-gate) for the comparison contract.
+- For changes to shared detection, calibration, features, preprocessing, or exported weights, run the [owning regression and integration tests](../../test/cpp/README.md#source-ownership) and follow the [required validation](../../docs/ML_TRAINING.md#required-validation).
+- Use the primary corpus with the [C++/Python report comparison](../../test/cpp/README.md#performance-report-parity-gate) enabled. `--check-current` verifies report freshness only.
 
 ## Review Rules
 

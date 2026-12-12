@@ -3,22 +3,22 @@
 ## Scope And Routing
 
 - Write code, comments, documentation, filenames, and commit messages in English. Use the Oxford comma in project documentation and user-facing text.
-- Treat `src/cpp/` as production firmware, `src/python/micro_espectre/` as the MicroPython device path, `src/python/espectre_cli/` as host CLI code, and `tools/` as host-side analysis and maintenance code.
+- Treat `src/cpp/` as production firmware, `src/python/micro_espectre/` as the MicroPython device path, `src/python/espectre_cli/` as host CLI code, and `tools/` as host-side tools and packaged applications.
 - Update the existing topic owner by default. Create a new Markdown document only when the user requests a persistent record or repository policy requires a new ADR or review record.
 - Before reviewing or changing files, read each `AGENTS.md` on the path from the repository root to the directories in scope.
 
 ## Context Discipline
 
 - On a dirty worktree, inspect diffs only for paths in scope; never dump the entire diff as an exploratory step.
-- Read large files (over about 500 lines or 40 KB) in targeted ranges located by search, and keep command output bounded. Avoid unbounded dumps and repeated reads of settled material.
+- Use search to locate relevant sections of large files. Keep command output bounded and avoid rereading settled material.
 - Exclude build trees, vendored code, generated pages, datasets, and generated reports from discovery unless the task explicitly targets them.
-- During a review, use read-only Git commands such as `git status`, `git diff`, and `git log` as needed. Expand the review into implementation, hardware diagnosis, release work, or changes to Git or GitHub state (including commits, rebases, and pushes) only when the user explicitly requests that work.
+- During reviews, report findings without editing files and limit Git to read-only commands. Proceed to implementation, hardware diagnosis, release work, or changes to Git or GitHub state (including commits, rebases, and pushes) only on explicit request.
 - Prefer concise test output, such as `-q --tb=short` for pytest. Redirect verbose build, test, benchmark, and hardware output to a temporary log. Report the exit status and summary on success; on failure, inspect a bounded diagnostic tail and expand or rerun only where needed.
 - Never run an unbounded serial monitor in the foreground. Use a fixed duration, an event filter, or a temporary log, and read only the relevant interval.
 
 ## Source Of Truth
 
-- Start from the implementation owner and its local README. Use the documentation map in `README.md` only when ownership is unclear.
+- Consult the implementation and its local README when you need to understand behavior or workflows. Use the documentation map in `README.md` only when ownership is unclear.
 - Use `./espectre --help` for current CLI syntax and the canonical registry, schema, or generated artifact for machine-consumed contracts.
 - Treat large ledgers such as `docs/FEATURES.md` and `docs/LITERATURE.md` as targeted references: search for the relevant entry or heading instead of reading them in full.
 - Verify current-state documentation against implementation, runtime schemas, and generated artifacts. Distinguish deployed, partial, and target behavior.
@@ -37,8 +37,9 @@
 
 ## Workflow And Validation
 
-- Run the narrowest relevant checks first, followed only by parity, integration, generated-artifact, or frontend gates required by the changed surface.
-- Once the relevant and required checks pass, broaden or repeat them only for new changes, failures, or unresolved concerns.
+- For implementation tasks, start with targeted local checks, then run the parity, integration, generated-artifact, or frontend checks the change requires.
+- Fix regressions you introduce and rerun affected checks without separate approval. Broaden or repeat passing checks only for new changes, failures, or unresolved concerns.
+- If a required check is blocked, finish independent work and report what remains unverified and why.
 - Do not build firmware, or flash, erase, provision, or reset physical devices, unless the user asks. Validate through host-side tests otherwise.
 - Never skip, disable, or weaken tests to make them pass. Ask before changing a supported behavior expectation unless the user has already authorized that behavior change.
 - Update the owning documentation when public behavior, configuration, protocol, or operator workflow changes.
@@ -65,4 +66,4 @@ CI also reports Cppcheck findings for `src/cpp/` and `test/cpp/`, and ESLint fin
 - Keep pull requests free of merge commits, update their branches by rebasing, and integrate them with Rebase and merge. Do not use merge commits or squash merges.
 - Use `--force-with-lease` only on a pull request source branch when a user-authorized rebase or amendment requires rewriting published commits.
 - ESPectre is GPLv3 with separately offered commercial licenses. Do not add dependencies incompatible with GPLv3, and preserve the dual-distribution constraints described by the specialized subtree rules.
-- Declare Python dependencies in `requirements.txt` for the base workflow or `requirements-ml.txt` for ML and training extras.
+- Use `requirements.txt` for base Python dependencies, `requirements-ml.txt` for ML and training extras, and the [application requirements](tools/AGENTS.md#host-side-scope) for container images.

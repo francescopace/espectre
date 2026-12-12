@@ -2,14 +2,14 @@
 
 ## Source And Generation
 
-- Edit shared fragments under `content/`; do not directly edit generated `index.html` pages in public route directories.
+- Edit shared fragments under `content/` except for `content/changelog.html`, which the build generates from `docs/CHANGELOG.md`. Leave generated `index.html` pages in public route directories untouched.
 - Run `.venv/bin/python .github/scripts/build_static_pages.py` after changing shared fragments, and inspect the generated output only for the affected routes.
 - When a versioned site asset changes, refresh its cache hash with `.venv/bin/python .github/scripts/web_asset_versions.py` before rebuilding the pages. See [sources and generated pages](README.md#sources-and-generated-pages).
 - Update `routes.json` when public routes change; `sitemap.xml` is a generated deployment artifact.
 
 ## Testing And Review
 
-- Run `./test/web/run_tests.sh` after changing site scripts, fragments, or routes; pass test file paths to run a subset.
+- Run `./test/web/run_tests.sh` from the repository root after changing site scripts, fragments, or routes. For a subset, pass paths relative to `test/web/`, for example `./test/web/run_tests.sh test_site_tools.mjs`.
 - Follow [AGENTS.md](../../test/AGENTS.md#assertions-and-fixtures) for test assertions, including the distinction between reader-facing prose and documented text contracts.
 - Do not hardcode route or page counts, duplicate a manifest inventory in a test, or freeze presentation order unless the count or order is itself a documented behavior. Derive completeness checks from the canonical registry or schema.
 - Use targeted searches and bounded HTML ranges. Do not load generated pages or the full site index when a shared fragment or selector owns the change.
