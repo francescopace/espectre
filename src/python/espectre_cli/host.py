@@ -27,6 +27,7 @@ from .device_discovery import (
     choose_device_interactively,
     discover_devices,
 )
+from .device_transport import verify_direct_device_id
 
 
 def _format_expected_device_id(device_id: int | None) -> str:
@@ -148,8 +149,14 @@ def _wait_before_collection(delay_seconds: float) -> None:
 
 def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generator_cls):
     """Persist external traffic mode and construct the unpaced HTTP data plane."""
-    direct_endpoint = str(args.direct_endpoint)
     traffic_target = str(args.traffic_target)
+    # Pin control, raw packets, and the sender to the same resolved address.
+    # A normalized HTTP endpoint omits :80, whereas a bare CSI host defaults
+    # to the ESPectre port. Pass the port explicitly at this boundary.
+    endpoint = urlsplit(args.direct_endpoint)
+    direct_endpoint = endpoint._replace(netloc=f"{traffic_target}:{endpoint.port or 80}").geturl()
+    expected_id = getattr(args, "expected_discovery_device_id", None)
+    expected_id_text = None if expected_id is None else _format_expected_device_id(expected_id)
     requested_pps = float(args.pps)
     if not math.isfinite(requested_pps) or requested_pps <= 0:
         raise ValueError(f"external traffic rate must be > 0 pps, got {requested_pps:g}")
@@ -163,12 +170,16 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
         usb_port = getattr(args, "usb_port", None)
         if usb_port and raw_capability.get("usb_serial_jtag") is not True:
             raise RuntimeError("firmware does not advertise native USB CSI output")
+        if expected_id_text is not None:
+            verify_direct_device_id(control.request("get", "device"), expected_id_text)
         control.request("patch", "sensing", {"traffic_generator_mode": "external"})
         runtime_config = control.request("get", "sensing")
     if not isinstance(runtime_config, dict) or runtime_config.get("traffic_generator_mode") != "external":
         raise RuntimeError("device did not persist the external traffic generator mode")
     traffic_port = int(raw_capability.get("traffic_udp_port", runtime_config.get("csi_traffic_udp_port", 5555)))
     options = {"usb_port": usb_port} if usb_port else {}
+    if expected_id_text is not None:
+        options["expected_device_id"] = expected_id_text
     receiver = receiver_cls(direct_endpoint, buffer_size=4000, derive_complex=False, **options)
     receiver.requested_pps = requested_pps
     if getattr(args, "no_udp", False):

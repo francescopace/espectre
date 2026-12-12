@@ -12,6 +12,7 @@
 #include "espectre_services_sdk.h"
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "matter_bindings.h"
 
@@ -72,6 +73,7 @@ class MatterFrontend : public IRuntimeListener {
   IDirectHttpService *direct_service_{nullptr};
   EspIdfPeerDiscoveryService peer_discovery_;
   RuntimeEventMailbox runtime_events_{};
+  std::optional<bool> published_motion_{};
   // Declared after what it borrows; its destructor shuts them down.
   RuntimeDirectHttpBridge direct_bridge_;
   std::function<DirectWifiSnapshot()> wifi_snapshot_getter_{};

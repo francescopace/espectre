@@ -19,6 +19,7 @@ import sys
 import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -791,7 +792,7 @@ def test_resolve_direct_endpoint_supports_explicit_and_discovered_devices(
     monkeypatch,
 ) -> None:
     observed = []
-    records = [SimpleNamespace(endpoint="http://192.0.2.20/espectre/v1")]
+    records = [SimpleNamespace(endpoint="http://192.0.2.20/espectre/v1", device_id_text="0000000000000001")]
     monkeypatch.setattr(
         device_control,
         "discover_devices",
@@ -805,7 +806,7 @@ def test_resolve_direct_endpoint_supports_explicit_and_discovered_devices(
 
     explicit = argparse.Namespace(endpoint="http://192.0.2.19", chip=None)
     assert device_control._resolve_direct_endpoint(explicit) == (
-        "http://192.0.2.19/espectre/v1"
+        "http://192.0.2.19/espectre/v1", None
     )
     with pytest.raises(ValueError, match="--chip requires --frontend discovery"):
         device_control._resolve_direct_endpoint(
@@ -818,7 +819,7 @@ def test_resolve_direct_endpoint_supports_explicit_and_discovered_devices(
         frontend="native",
         discovery_timeout=2.5,
     )
-    assert device_control._resolve_direct_endpoint(discovered) == records[0].endpoint
+    assert device_control._resolve_direct_endpoint(discovered) == (records[0].endpoint, records[0].device_id_text)
     assert observed == [
         ("discover", {"frontend": "native", "timeout_s": 2.5}),
         (
@@ -827,6 +828,29 @@ def test_resolve_direct_endpoint_supports_explicit_and_discovered_devices(
             {"frontend_label": "native", "chip": "c6"},
         ),
     ]
+
+
+@pytest.mark.parametrize("actual_id", ["0000000000000001", "0000000000000002", None])
+def test_direct_discovered_write_requires_the_selected_device(monkeypatch, actual_id):
+    selected = SimpleNamespace(endpoint="http://192.0.2.20/espectre/v1", device_id_text="0000000000000001")
+    monkeypatch.setattr(device_control, "discover_devices", lambda **_kwargs: [selected])
+    monkeypatch.setattr(device_control, "select_discovered_device", lambda *_args, **_kwargs: selected)
+    factory = MagicMock()
+    client = factory.return_value.__enter__.return_value
+    client.request.side_effect = [{"device_id": actual_id}, {"accepted": True}]
+    monkeypatch.setattr(device_control, "DirectClient", factory)
+    args = argparse.Namespace(
+        endpoint=None, frontend="native", discovery_timeout=2.0, origin="http://localhost", timeout=5.0,
+        http_method="patch", resource="sensing", data='{"threshold": 0.3}',
+    )
+    expected = [call("get", "device")]
+    status = device_control.run_direct_request_command(args)
+    if actual_id == selected.device_id_text:
+        expected.append(call("patch", "sensing", {"threshold": 0.3}))
+        assert status == 0
+    else:
+        assert status == 1
+    assert client.request.call_args_list == expected
 
 
 @pytest.mark.parametrize(

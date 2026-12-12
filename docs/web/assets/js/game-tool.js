@@ -1088,6 +1088,7 @@
     }
 
     function gameInit() {
+        bindGameThresholdControls();
         const canvas = $('.js-game-canvas');
         $('.js-game-start').addEventListener('click', gameStart);
         $('.js-game-fullscreen').addEventListener('click', gameToggleFullscreen);

@@ -218,6 +218,37 @@ void test_matter_frontend_motion_and_periodic_callbacks_publish_bindings(void) {
   TEST_ASSERT_EQUAL(1, matter_bindings_mock::state.motion_events.size());
 }
 
+void test_matter_frontend_restores_occupancy_from_the_first_ready_snapshot(void) {
+  MockMatterBindings bindings;
+  MatterFrontend frontend(&bindings, 3);
+  TEST_ASSERT_TRUE(frontend.setup());
+  auto &backend = frontend_runtime_shim::state;
+  const auto &events = matter_bindings_mock::state.motion_events;
+
+  // The motion edge and readiness can arrive in the same loop.
+  backend.snapshot = make_ready_snapshot(true);
+  backend.last_listener->on_motion_state_changed(backend.snapshot);
+  backend.emit_threshold_on_next_loop = true;
+  frontend.loop();
+  TEST_ASSERT_EQUAL(1U, events.size());
+  TEST_ASSERT_TRUE(events.back().motion_detected);
+
+  // Losing Wi-Fi resets motion while the detector cannot report occupancy.
+  backend.snapshot = RuntimeSnapshot{};
+  backend.last_listener->on_motion_state_changed(backend.snapshot);
+  backend.emit_threshold_on_next_loop = true;
+  frontend.loop();
+  TEST_ASSERT_EQUAL(1U, events.size());
+
+  // The room is idle after recalibration, so there is no new motion edge.
+  backend.snapshot = make_ready_snapshot(false);
+  backend.emit_threshold_on_next_loop = true;
+  frontend.loop();
+  TEST_ASSERT_TRUE(frontend.snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(2U, events.size());
+  TEST_ASSERT_FALSE(events.back().motion_detected);
+}
+
 void test_matter_frontend_defers_live_telemetry_serialization_until_after_runtime_loop(void) {
   RuntimeConfig config;
   config.device_id = 0x0123456789abcdefULL;
@@ -578,6 +609,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_matter_frontend_defers_runtime_allocation_until_services_are_armed);
   RUN_TEST(test_matter_frontend_keeps_runtime_disarmed_when_deferred_direct_setup_fails);
   RUN_TEST(test_matter_frontend_motion_and_periodic_callbacks_publish_bindings);
+  RUN_TEST(test_matter_frontend_restores_occupancy_from_the_first_ready_snapshot);
   RUN_TEST(test_matter_frontend_defers_live_telemetry_serialization_until_after_runtime_loop);
   RUN_TEST(test_matter_frontend_threshold_and_calibration_callbacks_update_runtime_snapshot);
   RUN_TEST(test_matter_frontend_runtime_fault_is_reported);

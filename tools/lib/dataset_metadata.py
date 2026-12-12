@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Mapping as MappingABC
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +24,7 @@ from typing import (
     Collection,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
@@ -145,6 +148,27 @@ class ResolvedPair:
     motion: ResolvedDataset
     chip: str
     num_subcarriers: int
+
+
+@contextmanager
+def dataset_info_lock(path: Optional[Path] = None) -> Iterator[None]:
+    """Serialize catalog writers across processes, including atomic replacements."""
+    catalog = DATASET_INFO_FILE if path is None else Path(path)
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the sibling file in place. Replacing or unlinking it would let
+    # another writer lock a different inode while a waiter holds this one.
+    with catalog.with_name(f".{catalog.name}.lock").open("a+b") as handle:
+        if os.name == "nt":  # pragma: no cover - Windows
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        # Closing the descriptor releases the lock on both platforms.
+        yield
 
 
 def load_dataset_info(path: Optional[Path] = None) -> Dict[str, Any]:

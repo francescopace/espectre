@@ -9,6 +9,7 @@ import time
 import espectre_native_direct as native_direct
 
 try:
+    from src.runtime_diagnostics import detector_input_current
     from src.protocol import (
         DNS_SD_TXT_SCHEMA_VERSION,
         DIAGNOSTIC_FIELDS,
@@ -21,6 +22,7 @@ try:
         derive_runtime_device_id,
     )
 except ImportError:
+    from runtime_diagnostics import detector_input_current
     from protocol import (
         DNS_SD_TXT_SCHEMA_VERSION,
         DIAGNOSTIC_FIELDS,
@@ -144,28 +146,34 @@ class DirectApi:
         payload["uptime_s"] = self._uptime_seconds(now_ms)
         return payload
 
-    def _config(self):
+    def _config(self, signature=None):
+        ready, calibrating, threshold, mode = signature or self._sensing_signature()
         return {
             "enabled": True,
-            "ready": self.detector.is_ready(),
-            "calibrating": bool(self.global_state.calibration_mode),
+            "ready": ready,
+            "calibrating": calibrating,
             "mode": "sensing",
             "derived_events_paused": False,
-            "threshold": self.detector.get_threshold(),
+            "threshold": threshold,
             "detector": "lightweight",
             "motion_on_hits": self.runtime_policy.motion_on_hits,
             "motion_off_hits": self.runtime_policy.motion_off_hits,
-            "traffic_generator_mode": self._traffic_generator_mode(),
+            "traffic_generator_mode": mode,
             "csi_target_pps": max(1, int(getattr(self.config, "CSI_TARGET_PPS", 100))),
         }
 
-    def _sensing_signature(self):
+    def _sensing_signature(self, now_ms=None):
+        if now_ms is None:
+            now_ms = time.ticks_ms()
+        last_input = self.global_state.last_detector_input_ms
+        age_ms = None if last_input is None else time.ticks_diff(now_ms, last_input)
+        current = detector_input_current(age_ms, self.runtime_policy.segmentation_window_size_ms)
+        calibrating = bool(self.global_state.calibration_mode)
         return (
-            bool(self.detector.is_ready()),
-            bool(self.global_state.calibration_mode),
+            current and not calibrating and bool(self.detector.is_ready()),
+            calibrating,
             self.detector.get_threshold(),
-            bool(self.traffic_generator.is_running()),
-            self.traffic_generator.get_mode(),
+            self._traffic_generator_mode(),
         )
 
     def _wifi(self):
@@ -215,7 +223,8 @@ class DirectApi:
             return
         capabilities = build_capabilities_payload(self.device_id)
         info = self._info()
-        sensing = self._config()
+        signature = self._sensing_signature()
+        sensing = self._config(signature)
         arguments = dict(
             port=DIRECT_HTTP_PORT,
             hostname=self._device_hostname(),
@@ -244,7 +253,7 @@ class DirectApi:
                 gc.collect()
                 time.sleep_ms(100)
         self.started = True
-        self._last_sensing_signature = self._sensing_signature()
+        self._last_sensing_signature = signature
 
     def refresh_status(self, now_ms=None):
         """Refresh the lightweight read-only status snapshot."""
@@ -254,8 +263,9 @@ class DirectApi:
             now_ms = time.ticks_ms()
         native_direct.update_status(self._status(now_ms))
         native_direct.update_wifi(self._wifi())
-        if self._sensing_signature() != self._last_sensing_signature:
-            self.refresh_config()
+        signature = self._sensing_signature(now_ms)
+        if signature != self._last_sensing_signature:
+            self.refresh_config(signature)
 
     def refresh_diagnostics(self, now_ms=None, diagnostics=None):
         """Refresh the full read-only diagnostics snapshot."""
@@ -268,11 +278,12 @@ class DirectApi:
         # contiguous allocation from the periodic C3 diagnostics pass.
         native_direct.update_diagnostics(self._diagnostics(now_ms, diagnostics))
 
-    def refresh_config(self):
-        """Refresh configuration after a successful runtime recalibration."""
+    def refresh_config(self, signature=None):
+        """Publish the same sensing state used to detect a change."""
         if self.started:
-            native_direct.update_config(self._config())
-            self._last_sensing_signature = self._sensing_signature()
+            signature = signature or self._sensing_signature()
+            native_direct.update_config(self._config(signature))
+            self._last_sensing_signature = signature
 
     def refresh_snapshots(self, now_ms=None, diagnostics=None):
         """Refresh status and diagnostics for compatibility with callers."""

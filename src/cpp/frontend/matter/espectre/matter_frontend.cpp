@@ -202,7 +202,10 @@ void MatterFrontend::loop() {
 void MatterFrontend::drain_pending_runtime_events_() {
   RuntimeSnapshot snapshot;
   while (runtime_events_.take_motion_state(snapshot)) {
-    bindings_->publish_motion(endpoint_id_, snapshot_to_motion_detected(snapshot));
+    const bool motion = snapshot_to_motion_detected(snapshot);
+    if (published_motion_ == motion) continue;
+    bindings_->publish_motion(endpoint_id_, motion);
+    published_motion_ = motion;
   }
   if (runtime_events_.take_live_telemetry(snapshot)) {
     (void) direct_bridge_.publish_motion(snapshot);
@@ -219,7 +222,9 @@ void MatterFrontend::update_live_telemetry_enabled_() {
 }
 
 void MatterFrontend::on_sensing_readiness_changed(const RuntimeSnapshot &snapshot) {
-  (void) snapshot;
+  // A reset can clear motion before sensing recovers, without another edge.
+  // Reconcile on the first valid snapshot, preserving HoldTime during the gap.
+  on_motion_state_changed(snapshot);
   (void) direct_bridge_.publish_changes(FrontendCommandChange::SENSING);
 }
 

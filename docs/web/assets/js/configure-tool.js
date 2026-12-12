@@ -573,6 +573,7 @@
     }
 
     function applyConfigureMqttDefaults() {
+        if (!document.getElementById('cfg-mqtt-preset')) return;
         applyConfigureMqttPreset('home_assistant');
     }
 

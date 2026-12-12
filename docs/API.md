@@ -329,7 +329,7 @@ Each connection gets a `: heartbeat` comment every 10 seconds. Missed events are
 
 - **Before opening:** sensing must be enabled and running. Otherwise the request fails and nothing is restarted. With external traffic, start the host sender or external peer first.
 - **While open:** `sensing.mode` is `csi_collection`, `ready` is false, and motion and other derived events pause on every transport. Capture and traffic keep running, and resource events are still published. A second `/csi` request, and any sensing, Wi-Fi, or OTA change, returns `409`.
-- **After closing:** the runtime restores its previous state, recalibrates if needed, and resumes events once it is ready again. If the client disconnects while no records are flowing, the session also ends.
+- **After closing:** the runtime restores its previous state, recalibrates if needed, and resumes events once it is ready again. A new `GET /csi` can return `409` while the previous capture is still stopping. Retry after sensing resumes. If the client disconnects while no records are flowing, the session also ends.
 
 HTTP is the default data output. If `capabilities.csi.usb_serial_jtag` is true, the client may request `Accept: application/vnd.espectre.csi-usb` on the same GET. Open the native USB port before the request. Verify the response Content-Type matches, then read the 16-byte binary session ID from the HTTP body and keep the connection open. The device sends the same prefixed V8 records to USB. Match the prefix and session ID at record boundaries to skip console output or bytes left by an earlier session. A USB write blocked for 100 ms ends the session. UART consoles remain available. Firmware without USB support may reject this media type or return the default HTTP stream.
 

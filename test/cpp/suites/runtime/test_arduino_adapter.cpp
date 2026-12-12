@@ -144,6 +144,30 @@ void test_arduino_sensor_reports_idle_when_readiness_drops_during_motion(void) {
   }
 }
 
+void test_arduino_sensor_reports_held_motion_when_coverage_recovers(void) {
+  ESPectre sensor;
+  std::vector<bool> motions;
+  sensor.onMotion([&motions](bool motion) { motions.push_back(motion); });
+  TEST_ASSERT_TRUE(sensor.begin());
+  make_ready(sensor);
+  auto &backend = frontend_runtime_shim::state;
+  backend.last_listener->on_motion_state_changed(make_snapshot(true, true));
+
+  // The detector holds MOTION throughout the coverage gap, so only readiness changes.
+  for (bool ready : {false, true}) {
+    backend.snapshot = make_snapshot(ready, true);
+    backend.emit_threshold_on_next_loop = true;
+    sensor.loop();
+    TEST_ASSERT_EQUAL(ready, sensor.motion());
+  }
+  TEST_ASSERT_EQUAL(3U, motions.size());
+  TEST_ASSERT_TRUE(motions[0]);
+  TEST_ASSERT_FALSE(motions[1]);
+  TEST_ASSERT_TRUE(motions[2]);
+  backend.last_listener->on_motion_state_changed(backend.snapshot);
+  TEST_ASSERT_EQUAL(3U, motions.size());
+}
+
 void test_arduino_sensor_sends_logs_to_the_core_without_a_sink(void) {
   ESPectre sensor;
   TEST_ASSERT_TRUE(sensor.begin());
@@ -215,6 +239,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_arduino_sensor_begin_can_retry_after_a_failed_setup);
   RUN_TEST(test_arduino_sensor_reports_motion_only_while_ready);
   RUN_TEST(test_arduino_sensor_reports_idle_when_readiness_drops_during_motion);
+  RUN_TEST(test_arduino_sensor_reports_held_motion_when_coverage_recovers);
   RUN_TEST(test_arduino_sensor_sends_logs_to_the_core_without_a_sink);
   RUN_TEST(test_arduino_sensor_keeps_a_sink_registered_by_the_sketch);
   RUN_TEST(test_arduino_sensor_forwards_readiness_and_faults);

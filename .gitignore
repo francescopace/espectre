@@ -21,6 +21,7 @@ htmlcov/
 # Local caches, generated reports, and distribution files
 /.cache/
 .bench_*/
+data/.dataset_info.json.lock
 
 # Local external datasets that cannot be redistributed
 data/untracked/

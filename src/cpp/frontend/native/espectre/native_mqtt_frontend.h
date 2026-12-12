@@ -33,7 +33,6 @@ class NativeMqttFrontend {
   void publish_capabilities();
   void publish_info();
   void publish_status(bool online);
-  void publish_telemetry(const RuntimeSnapshot &snapshot, uint32_t now_ms);
   void publish_config();
   void publish_ota_status(const EspectreOtaStatus &status);
   void publish_current_ota_status();

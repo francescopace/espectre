@@ -92,7 +92,12 @@ def run_validation(
             refreshed_info["updated_at"] = datetime.datetime.now().isoformat(
                 timespec="microseconds"
             )
-            save_dataset_info(refreshed_info)
+            # Keep long-running analysis outside the collector's lock, but
+            # never replace a newer catalog with an older analysis snapshot.
+            with dataset_metadata.dataset_info_lock(core.DATASET_INFO):
+                if load_dataset_info() != dataset_info:
+                    raise RuntimeError("Dataset catalog changed during validation. Run validation again.")
+                save_dataset_info(refreshed_info)
             print(f"Wrote {core.DATASET_INFO}")
         else:
             print("Metadata unchanged")

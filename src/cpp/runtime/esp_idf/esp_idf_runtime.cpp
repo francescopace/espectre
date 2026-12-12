@@ -448,7 +448,7 @@ void EspIdfRuntime::set_services_armed(bool armed) {
 
   if (wifi_ready_ && wifi_ip_info_.ip.addr != 0U) {
     ESPECTRE_LOGI(RUNTIME_TAG, "CSI services armed, starting capture");
-    maybe_resume_sensing_after_wifi_reconfigure_();
+    resume_sensing_if_armed_();
   } else {
     ESPECTRE_LOGI(RUNTIME_TAG, "CSI services armed, waiting for Wi-Fi IP");
   }
@@ -682,8 +682,12 @@ RuntimeOperationState EspIdfRuntime::operation_state() const {
 }
 
 bool EspIdfRuntime::start_raw_collection(raw_csi_packet_callback_t callback, void *context) {
+  // SENSING alone does not mean the last stop has finished. Its pending
+  // disable would detach the callback of a new collection.
   if (!capabilities_.supports_raw_csi || callback == nullptr || !setup_complete_ || !services_armed_ ||
       !wifi_ready_ || wifi_ip_info_.ip.addr == 0U ||
+      deferred_capture_action_ != DeferredCaptureAction::None || sensing_start_pending_ ||
+      capture_updates_suppressed_ ||
       operation_state() != RuntimeOperationState::SENSING || csi_receive_path_refresh_in_progress_) {
     return false;
   }
@@ -752,7 +756,7 @@ CsiCaptureProfile EspIdfRuntime::sensing_capture_profile_() const {
 
 bool EspIdfRuntime::traffic_config_can_start_() const {
   return setup_complete_ && wifi_ready_ && services_armed_ && wifi_ip_info_.ip.addr != 0U &&
-         csi_pipeline_.is_enabled();
+         !capture_updates_suppressed_ && csi_pipeline_.is_enabled();
 }
 
 bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
@@ -929,7 +933,7 @@ void EspIdfRuntime::on_wifi_connected_(const esp_netif_ip_info_t &ip_info) {
     return;
   }
 
-  maybe_resume_sensing_after_wifi_reconfigure_();
+  resume_sensing_if_armed_();
 }
 
 void EspIdfRuntime::on_wifi_disconnected_() {
@@ -956,15 +960,16 @@ void EspIdfRuntime::invalidate_csi_receive_path_refresh_() {
   csi_receive_path_check_pending_ = false;
 }
 
-void EspIdfRuntime::maybe_resume_sensing_after_wifi_reconfigure_() {
+void EspIdfRuntime::resume_sensing_if_armed_(bool after_refresh) {
   if (!services_armed_ || !wifi_ready_ ||
       wifi_ip_info_.ip.addr == 0U || csi_receive_path_refresh_in_progress_) {
     return;
   }
 
+  arm_receive_path_check_when_traffic_starts_ = false;
   csi_receive_path_callbacks_at_start_ = csi_pipeline_.capture_callback_invocations_total();
   start_sensing_services_(wifi_ip_info_);
-  request_csi_receive_path_check_(false);
+  request_csi_receive_path_check_(after_refresh);
 }
 
 void EspIdfRuntime::request_csi_receive_path_check_(bool after_refresh) {
@@ -1064,11 +1069,7 @@ void EspIdfRuntime::finish_csi_receive_path_refresh_(esp_err_t result) {
     ESPECTRE_LOGW(RUNTIME_TAG, "CSI receive-path refresh failed: %s; resuming sensing",
                   esp_err_to_name(result));
   }
-  if (services_armed_ && wifi_ready_ && wifi_ip_info_.ip.addr != 0U) {
-    csi_receive_path_callbacks_at_start_ = csi_pipeline_.capture_callback_invocations_total();
-    start_sensing_services_(wifi_ip_info_);
-    request_csi_receive_path_check_(true);
-  }
+  resume_sensing_if_armed_(true);
 }
 
 void EspIdfRuntime::refresh_wifi_association_from_csi_() {
@@ -1092,6 +1093,12 @@ void EspIdfRuntime::start_sensing_services_(const esp_netif_ip_info_t &ip_info) 
   }
   if (deferred_capture_action_ == DeferredCaptureAction::ResumeSensing) {
     deferred_capture_action_ = DeferredCaptureAction::None;
+  }
+  // An unsuccessful stop can leave the driver enabled with its callback
+  // detached. A later reconnect must complete that stop before enabling CSI.
+  if (capture_updates_suppressed_ && csi_pipeline_.is_enabled() && csi_pipeline_.disable() != ESP_OK) {
+    notify_fault_("Failed to stop CSI before restarting sensing");
+    return;
   }
   capture_updates_suppressed_ = false;
   snapshot_.motion_state = MotionState::IDLE;
@@ -1244,6 +1251,7 @@ EspIdfRuntime::CaptureActionResult EspIdfRuntime::schedule_capture_action_(Defer
 bool EspIdfRuntime::capture_action_disables_(DeferredCaptureAction action) {
   return action == DeferredCaptureAction::Disable ||
          action == DeferredCaptureAction::DisableThenResumeSensing ||
+         action == DeferredCaptureAction::RetryDisableThenResumeSensing ||
          action == DeferredCaptureAction::DisableThenRearm;
 }
 
@@ -1251,6 +1259,16 @@ EspIdfRuntime::DeferredCaptureAction EspIdfRuntime::disable_capture_for_(Deferre
   const esp_err_t err = csi_pipeline_.disable();
   switch (action) {
     case DeferredCaptureAction::DisableThenResumeSensing:
+    case DeferredCaptureAction::RetryDisableThenResumeSensing:
+      if (err != ESP_OK && csi_pipeline_.is_enabled()) {
+        if (action == DeferredCaptureAction::DisableThenResumeSensing) {
+          return DeferredCaptureAction::RetryDisableThenResumeSensing;
+        }
+        sensing_start_pending_ = false;
+        arm_receive_path_check_when_traffic_starts_ = false;
+        notify_fault_("Failed to disable CSI before resuming sensing");
+        return DeferredCaptureAction::None;
+      }
       return DeferredCaptureAction::ResumeSensing;
     case DeferredCaptureAction::DisableThenRearm:
       if (err != ESP_OK && csi_pipeline_.is_enabled()) {
@@ -1270,6 +1288,10 @@ EspIdfRuntime::CaptureActionResult EspIdfRuntime::run_capture_action_(DeferredCa
   switch (action) {
     case DeferredCaptureAction::None:
       return CaptureActionResult::Done;
+    case DeferredCaptureAction::RetryDisableThenResumeSensing:
+      // Retry once from loop(), after giving the driver time to settle.
+      deferred_capture_action_ = action;
+      return CaptureActionResult::Deferred;
     case DeferredCaptureAction::Disable:
     case DeferredCaptureAction::DisableThenResumeSensing:
     case DeferredCaptureAction::DisableThenRearm: {
@@ -1281,7 +1303,7 @@ EspIdfRuntime::CaptureActionResult EspIdfRuntime::run_capture_action_(DeferredCa
     }
     case DeferredCaptureAction::ResumeSensing:
       if (services_armed_ && wifi_ready_ && wifi_ip_info_.ip.addr != 0U) {
-        start_sensing_services_(wifi_ip_info_);
+        resume_sensing_if_armed_(arm_receive_path_check_when_traffic_starts_ && csi_receive_path_after_refresh_);
       } else {
         // A start deferred behind the disable no longer applies.
         sensing_start_pending_ = false;

@@ -448,6 +448,59 @@ void test_native_frontend_serializes_telemetry_once_for_active_transports(void) 
 }
 
 
+void test_native_frontend_adaptive_threshold_publishes_sensing_without_extra_motion(void) {
+  auto &backend = frontend_runtime_shim::state;
+  backend.snapshot = make_ready_snapshot();
+  backend.snapshot.threshold = 0.6f;
+  MockMqttTransport mqtt;
+  MockDirectHttpService direct;
+  NativeFrontend frontend(&mqtt, nullptr, &direct);
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000111122223333ULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  frontend.set_device_config(config);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Lab";
+  frontend.set_wifi_provisioning_info(wifi);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+  direct.emit_client_count(1U);
+  auto &publishes = mqtt_transport_mock::state.publishes;
+  auto &events = direct_http_service_mock::state.published_events;
+
+  // Lightweight can lower its threshold with or without a live sample in this loop.
+  for (bool telemetry : {false, true}) {
+    publishes.clear();
+    events.clear();
+    backend.snapshot.threshold = telemetry ? 0.4f : 0.5f;
+    backend.emit_threshold_on_next_loop = true;
+    if (telemetry) frontend.on_live_telemetry(backend.snapshot);
+    frontend.loop();
+    const auto sensing = direct.emit_request(DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
+    TEST_ASSERT_TRUE(sensing.find(telemetry ? R"("threshold":0.4)" : R"("threshold":0.5)") != std::string::npos);
+    for (const char *name : {"sensing", "motion"}) {
+      const auto topic = espectre_topic(config, name);
+      const auto matches = [&](const auto &publish) { return publish.topic == topic; };
+      const auto event_matches = [&](const auto &event) { return event.event_name == name; };
+      const bool config_event = std::string(name) == "sensing";
+      const int expected = config_event || telemetry ? 1 : 0;
+      TEST_ASSERT_EQUAL(expected, std::count_if(publishes.begin(), publishes.end(), matches));
+      TEST_ASSERT_EQUAL(expected, std::count_if(events.begin(), events.end(), event_matches));
+      if (!expected) continue;
+      const auto &publish = *std::find_if(publishes.begin(), publishes.end(), matches);
+      const auto &event = *std::find_if(events.begin(), events.end(), event_matches);
+      TEST_ASSERT_EQUAL(config_event, publish.retain);
+      TEST_ASSERT_EQUAL_STRING(event.data_json.c_str(), publish.payload.c_str());
+      if (config_event) TEST_ASSERT_EQUAL_STRING(sensing.c_str(), publish.payload.c_str());
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
@@ -466,5 +519,6 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_mqtt_rejects_direct_local_commands_with_forbidden);
   RUN_TEST(test_native_frontend_mqtt_info_and_stats_commands_publish_protocol_payloads);
   RUN_TEST(test_native_frontend_serializes_telemetry_once_for_active_transports);
+  RUN_TEST(test_native_frontend_adaptive_threshold_publishes_sensing_without_extra_motion);
   return UNITY_END();
 }

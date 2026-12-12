@@ -17,6 +17,7 @@ from .device_transport import (
     DirectClient,
     ImprovSerialClient,
     direct_endpoint_from_device_url,
+    verify_direct_device_id,
 )
 
 ESP32_S2_USB_REENUMERATION_WAIT_SECONDS = 10.0
@@ -76,17 +77,18 @@ def run_improv_provision_command(args) -> int:
     return 0
 
 
-def _resolve_direct_endpoint(args) -> str:
+def _resolve_direct_endpoint(args) -> tuple[str, str | None]:
     if args.endpoint:
         if getattr(args, "chip", None):
             raise ValueError("--chip requires --frontend discovery")
-        return direct_endpoint_from_device_url(args.endpoint)
+        return direct_endpoint_from_device_url(args.endpoint), None
     records = discover_devices(frontend=args.frontend, timeout_s=args.discovery_timeout)
-    return select_discovered_device(
+    selected = select_discovered_device(
         records,
         frontend_label=args.frontend,
         chip=getattr(args, "chip", None),
-    ).endpoint
+    )
+    return selected.endpoint, selected.device_id_text
 
 
 def run_direct_request_command(args) -> int:
@@ -94,10 +96,12 @@ def run_direct_request_command(args) -> int:
         params = json.loads(args.data)
         if not isinstance(params, dict):
             raise ValueError("--data must decode to a JSON object")
-        endpoint = _resolve_direct_endpoint(args)
+        endpoint, expected_id = _resolve_direct_endpoint(args)
         with DirectClient(endpoint, origin=args.origin, timeout=args.timeout) as client:
             if args.http_method != "get" or args.resource.strip("/") != "capabilities":
                 client.negotiate()
+            if expected_id is not None and args.http_method.lower() != "get":
+                verify_direct_device_id(client.request("get", "device"), expected_id)
             if args.http_method.lower() == "get" and args.resource.strip("/") == "diagnostics" and "fields" not in params:
                 params["fields"] = ["*"]
             result = client.request(args.http_method, args.resource, params)

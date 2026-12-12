@@ -64,6 +64,8 @@ The main implementation entry points are:
 
 In the Monitor and Device settings, select the device name to edit it. Press Enter or leave the field to save, or press Escape to cancel. While an input method editor is composing text, Enter and Escape control composition.
 
+When you select a discovered device, the browser checks its ID and frontend before enabling controls or displaying live events. It checks the same identity after a connection loss, including when you first connected by IP address. If another device answers at that address, search again and select the intended device. Disconnecting discards unsaved MQTT settings, including credentials.
+
 In Demo mode, select **Simulate motion** in the Monitor or Theremin to generate a short burst of movement. You can also move the pointer or drag on the chart or pitch display. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight.
 
 The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.

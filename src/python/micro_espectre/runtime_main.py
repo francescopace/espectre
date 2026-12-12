@@ -48,6 +48,7 @@ DIAGNOSTIC_MAX_DRAIN_DEFERRAL_MS = 500
 class GlobalState:
     def __init__(self):
         self.calibration_mode = False  # Authoritative calibration status
+        self.last_detector_input_ms = None  # Admitted CSI, independent of raw frame arrivals
         self.chip_type = None  # Detected chip type (S3, C6, etc.)
         self.csi_phy_metadata_missing = False  # C5/C6 RX metadata omits legacy PHY fields
         self.csi_capture_profile = "ht20"  # Runtime-owned, read-only CSI profile
@@ -770,8 +771,7 @@ def main(wlan=None):
     last_heartbeat_time = time.ticks_ms()
     last_diagnostic_time = last_heartbeat_time
     last_csi_frame_time = last_heartbeat_time
-    # Monotonic time of the last input the detector processed, for current occupancy.
-    last_detector_input_time = None
+    g_state.last_detector_input_ms = None
     csi_recovery_attempts = 0
     collapse_logged = False
     remap_logged = False
@@ -796,6 +796,7 @@ def main(wlan=None):
         advance_periodic_anchor,
         collect_runtime_diagnostics_snapshot,
         current_occupancy_slots,
+        detector_input_current,
         periodic_maintenance_due,
         wifi_csi_available,
         wifi_csi_callbacks,
@@ -863,6 +864,7 @@ def main(wlan=None):
                 recalibration_ok = False
                 try:
                     g_state.calibration_mode = True
+                    g_state.last_detector_input_ms = None
                     direct_api.refresh_status(current_time)
                     recalibration_ok = run_startup_calibration(
                         wlan,
@@ -947,6 +949,12 @@ def main(wlan=None):
             if diagnostics_due:
                 gc.collect()
                 native_callback_total = wifi_csi_callbacks(wlan)
+                last_input = g_state.last_detector_input_ms
+                age_ms = None if last_input is None else time.ticks_diff(current_time, last_input)
+                if not detector_input_current(age_ms, temporal_sampler.window_size_ms):
+                    # A stream of rejected frames can outlast the tick counter.
+                    # Forget expired input so it cannot look fresh after a wrap.
+                    g_state.last_detector_input_ms = None
                 diagnostics = diagnostics_sampler.sample(
                     collect_runtime_diagnostics_snapshot(
                         wlan=wlan,
@@ -965,8 +973,7 @@ def main(wlan=None):
                         out_of_order_total=temporal_sampler.out_of_order_packets,
                         occupancy_slots=current_occupancy_slots(
                             temporal_sampler.occupancy_slots,
-                            None if last_detector_input_time is None
-                            else time.ticks_diff(current_time, last_detector_input_time),
+                            age_ms,
                             temporal_sampler.window_size_ms,
                         ),
                         window_slots=temporal_sampler.window_slots,
@@ -1097,6 +1104,7 @@ def main(wlan=None):
                         "CSI format stream changed after incompatible packets, resetting detection buffer",
                     )
                     detector.reset()
+                    g_state.last_detector_input_ms = None
                     runtime_policy.reset()
                     frame_timestamp_filter.reset()
                 last_normalization_id = assessment["normalization_id"]
@@ -1122,6 +1130,7 @@ def main(wlan=None):
                         ),
                     )
                     detector.reset()
+                    g_state.last_detector_input_ms = None
                     runtime_policy.reset()
                     temporal_sampler.clear_history()
                     normalization_state.reset()
@@ -1149,10 +1158,11 @@ def main(wlan=None):
                         config.DEFAULT_SUBCARRIERS,
                         timestamp_us=emitted_timestamp_us,
                     )
-                    last_detector_input_time = current_time
+                    g_state.last_detector_input_ms = current_time
                     runtime_policy.note_arrival(emitted_timestamp_us)
                 if temporal_sampler.gap_reset_required:
                     detector.reset()
+                    g_state.last_detector_input_ms = None
                     runtime_policy.reset()
                     latest_motion_metric = 0.0
                     latest_effective_state = runtime_policy.effective_state
@@ -1211,6 +1221,7 @@ def main(wlan=None):
                     station_reconnect = force_reconnect or not wlan.isconnected()
                     action = 'reconnecting WiFi' if station_reconnect else 'rearming CSI'
                     print_log("WARN", "CSI link stalled; {}".format(action))
+                    g_state.last_detector_input_ms = None
                     if station_reconnect:
                         if traffic_enabled:
                             traffic_gen.stop()

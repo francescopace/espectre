@@ -13,6 +13,7 @@ import copy
 import errno
 import io
 import json
+import multiprocessing
 import queue
 import socket
 import sys
@@ -31,7 +32,7 @@ from tools.home_assistant_addon import traffic as traffic_addon
 from tools.home_assistant_addon import ha_client, panel
 from tools.traffic_generator_docker import devices as standalone_devices
 from tools.traffic_generator_docker import server as standalone
-from tools.lib import dataset_metadata
+from tools.lib import csi_io, dataset_metadata
 from espectre_cli.device_transport import DirectProtocolError, DirectRequestError
 from tools.lib.csi_io import (
     CSICollector,
@@ -656,6 +657,34 @@ def test_direct_raw_receiver_rejects_capability_mismatch_without_transport_fallb
     with pytest.raises(RuntimeError, match="does not advertise"):
         receiver._open()
     assert receiver._control is None
+
+
+def test_direct_raw_receiver_rechecks_discovered_identity_before_binding():
+    controls = []
+
+    def control_factory(*_args, **_kwargs):
+        control = Mock()
+        control.request.side_effect = [
+            {"features": {"csi": True},
+             "csi": {"transport": "http", "protocol_version": RAW_CSI_PROTOCOL_VERSION,
+                     "record_version": RAW_CSI_RECORD_VERSION_V8, "frame_prefix_bytes": RAW_CSI_HTTP_FRAME_STRUCT.size}},
+            {"device_id": "0000000000000002"},
+        ]
+        controls.append(control)
+        return control
+
+    raw_connection = Mock()
+    receiver = DirectRawCSIReceiver(
+        "192.168.1.24", expected_device_id="0000000000000001",
+        control_client_factory=control_factory, raw_connection_factory=raw_connection,
+    )
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="device_id"):
+            receiver.start()
+    assert len(controls) == 2
+    for control in controls:
+        control.close.assert_called_once()
+    raw_connection.assert_not_called()
 
 
 def test_collect_sender_delivers_the_marker_and_stops():
@@ -3565,29 +3594,81 @@ def test_save_samples_by_device_splits_capture_window(tmp_path, monkeypatch):
     }
 
 
+def _save_concurrent_capture(data_dir, connection):
+    dataset_metadata.DATA_DIR = data_dir
+    dataset_metadata.DATASET_INFO_FILE = data_dir / "dataset_info.json"
+    collector = CSICollector(label="motion", contributor="tester")
+    packet = collector.receiver._parse_packet(build_packet(device_id=0x20))
+    connection.send("ready")
+    if not connection.poll(20) or connection.recv() != "save":
+        raise RuntimeError("The first writer did not reach the catalog commit.")
+    collector.save_sample([packet])
+    connection.send("saved")
+
+
+def test_concurrent_capture_writers_preserve_both_catalog_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(dataset_metadata, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(dataset_metadata, "DATASET_INFO_FILE", tmp_path / "dataset_info.json")
+    collector = CSICollector(label="motion", contributor="tester")
+    packet = collector.receiver._parse_packet(build_packet(device_id=0x10))
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    writer = context.Process(target=_save_concurrent_capture, args=(tmp_path, child))
+    commit = dataset_metadata.save_dataset_info
+
+    def commit_while_another_writer_is_waiting(info):
+        parent.send("save")
+        # A concurrent single-device save must wait for the batch commit.
+        assert not parent.poll(0.5)
+        commit(info)
+
+    monkeypatch.setattr(dataset_metadata, "save_dataset_info", commit_while_another_writer_is_waiting)
+    writer.start()
+    child.close()
+    try:
+        assert parent.poll(20) and parent.recv() == "ready"
+        collector.save_samples_by_device([packet])
+        assert parent.poll(20) and parent.recv() == "saved"
+    finally:
+        parent.close()
+        writer.join(10)
+        if writer.is_alive():
+            writer.terminate()
+            writer.join(5)
+    assert writer.exitcode == 0
+    entries = dataset_metadata.load_dataset_info()["files"]["motion"]
+    assert {entry["device_id"] for entry in entries} == {"0000000000000010", "0000000000000020"}
+    assert {path.name for path in (tmp_path / "motion").glob("*.npz")} == {entry["filename"] for entry in entries}
+
+
 @pytest.mark.parametrize('label', ('../motion', '/tmp/motion', 'room/left', '.', 'motion label'))
 def test_collector_rejects_labels_that_are_not_safe_directory_names(label):
     with pytest.raises(ValueError, match='dataset label'):
         CSICollector(label=label, bind_host='127.0.0.1')
 
 
-def test_save_sample_removes_archive_when_catalog_update_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["update", "commit"])
+def test_save_sample_removes_archive_when_catalog_update_fails(tmp_path, monkeypatch, failure):
     data_dir = tmp_path / 'data'
     monkeypatch.setattr(dataset_metadata, 'DATA_DIR', data_dir)
     monkeypatch.setattr(dataset_metadata, 'DATASET_INFO_FILE', data_dir / 'dataset_info.json')
     receiver = CSIReceiver(bind_host='127.0.0.1')
     collector = CSICollector(label='motion', contributor='tester', bind_host='127.0.0.1')
     packet = receiver._parse_packet(build_packet(seq_num=1, payload=[1, 2, 3, 4], device_id=0x10))
-    monkeypatch.setattr(
-        collector,
-        '_update_dataset_info',
-        lambda **_kwargs: (_ for _ in ()).throw(OSError('catalog unavailable')),
-    )
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError("catalog unavailable")
+
+    if failure == "update":
+        monkeypatch.setattr(collector, "_update_dataset_info", unavailable)
+    else:
+        monkeypatch.setattr(dataset_metadata, "save_dataset_info", unavailable)
 
     with pytest.raises(OSError, match='catalog unavailable'):
         collector.save_sample([packet])
 
     assert not list(data_dir.rglob('*.npz'))
+    assert not dataset_metadata.DATASET_INFO_FILE.exists()
 
 
 def test_multi_device_save_rolls_back_archives_and_catalog(tmp_path, monkeypatch):
@@ -3602,17 +3683,17 @@ def test_multi_device_save_rolls_back_archives_and_catalog(tmp_path, monkeypatch
     ]
     original_info = dataset_metadata.load_dataset_info()
     dataset_metadata.save_dataset_info(original_info)
-    real_save_sample = collector.save_sample
+    real_save = csi_io.atomic_savez_compressed
     save_calls = 0
 
-    def fail_second_device(device_packets):
+    def fail_second_device(filepath, sample):
         nonlocal save_calls
         save_calls += 1
         if save_calls == 2:
             raise OSError('second device failed')
-        return real_save_sample(device_packets)
+        return real_save(filepath, sample)
 
-    monkeypatch.setattr(collector, 'save_sample', fail_second_device)
+    monkeypatch.setattr(csi_io, 'atomic_savez_compressed', fail_second_device)
 
     with pytest.raises(OSError, match='second device failed'):
         collector.save_samples_by_device(packets)
@@ -4066,6 +4147,31 @@ def test_standalone_saved_addresses_stay_listed_and_removable_while_silent(tmp_p
     silent, = registry.snapshot()["devices"]
     registry.remove(silent["id"])
     assert registry.manual == [] and registry.snapshot()["devices"] == []
+
+
+@pytest.mark.parametrize("rediscover", ["scan", "add"])
+def test_standalone_reassigned_address_cannot_control_a_replacement(tmp_path, rediscover):
+    network = _FakeDirectNetwork()
+    address = "192.168.1.20"
+    previous, replacement = "aaaaaaaaaaaaaaa1", "aaaaaaaaaaaaaaa2"
+    network.add(address, previous, features={"csi_sample_spacing": True})
+    registry = _standalone_registry(tmp_path, network)
+    registry.add(address)
+    network.add(address, replacement, features={"csi_sample_spacing": True})
+
+    assert registry.set_mode([previous], "external")[0]["status"] == "error"
+    assert registry.set_spacing([previous], "distinct")[0]["status"] == "error"
+    registry.refresh_all()
+    assert not registry.snapshot()["devices"][0]["can_control"]
+    if rediscover == "scan":
+        registry.scan()
+    else:
+        registry.add(address)
+    device, = registry.snapshot()["devices"]
+    assert device["id"] == replacement and device["source"] == "manual"
+    assert registry.set_mode([previous], "external")[0]["status"] == "error"
+    assert not any(call[1] == "patch" for call in network.calls)
+    assert registry.set_mode([replacement], "external")[0]["status"] == "confirmed"
 
 
 def test_standalone_address_removed_during_a_probe_stays_removed(tmp_path):

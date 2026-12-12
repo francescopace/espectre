@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 
 from espectre_cli.device_discovery import (
     ESPECTRE_DIRECT_PORT, DeviceDiscoveryError, discover_devices)
-from espectre_cli.device_transport import DirectClient, DirectProtocolError, DirectRequestError
+from espectre_cli.device_transport import DirectClient, DirectProtocolError, DirectRequestError, verify_direct_device_id
 
 TRAFFIC_MODES = ("ping", "dns", "dns_tcp", "wifi_raw", "external")
 # Direct reports raw-destination support exactly where the chip offers `wifi_raw`; see docs/API.md#capabilities.
@@ -212,6 +212,7 @@ class DeviceRegistry:
     def refresh(self, device):
         client = self._client(device)
         try:
+            verify_direct_device_id(client.request("get", "device"), device.id)
             device.sensing = client.request("get", "sensing")
             fields = [name for name in DIAGNOSTIC_FIELDS.values() if name in device.catalog]
             device.diagnostics = client.request("get", "diagnostics", {"fields": fields}) if fields else {}
@@ -248,11 +249,11 @@ class DeviceRegistry:
                 if known:
                     self.devices[known[0]].error = device.error
                     return
+            # A responding device replaces any stale identity at this address.
             for key in same_address:
-                if not self.devices[key].identified:
-                    del self.devices[key]
+                del self.devices[key]
             existing = self.devices.get(device.id)
-            if existing is not None and existing.source == "manual":
+            if address_text(device.ip_address, device.port) in self.manual:
                 device.source = "manual"
             if existing is None and len(self.devices) >= MAX_DEVICES:
                 return
@@ -316,9 +317,7 @@ class DeviceRegistry:
             if text not in self.manual:
                 self.manual.append(text)
                 self._save_manual()
-        device.source = "manual"
-        with self.lock:
-            self.devices[device.id] = device
+        self._store(device)
         return device
 
     def remove(self, device_id):
@@ -373,16 +372,19 @@ class DeviceRegistry:
 
     def _apply(self, device, name, option, result):
         """Write one sensing field, then confirm it from a fresh read."""
-        if device.sensing.get(name) == option and device.error is None:
-            return {**result, "status": "unchanged", "message": f"Already {option}."}
         client = self._client(device)
         try:
+            verify_direct_device_id(client.request("get", "device"), device.id)
+            if device.sensing.get(name) == option and device.error is None:
+                return {**result, "status": "unchanged", "message": f"Already {option}."}
             client.request("patch", "sensing", {name: option})
         except (DirectProtocolError, DirectRequestError, OSError, TimeoutError) as error:
             return {**result, "status": "error", "message": describe_error(error)}
         finally:
             client.close()
         self.refresh(device)
+        if device.error is not None:
+            return {**result, "status": "unconfirmed", "message": device.error}
         if device.sensing.get(name) != option:
             return {**result, "status": "unconfirmed",
                     "message": "The device accepted the change but still reports another value."}

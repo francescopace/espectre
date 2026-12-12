@@ -11,7 +11,6 @@
 
 #include <esp_log.h>
 
-#include <cmath>
 #include <utility>
 
 #include "frontend_loop_timer.h"
@@ -139,6 +138,7 @@ void NativeFrontend::loop() {
 
 void NativeFrontend::shutdown() {
   runtime_events_.clear();
+  sensing_publish_pending_ = false;
   wifi_reconfigure_resume_pending_ = false;
   wifi_reconfigure_quiesced_ = false;
   direct_frontend_->shutdown();
@@ -174,7 +174,9 @@ void NativeFrontend::on_periodic_update(const RuntimeSnapshot &snapshot, uint32_
 
 void NativeFrontend::on_threshold_changed(const RuntimeSnapshot &snapshot) {
   if (runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION) return;
-  mqtt_frontend_->publish_telemetry(snapshot, now_ms_());
+  // Commands and calibration publish the complete sensing state themselves.
+  // A detector-driven adjustment still needs a publication after runtime.loop().
+  sensing_publish_pending_ = true;
   if (snapshot.ready_to_publish) {
     mqtt_frontend_->home_assistant().publish_threshold(snapshot.threshold);
   }
@@ -182,10 +184,7 @@ void NativeFrontend::on_threshold_changed(const RuntimeSnapshot &snapshot) {
 
 void NativeFrontend::on_detector_changed(const RuntimeSnapshot &snapshot) {
   if (runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION) return;
-  const std::string sensing = direct_frontend_->sensing_payload();
-  mqtt_frontend_->publish_message("sensing", sensing, true);
-  direct_frontend_->publish_event("sensing", sensing);
-  mqtt_frontend_->publish_telemetry(snapshot, now_ms_());
+  sensing_publish_pending_ = true;
   if (snapshot.ready_to_publish) {
     if (snapshot.detector_name != nullptr) {
       mqtt_frontend_->home_assistant().publish_detector(snapshot.detector_name);
@@ -194,10 +193,8 @@ void NativeFrontend::on_detector_changed(const RuntimeSnapshot &snapshot) {
   }
 }
 
-void NativeFrontend::on_calibration_started(const RuntimeSnapshot &snapshot) {
+void NativeFrontend::on_calibration_started(const RuntimeSnapshot &) {
   if (runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION) return;
-  calibration_started_ = true;
-  calibration_start_threshold_ = snapshot.threshold;
   mqtt_frontend_->home_assistant().publish_calibrate(true);
   if (!protocol_recalibration_command_active_) {
     publish_runtime_status_state_();
@@ -206,9 +203,6 @@ void NativeFrontend::on_calibration_started(const RuntimeSnapshot &snapshot) {
 
 void NativeFrontend::on_calibration_finished(const RuntimeSnapshot &snapshot, bool success) {
   if (runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION) return;
-  const bool threshold_changed =
-      !calibration_started_ || std::fabs(snapshot.threshold - calibration_start_threshold_) > 1.0e-6f;
-  calibration_started_ = false;
   if (!success) {
     ESP_LOGW(TAG, "Calibration finished without a valid update");
   }
@@ -217,9 +211,6 @@ void NativeFrontend::on_calibration_finished(const RuntimeSnapshot &snapshot, bo
     mqtt_frontend_->home_assistant().publish_threshold(snapshot.threshold);
   }
   publish_runtime_status_state_();
-  if (success && threshold_changed) {
-    publish_runtime_config_state_();
-  }
 }
 
 void NativeFrontend::on_live_telemetry(const RuntimeSnapshot &snapshot) {
@@ -234,6 +225,7 @@ void NativeFrontend::drain_pending_runtime_events_() {
     runtime_events_.clear();
     return;
   }
+  if (sensing_publish_pending_) publish_runtime_config_state_();
   RuntimeSnapshot snapshot;
   while (runtime_events_.take_motion_state(snapshot)) {
     mqtt_frontend_->home_assistant().publish_motion(snapshot.motion_state);
@@ -345,18 +337,15 @@ void NativeFrontend::fan_out_payload_(const char *mqtt_suffix, const char *direc
 }
 
 void NativeFrontend::publish_runtime_config_state_() {
-  const std::string payload = direct_frontend_->sensing_payload();
-  mqtt_frontend_->publish_message("sensing", payload, true);
-  direct_frontend_->publish_event("sensing", payload);
+  sensing_publish_pending_ = false;
+  fan_out_payload_("sensing", "sensing", direct_frontend_->sensing_payload(), true);
 }
 
 void NativeFrontend::publish_runtime_status_state_() {
   const std::string payload = direct_frontend_->health_payload(!device_info_.network.ip_address.empty());
   mqtt_frontend_->publish_message("health", payload, true);
   direct_frontend_->publish_event("health", payload);
-  const std::string sensing = direct_frontend_->sensing_payload();
-  mqtt_frontend_->publish_message("sensing", sensing, true);
-  direct_frontend_->publish_event("sensing", sensing);
+  publish_runtime_config_state_();
 }
 
 EspectreDeviceInfo NativeFrontend::mqtt_protocol_device_info_() const {

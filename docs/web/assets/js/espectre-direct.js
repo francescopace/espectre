@@ -407,8 +407,12 @@
         #closing = false;
         #eventController = null;
         #requestControllers = new Set();
+        #verifyDevice;
 
-        constructor(endpoint) { this.#endpoint = normalizeEndpoint(endpoint); }
+        constructor(endpoint, { verifyDevice } = {}) {
+            this.#endpoint = normalizeEndpoint(endpoint);
+            this.#verifyDevice = verifyDevice;
+        }
 
         get endpoint() { return this.#endpoint; }
         get eventsEndpoint() { return endpointWithPath(this.#endpoint, EVENTS_PATH); }
@@ -532,6 +536,7 @@
         }
 
         async handshake(options = {}) {
+            const connection = this.#eventController;
             const result = await this.request('get', 'capabilities', {}, { ...options, allowBeforeHandshake: true });
             if (!result || typeof result !== 'object' || Array.isArray(result)
                 || result.protocol_version !== PROTOCOL_VERSION
@@ -540,6 +545,12 @@
                     || !/^[A-Za-z0-9_.-]{1,64}$/.test(item.name))) {
                 throw new ESPectreDirectError('Device returned invalid capabilities.', 'invalid_capabilities');
             }
+            // A portal connection must verify the selected peer before allowing mutations.
+            const device = this.#verifyDevice ? await this.request('get', 'device', {}, options) : null;
+            if (!connection || this.#eventController !== connection) {
+                throw new ESPectreDirectError('Direct session ended.', 'not_connected');
+            }
+            this.#verifyDevice?.(device);
             this.#compatible = true;
             this.#capabilities = result;
             return result;

@@ -584,6 +584,7 @@
         conn.deviceId = next;
         const switched = previous && previous !== next;
         if (!switched) return;
+        applyConfigureMqttDefaults();
         monitor.handoffReady = false;
         resetSensingCadence();
         resetMonitorLiveView();
@@ -689,10 +690,13 @@
 
     function bindThresholdControls() {
         const sense = document.getElementById('sense-threshold');
-        const gameSlider = document.getElementById('game-threshold');
         if (sense) {
             sense.addEventListener('change', () => commitThreshold(Number(sense.value)));
         }
+    }
+
+    function bindGameThresholdControls() {
+        const gameSlider = document.getElementById('game-threshold');
         const gameSliders = [gameSlider, ...$$('.js-game-fullscreen-threshold')].filter(Boolean);
         if (!gameSliders.length) return;
         gameSliders.forEach((slider) => {
@@ -832,6 +836,7 @@
             // Shown where the device cannot pin an access point.
             set('cfg-access-point', associatedBssid || 'Unknown');
         }
+        applyDeviceIdentity(snapshot);
         if (snapshot.mqtt_host) {
             set('cfg-mqtt-scheme', snapshot.mqtt_scheme);
             set('cfg-mqtt-host', snapshot.mqtt_host);
@@ -849,7 +854,6 @@
             const mqttPass = document.getElementById('cfg-mqtt-pass');
             if (mqttPass) mqttPass.value = '';
         }
-        applyDeviceIdentity(snapshot);
         if (snapshot.supports_ota !== undefined) otaSupported = sysinfoBoolean(snapshot.supports_ota);
         applySensingSnapshot(snapshot);
         syncFirmwareUpdateNotice();
@@ -1081,6 +1085,7 @@
     }
 
     function teardownConnection(reason = 'route_change') {
+        applyConfigureMqttDefaults();
         cancelRawTrafficDiscovery();
         cancelWifiScan();
         cancelDirectDiscovery({ clear: true });

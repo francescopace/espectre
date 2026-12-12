@@ -119,8 +119,7 @@ class NativeFrontend : public IRuntimeListener {
   bool wifi_reconfigure_quiesced_{false};
   bool wifi_reconfigure_resume_pending_{false};
   bool protocol_recalibration_command_active_{false};
-  bool calibration_started_{false};
-  float calibration_start_threshold_{0.0f};
+  bool sensing_publish_pending_{false};
   float last_loop_time_ms_{0.0f};
 };
 

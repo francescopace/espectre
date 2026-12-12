@@ -230,11 +230,29 @@
         }
     }
 
-    function makeDirectClient(endpoint) {
-        const client = new DirectProtocolClient(endpoint);
+    function makeDirectClient(endpoint, target = {}) {
+        // Keep the original selection across reconnects, even when DHCP reuses an address.
+        let deviceId = target.deviceId || new URL(endpoint).hostname.match(DIRECT_CANONICAL_HOSTNAME)?.[1];
+        let frontend = target.frontend;
+        const matchesDevice = (info) => typeof info.device_id === 'string' && DIRECT_FULL_DEVICE_ID.test(info.device_id)
+            && (!deviceId || info.device_id === deviceId) && (!frontend || info.frontend === frontend);
+        const client = new DirectProtocolClient(endpoint, {
+            verifyDevice(info) {
+                if (!matchesDevice(info)) {
+                    throw new window.ESPectreDirectError('Unexpected device identity.', 'device_mismatch');
+                }
+                deviceId = info.device_id;
+                frontend = info.frontend;
+                rememberDirectResource(client, 'device', info);
+            }
+        });
         client.on('open', () => directResourceSessions.delete(client));
         client.on('event', (name, data) => {
-            if (directClient !== client) return;
+            if (directClient !== client || !client.compatible) return;
+            if (name === 'device' && !matchesDevice(data)) {
+                disconnectMismatchedDevice();
+                return;
+            }
             if (['device', 'health', 'sensing', 'wifi', 'ota'].includes(name)) {
                 rememberDirectResource(client, name, data);
             }
@@ -243,10 +261,24 @@
         client.on('protocol-error', (error) => console.warn('Ignored invalid Direct frame:', error.message));
         client.on('close', ({ expected }) => {
             directResourceSessions.delete(client);
-            if (expected || conn.mode !== 'direct') return;
-            scheduleDirectReconnect(client);
+            if (expected || directClient !== client) return;
+            if (conn.mode === 'direct') {
+                scheduleDirectReconnect(client);
+            } else {
+                // The stream ended before the initial handshake could establish a session.
+                directClient = null;
+                setStatus('disconnected');
+                toast('The device disconnected while connecting. Try again.');
+            }
         });
         return client;
+    }
+
+    function disconnectMismatchedDevice() {
+        teardownConnection('device_mismatch');
+        const message = 'A different device answered at this address. Search again to select the device.';
+        setDirectConnectionHelp(message);
+        toast(message);
     }
 
     function directPageOriginKind() {
@@ -456,6 +488,7 @@
                 endpoint: peer.endpoints[0],
                 ariaLabel: `Connect to ${displayName}, ${frontend}, ${chip}, device ID ${shortId}`
             });
+            button.dataset.frontend = peer.frontend;
             item.appendChild(button);
             list.appendChild(item);
         }
@@ -595,6 +628,10 @@
             } catch (error) {
                 if (directClient !== client
                         || (session && directResourceSessions.get(client) !== session)) return;
+                if (error?.code === 'device_mismatch') {
+                    disconnectMismatchedDevice();
+                    return;
+                }
                 client.close();
                 const permissionState = await localNetworkAccessState();
                 if (directClient !== client) return;
@@ -612,7 +649,7 @@
     }
 
     async function refreshDirectDevice({ client = directClient } = {}) {
-        if (!client?.connected || directClient !== client) return false;
+        if (!client?.connected || client.compatible === false || directClient !== client) return false;
         const session = directResourceSession(client);
         const current = () => directClient === client && client.connected
             && directResourceSessions.get(client) === session;
@@ -710,10 +747,10 @@
             return null;
         }
         const peer = matches[0];
-        return { display: peer.device_id, endpoint: peer.endpoints[0], deviceId: peer.device_id };
+        return { display: peer.device_id, endpoint: peer.endpoints[0], deviceId: peer.device_id, frontend: peer.frontend };
     }
 
-    async function connectDirect({ endpoint, deviceId, openView } = {}) {
+    async function connectDirect({ endpoint, deviceId, frontend, openView } = {}) {
         if (directClient || conn.status !== 'disconnected') return;
         cancelDirectDiscovery();
         const generation = directDiscoveryGeneration;
@@ -725,7 +762,8 @@
                 target = {
                     display: deviceId || directTargetForEndpoint(normalizedEndpoint),
                     endpoint: normalizedEndpoint,
-                    deviceId: deviceId || ''
+                    deviceId: deviceId || '',
+                    frontend
                 };
             } else {
                 target = parseDirectTarget(input?.value || '');
@@ -760,7 +798,7 @@
         let client;
         let session;
         try {
-            client = makeDirectClient(normalizedEndpoint);
+            client = makeDirectClient(normalizedEndpoint, target);
             directClient = client;
             cancelDirectReconnect();
             await client.connect();
@@ -798,9 +836,17 @@
             let connectionError = error;
             if (directClient !== client
                     || (session && directResourceSessions.get(client) !== session)) return;
-            client?.close();
-            directClient = null;
-            setStatus('disconnected');
+            if (error?.code === 'device_mismatch') {
+                disconnectMismatchedDevice();
+                return;
+            }
+            if (conn.mode === 'direct') {
+                teardownConnection('connection_failed');
+            } else {
+                client?.close();
+                directClient = null;
+                setStatus('disconnected');
+            }
             if (target.discoveryFallback) {
                 try {
                     const discoveredTarget = await resolveDiscoveredTarget({
@@ -812,6 +858,7 @@
                         return connectDirect({
                             endpoint: discoveredTarget.endpoint,
                             deviceId: discoveredTarget.deviceId,
+                            frontend: discoveredTarget.frontend,
                             openView
                         });
                     }

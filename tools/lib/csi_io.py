@@ -729,6 +729,7 @@ class DirectRawCSIReceiver(CSIReceiver):
         control_client_factory: Optional[Callable[..., Any]] = None,
         raw_connection_factory: Optional[Callable[..., Any]] = None,
         usb_port: Optional[str] = None,
+        expected_device_id: Optional[str] = None,
     ) -> None:
         raw_target = str(target_host).strip()
         if not raw_target:
@@ -745,6 +746,7 @@ class DirectRawCSIReceiver(CSIReceiver):
         )
         self.target_host = parsed.hostname
         self.target_port = int(parsed.port or DIRECT_HTTP_PORT)
+        self._expected_device_id = expected_device_id
         host_authority = f"[{self.target_host}]" if ":" in self.target_host else self.target_host
         authority = host_authority if self.target_port == 80 else f"{host_authority}:{self.target_port}"
         self._usb_input = None
@@ -806,12 +808,23 @@ class DirectRawCSIReceiver(CSIReceiver):
         from src.python.espectre_cli.device_transport import DirectClient
 
         factory = self._control_client_factory or DirectClient
-        self._control = factory(
+        control = factory(
             self.control_endpoint,
             origin=self.origin,
             timeout=self.timeout,
         )
-        capabilities = self._control.request("get", "capabilities")
+        try:
+            self._negotiate_session(control)
+        except BaseException:
+            control.close()
+            raise
+        self._control = control
+        self._session_id = b""
+
+    def _negotiate_session(self, control) -> None:
+        from src.python.espectre_cli.device_transport import verify_direct_device_id
+
+        capabilities = control.request("get", "capabilities")
         features = capabilities.get("features")
         raw_capability = capabilities.get("csi")
         if (
@@ -824,18 +837,16 @@ class DirectRawCSIReceiver(CSIReceiver):
             or raw_capability.get("record_version") != RAW_CSI_RECORD_VERSION_V8
             or raw_capability.get("frame_prefix_bytes") != RAW_CSI_HTTP_FRAME_STRUCT.size
         ):
-            self._control.close()
-            self._control = None
             raise RuntimeError("target does not advertise compatible Direct raw CSI")
-        info = self._control.request("get", "device")
+        info = control.request("get", "device")
+        if self._expected_device_id is not None:
+            verify_direct_device_id(info, self._expected_device_id)
         self._device_id = str(info.get("device_id", ""))
         self._frontend = str(info.get("frontend", ""))
         self._firmware_version = str(info.get("firmware", ""))
         self._firmware_identity = "|".join(
             str(info.get(key, "")) for key in ("device_id", "frontend", "firmware", "chip")
         )
-
-        self._session_id = b""
 
     def _bind_stream(self) -> None:
         if self._raw_response is not None:
@@ -1529,26 +1540,31 @@ class CSICollector:
                 f"cannot save capture window without device_id metadata "
                 f"({missing_device_packets} packets missing device_id)"
             )
-        # Fail fast on corrupt dataset_info.json before writing any NPZ files,
-        # and retain the exact catalog state for a multi-device rollback.
-        original_info = dataset_metadata.load_dataset_info()
-        saved_files: List[Path] = []
-        try:
-            for device_id in sorted(packets_by_device):
-                filepath = self.save_sample(packets_by_device[device_id])
-                if filepath is not None:
-                    saved_files.append(filepath)
-        except BaseException:
-            for filepath in saved_files:
-                filepath.unlink(missing_ok=True)
-            dataset_metadata.save_dataset_info(original_info)
-            raise
-        return saved_files
+        return self._save_samples(packets_by_device)
 
     def save_sample(self, packets: List[CSIPacket]) -> Optional[Path]:
         if not packets:
             return None
         device_id = self._require_single_device_id(packets)
+        return self._save_samples({device_id: packets})[0]
+
+    def _save_samples(self, packets_by_device: Dict[int, List[CSIPacket]]) -> List[Path]:
+        # Publish one catalog revision for the whole capture. On failure,
+        # remove only this writer's archives and leave the catalog untouched.
+        saved_files: List[Path] = []
+        with dataset_metadata.dataset_info_lock():
+            info = dataset_metadata.load_dataset_info()
+            try:
+                for device_id in sorted(packets_by_device):
+                    saved_files.append(self._save_sample(packets_by_device[device_id], device_id, info))
+                dataset_metadata.save_dataset_info(info)
+            except BaseException:
+                for filepath in saved_files:
+                    filepath.unlink(missing_ok=True)
+                raise
+        return saved_files
+
+    def _save_sample(self, packets: List[CSIPacket], device_id: int, info: Dict[str, Any]) -> Path:
         if packets[0].chip and packets[0].chip != "unknown":
             self.chip = packets[0].chip.lower()
 
@@ -1670,6 +1686,7 @@ class CSICollector:
 
         try:
             self._update_dataset_info(
+                info=info,
                 filename=filename,
                 num_subcarriers=packets[0].num_subcarriers,
                 num_packets=len(packets),
@@ -1723,6 +1740,7 @@ class CSICollector:
 
     def _update_dataset_info(
         self,
+        info: Dict[str, Any],
         filename: str = None,
         num_subcarriers: int = None,
         num_packets: int = None,
@@ -1735,7 +1753,6 @@ class CSICollector:
         admission_provenance: Optional[Dict[str, int]] = None,
         transport_metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        info = dataset_metadata.load_dataset_info()
         if self.label not in info["labels"]:
             info["labels"][self.label] = {"description": ""}
         info["updated_at"] = datetime.now().isoformat()
@@ -1769,7 +1786,6 @@ class CSICollector:
                 if transport_metadata is not None:
                     file_info.update(transport_metadata)
                 info["files"][self.label].append(file_info)
-        dataset_metadata.save_dataset_info(info)
 
     def _drain_udp_backlog(self, max_packets: int = 10000) -> int:
         if self.receiver.sock is None:

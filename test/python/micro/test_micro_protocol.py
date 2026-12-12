@@ -460,11 +460,12 @@ def test_direct_facade_starts_and_publishes_canonical_motion(monkeypatch):
     detector = MagicMock()
     detector.get_threshold.return_value = 0.25
     detector.is_ready.return_value = True
-    policy = SimpleNamespace(motion_on_hits=4, motion_off_hits=3)
+    policy = SimpleNamespace(motion_on_hits=4, motion_off_hits=3, segmentation_window_size_ms=1000)
     traffic = MagicMock()
     traffic.is_running.return_value = True
     traffic.get_mode.return_value = "dns"
-    state = SimpleNamespace(chip_type="C3", current_channel=6, calibration_mode=False)
+    state = SimpleNamespace(chip_type="C3", current_channel=6, calibration_mode=False,
+                            last_detector_input_ms=time.ticks_ms())
     config = SimpleNamespace(
         WIFI_SSID="lab",
         CSI_TARGET_PPS=100,
@@ -474,6 +475,7 @@ def test_direct_facade_starts_and_publishes_canonical_motion(monkeypatch):
     facade = DirectApi(config, wlan, detector, state, policy, traffic)
     facade.start()
     assert native.start.call_count == 2
+    state.last_detector_input_ms = facade.started_ms + 1000
     facade.refresh_snapshots(facade.started_ms + 1000, {"csi_admitted_pps": 99.0})
     initial_diagnostics = native.update_diagnostics.call_args.args[0].copy()
     native.update_status.reset_mock()
@@ -540,6 +542,41 @@ def test_direct_facade_starts_and_publishes_canonical_motion(monkeypatch):
 
     facade.stop()
     native.stop.assert_called_once_with()
+
+
+def test_direct_sensing_requires_fresh_admitted_input_outside_calibration(monkeypatch):
+    native = MagicMock()
+    monkeypatch.setitem(sys.modules, "espectre_native_direct", native)
+    period = 1 << 30
+    monkeypatch.setattr(time, "ticks_ms", lambda: period - 200, raising=False)
+    monkeypatch.setattr(time, "ticks_diff", lambda a, b: (a - b + period // 2) % period - period // 2,
+                        raising=False)
+    sys.modules.pop("direct_api", None)
+    from direct_api import DirectApi
+
+    wlan = MagicMock()
+    wlan.config.side_effect = {"mac": bytes.fromhex("7c2c6742bbac"), "channel": 6}.get
+    detector = MagicMock()
+    detector.is_ready.return_value = True
+    detector.get_threshold.return_value = 0.4
+    state = SimpleNamespace(calibration_mode=False, last_detector_input_ms=None)
+    policy = SimpleNamespace(motion_on_hits=4, motion_off_hits=3, segmentation_window_size_ms=500)
+    facade = DirectApi(SimpleNamespace(), wlan, detector, state, policy, MagicMock())
+    facade.start()
+    assert native.start.call_args.kwargs["config"]["ready"] is False
+
+    state.last_detector_input_ms = period - 200
+    facade.refresh_status(299)
+    assert native.update_config.call_args.args[0]["ready"] is True
+    facade.refresh_status(300)
+    assert native.update_config.call_args.args[0]["ready"] is False
+    state.last_detector_input_ms = 310
+    facade.refresh_status(310)
+    assert native.update_config.call_args.args[0]["ready"] is True
+    state.calibration_mode = True
+    facade.refresh_status(311)
+    during = native.update_config.call_args.args[0]
+    assert during["calibrating"] is True and during["ready"] is False
 
 
 def test_direct_facade_uptime_accumulates_across_tick_wrap(monkeypatch):

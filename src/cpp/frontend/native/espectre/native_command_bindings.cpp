@@ -224,9 +224,7 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
       owner_.publish_runtime_status_state_();
     }
     if ((static_cast<uint8_t>(result.changes) & static_cast<uint8_t>(FrontendCommandChange::SENSING)) != 0U) {
-      const std::string payload = owner_.direct_frontend_->sensing_payload();
-      owner_.mqtt_frontend_->publish_message("sensing", payload, true);
-      owner_.direct_frontend_->publish_event("sensing", payload);
+      owner_.publish_runtime_config_state_();
     }
     if ((static_cast<uint8_t>(result.changes) & static_cast<uint8_t>(FrontendCommandChange::WIFI)) != 0U) {
       const std::string payload = owner_.direct_frontend_->wifi_payload();

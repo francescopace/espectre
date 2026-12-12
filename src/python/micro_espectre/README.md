@@ -100,6 +100,8 @@ Micro-ESPectre provides read-only status and diagnostics, motion events, and man
 
 The [API reference](../../../docs/API.md) defines the shared resource payloads and support matrix. Micro accepts at most 512 request bytes. It accepts `fields` on diagnostics; its other supported routes accept no parameters, so omit the body or send `{}`. Non-empty bodies require `Content-Type: application/json`. The service allows 20 requests per one-second window. Oversized bodies receive HTTP `413` and close the connection; incomplete bodies close it without executing the request. Manual recalibration is queued onto the main loop and affects only the current session.
 
+The periodic `sensing` snapshot reports `ready: true` only when calibration has finished, the detector has a valid window, and the last admitted sample is newer than one detector window. Filtered frames do not extend readiness.
+
 An unavailable snapshot returns an application JSON result with HTTP `503`. Some failures before application dispatch return plain text. Check the HTTP status and `Content-Type` before parsing JSON.
 
 Only one Motion detection page or SSE client can connect at a time. Micro publishes only `motion` events and sends a `: heartbeat` comment every 10 seconds, with no replay. It retains one in-flight event of at most 4,096 bytes and one queued heartbeat. The stream uses `Cache-Control: no-store` and closes after a send error. A peer close or reset does not increment `direct_http.send_failures`; timeout and backpressure failures do.

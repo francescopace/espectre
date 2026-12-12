@@ -80,7 +80,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   void on_wifi_connected_(const esp_netif_ip_info_t &ip_info);
   void on_wifi_disconnected_();
   void invalidate_csi_receive_path_refresh_();
-  void maybe_resume_sensing_after_wifi_reconfigure_();
+  void resume_sensing_if_armed_(bool after_refresh = false);
   void check_csi_receive_path_();
   void finish_csi_receive_path_refresh_(esp_err_t result);
   void refresh_wifi_association_from_csi_();
@@ -95,6 +95,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
     None,
     Disable,
     DisableThenResumeSensing,
+    RetryDisableThenResumeSensing,
     DisableThenRearm,
     ResumeSensing,
     Rearm,

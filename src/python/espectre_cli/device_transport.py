@@ -60,6 +60,16 @@ class DirectProtocolError(RuntimeError):
     """Raised when the Direct peer violates the canonical message contract."""
 
 
+def verify_direct_device_id(info: dict[str, object], expected_id: str) -> None:
+    """Reject a missing or changed identity before using a remembered address."""
+    actual_id = info.get("device_id")
+    if not isinstance(actual_id, str) or actual_id.lower() != expected_id.lower():
+        raise DirectProtocolError(
+            f"Expected device {expected_id}, but the address reported a different or missing device_id. "
+            "Search for devices again."
+        )
+
+
 class DirectEventStreamTransportError(DirectProtocolError):
     """Raised when the Direct SSE stream is lost at the transport boundary."""
 

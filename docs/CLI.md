@@ -226,7 +226,7 @@ When reprovisioning a device that is already online, older Native firmware can r
 
 ### `direct`
 
-`direct` sends one request to a device. Give an HTTP verb and a resource, then either `--endpoint` with the device URL or `--frontend` (optionally with `--chip`) to find it. If several devices match, the CLI asks which one.
+`direct` sends one request to a device. Give an HTTP verb and a resource, then either `--endpoint` with the device URL or `--frontend` (optionally with `--chip`) to find it. If several devices match, the CLI asks which one. Before changing a discovered device, the CLI checks that `GET /device` returns the selected ID. If the check fails, run discovery again.
 
 ```bash
 ./espectre direct get health --frontend native
@@ -294,7 +294,9 @@ Run `collect` against the receiver with `--no-udp` and set `--pps` to the sender
 
 For host-generated UDP traffic, see the [Native CSI throughput at 100 UDP markers/s and measured rates around 1% device drops](CSI.md#measured-csi-capture-throughput).
 
-**Choosing the device.** Without `--target`, the CLI searches for 6 seconds like `devices`. With no device it stops and suggests `--target`; with one it uses it; with several it asks. A full HTTP endpoint with an explicit port skips discovery. For a host or IP without a port, the CLI checks discovery for the advertised endpoint and falls back to the default Direct port. A device ID selects its matching discovery record. If a device was found by searching, its CSI records must carry the same `device_id`; if another device has taken that IP address, collection stops instead of mixing data.
+**Choosing the device.** Without `--target`, the CLI searches for 6 seconds like `devices`. It selects a single result automatically, prompts you to choose among several, and suggests `--target` if it finds none. A full HTTP endpoint with an explicit port skips discovery. For a host or IP without a port, the CLI checks discovery for the advertised endpoint and falls back to the default Direct port. Control requests and CSI collection use the same resolved IP address and port.
+
+A device ID selects its matching discovery record. For any discovered device, the CLI checks the ID before switching to external traffic and again when opening the session. If the device or its CSI records report a different ID, collection stops.
 
 **What happens during collection:**
 
@@ -308,7 +310,9 @@ For host-generated UDP traffic, see the [Native CSI throughput at 100 UDP marker
 
 On HTTP, when the stream closes or after eight seconds without data, the CLI reads `diagnostics.raw_csi`. If the device reports that collection has ended, the CLI stops with an error and reports the send-backpressure and drop counters. A closed stream with unavailable diagnostics stops with a stream error. An active session may remain empty when the device rejects all CSI; unavailable diagnostics do not establish that the session has ended. Idle checks repeat while the stream is open. Either diagnostics read can add up to two seconds to a duration check. On USB, eight seconds without a complete record from the negotiated session ends collection with a timeout. Check that the selected port belongs to the target device.
 
-**After saving,** each file is checked for integrity, signal quality, occupancy, and continuity. Occupancy is measured on full detector windows: below 85% gives a warning, below 70% fails. A failed file is kept for diagnosis, but `collect` exits with an error. Each file records the device, firmware, endpoint, requested and measured rate, and format versions.
+**Saving recordings.** Concurrent collectors take turns updating `dataset_info.json`. All files in a capture are registered together. If saving fails, the CLI removes that capture's new files and keeps the previous catalog.
+
+After saving, each file is checked for integrity, signal quality, occupancy, and continuity. Occupancy is measured on full detector windows: below 85% gives a warning, below 70% fails. A failed file is kept for diagnosis, but `collect` exits with an error. Each file records the device, firmware, endpoint, requested and measured rate, and format versions.
 
 Terms in the output:
 

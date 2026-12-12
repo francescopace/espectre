@@ -37,6 +37,7 @@
 #include "runtime_config_utils.h"
 #include "runtime_frontend_controller.h"
 #include "frontend_ha_mqtt_helpers.h"
+#include "wifi_csi_interface.h"
 
 using namespace espectre;
 using namespace espectre::test;
@@ -87,6 +88,18 @@ class DetectorListener : public IRuntimeListener {
 };
 
 bool accept_raw_packet(void *, const RawCsiPacketView &) { return true; }
+
+class FailingCaptureStop : public WiFiCSIReal {
+ public:
+  esp_err_t set_csi(bool enable) override {
+    if (!enable && stop_failures_remaining > 0) {
+      --stop_failures_remaining;
+      return ESP_FAIL;
+    }
+    return WiFiCSIReal::set_csi(enable);
+  }
+  int stop_failures_remaining{0};
+};
 
 // A real generator whose worker runs only when the test lets it exit.
 unsigned traffic_sockets_opened = 0U;
@@ -1446,6 +1459,77 @@ void test_runtime_raw_collection_restores_armed_and_disarmed_sensing(void) {
   runtime.csi_traffic_service_.stop();
 }
 
+void test_raw_restart_waits_for_the_previous_capture_to_finish(void) {
+  prepare_deferred_traffic_task();
+  RuntimeConfig config;
+  TrafficGeneratorService generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  DeferredTrafficTaskScope scope(runtime, generator);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  TEST_ASSERT_TRUE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+  TEST_ASSERT_TRUE(runtime.stop_raw_collection(RawCsiStopReason::REQUESTED));
+  TEST_ASSERT_FALSE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+  TEST_ASSERT_EQUAL(RuntimeOperationState::SENSING, runtime.operation_state());
+
+  runtime.hold_pending_traffic_restart(true);
+  run_pending_traffic_task();
+  runtime.loop();
+  TEST_ASSERT_FALSE(g_esp_wifi_mock.csi_enabled);
+  TEST_ASSERT_FALSE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+  runtime.hold_pending_traffic_restart(false);
+  runtime.loop();
+  TEST_ASSERT_TRUE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+  runtime.loop();
+  TEST_ASSERT_TRUE(runtime.csi_pipeline_.raw_capture_active());
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.csi_callback != nullptr);
+}
+
+void test_raw_stop_requires_a_clean_disable_before_resuming_sensing(void) {
+  for (const bool persistent : {false, true}) {
+    RuntimeConfig config;
+    config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    DetectorListener listener;
+    FailingCaptureStop wifi;
+    EspIdfRuntime runtime(config, generator, ingress);
+    runtime.set_listener(&listener);
+    TEST_ASSERT_TRUE(runtime.setup());
+    runtime.csi_pipeline_.init(runtime.detector_.get(), &wifi);
+    esp_netif_ip_info_t ip{};
+    ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+    runtime.on_wifi_connected_(ip);
+    TEST_ASSERT_TRUE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+    wifi.stop_failures_remaining = persistent ? 2 : 1;
+    TEST_ASSERT_TRUE(runtime.stop_raw_collection(RawCsiStopReason::REQUESTED));
+    TEST_ASSERT_EQUAL(persistent ? 1 : 0, wifi.stop_failures_remaining);
+    TEST_ASSERT_TRUE(g_esp_wifi_mock.csi_callback == nullptr);
+    TEST_ASSERT_FALSE(runtime.is_calibrating());
+    TEST_ASSERT_FALSE(ingress.is_running());
+    TEST_ASSERT_FALSE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+
+    runtime.loop();
+    TEST_ASSERT_EQUAL(0, wifi.stop_failures_remaining);
+    if (persistent) {
+      TEST_ASSERT_EQUAL(1, listener.faults);
+      TEST_ASSERT_FALSE(runtime.is_calibrating());
+      TEST_ASSERT_FALSE(ingress.is_running());
+      TEST_ASSERT_FALSE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+      runtime.set_services_armed(false);
+      runtime.set_services_armed(true);
+    }
+    TEST_ASSERT_TRUE(ingress.is_running());
+    TEST_ASSERT_TRUE(runtime.is_calibrating());
+    TEST_ASSERT_TRUE(g_esp_wifi_mock.csi_callback != nullptr);
+    TEST_ASSERT_TRUE(runtime.csi_receive_path_check_pending_);
+    runtime.shutdown();
+  }
+}
+
 void test_runtime_disables_capture_only_after_the_traffic_task_exits(void) {
   prepare_deferred_traffic_task();
   RuntimeConfig config;
@@ -2043,6 +2127,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_disconnect_or_disarm_cancels_refresh_and_discards_queued_completion);
   RUN_TEST(test_runtime_raw_collection_restores_armed_and_disarmed_sensing);
   RUN_TEST(test_runtime_raw_collection_terminates_on_wifi_loss_and_channel_change);
+  RUN_TEST(test_raw_restart_waits_for_the_previous_capture_to_finish);
+  RUN_TEST(test_raw_stop_requires_a_clean_disable_before_resuming_sensing);
   RUN_TEST(test_runtime_disables_capture_only_after_the_traffic_task_exits);
   RUN_TEST(test_runtime_channel_change_rearms_after_the_traffic_task_and_held_radio_work);
   RUN_TEST(test_runtime_reconnect_while_traffic_stops_rearms_capture_after_its_disable);

@@ -141,6 +141,11 @@ def wifi_csi_available(wlan):
     return _wifi_csi_counter(wlan, "csi_available")
 
 
+def detector_input_current(input_age_ms, window_size_ms):
+    """Only samples admitted within the current detector window count."""
+    return input_age_ms is not None and 0 <= input_age_ms < window_size_ms
+
+
 def current_occupancy_slots(occupancy_slots, input_age_ms, window_size_ms):
     """Report an empty window once no admitted input arrived within one window.
 
@@ -148,7 +153,7 @@ def current_occupancy_slots(occupancy_slots, input_age_ms, window_size_ms):
     its last count; the C++ runtime applies the same rule. `input_age_ms` is None
     before the first admitted input.
     """
-    if input_age_ms is None or input_age_ms < 0 or input_age_ms >= window_size_ms:
+    if not detector_input_current(input_age_ms, window_size_ms):
         return 0
     return occupancy_slots
 

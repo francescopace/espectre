@@ -152,7 +152,9 @@ Actual PHY and ACK rates, DNS response sizes, and retransmissions must be measur
 
 Sensing starts once Wi-Fi has an IPv4 address and stops on disconnect. After a reconnect or roam, the runtime restarts traffic and CSI capture. A roam that keeps the same address restores sensing, discovery, and Direct as soon as the new association is confirmed.
 
-If traffic flows but no CSI arrives at startup, the runtime tries one recovery scan on the current channel. If CSI still does not arrive, see [no CSI or insufficient input](TROUBLESHOOTING.md#no-csi-or-insufficient-input).
+If traffic flows but no CSI arrives at startup or after raw collection, the runtime tries one recovery scan on the current channel. If CSI still does not arrive, see [no CSI or insufficient input](TROUBLESHOOTING.md#no-csi-or-insufficient-input).
+
+When raw collection ends, the runtime waits for the traffic generator to stop before disabling capture. If the driver fails to disable CSI, the runtime retries once on the next loop. A second failure raises a fault and leaves sensing unavailable. Turn sensing off and back on to retry.
 
 ESPectre captures CSI only while connected to an access point and never uses promiscuous mode. Use it only on networks you are allowed to use; having the Wi-Fi password is not consent to sensing.
 

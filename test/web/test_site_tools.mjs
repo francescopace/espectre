@@ -262,17 +262,51 @@ describe('tool reliability analytics', () => {
 });
 
 describe('Demo game controls', () => {
-    it('releases manual flight when the canvas or window loses focus before keyup', () => {
+    function loadGame({ monitorFirst = false } = {}) {
         const canvas = new EventTarget();
+        const element = () => Object.assign(new EventTarget(), { setAttribute() {} });
+        const slider = element();
+        const fullscreen = element();
         const context = vm.createContext({
             window: new EventTarget(), document: new EventTarget(), Image: EventTarget,
-            route: 'tool-game', conn: { mode: 'demo' }, demoInputEnergy: 0,
-            $: selector => selector === '.js-game-canvas' ? canvas : Object.assign(new EventTarget(), { setAttribute() {} })
+            HTMLElement: class {}, customElements: { get: () => true },
+            $: selector => selector === '.js-game-canvas' ? canvas : element(),
+            $$: () => []
         });
+        runSiteScript('docs/web/assets/js/device-session.js', context);
+        context.document.getElementById = id => id === 'sense-threshold' ? element() : null;
+        if (monitorFirst) context.bindThresholdControls();
+        context.document.getElementById = id => id === 'game-threshold' ? slider : null;
+        context.$$ = selector => selector === '.js-game-fullscreen-threshold' ? [fullscreen] : [];
+        context.renderGameMotionGauge = () => {};
+        vm.runInContext("route = 'tool-game'; conn.mode = 'demo'; conn.movement = 0.6", context);
         runSiteScript('docs/web/assets/js/game-tool.js', context);
+        Object.assign(context.window, {
+            gameSetFlight: context.gameSetFlight, gameSensingActive: context.gameSensingActive,
+            gameStartPreview: context.gameStartPreview
+        });
         context.gameInit();
         const game = vm.runInContext('game', context);
         game.phase = 'running';
+        return { canvas, context, game, slider, fullscreen };
+    }
+
+    for (const monitorFirst of [false, true]) {
+        it(`applies both flight sliders when opened ${monitorFirst ? 'after Monitor' : 'directly'}`, () => {
+            const { game, slider, fullscreen } = loadGame({ monitorFirst });
+            slider.value = '0.8';
+            slider.dispatchEvent(new Event('input'));
+            assert.equal(game.flightActive, false);
+            assert.equal(fullscreen.value, '0.8');
+            fullscreen.value = '0.4';
+            fullscreen.dispatchEvent(new Event('change'));
+            assert.equal(game.flightActive, true);
+            assert.equal(slider.value, '0.4');
+        });
+    }
+
+    it('releases manual flight when the canvas or window loses focus before keyup', () => {
+        const { canvas, context, game } = loadGame();
         const keydown = key => canvas.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key }));
 
         for (const [key, target] of [['ArrowUp', canvas], [' ', context.window]]) {
@@ -282,7 +316,7 @@ describe('Demo game controls', () => {
             target.dispatchEvent(new Event('blur'));
             assert.equal(game.manualFlight, false);
             assert.equal(game.flightActive, false);
-            assert.equal(context.demoInputEnergy, 0);
+            assert.equal(vm.runInContext('demoInputEnergy', context), 0);
         }
 
         canvas.dispatchEvent(new Event('pointerdown'));
@@ -439,7 +473,7 @@ function flashReadFixture(contents) {
     return { loader, transport, reads, writes, get packets() { return transport.packets; } };
 }
 
-function loadDeviceHttpRuntime({ renderDiagnostics = false } = {}) {
+function loadDeviceHttpRuntime({ renderDiagnostics = false, renderDevice = false } = {}) {
     let now = 0;
     let timerId = 0;
     const timers = new Map();
@@ -462,7 +496,7 @@ function loadDeviceHttpRuntime({ renderDiagnostics = false } = {}) {
     for (const file of ['device-session', 'occupancy-comparison', 'motion-hit-limits', 'monitor-tool', 'configure-tool', 'direct-discovery']) {
         runSiteScript(`docs/web/assets/js/${file}.js`, context);
     }
-    context.applySysinfo = (snapshot) => context.evaluateConfigVerification(snapshot);
+    if (!renderDevice) context.applySysinfo = (snapshot) => context.evaluateConfigVerification(snapshot);
     context.applySensingSnapshot = () => {};
     context.applyOtaStatus = () => {};
     context.renderWifiAccessPoints = () => {};
@@ -486,6 +520,130 @@ function loadDeviceHttpRuntime({ renderDiagnostics = false } = {}) {
         },
     };
 }
+
+describe('Direct connection lifecycle', () => {
+    function connection() {
+        const runtime = loadDeviceHttpRuntime({ renderDevice: true });
+        const { context, run } = runtime;
+        const target = peer();
+        const requests = [];
+        const applied = [];
+        const state = { device: target };
+        const render = context.applySysinfo;
+        run("route = 'tool-monitor'");
+        context.document.querySelector = () => null;
+        Object.assign(context, {
+            TextDecoder, $: () => null, $$: () => [],
+            renderConnection() {}, showDirectConnectionCallout() {}, clearDirectConnectionCallout() {},
+            setDeviceView() {}, rememberConnectionOrigin() {}, syncFirmwareUpdateNotice() {},
+            resetMonitorSession() {}, resetMonitorLiveView() {}, otaClose() {},
+            applySysinfo(snapshot) {
+                if (snapshot.device_id) applied.push(snapshot.device_id);
+                render(snapshot);
+            },
+            async fetch(url, { method, signal, body }) {
+                const resource = new URL(url).pathname.split('/').at(-1);
+                requests.push({ method, resource, data: body && JSON.parse(body) });
+                if (resource === 'events') {
+                    return { ok: true, body: new ReadableStream({ start(stream) { state.stream = stream; } }) };
+                }
+                if (resource === 'capabilities' && state.dropHandshake) {
+                    state.stream.close();
+                    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+                }
+                if (resource === 'device' && state.beforeDevice) await state.beforeDevice();
+                const data = {
+                    capabilities: { protocol_version: '1.0', operations: [{ name: 'update_sensing', fields: ['enabled'] }] },
+                    device: state.device,
+                    sensing: method === 'GET' ? { enabled: false } : { accepted: true, code: 'ok', message: '' }
+                };
+                return { ok: true, text: async () => JSON.stringify(data[resource] || {}) };
+            }
+        });
+        const connect = (selection = {}) => context.connectDirect({
+            endpoint: target.addresses[0], deviceId: target.device_id, frontend: target.frontend, ...selection
+        });
+        const sendDevice = info => state.stream.enqueue(new TextEncoder().encode(
+            `event: device\ndata: ${JSON.stringify(info)}\n\n`));
+        return { ...runtime, state, requests, applied, connect, sendDevice, conn: run('conn') };
+    }
+
+    for (const mismatch of [{ device_id: 'abcdef0123456789' }, { frontend: 'matter' }, { device_id: '' }]) {
+        it(`rejects a mismatched ${Object.keys(mismatch)[0]} before adopting SSE or starting sensing (${Object.values(mismatch)[0]})`, async () => {
+            const f = connection();
+            f.state.device = peer(mismatch);
+            f.state.beforeDevice = async () => {
+                f.sendDevice(f.state.device);
+                await assert.rejects(f.run("directClient.request('patch', 'sensing', { enabled: true })"),
+                    error => error.code === 'handshake_required');
+            };
+            await f.connect();
+            assert.deepEqual(f.applied, []);
+            assert.deepEqual(f.requests.map(r => r.resource), ['events', 'capabilities', 'device']);
+            assert.equal(f.conn.status, 'disconnected');
+            assert.equal(f.run('directClient'), null);
+        });
+    }
+
+    it('pins an address-only connection to the verified device across reconnects', async () => {
+        const f = connection();
+        await f.connect({ deviceId: '', frontend: '' });
+        assert.equal(f.conn.deviceId, f.state.device.device_id);
+        assert.equal(f.requests.filter(r => r.resource === 'device').length, 1);
+        assert.deepEqual(f.requests.at(-1), { method: 'PATCH', resource: 'sensing', data: { enabled: true } });
+        f.state.stream.close();
+        f.state.device = peer({ device_id: 'abcdef0123456789' });
+        await f.nextTimer();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.conn.status, 'disconnected');
+        assert.equal(f.applied.includes(f.state.device.device_id), false);
+        assert.equal(f.requests.at(-1).resource, 'device');
+    });
+
+    it('allows another connection after the event stream ends during the first handshake', async () => {
+        const f = connection();
+        f.state.dropHandshake = true;
+        await f.connect();
+        assert.equal(f.conn.status, 'disconnected');
+        f.state.dropHandshake = false;
+        await f.connect();
+        assert.equal(f.conn.status, 'connected');
+        f.sendDevice(peer({ device_id: 'abcdef0123456789' }));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.conn.status, 'disconnected');
+    });
+
+    it('resets MQTT drafts and credential removal on disconnect and device changes', async () => {
+        const f = connection();
+        const fields = Object.fromEntries([...toolContent.configure.matchAll(/id="(cfg-mqtt-[^"]+|cfg-topic-prefix)"/g)]
+            .map(([, id]) => [id, { tagName: 'INPUT', value: '', toggleAttribute() {} }]));
+        f.context.document.getElementById = id => fields[id] || null;
+        Object.assign(f.context, {
+            HTMLSelectElement: class {},
+            MQTT_PRESETS: { home_assistant: { configure: { scheme: 'mqtt', host: 'homeassistant.local', port: '1883' } } },
+            MQTT_FORM_DEFAULTS: { topicPrefix: 'espectre/v1/devices' }
+        });
+        await f.connect();
+        fields['cfg-mqtt-user'].value = 'draft';
+        fields['cfg-mqtt-pass'].value = 'unsaved';
+        fields['cfg-mqtt-host'].value = 'first.local';
+        fields['cfg-topic-prefix'].value = 'first';
+        f.context.teardownConnection('user');
+        assert.equal(fields['cfg-mqtt-pass'].value, '');
+        f.state.device = peer({ device_id: 'abcdef0123456789' });
+        await f.connect({ deviceId: f.state.device.device_id });
+        f.context.applyDirectConfig({ mqtt: { configured: false, host: '' } });
+        let payload;
+        f.context.cfgApply = async (_action, _message, _method, _resource, data) => { payload = data; };
+        await f.context.cfgSaveMqtt();
+        assert.deepEqual({ ...payload }, {
+            scheme: 'mqtt', host: 'homeassistant.local', port: 1883, topic_prefix: 'espectre/v1/devices'
+        });
+        fields['cfg-mqtt-credentials-clear'].checked = true;
+        f.context.adoptDeviceId(peer().device_id);
+        assert.equal(fields['cfg-mqtt-credentials-clear'].checked, false);
+    });
+});
 
 function rawTargetFields(runtime) {
     let selection = 'auto';

@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import io
 from types import SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
 import numpy as np
@@ -691,6 +692,33 @@ def test_collect_bare_hostname_uses_discovered_esphome_port(monkeypatch) -> None
     assert args.expected_discovery_device_id == selected.device_id
 
 
+@pytest.mark.parametrize("port", [None, 80, 61443])
+def test_collect_pins_hostname_and_port_for_control_and_raw_packets(monkeypatch, port):
+    address = "192.168.1.23"
+    monkeypatch.setattr(host.socket, "gethostbyname", lambda _host: address)
+    monkeypatch.setattr(host, "discover_devices", lambda **_kwargs: [])
+    target = f"http://espectre.local:{port}" if port else "espectre.local"
+    args = collect_args(target=target, no_udp=True)
+    host._resolve_collect_target_via_discovery(args)
+    control = MagicMock()
+    control.return_value.__enter__.return_value.request.side_effect = [
+        {"csi": {"protocol_version": 1, "marker": ExternalTrafficGenerator.TRAFFIC_MARKER}},
+        {"accepted": True},
+        {"traffic_generator_mode": "external"},
+    ]
+    receiver, _, _ = host._prepare_raw_http_collection(
+        args, control, csi_io.DirectRawCSIReceiver, ExternalTrafficGenerator)
+    expected_port = port or ESPECTRE_DIRECT_PORT
+    control.assert_called_once_with(f"http://{address}:{expected_port}/espectre/v1")
+    assert receiver.target_port == expected_port
+    received = []
+    receiver.add_callback(received.append)
+    receiver._dispatch_direct_packet(csi_io.CSIPacket(
+        timestamp=20.0, seq_num=1, num_subcarriers=64, iq_raw=np.ones(128, dtype=np.int8), device_id=1,
+    ))
+    assert received[0].source_ip == args.traffic_target == address
+
+
 def test_collect_discovers_only_raw_capable_direct_devices(monkeypatch) -> None:
     raw = discovered_device(frontend="matter", device_id=0x1234)
     no_raw = discovered_device(frontend="native", device_id=0x5678, capabilities=("sensing", "motion"))
@@ -763,7 +791,7 @@ def test_prepare_raw_collection_persists_external_before_constructing_data_plane
             self.kwargs = kwargs
 
     args = SimpleNamespace(
-        direct_endpoint="http://192.168.1.23/espectre/v1",
+        direct_endpoint=discovered_device().endpoint,
         traffic_target="192.168.1.23",
         source_ip="192.168.1.8",
         pps=400,
@@ -789,6 +817,32 @@ def test_prepare_raw_collection_persists_external_before_constructing_data_plane
         assert generator.targets == [args.traffic_target]
         assert generator.kwargs == {"port": 6123, "rate_pps": 400.0, "source_ip": "192.168.1.8"}
     assert port == 6123
+
+
+@pytest.mark.parametrize("actual_id", ["0000000000001234", "0000000000009999", None])
+def test_collect_verifies_discovery_before_persisting_external_mode(monkeypatch, actual_id):
+    selected = discovered_device(port=80)
+    monkeypatch.setattr(host, "discover_devices", lambda **_kwargs: [selected])
+    args = collect_args(target=selected.device_id_text, no_udp=True)
+    host._resolve_collect_target_via_discovery(args)
+    control = MagicMock()
+    client = control.return_value.__enter__.return_value
+    client.request.side_effect = [
+        {"csi": {"protocol_version": 1, "marker": ExternalTrafficGenerator.TRAFFIC_MARKER}},
+        {"device_id": actual_id},
+        {"accepted": True},
+        {"traffic_generator_mode": "external"},
+    ]
+    expected = [call("get", "capabilities"), call("get", "device")]
+    if actual_id == selected.device_id_text:
+        receiver, _, _ = host._prepare_raw_http_collection(
+            args, control, csi_io.DirectRawCSIReceiver, ExternalTrafficGenerator)
+        assert receiver.target_port == selected.port
+        expected += [call("patch", "sensing", {"traffic_generator_mode": "external"}), call("get", "sensing")]
+    else:
+        with pytest.raises(RuntimeError, match="device_id"):
+            host._prepare_raw_http_collection(args, control, csi_io.DirectRawCSIReceiver, ExternalTrafficGenerator)
+    assert client.request.call_args_list == expected
 
 
 def test_prepare_raw_collection_rejects_unconfirmed_persistent_mode() -> None:

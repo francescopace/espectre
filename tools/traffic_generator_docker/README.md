@@ -38,6 +38,8 @@ If the traffic cannot be sent, the status shows **Failed** and the reason, for e
 
 The container searches the network with mDNS when it starts, every five minutes while the web UI is open, and when you select **Search**. If a device is on another VLAN or mDNS does not reach it, enter its IPv4 address and select **Add**; the container remembers it. **Remove** forgets a device added this way. A saved address stays listed as **Unreachable** while nothing answers there, so you can remove it.
 
+The container checks the device ID before applying a change. If another device has taken the address, the change is refused. Select **Search** to refresh the list and check the new device before changing its settings.
+
 Each row shows:
 
 - **Device**: the name, chip, and address. **Unreachable** means the last reading failed; hover over it for the reason.

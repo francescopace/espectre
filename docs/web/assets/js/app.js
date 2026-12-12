@@ -798,6 +798,7 @@
                 void runConnectionAction(() => connectDirect({
                     endpoint: discoveredDevice.dataset.endpoint,
                     deviceId: discoveredDevice.dataset.deviceId,
+                    frontend: discoveredDevice.dataset.frontend,
                     openView: discoveredDevice.closest('espectre-direct-connect')?.dataset.openView
                 }));
                 return;

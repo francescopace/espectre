@@ -25,6 +25,11 @@ All four additions are backward compatible at the source level. Existing integra
 
 ### Fixes
 
+- **Device selection.** The web tools, CLI, and standalone traffic generator check the selected device’s identity before making changes. If a different device takes its IP address, select the device again. Device settings also clears unsaved MQTT credentials when you disconnect.
+- **CSI collection.** `collect` accepts records from targets specified by hostname, preserves explicit HTTP ports, and keeps concurrent recordings in the dataset catalog. The SDK rejects a new session while the previous capture is shutting down and checks that reception resumes after collection.
+- **Sensing recovery.** Matter refreshes occupancy when sensing becomes ready again. Arduino reports motion that continues across a loss of readiness. Micro-ESPectre reports sensing as unavailable during recalibration and when an entire detector window passes without admitted input.
+- **Native events.** When Lightweight adjusts its own threshold, MQTT and Direct HTTP publish the new sensing settings without an extra MQTT motion event.
+- **Browser tools.** You can retry a connection interrupted during the initial handshake. The game’s threshold sliders work even when you open the game before Motion detection.
 - **MicroPython startup.** `micro deploy` verifies staged filenames and bytecode before installing the application and its boot launcher. If power is lost while switching application directories, the launcher restores the previous application on restart.
 - **Collection timing.** `collect` could start before the device was receiving CSI, and decoding could delay outgoing UDP markers. It now waits for fresh samples and sends markers on a separate schedule to keep the requested pace.
 - **USB collection on macOS.** `collect` can recover a stale USB Serial/JTAG connection after a board reset by re-enumerating the selected receiver.
