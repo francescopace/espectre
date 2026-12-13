@@ -244,7 +244,7 @@ espectre:
 
 espectre_direct:
   sdk:
-    version: "3.2.0"
+    version: "3.2.2"
 ```
 
 | Option | Default | Meaning |
@@ -262,7 +262,9 @@ The add-on serves the device and sensing resources, live events, CSI collection,
 
 Direct accepts the motion hit counts that the built-in ESPHome component accepts, even when you select a newer SDK, and lists that range in its capabilities.
 
-The device name, the access point pin, the Wi-Fi settings, and MQTT are not available through the add-on. Manage them in the YAML.
+With SDK 3.2.2 or later, Device settings can scan for access points and set or clear a BSSID pin. SDK 3.2.0 and 3.2.1 provide read-only Wi-Fi status. The add-on saves the pin once the device connects to the selected access point and obtains an IPv4 address. A timeout restores the previous pin. Opening a raw CSI stream during verification or rollback returns HTTP `409`. Retry once the change finishes.
+
+The device name, Wi-Fi credentials, and MQTT are not available through the add-on. Manage them in the YAML.
 
 ### Moving to the built-in component
 

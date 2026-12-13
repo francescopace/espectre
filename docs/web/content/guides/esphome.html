@@ -13,7 +13,7 @@
 
   <details class="page-toc">
     <summary>Sections</summary>
-    <nav aria-label="Guide sections"><strong>On this page</strong><a href="#esphome-choose">Which component</a><a href="#esphome-start">First configuration</a><a href="#esphome-options">Options</a><a href="#esphome-entities">Entities</a><a href="#esphome-radio">Radio settings</a><a href="#esphome-limits">Current limits</a></nav>
+    <nav aria-label="Guide sections"><strong>On this page</strong><a href="#esphome-choose">Which component</a><a href="#esphome-start">First configuration</a><a href="#esphome-options">Options</a><a href="#esphome-entities">Entities</a><a href="#esphome-radio">Radio settings</a><a href="#esphome-limits">Direct API and limits</a></nav>
   </details>
 
   <h2 id="esphome-choose">Built-in or external component</h2>
@@ -116,10 +116,12 @@ button:
     <li>It needs ESP-IDF 5.5.3 or later, or Arduino 3.3.7 or later, on ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, or ESP32-C6.</li>
   </ul>
 
-  <h2 id="esphome-limits">Current limits</h2>
+  <h2 id="esphome-limits">Direct API and current limits</h2>
+  <p>Follow the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-component-built-into-esphome" target="_blank" rel="noopener">Direct API setup</a> to add device discovery, live readings, and raw CSI collection to the built-in component.</p>
   <ul class="checklist">
-    <li>The built-in component has no Direct API of its own. Add the <code>espectre_direct</code> add-on for Motion detection, Find devices, CSI collection, and the <code>./espectre</code> device commands; the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-component-built-into-esphome" target="_blank" rel="noopener">ESPHome guide</a> shows how.</li>
-    <li>With ESPHome 2026.10, the add-on changes only the traffic source and starts a recalibration. Threshold, motion hits, detection profile, packet spacing, and the sensing switch need ESPHome 2026.11. The device name, the access point pin, the Wi-Fi settings, and MQTT stay in your YAML.</li>
+    <li><strong>Recalibration</strong> is always available. The traffic source needs the <code>select</code> platform. From ESPHome 2026.11, <code>select</code> also controls the detection profile and packet spacing, <code>number</code> controls the threshold and motion hits, and <code>switch</code> turns sensing on or off. Threshold changes are temporary.</li>
+    <li>With SDK 3.2.2 or later, open <a href="/tools/device-settings/">Device settings</a> to scan for <strong>access points</strong> on your network, pin one by BSSID, or restore automatic selection. SDK 3.2.0 and 3.2.1 provide read-only Wi-Fi status. Manage the device name, Wi-Fi credentials, and MQTT in YAML.</li>
+    <li>Opening a <strong>raw CSI stream</strong> while the device verifies a new connection or restores the previous pin returns HTTP <code>409</code>. Retry after the change finishes.</li>
   </ul>
   <p>For every option and platform, see the <a href="https://esphome.io/components/espectre/" target="_blank" rel="noopener">ESPHome documentation</a>.</p>
 
