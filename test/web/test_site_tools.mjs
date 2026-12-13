@@ -9,6 +9,7 @@
 import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { crc32 } from 'node:zlib';
 import { createHash, generateKeyPairSync, sign, constants } from 'node:crypto';
 import { verifyCatalog, verifyArtifact, authenticateDownload } from '../../docs/web/assets/js/firmware-auth.mjs';
 import { AnsiUp } from '../../docs/web/node_modules/ansi_up/ansi_up.js';
@@ -2489,6 +2490,9 @@ describe('website tool contracts', () => {
         assert.equal(core.currentFrontend(identity), 'esphome');
         assert.equal(identity.version, '2.8.0-417-g2b49a9c');
         assert.equal(identity.chipFamily, 'ESP32-S3');
+        const startup = 'Project name: espectre\nApp version: 3.2.4';
+        assert.equal(core.serialIdentity(startup), null);
+        assert.equal(core.serialIdentity(startup + '\n').version, '3.2.4');
     });
 
     it('waits for complete version lines and rejects unidentified serial output', () => {
@@ -2550,11 +2554,13 @@ describe('website tool contracts', () => {
     it('stops USB detection at the first successful identity source for each frontend', async () => {
         for (const frontend of ['native', 'matter', 'esphome', 'micro', 'micropython']) {
             const micro = frontend === 'micro' || frontend === 'micropython';
-            for (const source of micro ? ['serial'] : ['improv', 'serial', 'descriptor']) {
+            const sources = micro ? ['serial'] : ['improv', 'serial', 'descriptor'];
+            if (frontend === 'native') sources.push('conflict');
+            for (const source of sources) {
                 const calls = [];
                 const info = {
                     firmware: micro ? (frontend === 'micro' ? 'Micro-ESPectre' : 'MicroPython') : `ESPectre ${frontend}`,
-                    version: micro ? '' : '2.8.0', chipFamily: 'ESP32-S3'
+                    version: micro || source === 'conflict' ? '' : '2.8.0', chipFamily: 'ESP32-S3'
                 };
                 const context = loadFlashRuntime({
                     browserSupport: { flash: true },
@@ -2578,7 +2584,7 @@ describe('website tool contracts', () => {
                     },
                     flashProbeFirmware: async () => {
                         calls.push('serial');
-                        if (source !== 'serial') return null;
+                        if (source !== 'serial' && source !== 'conflict') return null;
                         flash.currentInfo = info;
                         return info;
                     },
@@ -2589,6 +2595,7 @@ describe('website tool contracts', () => {
                     },
                     flashReadInstalledFirmwareInfo: async () => {
                         calls.push('descriptor');
+                        if (source === 'conflict') return { firmware: 'ESPectre ESPHome', version: '3.2.3' };
                         return info;
                     },
                     flashAnyFrontendSupportsChip: (chip) => chip === 'ESP32-S3',
@@ -2709,6 +2716,64 @@ describe('website tool contracts', () => {
                 assert.equal(info, null);
             }
         }
+    });
+
+    it('uses the newest valid OTA selection and withholds conflicting metadata when it is uncertain', async () => {
+        const core = loadFlashCore();
+        const table = new Uint8Array(0xC00);
+        const view = new DataView(table.buffer);
+        // Reverse the application addresses to distinguish slot numbers from flash order.
+        for (const [index, type, subtype, address, size] of [
+            [0, 1, 0, 0xe000, 0x2000], [1, 0, 0x11, 0x10000, 0x1e0000], [2, 0, 0x10, 0x200000, 0x1e0000],
+        ]) {
+            table.set([0xaa, 0x50, type, subtype], index * 32);
+            view.setUint32(index * 32 + 4, address, true);
+            view.setUint32(index * 32 + 8, size, true);
+        }
+        function entry(sequence, state = 2) {
+            const bytes = new Uint8Array(32).fill(0xff);
+            const data = new DataView(bytes.buffer);
+            data.setUint32(0, sequence, true);
+            data.setUint32(24, state, true);
+            data.setUint32(28, crc32(bytes.subarray(0, 4), 0xffffffff), true);
+            return bytes;
+        }
+        function app(version, name = 'espectre') {
+            const header = new Uint8Array(0x100);
+            header[0] = 0xe9;
+            new DataView(header.buffer).setUint32(0x20, 0xabcd5432, true);
+            header.set(new TextEncoder().encode(version), 0x30);
+            header.set(new TextEncoder().encode(name), 0x50);
+            return header;
+        }
+        const identify = async (first, second, slot1 = app('3.2.4')) => {
+            const flash = new Map([
+                [0x8000, table], [0xe000, first], [0xf000, second],
+                [0x10000, slot1], [0x200000, app('3.2.3')],
+            ]);
+            const fixture = flashReadFixture(address => flash.get(address));
+            const info = await core.readInstalledFirmwareInfo(fixture.loader, 'ESP32-S3');
+            assert.equal(fixture.packets.length, 0);
+            return info;
+        };
+        assert.equal((await identify(entry(3), entry(2))).version, '3.2.3');
+        assert.equal((await identify(entry(3), entry(4, 0xffffffff))).version, '3.2.4');
+        const corrupt = entry(4);
+        corrupt[28] ^= 1;
+        for (const unusable of [corrupt, entry(4, 3), entry(4, 4)]) {
+            assert.equal((await identify(entry(3), unusable)).version, '3.2.3');
+        }
+        const erased = new Uint8Array(32).fill(0xff);
+        for (const uncertain of [erased, corrupt, entry(4, 0), entry(4, 1)]) {
+            const info = await identify(erased, uncertain);
+            assert.equal(core.currentFrontend(info), 'esphome');
+            assert.equal(info.version, '');
+            assert.equal(core.firmwareMatches('esphome', info, '3.2.4'), false);
+        }
+        assert.equal((await identify(erased, erased, app('3.2.3'))).version, '3.2.3');
+        assert.equal((await identify(erased, erased, new Uint8Array(256).fill(0xff))).version, '3.2.3');
+        assert.equal(await identify(erased, erased, app('3.2.3', 'espectre-native')), null);
+        assert.equal(await identify(entry(3), entry(4), app('3.2.4', 'unrelated')), null);
     });
 
     it('marks a blank MicroPython-style flash layout as inferred and preserves known descriptor identity', async () => {

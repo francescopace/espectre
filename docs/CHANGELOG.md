@@ -34,7 +34,7 @@ Existing integrations can rebuild against SDK 3.2.3 without code changes.
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
 - **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
 - **CYD-C5 display.** The header follows the active detection profile, including changes made at runtime.
-- **ESPHome firmware versions.** CI checks the version in signed OTA images. The web flasher can read it when Improv metadata is unavailable.
+- **ESPHome firmware versions.** CI checks the version in signed OTA images. The web flasher checks the OTA slot selection before reporting an installed version from flash.
 - **Traffic management.** ESPectre Manager checks known recipients through their Home Assistant controls and pauses discovery when the map is idle. The standalone traffic generator keeps manually saved addresses visible when the device list fills up.
 - **Device selection.** Web tools, the CLI, and the standalone traffic generator verify device identity before making changes. Select the device again if another device takes its IP address. Disconnecting clears unsaved MQTT credentials in **Device settings**.
 - **CSI collection.** `collect` handles hostnames, preserves explicit HTTP ports, and catalogs concurrent recordings. The SDK blocks new sessions during shutdown and checks that reception resumes after collection.

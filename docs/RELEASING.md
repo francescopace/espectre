@@ -43,7 +43,9 @@ OTA key rotation requires USB installation. The v2 software verifier trusts the 
 
 ### Release validation
 
-For ESPHome, the version must fit in 31 UTF-8 bytes. CI rejects longer values before building and checks the signed OTA application descriptor against the requested version. The web flasher reads that field when Improv metadata is unavailable and ignores older descriptors that report the ESPHome calendar version.
+For ESPHome, the version must fit in 31 UTF-8 bytes. CI rejects longer values before building and checks the signed OTA application descriptor against the requested version.
+
+The web flasher checks the startup log only if the Improv probe fails. If the log lacks the ESPHome version, the flasher reads the application descriptor selected by the OTA metadata. When the selection is uncertain, it shows only the information shared by the populated slots. It ignores older descriptors that report the ESPHome calendar version.
 
 Publication CI checks the effective signing configuration, verifies each application signature, and checks that the full USB image contains the same signed application. Before release, validate signed upgrades, wrong-key and corrupt-image rejection, interruptions, startup recovery, and USB migration on each supported target. Native has two OTA slots and a manifest-version check, but no bootloader rollback or startup health-confirmation policy. ESPHome uses its upstream rollback behavior. See [official images and personal builds](SETUP.md#official-images-and-personal-builds) for establishing the initial trust chain through USB.
 

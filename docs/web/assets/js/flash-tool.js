@@ -968,7 +968,7 @@
                 const storedInfo = await flashReadInstalledFirmwareInfo(flash.loader, chip, (message) => {
                     if (operation === flash.operation) flashReportUsbStep(message);
                 });
-                if (storedInfo) {
+                if (storedInfo && (!serialInfo || flashCurrentFrontend(storedInfo) === flashCurrentFrontend(serialInfo))) {
                     flash.currentInfo = storedInfo;
                 }
             }
@@ -1326,51 +1326,85 @@
         }
     }
 
+    function flashEspHomeAppVersion(version) {
+        // Older ESPHome images stamp the framework's calendar version.
+        return /^v?\d{1,3}\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(version) ? version : '';
+    }
+
+    async function flashSelectedOtaApp(loader, partitions) {
+        const otaData = partitions.find(p => p.type === 1 && p.subtype === 0);
+        const slots = partitions.filter(p => p.type === 0 && p.subtype >= 0x10 && p.subtype < 0x20)
+            .sort((a, b) => a.subtype - b.subtype);
+        if (!otaData || otaData.size < 0x2000 || !slots.length
+                || !slots.every((slot, index) => slot.subtype === 0x10 + index)) return null;
+
+        // ESP-IDF stores one esp_ota_select_entry_t at the start of each sector.
+        // Its CRC covers only the little-endian sequence with a 0xffffffff seed.
+        let latest = 0;
+        let confirmed = false;
+        for (const offset of [0, 0x1000]) {
+            const entry = await flashReadFirmwareBytes(loader, otaData.address + offset, 32, 'ota_selection');
+            const sequence = flashUint32(entry, 0);
+            const state = flashUint32(entry, 24);
+            if (sequence === 0xffffffff || sequence <= latest || state === 3 || state === 4) continue;
+            let crc = sequence;
+            for (let bit = 0; bit < 32; bit++) {
+                crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+            }
+            if ((~crc >>> 0) !== flashUint32(entry, 28)) continue;
+            latest = sequence;
+            // A new or unconfirmed update may still roll back on restart.
+            confirmed = state === 2 || state === 0xffffffff;
+        }
+        return confirmed ? slots[(latest - 1) % slots.length] : null;
+    }
+
+    function flashDescriptorInfo(descriptor, partitions, chipFamily) {
+        if (!descriptor) return null;
+        const frontend = flashProjectFrontend(descriptor.projectName);
+        const { version } = descriptor;
+        if (frontend) {
+            return {
+                firmware: FLASH_FIRMWARE_NAMES[frontend],
+                version: frontend === 'esphome' ? flashEspHomeAppVersion(version) : version,
+                chipFamily
+            };
+        }
+        if (descriptor.projectName.toLowerCase() === 'micro-espectre') {
+            return { firmware: 'Micro-ESPectre', version, chipFamily };
+        }
+        if (descriptor.projectName.toLowerCase() === 'micropython') {
+            return { firmware: 'MicroPython', version, chipFamily };
+        }
+        if (!descriptor.projectName && !version && flashHasMicroPythonLayout(partitions)) {
+            return { firmware: 'MicroPython', version: '', chipFamily, inferred: true };
+        }
+        return null;
+    }
+
     async function flashReadInstalledFirmwareInfo(loader, chipFamily, onProgress = () => {}) {
         try {
             onProgress('Reading the flash partition table…');
             const table = await flashReadFirmwareBytes(loader, 0x8000, FLASH_PARTITION_TABLE_LENGTH, 'partition_table');
             const partitions = flashPartitions(table, 0);
-            const appPartitions = partitions
-                .filter((partition) => partition.type === 0x00);
-            let inferredInfo = null;
+            const apps = partitions.filter(partition => partition.type === 0x00);
+            const selected = apps.length > 1 ? await flashSelectedOtaApp(loader, partitions) : null;
+            const appPartitions = selected ? [selected] : apps;
+            let identity = null;
             for (const [index, partition] of appPartitions.entries()) {
                 onProgress('Reading installed firmware (partition ' + (index + 1) + ' of ' + appPartitions.length + ')…');
                 const header = await flashReadFirmwareBytes(
                     loader, partition.address, FLASH_APP_DESCRIPTOR_LENGTH,
                     'firmware_partition_' + (index + 1)
                 );
-                const descriptor = flashAppDescriptor(header);
-                const frontend = descriptor && flashProjectFrontend(descriptor.projectName);
-                if (frontend) {
-                    return {
-                        firmware: FLASH_FIRMWARE_NAMES[frontend],
-                        // Older ESPHome images stamp the framework's calendar version.
-                        version: frontend === 'esphome' && !/^v?\d{1,3}\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(descriptor.version)
-                            ? '' : descriptor.version,
-                        chipFamily: flashNormalizeChip(chipFamily)
-                    };
-                }
-                if (descriptor?.projectName.toLowerCase() === 'micro-espectre') {
-                    return {
-                        firmware: 'Micro-ESPectre', version: descriptor.version,
-                        chipFamily: flashNormalizeChip(chipFamily)
-                    };
-                }
-                if (descriptor?.projectName.toLowerCase() === 'micropython') {
-                    inferredInfo = {
-                        firmware: 'MicroPython', version: descriptor.version,
-                        chipFamily: flashNormalizeChip(chipFamily)
-                    };
-                } else if (descriptor && !descriptor.projectName && !descriptor.version
-                        && flashHasMicroPythonLayout(partitions)) {
-                    inferredInfo = {
-                        firmware: 'MicroPython', version: '',
-                        chipFamily: flashNormalizeChip(chipFamily), inferred: true
-                    };
-                }
+                if (header.every(byte => byte === 0xff)) continue;
+                const info = flashDescriptorInfo(flashAppDescriptor(header), partitions, flashNormalizeChip(chipFamily));
+                // Without a stable slot selection, show only details shared by all populated slots.
+                if (!info || (identity && identity.firmware !== info.firmware)) return null;
+                if (!identity) identity = info;
+                else if (identity.version !== info.version) identity.version = '';
             }
-            return inferredInfo;
+            return identity;
         } catch (error) {
             if (error?.name === 'UsbFlashReadError') throw error;
             // Invalid descriptors leave the installed firmware unidentified.
@@ -1693,7 +1727,7 @@
         const esphomeProject = input.match(/Project francescopace\.espectre version ([^\r\n]+)[\r\n]/);
         const runtime = input.match(/ESPectre (native|Matter) firmware started/i)?.[1]?.toLowerCase();
         const frontend = esphomeProject ? 'esphome' : flashProjectFrontend(project) || runtime;
-        const version = frontend === 'esphome' ? esphomeProject?.[1]?.trim() || '' : appVersion;
+        const version = frontend === 'esphome' ? esphomeProject?.[1]?.trim() || flashEspHomeAppVersion(appVersion) : appVersion;
         if (!frontend || (!version && !runtime)) return null;
         const romChip = input.match(/ESP-ROM:(esp32(?:s2|s3|c3|c5|c6)?)/i)?.[1] || '';
         return {
