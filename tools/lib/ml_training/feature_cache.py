@@ -90,6 +90,10 @@ from tools.lib.host_feature_trackers import (
     ChannelShapeTracker,
     PhaseResidualTracker,
     PhaseShapeTracker,
+    PHASE_STEP_FEATURES,
+    PHASE_COHERENCE_FEATURES,
+    PhaseCoherenceTracker,
+    PhaseStepTracker,
 )
 from tools.lib.high_accuracy_detector import (  # noqa: F401 (re-exported for tests)
     FEATURE_NAMES as EXPORTED_FEATURE_NAMES,
@@ -628,6 +632,15 @@ class StreamingFeatureExtractor:
             PhaseShapeTracker(window_size=l1_capacity, lag=L1_DELTA_LAG)
             if needs_phase_shape(self.candidate_names) else None
         )
+        include_steps = any(name in PHASE_STEP_FEATURES for name in self.candidate_names)
+        if any(name in PHASE_COHERENCE_FEATURES for name in self.candidate_names):
+            self.phase_step_tracker = PhaseCoherenceTracker(
+                SEGMENTATION_WINDOW_SIZE_MS * 1000, include_steps=include_steps
+            )
+        elif include_steps:
+            self.phase_step_tracker = PhaseStepTracker(SEGMENTATION_WINDOW_SIZE_MS * 1000)
+        else:
+            self.phase_step_tracker = None
         self.shape_tracker = (
             ChannelShapeTracker(
                 window_size=l1_capacity,
@@ -703,6 +716,7 @@ class StreamingFeatureExtractor:
     def process_packet(self, csi_data, packet=None, timestamp_us=None):
         needs_timestamp = (
             self.production_extractor.shape_trajectory_tracker is not None
+            or self.phase_step_tracker is not None
             or self.shape_trajectory_tracker is not None
             or self.fine_shape_trajectory_tracker is not None
         )
@@ -733,6 +747,8 @@ class StreamingFeatureExtractor:
             self.phase_tracker.process_packet(csi_data)
         if self.phase_shape_tracker is not None:
             self.phase_shape_tracker.process_packet(csi_data)
+        if self.phase_step_tracker is not None:
+            self.phase_step_tracker.process_packet(csi_data, resolved_timestamp)
         if self.shape_tracker is not None:
             self.shape_tracker.process_packet(csi_data)
         if self.shape_trajectory_tracker is not None:
@@ -779,6 +795,7 @@ class StreamingFeatureExtractor:
                 ),
                 fine_shape_trajectory_tracker=self.fine_shape_trajectory_tracker,
                 phase_shape_tracker=self.phase_shape_tracker,
+                phase_step_tracker=self.phase_step_tracker,
             ),
         )
 

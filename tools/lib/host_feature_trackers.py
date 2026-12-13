@@ -22,6 +22,7 @@ from .bootstrap import setup_paths
 setup_paths()
 
 from tools.lib.csi_features import L1_DELTA_LAG  # pyright: ignore[reportMissingImports]
+from tools.lib.temporal_csi_sampler import UINT32_MODULUS
 
 # HT20 data and pilot bins in the centered convention the loaders normalize to:
 # DC sits at bin 32 and the guard bands at 0..3 and 61..63. Coherence reads the
@@ -101,6 +102,17 @@ AMPLITUDE_PROFILE_FEATURES = (
 PHASE_FEATURES = (
     'phase_resid_lag_ratio',
     'phase_closure_var_std',
+)
+PHASE_STEP_FEATURES = (
+    'phase_step_median',
+    'phase_step_normalized',
+)
+PHASE_COHERENCE_FEATURES = (
+    'phase_temporal_coherence',
+    'phase_split_consistency',
+    'phase_spatial_coherence',
+    'phase_amplitude_coupling',
+    'phase_spatial_consistency',
 )
 PHASE_SHAPE_FEATURES = (
     'phase_curv_lag_ratio',
@@ -1898,6 +1910,195 @@ def _weighted_phase_displacement(current, reference) -> Optional[float]:
         return None
     angle = np.abs(np.angle(phasor * np.conj(reference_phasor)))
     return float(np.dot(pair_weight, angle) / (np.pi * total))
+
+
+class PhaseStepTracker:
+    """Relative phase motion across completed 100 ms bins on the device clock.
+
+    Compute both scalars once per bin. The absolute step uses the full set of
+    valid pair transitions. The second divides it by within-bin circular scatter.
+    """
+
+    BIN_US = 100_000
+    _den, _num = np.triu_indices(len(HT20_LIVE_BINS), 1)
+
+    def __init__(self, window_us: int):
+        self._width = window_us // self.BIN_US
+        if self._width < 2:
+            raise ValueError("Phase steps require at least two bins")
+        self._start = None
+        self._packets = []
+        self._previous = None
+        self._steps = deque(maxlen=self._width - 1)
+        self._scatter = deque(maxlen=self._width)
+        self.step = self.normalized = 0.0
+
+    def _phase_profiles(self):
+        if not self._packets:
+            return None
+        iq = np.asarray(self._packets, dtype=np.float64)
+        self._packets.clear()
+        z = iq[:, 1::2][:, HT20_LIVE_BINS] + 1j * iq[:, ::2][:, HT20_LIVE_BINS]
+        amplitude = np.abs(z)
+        rms = np.sqrt(np.mean(amplitude ** 2, axis=1, keepdims=True))
+        good = (amplitude > 0) & (amplitude >= 0.1 * rms)
+        z[~good] = 0
+        slope = np.angle(np.sum(z[:, _LIVE_LEFT] * z[:, _LIVE_RIGHT].conj(), axis=1))
+        # Normalize before averaging. A common rotation disappears in each
+        # conjugate product, including the arbitrary origin of the phase ramp.
+        unit = np.divide(z, amplitude, out=np.zeros_like(z), where=good)
+        unit *= np.exp(-1j * slope[:, None] * _BIN_INDEX)
+        return unit, good, amplitude, rms
+
+    def _finish_bin(self, profiles):
+        if profiles is None:
+            self._previous = None
+            self._steps.append(np.empty(0))
+            self._scatter.append(np.empty(0))
+            return
+        unit, good, _, _ = profiles
+        valid = good.astype(np.float64)
+        counts = (valid.T @ valid)[self._num, self._den]
+        sums = (unit.T @ unit.conj())[self._num, self._den]
+        means = sums / np.maximum(counts, 1)
+        if self._previous is not None:
+            delta = means * self._previous.conj()
+            self._steps.append(np.abs(np.angle(delta[np.abs(delta) > 1e-12])))
+        else:
+            self._steps.append(np.empty(0))
+        self._previous = means
+        # Unbiased mean squared distance from the complex mean. One sample
+        # gives a direction but no estimate of dispersion.
+        n = counts[counts > 1]
+        variance = (1 - np.abs(means[counts > 1]) ** 2) * n / (n - 1)
+        self._scatter.append(np.maximum(variance, 0))
+
+    def _score(self):
+        steps = np.concatenate(self._steps)
+        scatter = np.concatenate(self._scatter)
+        self.step = float(np.median(steps)) if steps.size else 0.0
+        noise = float(np.sqrt(np.median(scatter))) if scatter.size else 0.0
+        # A missing or numerically zero denominator gives no usable ratio.
+        self.normalized = self.step / noise if noise > 1e-7 else 0.0
+
+    def process_packet(self, csi_data, timestamp_us: int):
+        if self._start is None:
+            self._start = int(timestamp_us)
+        elapsed = ((int(timestamp_us) - self._start) % UINT32_MODULUS) // self.BIN_US
+        if elapsed > 0:
+            # Missing bins age the window and break adjacency. Never bridge
+            # a gap or use packets from the still-open bin in its own score.
+            for _ in range(min(elapsed, self._width + 1)):
+                self._finish_bin(self._phase_profiles())
+            self._start += elapsed * self.BIN_US
+            self._score()
+        end = 2 * (HT20_LIVE_BINS[-1] + 1)
+        if csi_data is not None and len(csi_data) >= end:
+            self._packets.append(np.array(csi_data[:end]))
+
+
+class PhaseCoherenceTracker(PhaseStepTracker):
+    """Signed phase changes across time, disjoint packet subsets, and tones."""
+
+    _low_modes = np.sqrt(2 / len(HT20_LIVE_BINS)) * np.cos(
+        np.pi * np.arange(1, 6)[:, None] * (np.arange(len(HT20_LIVE_BINS)) + 0.5)
+        / len(HT20_LIVE_BINS)
+    )
+
+    def __init__(self, window_us: int, *, include_steps=False):
+        super().__init__(window_us)
+        self._include_steps = include_steps
+        self._last_bin = None
+        self._directions = deque(maxlen=2)
+        self._persistence = deque(maxlen=max(0, self._width - 3))
+        self._transitions = deque(maxlen=self._width - 1)
+        self.values = dict.fromkeys(PHASE_COHERENCE_FEATURES, 0.0)
+
+    @staticmethod
+    def _cosine(left, right):
+        # A varying phase can amplify roundoff in a constant amplitude profile.
+        # Each vector must carry measurable variation on its own.
+        left_power, right_power = left @ left, right @ right
+        if min(left_power, right_power) <= 1e-16:
+            return 0.0
+        return float(np.clip((left @ right) / np.sqrt(left_power * right_power), -1, 1))
+
+    def _split_bin(self, profiles):
+        if profiles is None:
+            return None
+        unit, good, amplitude, rms = profiles
+        # Rotations cancel before averaging, independently in each half.
+        if not good.any():
+            return None
+        even, odd = unit[::2], unit[1::2]
+        a = (even.T @ even.conj())[self._num, self._den]
+        b = (odd.T @ odd.conj())[self._num, self._den]
+        profile = np.divide(amplitude, rms, out=np.zeros_like(amplitude), where=rms > 0)
+        return np.stack((a + b, a, b)), profile.mean(axis=0)
+
+    def _spatial_fraction(self, step, valid):
+        # Reconstruct each tone's signed change relative to its usable peers.
+        size = len(HT20_LIVE_BINS)
+        change = np.bincount(self._num, step, minlength=size) - np.bincount(
+            self._den, step, minlength=size
+        )
+        count = np.bincount(self._num, valid, minlength=size) + np.bincount(
+            self._den, valid, minlength=size
+        )
+        change /= np.maximum(count, 1)
+        change -= change.mean()
+        power = change @ change
+        low = self._low_modes @ change
+        return float((low @ low) / power) if power > 1e-16 else 0.0
+
+    def _finish_bin(self, profiles):
+        if self._include_steps:
+            super()._finish_bin(profiles)
+        current = self._split_bin(profiles)
+        previous, self._last_bin = self._last_bin, current
+        direction = persistence = transition = None
+        if previous is not None and current is not None:
+            product = current[0] * previous[0].conj()
+            valid = np.abs(product) > 1e-12
+            step, even, odd = np.angle(np.where(valid, product, 0.0))
+            if valid[0].any():
+                direction = (step, valid[0])
+                # The two changes use four distinct bins. Do not span gaps.
+                if len(self._directions) == 2 and all(self._directions):
+                    older, mask = self._directions[0]
+                    common = valid[0] & mask
+                    if common.any():
+                        persistence = self._cosine(step[common], older[common])
+                common = valid[1] & valid[2]
+                split = self._cosine(even[common], odd[common]) if common.any() else None
+                transition = (
+                    split,
+                    self._spatial_fraction(step, valid[0]),
+                    np.sqrt((step @ step) / valid[0].sum()),
+                    np.linalg.norm(current[1] - previous[1]),
+                )
+        self._directions.append(direction)
+        self._persistence.append(persistence)
+        self._transitions.append(transition)
+
+    def _score(self):
+        if self._include_steps:
+            super()._score()
+        rows = [r for r in self._transitions if r is not None]
+        temporal = [p for p in self._persistence if p is not None]
+        split = [r[0] for r in rows if r[0] is not None]
+        coupling = 0.0
+        if len(rows) >= 3:
+            phase, amplitude = np.array([r[2:] for r in rows]).T
+            coupling = self._cosine(phase - phase.mean(), amplitude - amplitude.mean())
+        self.values['phase_temporal_coherence'] = sum(temporal) / len(temporal) if temporal else 0.0
+        self.values['phase_split_consistency'] = sum(split) / len(split) if split else 0.0
+        self.values['phase_spatial_coherence'] = sum(r[1] for r in rows) / len(rows) if rows else 0.0
+        self.values['phase_amplitude_coupling'] = coupling
+        # A smooth change is credible only to the extent that both packet subsets agree.
+        self.values['phase_spatial_consistency'] = (
+            self.values['phase_spatial_coherence'] * max(0.0, self.values['phase_split_consistency'])
+        )
 
 
 class PhaseShapeTracker:

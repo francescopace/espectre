@@ -202,6 +202,8 @@ def normalized_feature_bounds(preprocessor, feature_names):
         'turb_mad_over_mean_aggr',
         'turb_iqr_over_mean_aggr',
         'turb_p95_over_mean_aggr',
+        'phase_step_median',
+        'phase_step_normalized',
     ):
         if name in feature_names:
             idx = feature_names.index(name)
@@ -210,6 +212,19 @@ def normalized_feature_bounds(preprocessor, feature_names):
         idx = feature_names.index('turb_autocorr')
         lower[idx] = (-1.0 - center[idx]) / scale[idx]
         upper[idx] = (1.0 - center[idx]) / scale[idx]
+    for name in ('phase_temporal_coherence', 'phase_split_consistency',
+                 'phase_spatial_coherence', 'phase_amplitude_coupling',
+                 'phase_spatial_consistency'):
+        if name in feature_names:
+            idx = feature_names.index(name)
+            minimum = 0.0 if name in ('phase_spatial_coherence', 'phase_spatial_consistency') else -1.0
+            maximum = 1.0
+            log_scale = get_preprocessor_log_scale(preprocessor)
+            if log_scale is not None and log_scale[idx] > 0:
+                minimum = 0.0
+                maximum = np.log1p(1.0 / log_scale[idx])
+            lower[idx] = (minimum - center[idx]) / scale[idx]
+            upper[idx] = (maximum - center[idx]) / scale[idx]
     return lower, upper
 
 

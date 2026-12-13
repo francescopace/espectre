@@ -495,6 +495,24 @@ def test_normalized_feature_bounds_clamp_nonnegative_candidates():
     assert np.all(np.isposinf(upper))
 
 
+@pytest.mark.parametrize("skew_threshold", [1.0, 10.0])
+def test_phase_coherence_jitter_bounds_follow_the_fitted_transform(skew_threshold):
+    names = [
+        "phase_temporal_coherence",
+        "phase_split_consistency",
+        "phase_spatial_coherence",
+        "phase_amplitude_coupling",
+        "phase_spatial_consistency",
+    ]
+    # Exercise both log-compressed and uncompressed spatial scores.
+    samples = [[-0.1, -0.5, 0, -0.3, 0]] * 5 + [[0.6, 0.3, 0.9, 0.5, 0.27]]
+    scaler = preprocessing.Log1pStandardScaler(skew_threshold).fit(samples)
+    assert np.all((scaler.log_scale_[[2, 4]] > 0) == (skew_threshold == 1.0))
+    bounds = preprocessing.normalized_feature_bounds(scaler, names)
+    expected = scaler.transform([[-1, -1, 0, -1, 0], [1, 1, 1, 1, 1]])
+    np.testing.assert_allclose(bounds, expected, rtol=1e-6)
+
+
 def test_w5_aggregation_groups_stay_inside_live_ht20_bins():
     groups = aggregation_groups((4, 28, 36, 60), 5)
 

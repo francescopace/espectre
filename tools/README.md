@@ -45,6 +45,7 @@ The tools work with every supported chip. If a chip has no dataset or hardware r
 | `sweep_occupancy_floor.py` | replay reserved pairs while thinning admitted CSI; `--always-evaluate` keeps occupancy holes scored |
 | `benchmark_lightweight_candidate_pairs.py` | screen Lightweight features and combinations without threshold coupling |
 | `analyze_stationary_presence.py` | measure threshold-free false and missed presence on same-session empty and still-presence pairs (R0) |
+| `analyze_presence_phase.py` | test relative phase, complex ratios, and adaptive fusion against amplitude controls on HT20 recordings |
 | `test/cpp/support/benchmark_lightweight_iqr_resources.cpp` | compare host C++ RAM and hot-path cost for the normal- and aggregated-IQR Lightweight finalists |
 | `test/cpp/support/benchmark_detector_resources.cpp` | measure current production Lightweight and High Accuracy host memory, packet cost, inference latency, and nominal CPU load |
 | `replay_lightweight_candidates.py` | fit and replay research-only Lightweight candidates end to end |
@@ -243,10 +244,15 @@ The candidate tools answer different questions:
 | Does a candidate survive causal calibration, clean replay, and packet stress? | `replay_lightweight_candidates.py` |
 | Does adjacent-bin aggregation change channel statistics or detector behavior? | `benchmark_subcarrier_aggregation.py` |
 | Does a still person separate from the same session's empty room? | `analyze_stationary_presence.py` |
+| Does a spectral peak selected on one block persist in the next, and does phase help? | `analyze_presence_phase.py` |
 | How much does a metric move across training seeds? | `analyze_seed_dispersion.py` |
 | Does a selected ML candidate survive the reserved selection roles? | `compare_reserved_selection.py` |
 
 These tools never change production files. Record their conclusions in the [feature analysis](../docs/FEATURES.md), formulas in the [algorithms reference](../docs/ALGORITHMS.md), and use an ADR only for a lasting project decision.
+
+Run `python tools/analyze_presence_phase.py --output-dir /tmp/espectre-phase` for the HT20 presence experiment. Add `--chip C5` for a single chip. The tool writes per-recording phase quality and input hashes to `captures.csv`, all selections and scores to `windows.csv`, and comparisons to `contrasts.csv`. The output directory should be dedicated to this run. Compare methods on rows where `shared` is true. Each adaptive method chooses frequencies and streams in the preceding block of equal length. Consecutive scores share one block. The `paired` scope uses same-device, same-room captures up to an hour apart. Keep `c5_context` (different sessions), `catalog` (recording medians), and `excluded` (stress checks) separate. See the [phase experiment](../docs/FEATURES.md#relative-phase-for-stationary-presence) for the controls and limitations.
+
+Add `--motion-features` to compare [motion features for stationary presence](../docs/FEATURES.md#motion-features-for-stationary-presence) on the same blocks. A feature's name alone denotes its median across disjoint one-second windows. The `_peak` suffix denotes the power fraction at the frequency selected in the preceding block. For these rows, `band_mean` in `windows.csv` is the current block's mean fraction across all eligible frequencies. The corresponding `_band` rows in `contrasts.csv` show how well that average separates empty and still recordings without selecting a peak. The `r0_energy` control measures amplitude micro-motion. This offline analysis includes previously inspected presence recordings across dataset roles. It does not fit a model.
 
 Candidate replay follows the dataset roles: a recording without a role is excluded, and `--include-train-empty` never uses it for training.
 

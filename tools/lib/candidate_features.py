@@ -34,6 +34,8 @@ from .host_feature_trackers import (
     L1_SERIES_FEATURES,
     PHASE_FEATURES,
     PHASE_SHAPE_FEATURES,
+    PHASE_STEP_FEATURES,
+    PHASE_COHERENCE_FEATURES,
     PROMOTED_CHANNEL_SHAPE_FEATURES,
     PROMOTED_CHANNEL_SHAPE_TRAJECTORY_FEATURES,
     SPECTRAL_FEATURES,
@@ -44,6 +46,8 @@ from .host_feature_trackers import (
     ChannelShapeTracker,
     PhaseResidualTracker,
     PhaseShapeTracker,
+    PhaseStepTracker,
+    PhaseCoherenceTracker,
     turbulence_band_power_ratio,
 )
 
@@ -53,6 +57,8 @@ CANDIDATE_FEATURES: Tuple[str, ...] = (
     + AGGREGATED_SPECTRAL_FEATURES
     + PHASE_FEATURES
     + PHASE_SHAPE_FEATURES
+    + PHASE_STEP_FEATURES
+    + PHASE_COHERENCE_FEATURES
     + CHANNEL_SHAPE_FEATURES
     + CLASSIC_ONLY_CHANNEL_SHAPE_FEATURES
     + L1_SERIES_FEATURES
@@ -76,6 +82,8 @@ FEATURE_PROVIDER_VERSIONS = {
     'aggregated_turbulence_series': 1,
     'phase_residual': 1,
     'phase_shape': 1,
+    'phase_step': 1,
+    'phase_coherence': 2,
     'channel_shape': 1,
     'channel_shape_trajectory': 1,
     'fine_channel_shape_trajectory': 1,
@@ -98,6 +106,10 @@ def candidate_feature_provider(feature_name: str) -> str:
         return 'phase_residual'
     if name in PHASE_SHAPE_FEATURES:
         return 'phase_shape'
+    if name in PHASE_STEP_FEATURES:
+        return 'phase_step'
+    if name in PHASE_COHERENCE_FEATURES:
+        return 'phase_coherence'
     shape_features = (
         CHANNEL_SHAPE_FEATURES
         + CLASSIC_ONLY_CHANNEL_SHAPE_FEATURES
@@ -273,6 +285,7 @@ def candidate_values(
     l1_series: Sequence[float] = None,
     fine_shape_trajectory_tracker=None,
     phase_shape_tracker: PhaseShapeTracker = None,
+    phase_step_tracker: PhaseStepTracker = None,
 ) -> Dict[str, float]:
     """Evaluate the requested candidates from their preprocessed trackers."""
     values: Dict[str, float] = {}
@@ -458,6 +471,17 @@ def candidate_values(
                     f"{name} needs the sanitized phase tracker"
                 )
             values[name] = phase_tracker.phase_closure_variance_std()
+        elif name in PHASE_COHERENCE_FEATURES:
+            if not isinstance(phase_step_tracker, PhaseCoherenceTracker):
+                raise ValueError(f"{name} needs the phase coherence tracker")
+            values[name] = phase_step_tracker.values[name]
+        elif name in PHASE_STEP_FEATURES:
+            if phase_step_tracker is None:
+                raise ValueError(f"{name} needs the phase-step tracker")
+            if name == 'phase_step_median':
+                values[name] = phase_step_tracker.step
+            elif name == 'phase_step_normalized':
+                values[name] = phase_step_tracker.normalized
         elif name in PHASE_SHAPE_FEATURES:
             if phase_shape_tracker is None:
                 raise ValueError(

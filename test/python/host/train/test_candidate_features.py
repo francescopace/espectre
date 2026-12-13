@@ -16,10 +16,14 @@ from tools.lib.ml_training import (
     feature_cache,
 )
 from tools.lib.candidate_features import CANDIDATE_FEATURES, candidate_values
+from tools.lib.temporal_csi_sampler import UINT32_MODULUS
 from tools.lib.host_feature_trackers import (
     AmplitudeProfileTracker,
     FineChannelShapeTrajectoryTracker,
     HT20_LIVE_BINS,
+    PHASE_COHERENCE_FEATURES,
+    PhaseCoherenceTracker,
+    PhaseStepTracker,
 )
 
 
@@ -170,6 +174,111 @@ def test_fine_trajectory_ignores_packet_gain_and_resets() -> None:
     assert max(observed) > 0
     baseline.reset()
     assert candidate_values([name], fine_shape_trajectory_tracker=baseline)[name] == 0
+
+
+def test_phase_steps_cancel_packet_gain_rotation_and_linear_phase() -> None:
+    rng = np.random.default_rng(20261212)
+    tone = np.arange(64) - 32
+    clean = PhaseStepTracker(1_000_000)
+    transformed = PhaseStepTracker(1_000_000)
+    for i in range(111):
+        z = np.exp(1j * (0.03 * i * np.cos(tone / 5) + rng.normal(0, 0.02, 64)))
+        gain = 2 ** rng.uniform(-2, 2)
+        rotation = rng.uniform(-np.pi, np.pi) + rng.uniform(-0.2, 0.2) * tone
+        for tracker, channel in ((clean, z), (transformed, gain * z * np.exp(1j * rotation))):
+            iq = np.column_stack((channel.imag, channel.real)).ravel()
+            tracker.process_packet(iq, i * 10_000)
+        assert transformed.step == pytest.approx(clean.step, abs=1e-10)
+        assert transformed.normalized == pytest.approx(clean.normalized, abs=1e-10)
+    assert clean.step > 0
+    assert clean.normalized > 0
+
+
+def test_phase_coherence_cancels_packet_gain_rotation_and_linear_phase() -> None:
+    rng = np.random.default_rng(20261212)
+    tone = np.arange(64) - 32
+    clean = PhaseCoherenceTracker(1_000_000, include_steps=True)
+    transformed = PhaseCoherenceTracker(1_000_000)
+    steps = PhaseStepTracker(1_000_000)
+    for i in range(121):
+        amplitude = 1 + 0.3 * np.sin(tone / 3 + i / 30)
+        z = amplitude * np.exp(1j * (0.03 * i * np.cos(tone / 5) + rng.normal(0, 0.02, 64)))
+        gain = 2 ** rng.uniform(-2, 2)
+        rotation = rng.uniform(-np.pi, np.pi) + rng.uniform(-0.2, 0.2) * tone
+        for tracker, channel in ((clean, z), (steps, z), (transformed, gain * z * np.exp(1j * rotation))):
+            iq = np.column_stack((channel.imag, channel.real)).ravel()
+            tracker.process_packet(iq, i * 10_000)
+        assert transformed.values == pytest.approx(clean.values, abs=1e-10)
+        expected = clean.values["phase_spatial_coherence"] * max(
+            0.0, clean.values["phase_split_consistency"]
+        )
+        assert clean.values["phase_spatial_consistency"] == pytest.approx(expected)
+        assert clean.step == steps.step
+        assert clean.normalized == steps.normalized
+    assert all(abs(clean.values[name]) > 1e-6 for name in PHASE_COHERENCE_FEATURES)
+
+
+def test_spatial_consistency_rejects_smooth_opposing_phase_changes() -> None:
+    tracker = PhaseCoherenceTracker(1_000_000)
+    n = len(HT20_LIVE_BINS)
+    shape = np.cos(2 * np.pi * (np.arange(n) + 0.5) / n)
+    # Changes are smooth across tones but point in opposite directions in each half.
+    for i, displacement in enumerate((0.0, 0.0, 0.3, -0.1, 0.0)):
+        channel = np.ones(64, dtype=complex)
+        channel[list(HT20_LIVE_BINS)] = np.exp(1j * displacement * shape)
+        iq = np.column_stack((channel.imag, channel.real)).ravel()
+        tracker.process_packet(iq, i * tracker.BIN_US // 2)
+    assert tracker.values["phase_spatial_coherence"] == pytest.approx(1.0)
+    assert tracker.values["phase_split_consistency"] == pytest.approx(-1.0)
+    assert tracker.values["phase_spatial_consistency"] == 0.0
+
+
+def test_phase_coupling_ignores_roundoff_in_constant_amplitude() -> None:
+    tracker = PhaseCoherenceTracker(1_000_000)
+    for i, gain in enumerate(np.random.default_rng(42).uniform(0.1, 10, 101)):
+        # Both phasors have magnitude five. Only the phase pattern changes.
+        z = np.where(np.arange(64) % (2 + (i // 10) % 9), 5, 3 + 4j)
+        iq = np.column_stack((z.imag, z.real)).ravel()
+        tracker.process_packet(iq * gain, i * 10_000)
+        assert tracker.values["phase_amplitude_coupling"] == 0
+
+
+def test_phase_coherence_uses_disjoint_closed_bins_and_forgets_gaps() -> None:
+    tracker = PhaseCoherenceTracker(1_000_000)
+    shape = np.cos(2 * np.pi * (np.arange(56) + 0.5) / 56)
+    for index, displacement in enumerate((0.0, 0.1, 0.2, 0.1, 0.0)):
+        channel = np.ones(64, dtype=complex)
+        channel[list(HT20_LIVE_BINS)] = np.exp(1j * displacement * shape)
+        iq = np.column_stack((channel.imag, channel.real)).ravel()
+        for offset in (0, 50_000):
+            tracker.process_packet(iq, index * tracker.BIN_US + offset)
+        if index < 4:
+            assert tracker.values["phase_temporal_coherence"] == 0
+    # The first and third increments point in opposite directions.
+    assert tracker.values["phase_temporal_coherence"] == pytest.approx(-1)
+    assert tracker.values["phase_split_consistency"] == pytest.approx(1)
+    assert tracker.values["phase_spatial_coherence"] == pytest.approx(1)
+    assert tracker.values["phase_amplitude_coupling"] == 0
+    tracker.process_packet(iq, 2_000_000)
+    assert tracker.values == dict.fromkeys(PHASE_COHERENCE_FEATURES, 0.0)
+
+
+@pytest.mark.parametrize("start", [0, UINT32_MODULUS - PhaseStepTracker.BIN_US])
+def test_phase_steps_only_use_adjacent_closed_bins(start) -> None:
+    tracker = PhaseStepTracker(1_000_000)
+    first = np.tile([0, 12], 64)
+    second = first.copy()
+    second[::4] = 4
+    tracker.process_packet(first, start)
+    tracker.process_packet(second, (start + tracker.BIN_US) % UINT32_MODULUS)
+    assert tracker.step == 0
+    tracker.process_packet(first, (start + 2 * tracker.BIN_US) % UINT32_MODULUS)
+    assert tracker.step > 0
+    assert tracker.normalized == 0  # No within-bin dispersion estimate.
+    tracker.process_packet(second, 2_000_000)
+    tracker.process_packet(first, 2_000_000 + tracker.BIN_US)
+    assert tracker.step == 0
+    assert tracker.normalized == 0
 
 
 def test_streaming_extractor_evaluates_every_host_candidate() -> None:

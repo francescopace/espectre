@@ -81,7 +81,11 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [`chan_coh_lag_ratio`](#chan_coh_lag_ratio) | Research | Reopen only with new independent data that resolves the quiet tail without post-hoc exclusions. |
 | [`phase_resid_lag_ratio`](#phase_resid_lag_ratio) | Research | Needs a targeted phase hypothesis and better C5 stationary coverage. |
 | [`phase_closure_var_std`](#phase_closure_var_std) | Research | Reopen only if phase curvature has a task-specific role beyond generic motion. |
-| [Offset-free phase-shape lag ratios](#offset-free-phase-shape-lag-ratios) | Rejected | At chance for motion; reopen phase only for stationary presence. |
+| [Offset-free phase-shape lag ratios](#offset-free-phase-shape-lag-ratios) | Rejected | Packet-to-packet phase lag ratios were at chance on the worst pairs. |
+| [Relative phase steps for motion](#relative-phase-steps-for-motion) | Rejected | Adding phase gave no consistent gain across seeds. Replacing ZCR reduced quiet alarms but lost motion sensitivity on C5. |
+| [Relative phase coherence for motion](#relative-phase-coherence-for-motion) | Research | Spatial coherence improved CV and C5 sensitivity on every seed, but added C6 alarms and reduced recall on two 70% replays. |
+| [Combining spatial coherence and split consistency](#combining-spatial-coherence-and-split-consistency) | Research | Two separate inputs improved worst-session recall in CV. Both combinations lost C6 and S3 recall at 70% occupancy. |
+| [Replacing ZCR with both phase inputs](#replacing-zcr-with-both-phase-inputs) | Rejected | Both orders improved the weakest CV recall but increased median quiet alarms at recorded cadence. Five of six fits regressed on S3 at 70% occupancy. |
 | [`chan_shape_coherent_innovation_contrast`](#chan_shape_coherent_innovation_contrast) | Rejected | Rejected: no cross-domain gain despite strong within-session ranking. |
 | [`chan_shape_coherent_displacement_ratio`](#chan_shape_coherent_displacement_ratio) | Rejected | Nearly absent during the new C5 misses, while active on the S3 quiet disturbance. |
 | [`chan_shape_intraband_innovation_energy`](#chan_shape_intraband_innovation_energy) | Rejected | Small C5 recovery does not offset the grouped FP regression and added occupancy quiet alarms. |
@@ -90,6 +94,7 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Augmentation at the minimum valid occupancy](#occupancy-70-base-rate-scale-floor) | Production | In production; the training guide has the active recipe. |
 | [Occupancy as a validation boundary](#occupancy-70-promotion-gate) | Production | Occupancy-70% thinned replays now block promotion. |
 | [Lightweight feature selection under sparse sampling](#occupancy-70-lightweight-pair-rescreen) | Production | Retain `turb_autocorr + turb_iqr_over_mean_aggr`. |
+| [Relative phase in Lightweight](#relative-phase-in-lightweight) | Rejected | Normalized phase helped one weak C5 link at 70% occupancy, but replacing aggregated IQR increased empty-room alarms and reduced overall recall. |
 | [Excess path with the production Lightweight pair](#current-pair-classic-excess-path-triplet) | Rejected | Too permissive on an unseen stationary session. |
 | [Ordinal turnover with the production Lightweight pair](#current-pair-classic-rank-gap-triplet) | Research | Kept as evidence: guarded ordinal channel-shape turnover was the best third axis found. |
 | [Cross-subcarrier ratios with the production Lightweight pair](#current-pair-classic-cross-subcarrier-ratio-triplet) | Rejected | Less robust than rank turnover and fails the primary clean screen. |
@@ -109,6 +114,10 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [`gesture_random_kernel_ppv`](#gesture_random_kernel_ppv) | Planned | Keep host-only under `tools/` with `--no-export` after the high-rate path is stable. |
 | [Trusted profile-scale correction](#trusted-profile-scale-correction) | Deferred | Revisit only if a supported SDK and protocol expose the measured value consistently across chips. |
 | [Narrowband micro-motion energy](#narrowband-micro-motion-energy) | Deferred | The paired probe cannot separate presence from session drift; R0 needs empty, presence, empty sessions. |
+| [Relative phase for stationary presence](#relative-phase-for-stationary-presence) | Research | C5 phase is stable after slope correction. Adaptive fusion ranks empty above presence on the worst paired recording. |
+| [Motion features for stationary presence](#motion-features-for-stationary-presence) | Research | Slow variation in phase–amplitude correlation warrants a controlled repeat. Spatial coherence changed direction across devices. |
+| [Empty-room calibration for stationary presence](#empty-room-calibration-for-stationary-presence) | Research | Profile distance complements micro-motion energy, but a second empty session can trigger continuous false presence. |
+| [Updating the empty reference and detecting exit](#updating-the-empty-reference-and-detecting-exit) | Research | Keep a fixed reference for now. Rechecking presence after motion reduced post-exit errors on average but hurt the worst three-link configuration. |
 | [Delay/Doppler or CIR dynamics](#delaydoppler-or-cir-dynamics) | Deferred | Revisit only when the sensing contract can support and validate the map. |
 
 ### `chan_coh_lag_ratio`
@@ -150,6 +159,113 @@ This inventory groups formulations, related runtime settings, and ablations by p
 **Evidence:** Single-feature probe of 2026-10-24, scored per pair. The two pure phase views had a worst-pair AUC of about `0.48-0.50` on every chip. In motion their median ratio was about `1.01-1.03`, below the empty-room q95 of about `1.05`: within one 10 ms step the phase already decorrelates or is dominated by noise, so the lag ratio saturates near `1`. The complex view's strength came from amplitude: the amplitude-only ablation scored AUC `0.997` against `0.994` for the complex view, and `0.990` against `0.956` at 70% occupancy. `amp_slope_lag_ratio` beat `l1_delta` as a single feature but correlated with it at `r=0.98`. The corpus split, seed, and multi-feature fit were not recorded
 
 **Decision:** Rejected for motion: the phase views are at chance, and the amplitude view duplicates `l1_delta`. Phase may still matter for stationary presence, where it needs paired empty and presence sessions rather than another lag ratio
+
+### Relative phase steps for motion
+
+The host-only [phase step tracker](../tools/lib/host_feature_trackers.py) estimates the phase ramp from the sum of adjacent conjugate products across the 56 live HT20 tones, skipping DC. It removes the ramp, normalizes each usable tone to unit magnitude, and averages all 1,540 pairwise conjugate products in 100 ms bins. A positive packet gain cancels before averaging. A common rotation cancels within each pair. The sole amplitude guard rejects zero tones and those below 10% of the packet RMS. Unlike the [stationary presence probe](#relative-phase-for-stationary-presence), this tracker has no absolute clipping threshold.
+
+- `phase_step_median` measures motion as the median absolute wrapped angle in radians between adjacent completed bins over one second. Missing bins break adjacency.
+- `phase_step_normalized` divides the same step by the square root of the median within-bin phasor variance. For a pair with mean phasor `m` and `n > 1` samples, the variance is `n (1 − |m|²) / (n − 1)`. Motion inside a bin can also increase this denominator. An unavailable or near-zero denominator (at most `1e-7`) yields zero. Neither feature was zero on the clean training rows.
+
+**Invariance and separation.** On the two C5 selection pairs, multiplying each packet by an independent log-uniform gain from 0.25 to 4 (seed `20261212`) changed neither feature by more than `2e-13` in float64. Rounding and clipping to int8 after scaling reduced hobby-room AUC from 0.997 to 0.981 for the step and from 0.987 to 0.953 for the normalized step. This stress test models an extra quantization pass. The step outperformed the normalized step as a standalone score on each of the eight selection pairs. Worst-pair AUC was 0.925 vs. 0.881 at recorded cadence and 0.896 vs. 0.834 at 70% occupancy.
+
+**Training.** The 2026-12-12 comparison used catalog SHA-256 `ce84ae576cb6cc902d518f30cd30dfcb7b3981cbfb9e814ab6875c3e033876a2`, 61 training files, 34 lineage groups, 745,333 original rows, and 611,354 train-only augmented rows. On clean training rows, the step and normalized step had label correlations of 0.450 and 0.713, respectively. Linear reconstruction from the eight existing inputs reached R² of 0.284 and 0.602. The comparison used `train_ml_model.py --augment --no-export --evaluate-selection` with `base,drift,burst-loss`, packet seeds `20260807` and `20260808`, model seeds `1199541507`, `984322884`, and `1510974389`, hidden widths `24-12`, `log1p_standard`, FP weight 1.75, and batch size 1,024. Additions occupied the ninth position. The swap put normalized phase in the third position, replacing `turb_zcr`. The standard jitter groups follow column positions.
+
+The eight-input control was refitted on the same corpus for each seed. The original and augmented row indices, labels, weights, and shared columns matched across variants. Three-fold grouped CV scored 7,484 blocked windows. Selection covered eight static/motion pairs and seven empty recordings, both at recorded cadence and at 70% occupancy. The host and runtime replay paths agreed on all 35,693 evaluation indices and all eight shared input values. This experiment used no holdout scores and exported no weights.
+
+**Results.** Each cell is the median across three seeds. CV recall and FP use the worst session for each metric in each run. Selection columns show recorded cadence / 70% occupancy. Misses count overlapping motion evaluations below or at the 0.5 threshold, out of 2,786 / 1,974. Alarms count filtered events across the seven empty replays.
+
+| Inputs | CV F1 | Worst CV recall / FP | Worst selection recall | Motion misses | C5 misses | Quiet alarms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eight-input control | 98.527% | 81.61% / 3.68% | 97.99% / 97.79% | 24 / 21 | 7 / 9 | 2 / 2 |
+| Remove ZCR | 98.597% | 81.61% / 3.68% | 97.70% / 97.42% | 29 / 19 | 11 / 9 | 2 / 1 |
+| Add phase step | 98.504% | 81.61% / 2.52% | 97.99% / 97.72% | 23 / 24 | 8 / 10 | 2 / 1 |
+| Add normalized step | 98.551% | 81.61% / 3.07% | 97.99% / 97.42% | 25 / 21 | 8 / 10 | 2 / 1 |
+| Replace ZCR with normalized step | 98.485% | 82.76% / 5.52% | 97.70% / 97.79% | 30 / 17 | 11 / 8 | 1 / 0 |
+
+**Decision.** Keep the eight inputs. The ESP32 hobby-room training pair remained the worst CV recall case in all 15 fits. All variants passed the absolute selection gates. Adding the step regressed at least one 70% replay against the frozen model on each seed. Adding the normalized step raised median CV F1 by 0.024 percentage points but increased normal motion misses on every seed. At seed `1510974389`, its 70% recall on the low-RSSI C5 bedroom pair fell to 95.94%. That pair is a stress diagnostic. Replacing ZCR reduced quiet alarms, all from one S3 living-room recording, while increasing normal C5 misses from 7, 7, and 8 to 11, 11, and 13 in seed order. Three seeds and repeated use of the same selection files limit generalization. Device cost was not measured.
+
+### Relative phase coherence for motion
+
+The host-only [PhaseCoherenceTracker](../tools/lib/host_feature_trackers.py) uses the same packet correction, 100 ms bins, and one-second window as [relative phase steps](#relative-phase-steps-for-motion). It retains the sign of each wrapped pairwise phase change. Empty bins break adjacency. Each score is zero without enough valid observations.
+
+- `phase_spatial_coherence` measures how smoothly phase changes across frequency. For each transition, average the signed changes at each tone relative to its usable peers, remove the mean across tones, and compute the fraction of energy in the first five non-DC DCT modes. Average these fractions over the window.
+- `phase_split_consistency` measures repeatability within the same time interval. Split packets by alternating arrival order inside each bin, compute the phase change vector separately for each half, and average their cosine similarity across transitions.
+- `phase_temporal_coherence` measures persistence of direction. Average cosine similarity between phase changes two transitions apart. Each comparison uses four consecutive bins with no shared packets.
+- `phase_amplitude_coupling` measures whether larger phase changes coincide with larger changes in amplitude shape. Across at least three transitions, correlate the RMS phase change with the L2 distance between bin means of packet-RMS-normalized amplitudes. Both centered vectors must have nonzero energy above the numerical floor.
+
+**Screen.** The 2026-12-12 experiment reused the [phase step corpus, splits, and seeds](#relative-phase-steps-for-motion). The two highest minimum AUCs across the 27 training pairs qualified for separate ninth-input fits. AUC uses higher scores for motion. Correlation with the label and linear reconstruction R² from the eight production inputs use all 745,333 original training rows. The last column shows the minimum AUC across the eight selection pairs at recorded cadence / 70% occupancy.
+
+| Candidate | Median training AUC | Worst training AUC | Label r | R² | Worst selection AUC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Spatial | 0.999 | 0.970 ESP32 | 0.842 | 0.697 | 0.971 / 0.965 C3 |
+| Split | 0.995 | 0.831 ESP32 | 0.800 | 0.694 | 0.925 / 0.918 C3 |
+| Temporal | 0.408 | 0.310 C5 | −0.141 | 0.024 | 0.316 C3 / 0.360 C6 |
+| Coupling | 0.546 | 0.193 C6 | −0.021 | 0.010 | 0.293 / 0.327 C6 |
+
+Temporal coherence decreased with motion on all 27 pairs. Reversing its sign gave a median training AUC of 0.592 and a minimum of 0.501. Coupling changed direction across recordings. Neither qualified for training. Spatial and split coherence correlated most strongly with `turb_autocorr` (0.787 and 0.806). On the C5 training pairs, their minimum AUCs were 0.999 and 0.990.
+
+**Gain.** Independent log-uniform gains from 0.25 to 4 per packet (seed `20261212`) changed all four scores by less than `5e-14` across 2,097 C5 selection evaluations in float64. Rounding and clipping the scaled I/Q samples to int8 lowered spatial AUC from 0.998 to 0.988 and split AUC from 0.986 to 0.964 on the October C5 pair. Scalar gain invariance does not protect against lost precision.
+
+**Error analysis.** On motion evaluations missed by the frozen model, spatial coherence exceeded the paired static recording's 99th percentile on 10/24 evaluations at recorded cadence and 11/17 at 70% occupancy. Split consistency did so on 8/24 and 4/17. These are descriptive counts using recording-specific thresholds. On S3, spatial coherence separated true motion hits from raw false positives in the problematic empty living room with AUC 0.879 / 0.850. The frozen model's probability achieved 0.930 / 0.955.
+
+**C6 transfer check.** The spatial score reached AUC 0.999 between static presence and motion on July 22 in the bedroom. Using the July 12 empty-room recording from the same C6 and room as the negative class lowered AUC to 0.494. Median spatial scores were 0.767 for empty, 0.446 for static presence, and 0.765 for motion. Split consistency retained AUC 0.947 against that empty recording. This comparison across days is a diagnostic using selection and training files. It cannot isolate the cause of the shift. The seven empty selection files include no C5.
+
+**Training.** Each finalist was added separately with `--augment --no-export --evaluate-selection` and the same three seeds as the eight-input controls above. Original and augmented row hashes and all eight shared columns matched the control matrices. The table reports medians across seeds. CV uses three folds grouped by lineage. Replay columns show recorded cadence / 70% occupancy. Misses count overlapping evaluations out of 2,786 / 1,974. Quiet alarms count filtered events.
+
+| Inputs | CV F1 | Worst CV recall / FP | Worst selection recall | Motion misses | C5 misses | Quiet alarms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eight-input control | 98.527% | 81.61% / 3.68% | 97.99% / 97.79% | 24 / 21 | 7 / 9 | 2 / 2 |
+| Add spatial coherence | 98.667% | 83.91% / 4.29% | 98.28% / 97.72% | 23 / 21 | 6 / 7 | 4 / 3 |
+| Add split consistency | 98.526% | 81.61% / 3.07% | 97.99% / 98.10% | 24 / 22 | 8 / 9 | 2 / 1 |
+
+**Decision.** Keep the eight inputs. Spatial coherence remains a research candidate. Relative to the matching control seeds, CV F1 increased by 0.183, 0.140, and 0.227 percentage points. The weakest recall session was the ESP32 hobby room. Spatial coherence reduced C5 misses on every seed at both cadences, but added two alarms on the long C6 bedroom recording at recorded cadence and one at 70% on every seed. At 70%, recall fell relative to the frozen model on both C6 (99.15% to 98.31%) and S3 (98.86% to 97.34–97.72%) on every seed. Seed `1199541507` also exceeded the two-alarm budget on the long S3 recording with three alarms at 70%.
+
+Reject split consistency as a ninth input. It reduced median quiet alarms at 70%, but never reduced total misses at recorded cadence relative to its same-seed control. The experiment reused selection recordings, left the holdout untouched, and measured no device cost. Independent C5 empty-room sessions would help test whether spatial coherence also increases false alarms on C5.
+
+#### Combining spatial coherence and split consistency
+
+The host-only `phase_spatial_consistency` score multiplies the window's spatial coherence by `max(0, phase_split_consistency)`. Smooth phase changes receive less weight when alternating packet subsets disagree. The product inherits both inputs' invariance to positive packet gain. Independent gains from 0.25 to 4 (seed `20261212`) changed the product by less than `2e-15` across 2,097 C5 evaluations. Rounding and clipping to int8 after scaling left July AUC at 0.999 and lowered October AUC from 0.990 to 0.970.
+
+On the C6 bedroom comparison above, the product raised empty-versus-motion AUC from 0.494 for spatial coherence alone to 0.932. Split consistency alone reached 0.947. The product scored 0.997 against the matched static recording. This empty recording motivated the test, so the improvement needs independent confirmation.
+
+Across 27 training pairs, product AUC had a median of 0.998 and a minimum of 0.853 on ESP32. Across eight selection pairs the minimum was 0.934 / 0.931 on C3 at recorded cadence / 70% occupancy. The C5 minima were 0.990 / 0.983. On the original 745,333 training rows, the product correlated with the label at 0.851 and with `l1_delta_lag_ratio` at 0.841. The eight inputs explained 78.7% of its variance by linear regression.
+
+The follow-up used the same recordings, three seeds, grouped CV, and `--augment --no-export --evaluate-selection` settings as above. One variant added the product as input nine. A second gave the network spatial coherence and split consistency separately as inputs nine and ten. Both used the same 0.5 decision threshold and alarm filter.
+
+The eight shared columns matched the controls on the original and augmented training rows and all 35,693 selection evaluations. Values below are medians across the three seeds. Replay columns show recorded cadence / 70% occupancy. Misses count overlapping evaluations. Quiet alarms count filtered events across seven empty recordings.
+
+| Inputs | CV F1 | Worst CV recall / FP | Worst selection recall | Motion misses | C5 misses | Quiet alarms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eight-input control | 98.527% | 81.61% / 3.68% | 97.99% / 97.79% | 24 / 21 | 7 / 9 | 2 / 2 |
+| Add product | 98.595% | 80.46% / 3.07% | 97.70% / 97.88% | 26 / 22 | 7 / 7 | 3 / 1 |
+| Add both separately | 98.737% | 86.21% / 4.91% | 98.28% / 97.72% | 21 / 20 | 7 / 5 | 4 / 2 |
+
+**Decision.** Keep the eight inputs. Reject the product as a ninth input. At recorded cadence it missed 4, 5, and 2 additional motion evaluations relative to the matching control seeds. It triggered one C6 bedroom alarm in two runs and none in the third. The control triggered none there.
+
+Separate inputs remain a research candidate. They improved CV F1 by 0.253, 0.163, and 0.321 percentage points over the matching controls and raised recall on the weakest ESP32 session. At 70%, they reduced C5 misses on every seed. At recorded cadence, they added two C6 bedroom alarms on every seed. All six fits passed the absolute selection gates. Both variants regressed against the frozen model on the same two 70% replays in every run. With separate inputs, C6 recall fell from 99.15% to 98.31% and S3 recall from 98.86% to 97.72%. The holdout remained untouched. C5 empty-room performance and device cost remain unmeasured.
+
+#### Replacing ZCR with both phase inputs
+
+The nine-input follow-up removed `turb_zcr` and retained `phase_spatial_coherence` and `phase_split_consistency` as separate inputs. On the 745,333 original training rows, the other seven production inputs explained 87.58% of ZCR variance by linear regression. Including both phase inputs raised this to 87.61%. ZCR correlated most strongly with `turb_autocorr` (−0.931). These are descriptive training statistics.
+
+The [training jitter](../tools/lib/ml_training/preprocessing.py) uses a shared random draw for inputs 1–3 and a second draw for the remaining inputs. The primary ordering appended both phase inputs to the seven-input control, moving `l1_delta_lag_ratio` into position three. An ordering check put spatial coherence in the original ZCR position and split consistency last, preserving the seven other production positions. Ordering can affect both jitter and network initialization.
+
+Both orders used the [same corpus and three seeds](#relative-phase-steps-for-motion) with `--augment --no-export --evaluate-selection`. The two nine-input matrices matched the ten-input model on all retained columns, sample indices, labels, and weights for original and augmented training rows.
+
+All nine retained columns and evaluation indices matched across 35,693 selection evaluations. The table gives medians across the three seeds. CV recall and FP use the worst session for each metric. Replay columns show recorded cadence / 70% occupancy. Misses count overlapping motion evaluations out of 2,786 / 1,974. Quiet alarms count filtered events across the seven empty files.
+
+| Inputs | CV F1 | Worst CV recall / FP | Worst selection recall | Motion misses | C5 misses | Quiet alarms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Seven without ZCR | 98.597% | 81.61% / 3.68% | 97.70% / 97.42% | 29 / 19 | 11 / 9 | 2 / 1 |
+| Eight-input control | 98.527% | 81.61% / 3.68% | 97.99% / 97.79% | 24 / 21 | 7 / 9 | 2 / 2 |
+| Nine with both phase inputs last | 98.580% | 85.06% / 6.13% | 98.28% / 97.72% | 24 / 18 | 8 / 9 | 4 / 2 |
+| Nine with spatial coherence third | 98.646% | 85.06% / 4.91% | 98.28% / 97.79% | 24 / 19 | 9 / 10 | 3 / 0 |
+| Ten with ZCR and both phase inputs | 98.737% | 86.21% / 4.91% | 98.28% / 97.72% | 21 / 20 | 7 / 5 | 4 / 2 |
+
+**Decision.** Keep the eight-input model. Both orders improved the weakest ESP32 recall in CV, but the worst C6 session had a higher FP rate. Neither reduced median misses at recorded cadence. With both phase inputs last, the C6 bedroom produced two extra alarms on every seed. With spatial coherence third, total quiet alarms were 1, 3, and 3 at recorded cadence and 0, 2, and 0 at 70%, in seed order.
+
+All six fits passed the absolute selection gates. At 70%, C6 recall returned within the allowed margin of the frozen model on every run. S3 recall fell beyond that margin on all three runs with phase inputs last and two with spatial coherence third. Only the latter order at seed `1510974389` passed the paired comparison against the frozen model at both cadences. That run still had three quiet alarms at recorded cadence. The same selection sessions have been reused across experiments, and no C5 empty-room recording was available for selection. The holdout remained untouched. Device cost was not measured.
 
 ### `chan_shape_coherent_innovation_contrast`
 
@@ -242,6 +358,27 @@ The first candidate occupancy gate was invalid because host column-cache identit
 **Evidence:** The occupancy-70% 8F SHAP ranking already places aggregated IQR (`30.1%`) and autocorrelation (`20.3%`) first among production inputs; ZCR (`8.6%`) is collinear with autocorrelation (`\|r\|=0.926`), and lag ratio (`17.6%`) reconstructs from the other seven inputs at `R2=0.794`. On time-aware ticks, production retained the strongest class separation (`d^2=20.79`) and primary AUC `0.9989`. Lag-ratio plus aggregated IQR won worst-pair AUC (`0.9957` versus `0.9928`) and `exclude` AUC (`0.980` versus `0.948`), but a `1%` OOF sequential replay collapsed discovery worst recall `94.54% -> 80.17%`. Autocorrelation plus ZCR raised the operating threshold to `0.835` and fell to discovery / holdout worst recall `73.91%` / `63.76%`. Aggregated IQR plus ZCR stayed cheaper than L1 but reduced discovery worst recall to `91.30%` and raised the sequential S3 empty file from `3.80%` to `4.22%` FP. Normal-IQR pairs remained below `0.97` worst-pair AUC. Host persistent memory is still `1,800 B` versus High Accuracy `6,136 B`; adding the L1 tracker or the DCT trajectory path would close that gap without beating the current sequential score
 
 **Decision:** Retain `turb_autocorr + turb_iqr_over_mean_aggr`. The 8F importance ranking and the occupancy-70% sequential screen agree: ZCR is redundant, lag ratio is not cheap enough for its recall collapse, and trajectory or Kendall inputs would import High Accuracy state. The sequential S3 empty alarm is not a feature-pair failure
+
+### Relative phase in Lightweight
+
+**Decision.** Keep autocorrelation (AC) and aggregated IQR. On 2026-12-12, each [gain-invariant phase step](#relative-phase-steps-for-motion) replaced one of these inputs in a host-only two-term logistic fit. All four swaps lowered grouped F1 and worst-session recall. Computing phase also needs information across 1,540 tone pairs that the two turbulence rings do not retain. Device cost was not measured.
+
+**Protocol.** The same catalog as the eight-input phase study supplied 27 real training pairs. The [candidate replay](../tools/replay_lightweight_candidates.py) spacing mask selected 6,996 fit rows. The [Lightweight fitter](../tools/fit_lightweight_detector.py) balanced class, chip, and session, with idle multiplier 1. Five grouped folds (seed 0) scored 28,250 clean evaluations. Each refit chose its own operating point at the 1% weighted out-of-fold FP target. The unchanged deployed coefficients and threshold provided a separate reference. No model used selection for fitting. No holdout was scored.
+
+The [operational replay](../tools/lib/performance_report_audit.py) excluded the startup calibration prefix, used the production threshold adaptation and hit filter, and scored 250 ms ticks. Each cell below lists recorded cadence / 70% packet occupancy / combined packet stress (`base,drift,burst-loss`, seed `20260807`). Recall pools eight motion recordings. Alarms count filtered events on seven independent empty recordings, separately from the stationary portions of the pairs.
+
+| Inputs | Grouped F1 | Worst training session recall out of fold | Filtered selection recall | Empty alarms |
+| --- | ---: | ---: | ---: | ---: |
+| Deployed AC + IQR | — | — | 98.16% / 97.42% / 97.39% | 6 / 7 / 13 |
+| Refit AC + IQR | 98.74% | 89.66% | 98.36% / 97.42% / 97.63% | 7 / 8 / 19 |
+| AC + step | 96.76% | 77.87% | 97.29% / 93.94% / 90.91% | 13 / 13 / 20 |
+| AC + normalized step | 97.08% | 76.72% | 98.19% / 96.80% / 92.97% | 14 / 17 / 18 |
+| Step + IQR | 86.67% | 25.57% | 83.47% / 84.09% / 83.46% | 0 / 0 / 3 |
+| Normalized step + IQR | 96.16% | 62.36% | 93.84% / 94.40% / 91.64% | 9 / 9 / 19 |
+
+**Where phase helped.** At 70% occupancy, replacing IQR with normalized phase lifted filtered recall on the single weak C5 bedroom pair from 91.09% to 97.49% (327 to 350 of 359 ticks). Both fits raised one alarm in its stationary segment. Across the other seven pairs recall fell from 98.33% to 96.70%. The C6 bedroom empty recording accounted for seven of the nine extra empty alarms. Under combined stress, the worst pair shifted from C5 (92.20%) to C6 (83.57%). Removing AC was particularly costly. With step + IQR, the weak C5 link reached only 13.65% filtered recall at recorded cadence and 8.64% at 70% occupancy.
+
+**Checks.** On clean training ticks, the step correlated with AC and IQR at 0.396 and 0.408, and normalized phase at 0.711 and 0.629. The two existing inputs correlated at 0.758. The current fitter's sampling mask marked all 28,250 ticks because its elapsed-slot count is cumulative across evaluation windows. Repeating the comparison with that mask or fixing the centered logit at 1.8 did not reverse the decision. A separate sensitivity run added both packet-augmented training views (seeds `20260807` and `20260808`, 19,996 total fit rows), keeping all views of each session together and scoring only clean held-out groups. AC + normalized phase still trailed AC + IQR in grouped F1 (97.09% vs. 98.76%) and triggered 14 vs. 6 alarms on the original empty recordings.
 
 <a id="current-pair-classic-excess-path-triplet"></a>
 
@@ -523,6 +660,122 @@ At `4 / 3`, the normal C5 replay has three post-acquisition interruptions lastin
 The worst pair is ESP32 for both breathing features. With 30 s windows, its AUC falls to `0.62` and `0.51`. `micro_motion_energy` separates both pairs completely, yet the two halves of the S3 presence capture separate just as well. The two excluded C3 weak-link sessions, each with empty and presence 9 min apart, give it AUC `0.00` and `1.00`: the same feature flips direction from one session to the next. It tracks session state, not presence
 
 **Decision:** Not decidable from current data. The only feature that separates the usable pairs completely also separates the halves of one capture and flips direction across sessions, and the breathing features are weak on the worst pair. Before continuing or stopping R0, collect sessions that run empty, still presence, and empty again, about 10 min per phase, in at least two rooms, on two chips, and over one weak link. Then rerun `analyze_stationary_presence.py` on them
+
+### Relative phase for stationary presence
+
+**Status:** Host-only research, 2026-12-12. [The phase experiment](../tools/analyze_presence_phase.py) tests whether the relative phase of two tones stays stable and whether slow oscillations persist more strongly with a still person present. It borrows the complex-ratio idea from [SA-WiSense](LITERATURE.md#sa-wisense-a-blind-spot-free-respiration-sensing-framework-for-single-antenna-wi-fi-devices). It uses exhaustive pair selection on HT20, without the paper's genetic search, 40 MHz capture, or synchronized respiratory reference.
+
+**Signal quality.** Form all 1,540 pairs within the 56 live tones, with the higher frequency as numerator. The packet ratio cancels common gain and rotation. Reject clipped, zero, and weak tones below 10% of the packet RMS. For slope correction, remove the phase ramp estimated from the summed adjacent-tone conjugate products, skipping the DC gap. This can remove propagation changes along with timing errors. Average unit phasors in 100 ms bins on the device clock. The table gives the median absolute wrapped phase step between consecutive bins, first within each recording, then across admitted recordings. A smaller step measures stability, without establishing accuracy or sensitivity.
+
+| Chip | Empty / still recordings | Raw | Relative | Relative after slope correction |
+| --- | ---: | ---: | ---: | ---: |
+| C5 | 2 / 10 | 89.86° | 3.35° | 0.74° |
+| C6 | 4 / 9 | 89.64° | 3.41° | 0.76° |
+| S3 | 7 / 10 | 90.31° | 0.63° | 0.62° |
+| C3 | 3 / 10 | 89.15° | 0.77° | 0.82° |
+| ESP32 | 2 / 8 | 90.04° | 1.47° | 1.56° |
+
+**Selection and controls.** Detrend each stream and apply a Hann taper. Within 1/6–0.5 Hz, select the largest single-bin fraction of non-DC, sub-Nyquist power. For adaptive fusion, select eight slope-corrected complex ratios whose fractions sum highest at one frequency. Weight each real and imaginary component by its conjugate coefficient at that frequency divided by its total spectral power. Freeze the streams, frequency, and weights for the next block. Score the fraction at the frozen frequency. Compare with independently weighted magnitudes of those same eight ratios at that frequency, and with selection repeated after a joint time permutation within each block (seed `20261212`, width, and recording hash). The amplitude PCA control reuses the [R0 band fraction](#narrowband-micro-motion-energy) on the scored blocks. Synthetic controls recovered a phase-only 0.25 Hz oscillation and suppressed a periodic linear ramp that produced a false peak in plain ratios.
+
+**Presence evidence.** The 2.4 GHz catalog has 18 empty and 47 still recordings across train, selection, and previously inspected holdout roles. Five excluded C3 files stay outside these results. There is no model fit, threshold tuning, or sealed test. All 2,860 block transfers across the 70 files and four widths yielded scores for every arm. Scoring blocks do not overlap, but each becomes the next selection block. The primary 30 s AUC counts how often a still block scores above an empty block, with ties worth half. Only S3 and ESP32 have an admitted same-device, same-room pair within one hour. Each contributes three empty and five still scores.
+
+| Comparison | Relative phase | Corrected phase | Adaptive fusion | Matched magnitudes | Shuffled fusion |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ESP32 living room, 57 min apart | 0.33 | 0.00 | 0.00 | 0.53 | 0.33 |
+| S3 hobby room, 24 min apart | 0.33 | 0.80 | 0.87 | 1.00 | 0.53 |
+| C5 hobby room, 35 h apart | 0.54 | 0.66 | 0.26 | 0.19 | 0.66 |
+| C5 hobby room, 32 h apart | 0.67 | 0.38 | 0.14 | 0.25 | 0.36 |
+
+Worst paired fusion AUC at 10, 20, 30, and 60 s was 0.37, 0.55, 0.00, and 0.00. At 60 s only one empty and two still scores remain per pair. Across the 65 admitted recording medians, fusion and matched magnitudes have Spearman correlation 0.56. On the two excluded weak-link C3 pairs, 30 s fusion AUC reversed from 0.07 to 0.80.
+
+**C5 persistence.** The selected corrected-phase peak contains 7.19% of the power during selection and 0.64% at the same frequency in the next 30 s (median over transfers within each recording, then over recordings). Stable relative phase alone does not establish a persistent oscillation.
+
+**C5 limitation.** Comparing recording medians across the entire C5 catalog gives corrected-phase AUC 0.90. All eight July positives came from a second device on channel 8 with no empty controls. Restricting that comparison to the four October recordings on one device and channel 4 gives AUC 0.50. One October empty file is from a different room. The two same-room comparisons in the table share the remaining 19 empty scores, with five still scores each. Comparing the second half of that empty file with the first gives corrected-phase AUC 0.69, excluding the transfer across the midpoint. This is as large as either apparent presence effect.
+
+**Decision.** Keep the phase diagnostics for controlled acquisitions. The current evidence does not justify a phase-based presence detector. Repeat the empty, still, empty protocol above, keep link geometry fixed, and include a synchronized reference before attributing periodicity to breathing. Evaluate 5 GHz VHT20 separately from HT20 and from the sender's LLTF acknowledgments.
+
+#### Motion features for stationary presence
+
+The [phase probe](../tools/analyze_presence_phase.py) with `--motion-features` replays the [phase steps](#relative-phase-steps-for-motion) and [coherence features](#relative-phase-coherence-for-motion) on the same HT20 captures. The 2026-12-12 follow-up reproduced all 28,600 original scores across 2,860 block transfers. It used the same role exclusions and previously inspected recordings, with no training or threshold selection.
+
+The tracker uses the original device timestamps and all recorded packets. Each one-second window spans ten closed 100 ms bins. A block needs at least two packets in 80% of its bins. The direct score is the median across disjoint seconds. For spectra, sample the one-second feature every 100 ms and omit the first nine values in each block to avoid carrying data across its boundary. Detrend, taper, and zero-pad to the original frequency grid. The peak score measures the fraction of power at the frequency selected in the preceding block. The band control averages those fractions across all frequencies from 1/6 to 0.5 Hz, without selecting a peak.
+
+**30 s results.** AUC uses the same direction throughout, with higher values indicating presence. The first two columns are the only admitted pairs within an hour. Each has three empty and five still blocks. The C5 columns share a single later empty recording and are cross-session checks.
+
+| Score | S3, 24 min | ESP32, 57 min | C5, 32 h | C5, 35 h |
+| --- | ---: | ---: | ---: | ---: |
+| Amplitude micro-motion energy | 1.00 | 1.00 | 0.00 | 0.01 |
+| Median phase step | 0.67 | 0.80 | 0.00 | 0.15 |
+| Normalized phase step | 0.07 | 1.00 | 0.77 | 0.53 |
+| Spatial coherence | 0.13 | 0.40 | 0.74 | 0.67 |
+| Split consistency | 0.07 | 0.80 | 0.73 | 0.18 |
+| Spatial coherence × positive split consistency | 0.13 | 0.80 | 0.82 | 0.32 |
+| Temporal coherence | 0.07 | 0.80 | 0.35 | 0.64 |
+| Phase–amplitude correlation | 0.60 | 0.80 | 0.24 | 0.24 |
+| Previous peak of phase–amplitude correlation | 0.73 | 0.60 | 0.55 | 0.63 |
+| Band mean of phase–amplitude correlation | 0.80 | 0.73 | 0.55 | 0.61 |
+
+**Controls.** The most promising diagnostic was the slow variation of the correlation between relative phase changes and normalized amplitude changes. Its band mean outperformed its selected peak on both paired captures. The worst paired band AUC at 10, 20, 30, and 60 s was 0.59, 0.55, 0.73, and 0.00. The 60 s comparison has only one empty and two still scores per pair. Comparing the second half of the C5 empty file against the first yielded 0.47 for the band mean and 0.62 for direct spatial coherence.
+
+An exploratory check included all 15 admitted empty/still combinations within 48 hours on the same device, in the same room, and on the same channel. They shared ten empty files. The correlation band mean exceeded AUC 0.50 on 13 comparisons, with median 0.64 and minimum 0.20. The two excluded C3 pairs scored 0.40 and 0.53 separately. Comparing several features and windows on the same recordings limits the evidence.
+
+**Gain and decision.** On the four October C5 captures, independent log-uniform gains from 0.25 to 4 per packet (seed `20261212`) changed the 30 s scores by less than `1e-12` in float64. After rounding and clipping the scaled I/Q samples to int8, the C5 band AUCs fell to 0.52 and 0.54. Keep the band mean as a diagnostic for repeated empty, still, empty sessions with fixed geometry. The results do not establish respiratory sensing or justify a presence detector.
+
+#### Empty-room calibration for stationary presence
+
+**Decision.** Test profile distance and micro-motion energy together on fixed links with an independent empty recording after exit. A person can change the relative strength of reflected paths while standing still. A change in the link can produce the same effect. The 2026-12-12 host experiments found no reliable cross-chip classifier or portable threshold. No weights were exported.
+
+**Without a room reference.** Combine the three [amplitude features](#narrowband-micro-motion-energy) with the seven motion features above and their seven band means. All 497 disjoint 30 s windows from the same 65 recordings count here, including each first window because these scores need no preceding peak. The 14 motion inputs reproduced the earlier values exactly on all 432 shared windows. A packet-wise gain sweep from 0.25 to 4 on four BUET windows changed the 17 inputs and normalized profiles by less than `1e-12` in float64. This check excludes quantization and clipping.
+
+For each chip, fit on other chips from the 34 training files only (seven empty and 27 still). Balance classes and give each recording equal weight within its class. Compare standardized logistic regression (`C=0.25`) with 256 Extra Trees (depth four, minimum leaf size four). Use seed `20261212`. The augmented fits split weight equally between clean data and the two training-only packet views (seeds `20260807` and `20260808`), with the project’s normalized feature jitter. Scores below are directional AUCs on the 15 same-device, same-room, same-channel comparisons within 48 hours. They share ten empty files and include previously inspected holdouts.
+
+| Inputs | Median, clean | Median, augmented | Worst, augmented | C5, 32 h / 35 h, augmented |
+| --- | ---: | ---: | ---: | ---: |
+| Amplitude | 0.50 | 0.50 | 0.00 | 0.17 / 0.17 |
+| Phase excluding amplitude coupling | 0.49 | 0.51 | 0.25 | 0.67 / 0.40 |
+| Amplitude band fraction, energy, and coupling band mean | 0.50 | 0.52 | 0.00 | 0.29 / 0.20 |
+| All 17, logistic regression | 0.50 | 0.46 | 0.04 | 0.52 / 0.46 |
+| All 17, Extra Trees | 0.43 | 0.50 | 0.09 | 0.52 / 0.59 |
+
+**With a room reference.** Normalize each packet’s vector of tone magnitudes to unit L2 norm, average within time bins, and take each tone’s median over 30 s. Measure Euclidean distance from the component-wise median of known empty profiles on that link. Energy measures variation around a linear trend within the window. Distance instead measures a sustained change in channel shape.
+
+On the [BUET dataset](https://github.com/Tahmid-Mahmud-Fahim/esp32-based-presence-and-motion-detection-using-wifi-csi), average the two simultaneous receivers’ probabilities per session. Use the first 30 s at 10 Hz. The augmented amplitude model trained on ESPectre ranked the 27 sessions at AUC 0.91 but called eight of nine empty sessions occupied at threshold 0.5. For a local fit, reserve two of five training empties as references. Fit each receiver on the other three empties and six static poses of S01. Validation (S02) and test (S03) each have six still and two empty sessions. With augmentation, distance plus the three amplitude inputs classified all eight sessions correctly in each split for all ten reference choices. Mean test balanced accuracy across those choices was 0.80 without distance, 0.95 with distance and all 17 inputs, and 1.00 with distance and amplitude alone. The latter fell to 0.79 on the second receiver alone. Reference choices reuse the same sessions.
+
+**After exit.** [OpenCSI](https://zenodo.org/records/19861032) provides four episodes with a single subject. Use the first 120 s of each empty interval before entry for the reference. Score five empty, five seated, and three post-exit windows from the annotations, excluding movement and allowing at least five seconds around transitions. Bursty arrivals left zero of 224 directed links with sufficient coverage at 10 Hz. Requiring at least 80% occupied bins in every block retained 73 links at 2 Hz and 191 at 1 Hz. At 1 Hz omit respiratory spectra and refit the augmented BUET models using only distance and energy. Average the 20 source models across receivers and reference choices, then classify each link at 0.5. Spearman correlation between distance and energy ranged from 0.20 to 0.73 across trials.
+
+The archive matched the publisher’s MD5. All four compressed streams lacked a final Zstandard marker. Decoded records ended on complete lines and covered every evaluation interval. The C6 trial mixed layouts, so the analysis excluded 57 packets with 52 tones and retained the 256-tone layout.
+
+| Trial | Complete links | Single-link balanced accuracy, median / worst | Majority vote, false alarms before | Still detected | False alarms after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A, C6 | 52 | 0.81 / 0.50 | 0/5 | 5/5 | 0/3 |
+| A, S3 | 46 | 0.94 / 0.50 | 0/5 | 5/5 | 0/3 |
+| B, S3′ | 51 | 1.00 / 0.50 | 0/5 | 5/5 | 0/3 |
+| C, C3 | 42 | 0.71 / 0.48 | 0/5 | 5/5 | 3/3 |
+
+Only 67 of 191 individual links classified all 13 windows correctly. Links observe the same events. On C3, median single-link distance AUC fell from 1.00 against pre-entry empty windows to 0.60 against post-exit windows. Energy retained 1.00 against the latter. At 2 Hz, adding both amplitude spectra still left one of three post-exit false alarms on C3, and no C6 link qualified.
+
+**Independent empty controls.** Applied to ESPectre with a 60 s reference, the 1 Hz BUET model separated all 15 comparisons when the remaining empty windows came from the reference file. C5 detected 12/12 still windows with 0/18 false positives on the one shared empty file, recorded 32–35 hours later. Distance alone also gave AUC 1.00. When the two C6 bedroom empties exchanged reference and test roles, all 40 empty windows triggered presence. Their median RSSIs differed by 17 dB. The same test on deduplicated [CSI Sense Zero](https://github.com/winwinashwin/CSI-Sense-Zero/releases/tag/dataset%2Fv1.0) files flagged 60/60 empty windows on day one and 7/18 evaluations on day three. Day two had only one empty file. Here “empty” refers to the line of sight. These controls show why calibration and evaluation need separate captures with unchanged geometry.
+
+#### Updating the empty reference and detecting exit
+
+The host replay reused the augmented BUET classifiers, seed, gain normalization, and four inspected OpenCSI episodes above. All decisions used trailing samples. No new labeled session was available.
+
+**Reference drift.** Moving the empty reference 10% toward each observed profile after scoring every 30 s reduced still detections from 90/90 to 70/90 on the 15 ESPectre comparisons. C5 fell from 12/12 to 9/12. The two comparisons within one hour fell from 12/12 to 5/12. Updating only at a score of 0.5 or below preserved all 90 detections. On the independent C6 empty captures, false alarms were 40/40 with a fixed or guarded reference and 27/40 with unconditional updates. Each file started independently. The C5 reference was recorded later. Do not let a prolonged still presence become the empty reference.
+
+**Motion evidence.** High Accuracy produced no debounced alarms in 24,259 ready evaluations across the ten ESPectre empty and 15 still files. It detected movement in both C5 motion controls. Requiring a motion event before admitting presence missed every already occupied start. The local files contain no continuous entry and exit sequence. On OpenCSI, none of 224 links reached the production sampler's minimum coverage. The following motion cue is experimental.
+
+**Exit check.** Replay all intervals including transitions at 1 Hz. Every five seconds, score the trailing 30 s against the initial 120 s reference. A motion cue is a jump between two consecutive observed one-second profiles larger than the largest Euclidean jump during calibration. After a cue during an already positive run of at least 30 s, suppress that link's positive vote while both conditions hold. There has been no cue for 30 s, and energy is at or below the maximum of the four calibration blocks. A negative model score resets the check. Keep a strict majority of the original votes and require at least one of those votes to survive this check.
+
+**Results.** Match the previous 13 windows to the nearest five-second tick. One C3 link lost coverage, leaving 190. Enumerate both directions on one physical path or one direction on each of three paths between three nodes. Average rates within each trial, then equally across trials. Combinations share the same four episodes.
+
+| Topology | Rule | Still recall | False positives before entry | False positives after exit | Worst balanced accuracy |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 79 reciprocal pairs | Both positive | 85.1% | 12.8% | 28.5% | 42.5% |
+| 79 reciprocal pairs | Both positive with exit check | 80.6% | 12.4% | 14.2% | 31.3% |
+| 1,115 three-node combinations | Majority | 95.1% | 12.8% | 31.4% | 46.3% |
+| 1,115 three-node combinations | Majority with exit check | 94.2% | 12.8% | 19.7% | 28.8% |
+
+**Decision.** Repeat the three-path comparison on synchronized C5 captures before considering deployment. Post-exit false positives fell in every episode but remained at 34.1% on C3. The worst configuration regressed. Include a still person who moves and then sits back down, an actual exit, an occupied start, and a separate empty control. This tests whether the cue distinguishes exit from a brief change of posture.
 
 ### Delay/Doppler or CIR dynamics
 
