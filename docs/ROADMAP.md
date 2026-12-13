@@ -4,6 +4,7 @@
 
 | Milestone | Status | Product outcome |
 | --- | --- | --- |
+| **v3.2.3** | In progress | Restore ESP32-C5 sensing on 5 GHz and retain the external ESPHome component |
 | **v3.3.0** | In progress | Add stationary presence as a distinct sensing output, and move official ESPHome images to the built-in component |
 | **v3.4.0** | Research-gated | Release a supported gesture or non-medical micro-motion capability |
 | **v4.0.0** | Planned | Coordinate sensing nodes on the local network |

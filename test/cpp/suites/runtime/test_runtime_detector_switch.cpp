@@ -162,6 +162,21 @@ struct ControllerTrafficTaskScope {
   RuntimeFrontendController &controller;
 };
 
+void use_sensing_protocols() {
+  g_esp_wifi_mock.protocol_bitmap = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+  g_esp_wifi_mock.protocols.ghz_2g = g_esp_wifi_mock.protocol_bitmap;
+  g_esp_wifi_mock.protocols.ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC;
+}
+
+void set_ht20_metadata(wifi_csi_info_t &info) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  info.rx_ctrl.cur_bb_format = RX_BB_FORMAT_HT;
+  info.rx_ctrl.rx_channel_estimate_info_vld = 1;
+#else
+  info.rx_ctrl.sig_mode = 1;
+#endif
+}
+
 // Each callback counts even when its packet cannot enter the detector.
 void deliver_csi_callbacks(int count) {
   for (int i = 0; i < count; ++i) {
@@ -202,7 +217,7 @@ void test_runtime_healthy_startup_does_not_scan_even_when_csi_is_rejected(void) 
     esp_netif_mock_reset();
     esp_wifi_mock_reset();
     g_esp_netif_mock.ip_addr = already_connected ? 0x3701A8C0U : 0U;
-    g_esp_wifi_mock.protocol_bitmap = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+    use_sensing_protocols();
     RuntimeConfig config;
     config.detection_algorithm = DetectionAlgorithm::LIGHTWEIGHT;
     FakeCsiTrafficGenerator generator;
@@ -234,6 +249,187 @@ void test_runtime_healthy_startup_does_not_scan_even_when_csi_is_rejected(void) 
     runtime.shutdown();
   }
 }
+
+#if CONFIG_IDF_TARGET_ESP32C5
+namespace {
+void connect_c5(EspIdfRuntime &runtime, uint8_t channel = 48U) {
+  g_esp_wifi_mock.current_ap_info.primary = channel;
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = 0x3701A8C0U;
+  ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+}
+
+// The same direct Null Data frame is foreign to managed IP traffic and
+// valid for external capture, even when the UDP listener is silent.
+void deliver_vht_peer(unsigned count) {
+  uint8_t header[24] = {0x48U};
+  int8_t payload[HT20_CSI_LEN_SHORT]{};
+  wifi_csi_info_t info{};
+  info.hdr = header;
+  info.buf = payload;
+  info.len = sizeof(payload);
+  info.rx_ctrl.sig_len = sizeof(header) + 4U;
+  info.rx_ctrl.cur_bb_format = RX_BB_FORMAT_VHT;
+  info.rx_ctrl.rx_channel_estimate_info_vld = 1U;
+  info.rx_ctrl.channel = 48U;
+  info.mac[0] = 0x02U;
+  std::memcpy(info.dmac, g_esp_wifi_mock.mac, 6);
+  std::memcpy(header + 4, info.dmac, 6);
+  std::memcpy(header + 10, info.mac, 6);
+  for (unsigned i = 0; i < count; ++i) {
+    g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
+  }
+}
+}  // namespace
+
+void test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples(void) {
+  for (auto mode : {TrafficGeneratorMode::PING, TrafficGeneratorMode::DNS, TrafficGeneratorMode::DNS_TCP}) {
+    esp_timer_mock::reset(0, 0);
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.traffic_generator_mode = mode;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    DetectorListener listener;
+    runtime.set_listener(&listener);
+    TEST_ASSERT_TRUE(runtime.setup());
+    connect_c5(runtime);
+    TEST_ASSERT_TRUE(generator.tracking);
+    // Transmissions alone and unrelated callbacks never justify a scan.
+    generator.send_successes += 300U;
+    deliver_vht_peer(300U);
+    esp_timer_mock::advance(3000000);
+    runtime.loop();
+    TEST_ASSERT_EQUAL(300U, runtime.get_diagnostics().csi.provenance_rejected_total);
+    TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.scan_start_call_count);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+      ++generator.replies;
+      runtime.loop();
+      for (unsigned second = 0; second < 2; ++second) {
+        generator.send_successes += 100U;
+        generator.replies += 100U;
+        deliver_vht_peer(100U);
+        esp_timer_mock::advance(1000000);
+        runtime.loop();
+        if (second == 0) TEST_ASSERT_TRUE(generator.tracking);
+      }
+      TEST_ASSERT_FALSE(generator.tracking);
+      TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.scan_start_call_count);
+      TEST_ASSERT_EQUAL(48, g_esp_wifi_mock.last_scan_channel);
+      TEST_ASSERT_EQUAL(pass, listener.faults);
+      if (pass == 0) complete_csi_receive_path_refresh(runtime);
+      TEST_ASSERT_TRUE(g_esp_wifi_mock.csi_enabled);
+      TEST_ASSERT_FALSE(g_esp_wifi_mock.promiscuous);
+      TEST_ASSERT_EQUAL(CsiCaptureProfile::VHT20, runtime.get_snapshot().csi_capture_profile);
+    }
+    runtime.shutdown();
+  }
+}
+
+void test_c5_external_requires_markers_and_rearms_after_mode_change(void) {
+  esp_timer_mock::reset(0, 0);
+  RuntimeConfig config;
+  config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+  config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  connect_c5(runtime);
+  esp_timer_mock::advance(20000000);
+  runtime.loop();
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.scan_start_call_count);
+  deliver_vht_peer(1U);
+  runtime.loop();
+  TEST_ASSERT_EQUAL(1U, runtime.get_diagnostics().csi.accepted_total);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.scan_start_call_count);
+
+  // The new source must not inherit a peer frame still queued for the loop.
+  deliver_vht_peer(1U);
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::PING));
+  TEST_ASSERT_TRUE(generator.tracking);
+  generator.replies = 1U;
+  runtime.loop();
+  generator.replies += 100U;
+  esp_timer_mock::advance(1000000);
+  runtime.loop();
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.scan_start_call_count);
+  complete_csi_receive_path_refresh(runtime);
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::EXTERNAL_HOST));
+  TEST_ASSERT_FALSE(generator.tracking);
+  ingress.packets_received = 1U;
+  runtime.loop();
+  ++ingress.packets_received;
+  esp_timer_mock::advance(50000);
+  runtime.loop();
+  esp_timer_mock::advance(950000);
+  runtime.loop();
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.scan_start_call_count);
+  ++ingress.packets_received;
+  runtime.loop();
+  ingress.packets_received += 40U;
+  esp_timer_mock::advance(1000000);
+  runtime.loop();
+  TEST_ASSERT_EQUAL(2, g_esp_wifi_mock.scan_start_call_count);
+  complete_csi_receive_path_refresh(runtime);
+  ++ingress.packets_received;
+  runtime.loop();
+  const auto accepted = runtime.get_diagnostics().csi.accepted_total;
+  deliver_vht_peer(1U);
+  runtime.loop();
+  TEST_ASSERT_FALSE(runtime.csi_receive_path_check_pending_);
+  TEST_ASSERT_EQUAL(accepted + 1U, runtime.get_diagnostics().csi.accepted_total);
+  runtime.shutdown();
+}
+
+void test_c5_inconclusive_reception_stops_tracking_without_recovery(void) {
+  esp_timer_mock::reset(0, 0);
+  RuntimeConfig config;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  connect_c5(runtime);
+  generator.replies = 1U;
+  runtime.loop();
+  generator.replies += 100U;
+  wifi_csi_info_t bad{};
+  bad.rx_ctrl.rx_state = 1U;
+  g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &bad);
+  esp_timer_mock::advance(1000000);
+  runtime.loop();
+  TEST_ASSERT_TRUE(generator.tracking);
+  generator.send_successes += 1500U;
+  esp_timer_mock::advance(15000000);
+  runtime.loop();
+  TEST_ASSERT_FALSE(generator.tracking);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.scan_start_call_count);
+  runtime.shutdown();
+}
+
+void test_c5_only_tracks_replies_for_auto_vht20(void) {
+  for (auto policy : {CsiCapturePolicy::AUTO, CsiCapturePolicy::HT_VHT, CsiCapturePolicy::LLTF}) {
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.csi_capture_policy = policy;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    TEST_ASSERT_TRUE(runtime.setup());
+    connect_c5(runtime);
+    TEST_ASSERT_EQUAL(policy == CsiCapturePolicy::AUTO, generator.tracking);
+    runtime.on_wifi_disconnected_();
+    TEST_ASSERT_FALSE(generator.tracking);
+    connect_c5(runtime, 3U);
+    TEST_ASSERT_FALSE(generator.tracking);
+    TEST_ASSERT_EQUAL(policy == CsiCapturePolicy::LLTF ? CsiCaptureProfile::LLTF20 : CsiCaptureProfile::HT20,
+                      runtime.get_snapshot().csi_capture_profile);
+    runtime.shutdown();
+  }
+}
+#endif
 
 void test_runtime_silent_startup_refreshes_once_then_resumes_on_failure_or_timeout(void) {
   for (const int completion : {0, 1, 2}) {
@@ -656,7 +852,7 @@ void test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality
   wifi_csi_info_t info{};
   info.buf = payload;
   info.len = sizeof(payload);
-  info.rx_ctrl.sig_mode = 1;
+  set_ht20_metadata(info);
   info.rx_ctrl.channel = 1;
   info.rx_ctrl.rssi = -40;
   esp_timer_mock::reset(10000000, 0);
@@ -704,7 +900,7 @@ void test_runtime_readiness_holds_brief_coverage_dips_and_drops_on_real_loss(voi
   wifi_csi_info_t info{};
   info.buf = payload;
   info.len = sizeof(payload);
-  info.rx_ctrl.sig_mode = 1;
+  set_ht20_metadata(info);
   info.rx_ctrl.channel = 1;
   info.rx_ctrl.rssi = -40;
   esp_timer_mock::reset(10000000, 0);
@@ -1678,7 +1874,7 @@ void test_controller_setup_after_shutdown_waits_for_the_previous_traffic_task(vo
   prepare_deferred_traffic_task();
   g_esp_netif_mock.ip_addr = 0x3701A8C0U;
   g_esp_netif_mock.gw_addr = 0x0101A8C0U;
-  g_esp_wifi_mock.protocol_bitmap = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+  use_sensing_protocols();
   RuntimeFrontendController controller;
   ControllerTrafficTaskScope scope(controller);
   TEST_ASSERT_TRUE(controller.traffic_allows_radio_work());
@@ -1729,7 +1925,7 @@ void test_recovered_traffic_stop_does_not_fault_the_next_runtime(void) {
   prepare_deferred_traffic_task();
   g_esp_netif_mock.ip_addr = 0x3701A8C0U;
   g_esp_netif_mock.gw_addr = 0x0101A8C0U;
-  g_esp_wifi_mock.protocol_bitmap = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+  use_sensing_protocols();
   RuntimeFrontendController controller;
   ControllerTrafficTaskScope scope(controller);
   DetectorListener listener;
@@ -2088,6 +2284,12 @@ int main(int argc, char **argv) {
   RUN_TEST(test_raw_destination_persists_and_restarts_only_raw_traffic);
   RUN_TEST(test_csi_sample_spacing_reaches_the_sampler_and_persists);
   RUN_TEST(test_runtime_healthy_startup_does_not_scan_even_when_csi_is_rejected);
+#if CONFIG_IDF_TARGET_ESP32C5
+  RUN_TEST(test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples);
+  RUN_TEST(test_c5_external_requires_markers_and_rearms_after_mode_change);
+  RUN_TEST(test_c5_inconclusive_reception_stops_tracking_without_recovery);
+  RUN_TEST(test_c5_only_tracks_replies_for_auto_vht20);
+#endif
   RUN_TEST(test_runtime_silent_startup_refreshes_once_then_resumes_on_failure_or_timeout);
   RUN_TEST(test_runtime_stray_callbacks_do_not_hide_a_silent_receive_path);
   RUN_TEST(test_runtime_absent_or_stopped_traffic_does_not_trigger_a_refresh);

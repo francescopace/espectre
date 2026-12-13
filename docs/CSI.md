@@ -154,7 +154,11 @@ Actual PHY and ACK rates, DNS response sizes, and retransmissions must be measur
 
 Sensing starts once Wi-Fi has an IPv4 address and stops on disconnect. After a reconnect or roam, the runtime restarts traffic and CSI capture. A roam that keeps the same address restores sensing, discovery, and Direct as soon as the new association is confirmed.
 
-If traffic flows but no CSI arrives at startup or after raw collection, the runtime tries one recovery scan on the current channel. If CSI still does not arrive, see [no CSI or insufficient input](TROUBLESHOOTING.md#no-csi-or-insufficient-input).
+If traffic flows but CSI callbacks are missing at startup or after raw collection, the runtime tries one recovery scan on the current channel.
+
+On ESP32-C5 at 5 GHz, `csi_capture_profile: auto` also checks for accepted VHT20 samples when a traffic source starts. Unrelated frames can keep callbacks active while the selected source provides no usable CSI. If matching ping replies, DNS replies, or external UDP markers keep arriving without any accepted samples, the runtime tries the same recovery once and keeps VHT20. Sending requests alone or waiting for an external sender does not trigger a scan. Direct peer traffic can supply CSI without UDP markers. Internal `wifi_raw` and explicit profiles keep their usual callback check.
+
+If recovery does not restore sensing, see [no CSI or insufficient input](TROUBLESHOOTING.md#no-csi-or-insufficient-input).
 
 When raw collection ends, the runtime waits for the traffic generator to stop before disabling capture. If the driver fails to disable CSI, the runtime retries once on the next loop. A second failure raises a fault and leaves sensing unavailable. Turn sensing off and back on to retry.
 

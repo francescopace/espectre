@@ -16,6 +16,7 @@
 #include "esp_wifi.h"
 #include "csi_frame_identity.h"
 #include "traffic_generator_service.h"
+#include "traffic_reply_tracker.h"
 #include "wifi_tx_rate.h"
 #include "sdkconfig.h"
 #include "esphome/core/log.h"
@@ -169,13 +170,13 @@ void close_factory_sockets() {
 }
 
 void run_socket_generator(TrafficGeneratorService &manager, TrafficGeneratorMode mode, uint32_t target,
-                          unsigned waits) {
+                          unsigned waits, void (*notify_hook)() = stop_after_paced_waits) {
     esp_timer_mock::step_us = 1000;
     notify_calls = 0U;
     notify_limit = waits;
     socket_factory_calls = 0U;
     active_generator = &manager;
-    g_freertos_notify_hook = stop_after_paced_waits;
+    g_freertos_notify_hook = notify_hook;
     // One packet per second keeps every iteration ahead of its deadline, so
     // each pass reaches the paced wait that the hook counts.
     manager.init(1U, mode);
@@ -264,6 +265,111 @@ void test_dns_tcp_generator_reopens_the_socket_when_the_peer_closes(void) {
     run_socket_generator(manager, TrafficGeneratorMode::DNS_TCP, 0x0100007FU, 3U);
     TEST_ASSERT_EQUAL(0U, manager.send_success_count());
     TEST_ASSERT_TRUE(socket_factory_calls >= 2U);
+}
+
+void test_echo_reply_requires_target_identifier_and_outstanding_sequence(void) {
+    detail::TrafficReplyTracker replies;
+    uint8_t ip[28] = {0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1};
+    std::memcpy(ip + 12U, &TEST_TARGET_ADDR, sizeof(TEST_TARGET_ADDR));
+    ip[24] = 0x12;
+    ip[25] = 0x34;
+    ip[27] = 1U;
+    const auto matches = [&](uint32_t source = TEST_TARGET_ADDR, uint16_t identifier = 0x1234,
+                             size_t length = sizeof(ip)) {
+        return replies.echo_reply(ip, length, source, TEST_TARGET_ADDR, identifier);
+    };
+    TEST_ASSERT_FALSE(matches());
+    replies.sent(1U, true);
+    TEST_ASSERT_FALSE(matches(TEST_TARGET_ADDR + 1U));
+    TEST_ASSERT_FALSE(matches(TEST_TARGET_ADDR, 0x1235));
+    TEST_ASSERT_FALSE(matches(TEST_TARGET_ADDR, 0x1234, sizeof(ip) - 1U));
+    ip[0] = 0x4F;
+    TEST_ASSERT_FALSE(matches());
+    ip[0] = 0x45;
+    ip[20] = 8U;
+    TEST_ASSERT_FALSE(matches());
+    ip[20] = 0U;
+    TEST_ASSERT_TRUE(matches());
+    TEST_ASSERT_FALSE(matches());
+}
+
+void test_dns_reply_requires_response_from_target_and_recent_successful_send(void) {
+    detail::TrafficReplyTracker replies;
+    uint8_t dns[12] = {0xFF, 0xFF, 0x80};
+    const auto matches = [&](uint32_t source = TEST_TARGET_ADDR, uint16_t port = 53U) {
+        return replies.dns_datagram(dns, sizeof(dns), source, TEST_TARGET_ADDR, port);
+    };
+    replies.sent(0xFFFFU, true);
+    replies.sent(0U, false);
+    replies.sent(1U, true);
+    TEST_ASSERT_FALSE(matches(TEST_TARGET_ADDR + 1U));
+    TEST_ASSERT_FALSE(matches(TEST_TARGET_ADDR, 54U));
+    dns[2] = 0U;
+    TEST_ASSERT_FALSE(matches());
+    dns[2] = 0x80U;
+    TEST_ASSERT_TRUE(matches());
+    TEST_ASSERT_FALSE(matches());
+    dns[0] = dns[1] = 0U;
+    TEST_ASSERT_FALSE(matches());
+    dns[1] = 1U;
+    for (uint16_t id = 2U; id <= 65U; ++id) replies.sent(id, true);
+    TEST_ASSERT_FALSE(matches());
+    dns[1] = 65U;
+    TEST_ASSERT_TRUE(matches());
+}
+
+void test_dns_stream_counts_complete_messages_across_arbitrary_read_boundaries(void) {
+    uint8_t data[28] = {0U, 12U, 0U, 1U, 0x80U};
+    std::memcpy(data + 14U, data, 14U);
+    data[17] = 2U;
+    for (size_t split = 0U; split <= sizeof(data); ++split) {
+        detail::TrafficReplyTracker replies;
+        replies.sent(1U, true);
+        replies.sent(2U, true);
+        TEST_ASSERT_EQUAL(split / 14U, replies.dns_stream(data, split));
+        TEST_ASSERT_EQUAL(2U - split / 14U, replies.dns_stream(data + split, sizeof(data) - split));
+        TEST_ASSERT_EQUAL(0U, replies.dns_stream(data, sizeof(data)));
+    }
+
+    detail::TrafficReplyTracker replies;
+    replies.sent(1U, true);
+    TEST_ASSERT_EQUAL(0U, replies.dns_stream(data, 1U));
+    replies.discard_requests();
+    replies.sent(2U, true);
+    TEST_ASSERT_EQUAL(1U, replies.dns_stream(data + 1U, sizeof(data) - 1U));
+}
+
+void test_generator_tracks_replies_only_during_enabled_intervals(void) {
+    TrafficGeneratorService manager;
+#if CONFIG_IDF_TARGET_ESP32C5
+    g_lwip_socket_mock_factory = connected_pair_socket;
+    TEST_ASSERT_TRUE(manager.track_replies(true));
+    // Reply to four requests. Disable after the second send and re-enable
+    // after the third, so only the first and fourth responses count.
+    run_socket_generator(manager, TrafficGeneratorMode::DNS_TCP, htonl(INADDR_LOOPBACK), 5U, []() {
+        stop_after_paced_waits();
+        if (notify_calls >= notify_limit) return;
+        if (notify_calls == 2U) active_generator->track_replies(false);
+        if (notify_calls == 3U) active_generator->track_replies(true);
+        uint8_t response[TRAFFIC_DNS_TCP_FRAME_SIZE];
+        const int peer = factory_peers.front();
+        constexpr ssize_t expected = sizeof(response);
+        if (recv_exactly(peer, response, sizeof(response)) != expected) {
+            active_generator->stop();
+            return;
+        }
+        response[4] |= 0x80U;
+        if (send(peer, response, sizeof(response), 0) != expected || !wait_readable(last_test_socket)) {
+            active_generator->stop();
+        }
+    });
+    TEST_ASSERT_EQUAL(5U, manager.send_success_count());
+    TEST_ASSERT_EQUAL(2U, manager.reply_count());
+    manager.init(1U, TrafficGeneratorMode::DNS_TCP);
+#else
+    TEST_ASSERT_FALSE(manager.track_replies(true));
+#endif
+    TEST_ASSERT_EQUAL(0U, manager.reply_count());
 }
 
 void test_internal_generators_preserve_station_rate_through_start_pause_and_stop(void) {
@@ -1076,6 +1182,10 @@ int process(void) {
     RUN_TEST(test_ping_generator_counts_rejected_sends_as_errors);
     RUN_TEST(test_dns_tcp_generator_streams_length_prefixed_queries_on_an_established_connection);
     RUN_TEST(test_dns_tcp_generator_reopens_the_socket_when_the_peer_closes);
+    RUN_TEST(test_echo_reply_requires_target_identifier_and_outstanding_sequence);
+    RUN_TEST(test_dns_reply_requires_response_from_target_and_recent_successful_send);
+    RUN_TEST(test_dns_stream_counts_complete_messages_across_arbitrary_read_boundaries);
+    RUN_TEST(test_generator_tracks_replies_only_during_enabled_intervals);
     RUN_TEST(test_internal_generators_preserve_station_rate_through_start_pause_and_stop);
     RUN_TEST(test_stop_signals_the_task_without_waiting_for_it);
     RUN_TEST(test_restart_waits_for_the_stopping_task_to_exit);

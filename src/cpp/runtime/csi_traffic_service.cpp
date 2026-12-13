@@ -109,6 +109,14 @@ uint32_t CsiTrafficService::get_generator_packets_total() const {
              : 0U;
 }
 
+bool CsiTrafficService::track_replies(bool enabled) {
+  return mode_ == TrafficGeneratorMode::EXTERNAL_HOST || traffic_generator_.track_replies(enabled);
+}
+
+uint64_t CsiTrafficService::reply_count() const {
+  return mode_ == TrafficGeneratorMode::EXTERNAL_HOST ? get_packets_received() : traffic_generator_.reply_count();
+}
+
 uint16_t CsiTrafficService::internal_icmp_identifier() const {
   return traffic_generator_.icmp_identifier();
 }

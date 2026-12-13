@@ -49,6 +49,9 @@ void test_csi_traffic_service_selects_external_ingress_and_reports_diagnostics(v
   TEST_ASSERT_EQUAL(1U, ingress.loop_calls);
   TEST_ASSERT_EQUAL(3U, service.get_packets_received());
   TEST_ASSERT_EQUAL(0U, service.get_generator_packets_total());
+  TEST_ASSERT_TRUE(service.track_replies(true));
+  TEST_ASSERT_FALSE(generator.tracking);
+  TEST_ASSERT_EQUAL(3U, service.reply_count());
 
   UdpDatagramPeer sender{};
   TEST_ASSERT_TRUE(service.get_last_sender(&sender));
@@ -77,6 +80,12 @@ void test_csi_traffic_service_selects_internal_generator(void) {
   TEST_ASSERT_EQUAL(0U, ingress.start_calls);
 
   generator.send_successes = 7U;
+  TEST_ASSERT_TRUE(service.track_replies(true));
+  TEST_ASSERT_TRUE(generator.tracking);
+  generator.replies = 4U;
+  TEST_ASSERT_EQUAL(4U, service.reply_count());
+  service.track_replies(false);
+  TEST_ASSERT_FALSE(generator.tracking);
   TEST_ASSERT_EQUAL(7U, service.get_generator_packets_total());
   TEST_ASSERT_EQUAL(0x1234U, service.internal_icmp_identifier());
 

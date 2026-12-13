@@ -214,6 +214,22 @@ add_espectre_test(test_runtime_detector_switch
     LIBRARIES espectre_runtime_testlib
 )
 
+# Exercise the VHT20 receive path with matching C5 metadata in the runtime,
+# CSI callback, and Wi-Fi mock. The classic runtime uses a different RX layout.
+add_espectre_test(test_runtime_detector_switch_c5
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_runtime_detector_switch.cpp"
+    LIBRARIES espectre_core_testlib improv_wifi_testlib OpenSSL::Crypto
+)
+target_sources(test_runtime_detector_switch_c5 PRIVATE
+    $<TARGET_PROPERTY:espectre_runtime_testlib,SOURCES>
+    "${ESPECTRE_TEST_ROOT}/mocks/esp_idf/esp_wifi_mock.cpp"
+)
+target_compile_definitions(test_runtime_detector_switch_c5 PRIVATE
+    $<TARGET_PROPERTY:espectre_runtime_testlib,COMPILE_DEFINITIONS>
+    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1
+    CONFIG_SOC_WIFI_HE_SUPPORT=1 CONFIG_SOC_WIFI_SUPPORT_5G=1
+)
+
 # Exercise C6 traffic eligibility through the same runtime and frontend paths.
 add_espectre_test(test_runtime_detector_switch_c6
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_runtime_detector_switch.cpp"

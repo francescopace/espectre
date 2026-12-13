@@ -44,6 +44,7 @@
 #include "freertos/task.h"
 #include "runtime/csi_traffic_service.h"
 #include "null_data_frame.h"
+#include "sdkconfig.h"
 
 namespace espectre {
 
@@ -113,7 +114,11 @@ size_t build_dns_tcp_query_frame(uint16_t transaction_id,
                                  size_t buffer_len);
 /// @endcond
 
-/** Paced ESP-IDF traffic generator with a firmware-owned lifecycle. */
+/**
+ * Paced ESP-IDF traffic generator with a firmware-owned lifecycle.
+ * Only ESP32-C5 supports reply tracking. Other targets inherit the
+ * ICsiTrafficGenerator defaults and report zero replies.
+ */
 class TrafficGeneratorService final : public ICsiTrafficGenerator {
  public:
   /**
@@ -183,6 +188,12 @@ class TrafficGeneratorService final : public ICsiTrafficGenerator {
   uint32_t send_success_count() const override {
     return send_success_count_.load(std::memory_order_relaxed);
   }
+#if CONFIG_IDF_TARGET_ESP32C5
+  /** Enable or pause reply tracking on ESP32-C5. */
+  bool track_replies(bool enabled) override;
+  /** Validated replies since the worker started. Pausing tracking preserves the count. */
+  uint32_t reply_count() const override;
+#endif
   /** Number of failed sends in the current session. */
   uint32_t send_error_count() const { return send_error_count_.load(std::memory_order_relaxed); }
   /** ICMP identifier used to recognize this generator's ping replies. */
@@ -228,6 +239,12 @@ class TrafficGeneratorService final : public ICsiTrafficGenerator {
   uint32_t restart_target_addr_{0U};
   std::atomic<uint32_t> send_success_count_{0U};
   std::atomic<uint32_t> send_error_count_{0U};
+#if !defined(ESP_PLATFORM) || CONFIG_IDF_TARGET_ESP32C5
+  // Host target variants share one mock class layout.
+  [[maybe_unused]] std::atomic<uint32_t> reply_tracking_epoch_{0U};
+  [[maybe_unused]] std::atomic<uint32_t> reply_count_{0U};
+  [[maybe_unused]] uint16_t last_request_id_{0U};
+#endif
   uint32_t previous_send_success_count_{0U};
   int64_t last_send_progress_us_{0};
   int64_t last_health_check_us_{0};

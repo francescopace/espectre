@@ -59,7 +59,8 @@ Keep `csi_target_pps` at its default of `100`. Changing it changes detector timi
 2. Internal traffic: check that the destination replies to the selected protocol. External traffic: check that the sender is running and its packets reach the device.
 3. If the traffic does not arrive, see [LAN traffic blocked](#lan-traffic-blocked).
 4. If callbacks arrive but few packets are accepted, check the hardware error counters; see [capture quality](CSI.md#capture-quality).
-5. If `accepted` falls while `hwerr` stays at zero, the device loop is not keeping up with the packets. Look for a `Runtime loop took` warning in the log; it names the step that held the loop.
+5. If `accepted` stays at zero while `cb` is high, check whether another sender is supplying the callbacks. On ESP32-C5 at 5 GHz, check the [startup recovery](CSI.md#wi-fi-and-capture-lifecycle) before changing the capture profile.
+6. If `accepted` falls and pending frame drops increase, look for a `Runtime loop took` warning in the log. It names the step that held the loop.
 
 If packets go out but the replies do not come back, [change the traffic source](#calibration-stalls-or-startup-quality-is-poor).
 

@@ -2,44 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.3.0] - work in progress
+## [3.2.3] - work in progress
 
 ### New features
 
-- **ESPectre Manager.** The ESPectre Traffic Generator app for Home Assistant becomes ESPectre Manager (0.5.0) and updates in place. A live map shows where each sensor gets its traffic. Drag between devices to configure a sensing path, choose the generator’s protocol and recipients, and check each sensor’s reception, movement, and detector settings. Fixed Wi-Fi Raw destinations work with the Native firmware, the external ESPHome component, and the component built into ESPHome 2026.12. Multicast ping requires ESPectre 3.1 or later, or ESPHome 2026.11 or later for the built-in component. On upgrade, the map imports the previous protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings remain in **Configuration**.
-- **Native MQTT discovery.** Home Assistant exposes a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` when sensing stops and resume reporting when sensing is ready. Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile expose **CSI Traffic Target MAC** to change their Wi-Fi Raw destination. The retained `wifi` payload now includes the associated AP’s `bssid`.
-- **ESPHome external component.** Senders that support Wi-Fi Raw with the `auto` or `lltf` capture profile add a **Wi-Fi Raw Destination** text to change their Wi-Fi Raw destination from Home Assistant. Every device also reports **CSI Traffic Multicast Group** and **CSI Traffic UDP Port** as diagnostic entities. The source examples add a **WiFi BSSID** entity.
-- **Motion settings.** Native, Matter, and the external ESPHome component now accept up to 255 consecutive readings, up from 20. The defaults remain 4 to report motion and 3 to clear it. At the default 250 ms interval, setting `motion_off_hits` to 240 keeps motion active until the detector has seen about a minute of consecutive idle readings. MicroPython configurations that previously used a value above 255 now use 255. Devices list the accepted range in their Direct and MQTT capabilities, so Motion detection offers only counts the connected device accepts.
-- **Auto-tuning.** Added an **Auto-tune** button under **Motion settings** in Motion detection to tune advanced sensing settings. It tests traffic sources and packet spacing in High Accuracy mode, restores your settings, and lets you apply the recommended combination.
-- **Diagnostic report.** Added a **Generate report** button to Motion detection. It records CSI rates and Wi-Fi signal for 30 seconds and includes recent motion and faults. You can preview, copy, or download the redacted report.
-- **CSI collection.** The `collect` command now shows how many CSI packets your computer receives per second. Use `--no-udp` when another device generates the traffic. To record CSI over a supported native USB Serial/JTAG port, add `--transport usb --usb-port PORT`. You can combine both options.
+- **ESPectre Manager.** The ESPectre Traffic Generator app for Home Assistant upgrades in place to ESPectre Manager 0.5.0. Drag between devices on the live map to connect sensors and senders. Choose the protocol and recipients, then check reception, movement, and detector settings. The map imports your protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings stay in **Configuration**.
+- **Manager compatibility.** Fixed Wi-Fi Raw destinations require Native, the external ESPHome component, or ESPHome 2026.12+ with the built-in component. Multicast ping requires ESPectre 3.1+ or the built-in component in ESPHome 2026.11+.
+- **Native MQTT discovery.** Home Assistant adds a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` until sensing is ready again. The retained `wifi` payload includes the connected AP’s `bssid`.
+- **Wi-Fi Raw destinations.** Home Assistant can change the destination on supported senders using `auto` or `lltf`. Use **CSI Traffic Target MAC** on Native or **Wi-Fi Raw Destination** on the external ESPHome component.
+- **ESPHome diagnostics.** The external component adds **CSI Traffic Multicast Group** and **CSI Traffic UDP Port**. Source examples also expose **WiFi BSSID**.
+- **Motion settings.** Native, Matter, and the external ESPHome component raise the consecutive reading limit from 20 to 255. Defaults stay at 4 to detect motion and 3 to clear it. At 250 ms per reading, `motion_off_hits: 240` clears motion after one idle minute. MicroPython caps higher values at 255. Motion detection uses the limits reported over Direct and MQTT.
+- **Auto-tuning.** **Auto-tune** under **Motion settings** tests traffic sources and packet spacing in High Accuracy mode. It restores your settings before offering to apply its recommendation.
+- **Diagnostic report.** **Generate report** in Motion detection samples CSI rates and Wi-Fi signal for 30 seconds. It includes recent motion and faults. Preview, copy, or download the redacted report.
+- **CSI collection.** `collect` shows CSI packets received per second. Use `--no-udp` for an external sender or `--transport usb --usb-port PORT` for native USB Serial/JTAG. You can combine both options.
 
 ### SDK additions
 
-All four additions are backward compatible at the source level. Existing integrations can rebuild against SDK 3.3.0 without code changes.
+Existing integrations can rebuild against SDK 3.2.3 without code changes.
 
-- **Raw CSI over USB.** On supported targets, enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` to let Direct clients select native USB delivery when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both outputs use the same V1 framing and V8 records.
-- **Raw CSI buffer limits.** The public constants `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of four records per batch and 16 queued records.
-- **Native diagnostics.** The Native profile now exposes `csi_accepted_total`, the cumulative count of accepted CSI samples already available in the Bridge profile.
-- **Motion hit limit.** `RuntimeControlSink::motion_hits_max` lets a component that owns the runtime accept fewer motion hits than the SDK. `RuntimeDirectHttpBridge` lists the limit in `capabilities.limits.motion_hits` and refuses larger counts before applying the request. `EspectreCapabilityProfile::motion_hits_max` sets the listed limit for custom transports. `RUNTIME_MOTION_HITS_MAX` is now 255, so motion hit callbacks can receive counts above 20. If your component accepts fewer, set `motion_hits_max`; otherwise a refusal from the callback comes after other fields of the same request may have applied.
+- **Traffic replies.** `ICsiTrafficGenerator` and `CsiTrafficService` add optional `track_replies()` and `reply_count()` methods. Existing custom generators keep the callback-based startup check.
+- **Raw CSI over USB.** Enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` on supported targets. Direct clients can select USB when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both use V1 framing and V8 records.
+- **Raw CSI buffers.** `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of 4 records per batch and 16 queued records.
+- **Native diagnostics.** Native joins Bridge in reporting `csi_accepted_total`, the cumulative count of accepted CSI samples.
+- **Motion hit limits.** `RUNTIME_MOTION_HITS_MAX` rises from 20 to 255. If your callbacks accept fewer hits, set `RuntimeControlSink::motion_hits_max`. `RuntimeDirectHttpBridge` publishes the limit in `capabilities.limits.motion_hits` and rejects larger counts before applying any changes. Without that limit, a callback may reject the count after other fields take effect. Custom transports advertise their limit with `EspectreCapabilityProfile::motion_hits_max`.
 
 ### Fixes
 
-- **ESP32-C5 direct sensing.** With automatic band selection enabled, `wifi_raw` can now send VHT20 traffic directly to a peer on 5 GHz with ESP-IDF 5.5.3, 5.5.4, and 6.1.1. The same workaround remains active on 5.5.5 and 5.5.6.
-- **Device selection.** The web tools, CLI, and standalone traffic generator check the selected device’s identity before making changes. If a different device takes its IP address, select the device again. Device settings also clears unsaved MQTT credentials when you disconnect.
-- **CSI collection.** `collect` accepts records from targets specified by hostname, preserves explicit HTTP ports, and keeps concurrent recordings in the dataset catalog. The SDK rejects a new session while the previous capture is shutting down and checks that reception resumes after collection.
-- **Sensing recovery.** Matter refreshes occupancy when sensing becomes ready again. Arduino reports motion that continues across a loss of readiness. Micro-ESPectre reports sensing as unavailable during recalibration and when an entire detector window passes without admitted input.
-- **Native events.** When Lightweight adjusts its own threshold, MQTT and Direct HTTP publish the new sensing settings without an extra MQTT motion event.
-- **Browser tools.** You can retry a connection interrupted during the initial handshake. The game’s threshold sliders work even when you open the game before Motion detection.
-- **MicroPython startup.** `micro deploy` verifies staged filenames and bytecode before installing the application and its boot launcher. If power is lost while switching application directories, the launcher restores the previous application on restart.
-- **Collection timing.** `collect` could start before the device was receiving CSI, and decoding could delay outgoing UDP markers. It now waits for fresh samples and sends markers on a separate schedule to keep the requested pace.
-- **USB collection on macOS.** `collect` can recover a stale USB Serial/JTAG connection after a board reset by re-enumerating the selected receiver.
-- **Raw CSI buffer.** The device reserved space for larger records than it sends. Standard captures now leave 1,536 more bytes of RAM available on the device.
-- **Micro-ESPectre CORS.** Browsers could reject Direct responses with an invalid origin header. Micro-ESPectre now sends a single valid origin, so Motion detection can show live events and generate diagnostic reports.
-- **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports now require a connected device.
-- **Website performance.** Browser tools now load on demand, reducing the size of the homepage’s initial JavaScript by 47% before compression.
-- **Browser accessibility.** Improved keyboard navigation, confirmation dialogs for destructive actions, progress indicators, and text input. You can now simulate motion with the keyboard in the Monitor and Theremin demos.
-- **Dependency updates.** Updated the web flasher to Improv Serial SDK 3.0.1 and the ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in the JavaScript quality checks.
+- **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields no accepted CSI. Unrelated frames no longer prevent recovery. Capture stays on VHT20.
+- **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
+- **Device selection.** Web tools, the CLI, and the standalone traffic generator verify device identity before making changes. Select the device again if another device takes its IP address. Disconnecting clears unsaved MQTT credentials in **Device settings**.
+- **CSI collection.** `collect` handles hostnames, preserves explicit HTTP ports, and catalogs concurrent recordings. The SDK blocks new sessions during shutdown and checks that reception resumes after collection.
+- **Sensing recovery.** Matter refreshes occupancy when sensing resumes. Arduino reports ongoing motion after interruptions. Micro-ESPectre marks sensing unavailable during recalibration or after a full detector window without admitted samples.
+- **Native events.** MQTT and Direct HTTP publish Lightweight threshold updates without triggering an extra MQTT motion event.
+- **Browser tools.** You can retry failed connection handshakes. Game threshold sliders work even if you open the game before Motion detection.
+- **MicroPython startup.** `micro deploy` verifies filenames and bytecode before installing the app and launcher. After a power loss during the switch, the launcher restores the previous app on restart.
+- **Collection timing.** `collect` waits for fresh CSI. It schedules UDP markers independently so decoding no longer delays them.
+- **USB collection on macOS.** After a board reset, `collect` can rediscover the selected USB Serial/JTAG receiver.
+- **Raw CSI buffer.** Standard captures use 1,536 fewer bytes of device RAM.
+- **Micro-ESPectre CORS.** Direct responses now specify a single valid origin. Browsers can display live motion events and generate diagnostic reports.
+- **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports require a connected device.
+- **Website performance.** Loading browser tools on demand cuts initial homepage JavaScript by 47% before compression.
+- **Browser accessibility.** Improved keyboard navigation, confirmation dialogs for destructive actions, progress indicators, and text input. You can simulate motion with the keyboard in Monitor and Theremin.
+- **Dependencies.** Updated the web flasher to Improv Serial SDK 3.0.1 and ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in JavaScript quality checks.
 
 ---
 

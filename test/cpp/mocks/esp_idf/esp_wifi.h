@@ -167,18 +167,23 @@ typedef struct {
   bool channel_filter_en;
   bool manu_scale;
   uint8_t shift;
-  // ESP32-C6 fields
+  // ESP32-C5 and C6 fields
   bool enable;
   bool acquire_csi_legacy;
+  bool acquire_csi_force_lltf;
   bool acquire_csi_ht20;
   bool acquire_csi_ht40;
+  bool acquire_csi_vht;
   bool acquire_csi_su;
   uint8_t acquire_csi_mu;
   uint8_t acquire_csi_dcm;
   uint8_t acquire_csi_beamformed;
   uint8_t acquire_csi_he_stbc;
+  uint8_t acquire_csi_he_stbc_mode;
   uint8_t val_scale_cfg;
   uint8_t dump_ack_en;
+  uint8_t lltf_bit_mode;
+  uint32_t reserved;
 } wifi_csi_config_t;
 
 #if CONFIG_SOC_WIFI_HE_SUPPORT

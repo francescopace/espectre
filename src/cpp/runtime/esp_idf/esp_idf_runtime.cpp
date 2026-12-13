@@ -53,6 +53,8 @@ static constexpr uint32_t CSI_STARTUP_TRAFFIC_IDLE_MS = 1000U;
 // path that went silent right after arming can still deliver one stray
 // callback, as S3 does after a reconnect, so only a steady rate counts.
 static constexpr uint64_t CSI_RECEIVE_PATH_PACKETS_PER_CALLBACK = 10U;
+// A brief burst of replies must not trigger recovery on an idle link.
+static constexpr uint32_t CSI_MIN_REPLY_RATE_DIVISOR = 5U;
 static constexpr uint32_t CSI_REFRESH_RETRY_INTERVAL_MS = 500U;
 static constexpr uint32_t CSI_REFRESH_REQUEST_WINDOW_MS = 15000U;
 static constexpr SelectedSubcarriers SELECTED_SUBCARRIERS = make_default_subcarriers();
@@ -441,7 +443,6 @@ void EspIdfRuntime::set_services_armed(bool armed) {
   if (!services_armed_) {
     ESPECTRE_LOGI(RUNTIME_TAG, "CSI services disarmed");
     invalidate_csi_receive_path_refresh_();
-    csi_receive_path_check_pending_ = false;
     stop_sensing_services_();
     return;
   }
@@ -725,7 +726,7 @@ bool EspIdfRuntime::start_raw_collection(raw_csi_packet_callback_t callback, voi
     }
   }
 
-  csi_receive_path_check_pending_ = false;
+  end_csi_receive_path_check_();
   ESPECTRE_LOGI(RUNTIME_TAG, "Entered raw CSI collection mode");
   return true;
 }
@@ -792,7 +793,7 @@ bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
   }
   // A new profile is a new arm. LLTF20 callbacks at startup say nothing about
   // HT20, which can stay silent on S3 and C5 until the receive path refresh.
-  if (profile_changed) {
+  if (profile_changed || verify_vht_reception_()) {
     request_csi_receive_path_check_(false);
   }
   if (!csi_traffic_service_.source_is_active()) {
@@ -822,6 +823,7 @@ void EspIdfRuntime::recalibrate_for_traffic_change_() {
 
 bool EspIdfRuntime::apply_traffic_runtime_config_(bool restart_service, bool recalibrate_if_active) {
   if (restart_service) {
+    if (csi_receive_path_track_replies_) end_csi_receive_path_check_();
     csi_traffic_service_.stop();
   }
   csi_traffic_service_.init(to_csi_traffic_config(config_));
@@ -946,7 +948,6 @@ void EspIdfRuntime::on_wifi_disconnected_() {
     return;
   }
   invalidate_csi_receive_path_refresh_();
-  csi_receive_path_check_pending_ = false;
   stop_sensing_services_();
 }
 
@@ -981,17 +982,50 @@ void EspIdfRuntime::request_csi_receive_path_check_(bool after_refresh) {
   arm_csi_receive_path_check_();
 }
 
+bool EspIdfRuntime::verify_vht_reception_() const {
+  // Only the C5 selects VHT20. Explicit profiles and raw ACK capture keep
+  // the existing callback-based startup check.
+  return config_.csi_capture_policy == CsiCapturePolicy::AUTO &&
+         csi_pipeline_.capture_profile() == CsiCaptureProfile::VHT20;
+}
+
+uint64_t EspIdfRuntime::receive_path_traffic_() const {
+  if (csi_receive_path_track_replies_) return csi_traffic_service_.reply_count();
+  return csi_traffic_service_.mode() == TrafficGeneratorMode::EXTERNAL_HOST
+             ? csi_traffic_service_.get_packets_received()
+             : csi_traffic_service_.get_generator_packets_total();
+}
+
+uint64_t EspIdfRuntime::receive_path_losses_() const {
+  return csi_pipeline_.pending_frame_drops_total() + csi_pipeline_.capture_rx_error_total() +
+         csi_pipeline_.capture_rx_end_error_total() + csi_pipeline_.capture_invalid_estimate_total() +
+         csi_pipeline_.capture_invalid_first_word_total();
+}
+
+void EspIdfRuntime::end_csi_receive_path_check_() {
+  csi_receive_path_check_pending_ = false;
+  if (csi_receive_path_track_replies_) {
+    csi_traffic_service_.track_replies(false);
+    csi_receive_path_track_replies_ = false;
+  }
+}
+
 void EspIdfRuntime::check_csi_receive_path_() {
   if (!csi_receive_path_check_pending_ || csi_receive_path_refresh_in_progress_ ||
       !services_armed_ || !wifi_ready_ || !csi_pipeline_.is_enabled()) {
     return;
   }
 
-  const uint64_t callbacks = csi_pipeline_.capture_callback_invocations_total();
-  const uint64_t traffic = (csi_traffic_service_.mode() != TrafficGeneratorMode::EXTERNAL_HOST
-                               ? csi_traffic_service_.get_generator_packets_total()
-                               : csi_traffic_service_.get_packets_received());
   const uint32_t now = monotonic_now_ms();
+  // Internal senders may never get a response. Stop inspecting their sockets
+  // after startup. External markers can arrive long after association.
+  if (csi_receive_path_track_replies_ && csi_traffic_service_.mode() != TrafficGeneratorMode::EXTERNAL_HOST &&
+      now - csi_receive_path_armed_ms_ >= CSI_REFRESH_REQUEST_WINDOW_MS) {
+    end_csi_receive_path_check_();
+    return;
+  }
+  const uint64_t callbacks = csi_pipeline_.capture_callback_invocations_total();
+  const uint64_t traffic = receive_path_traffic_();
   if (traffic < csi_receive_path_traffic_total_) {
     csi_receive_path_traffic_total_ = traffic;
     csi_receive_path_traffic_seen_ = false;
@@ -1002,9 +1036,20 @@ void EspIdfRuntime::check_csi_receive_path_() {
     csi_receive_path_traffic_total_ = traffic;
     csi_receive_path_traffic_at_start_ = traffic;
     csi_receive_path_callbacks_at_start_ = callbacks;
+    if (csi_receive_path_track_replies_) {
+      // Frames already queued when the source changed can drain before the
+      // first response. Do not credit them to the new source.
+      csi_receive_path_accepted_at_start_ = csi_pipeline_.accepted_packets_total();
+      csi_receive_path_losses_at_start_ = receive_path_losses_();
+    }
     csi_receive_path_check_started_ms_ = now;
     csi_receive_path_last_traffic_ms_ = now;
     csi_receive_path_last_attempt_ms_ = now;
+    return;
+  }
+  if (csi_receive_path_track_replies_ &&
+      csi_pipeline_.accepted_packets_total() != csi_receive_path_accepted_at_start_) {
+    end_csi_receive_path_check_();
     return;
   }
   if (traffic != csi_receive_path_traffic_total_) {
@@ -1013,7 +1058,7 @@ void EspIdfRuntime::check_csi_receive_path_() {
   }
   const uint32_t elapsed = now - csi_receive_path_check_started_ms_;
   if (elapsed >= CSI_REFRESH_REQUEST_WINDOW_MS) {
-    csi_receive_path_check_pending_ = false;
+    end_csi_receive_path_check_();
     ESPECTRE_LOGW(RUNTIME_TAG, "CSI receive-path refresh deferred too long; continuing capture");
     return;
   }
@@ -1022,20 +1067,33 @@ void EspIdfRuntime::check_csi_receive_path_() {
     csi_receive_path_traffic_seen_ = false;
     return;
   }
-  if (elapsed < std::max(CSI_STARTUP_OBSERVATION_MS, config_.window_size_ms)) return;
-  // Callbacks for rejected packets still prove that the receive path works,
-  // but they must keep pace with the traffic.
+  const uint32_t observation = std::max(CSI_STARTUP_OBSERVATION_MS, config_.window_size_ms);
+  if (elapsed < observation) return;
   const uint64_t observed = callbacks - csi_receive_path_callbacks_at_start_;
-  if (observed > 0U && observed * CSI_RECEIVE_PATH_PACKETS_PER_CALLBACK >=
-                           traffic - csi_receive_path_traffic_at_start_) {
-    csi_receive_path_check_pending_ = false;
+  const uint64_t exchanged = traffic - csi_receive_path_traffic_at_start_;
+  const bool callbacks_active = observed > 0U && observed * CSI_RECEIVE_PATH_PACKETS_PER_CALLBACK >= exchanged;
+  if (csi_receive_path_track_replies_) {
+    if (receive_path_losses_() != csi_receive_path_losses_at_start_ ||
+        now - csi_receive_path_last_traffic_ms_ >= observation / 2U ||
+        exchanged * 1000U * CSI_MIN_REPLY_RATE_DIVISOR < uint64_t(config_.csi_target_pps) * elapsed) {
+      // Queue pressure, hardware errors, or sporadic traffic are inconclusive.
+      csi_receive_path_traffic_seen_ = false;
+      return;
+    }
+    // An unrelated VHT peer can keep callbacks at full rate while every
+    // ping reply arrives without usable CSI. Give the filter two windows.
+    if (callbacks_active && elapsed < 2U * observation) return;
+  } else if (callbacks_active) {
+    end_csi_receive_path_check_();
     return;
   }
   if (csi_receive_path_after_refresh_) {
     // The refresh is the only recovery, so a path still silent under traffic
     // would otherwise leave sensing calibrating with no report at all.
-    csi_receive_path_check_pending_ = false;
-    notify_fault_("CSI callbacks still missing under active traffic after a receive-path refresh");
+    const bool missing_samples = csi_receive_path_track_replies_;
+    end_csi_receive_path_check_();
+    notify_fault_(missing_samples ? "No CSI accepted under verified traffic after a receive-path refresh"
+                                  : "CSI callbacks still missing under active traffic after a receive-path refresh");
     return;
   }
   if (now - csi_receive_path_last_attempt_ms_ < CSI_REFRESH_RETRY_INTERVAL_MS) return;
@@ -1048,7 +1106,7 @@ void EspIdfRuntime::check_csi_receive_path_() {
     return;  // Leave the other scan/connection and the current capture intact.
   }
   // One accepted attempt per sensing session, including a failed completion.
-  csi_receive_path_check_pending_ = false;
+  end_csi_receive_path_check_();
   if (err != ESP_OK) {
     ESPECTRE_LOGW(RUNTIME_TAG, "Could not refresh the CSI receive path: %s; continuing capture",
                   esp_err_to_name(err));
@@ -1057,7 +1115,7 @@ void EspIdfRuntime::check_csi_receive_path_() {
   csi_receive_path_refresh_in_progress_ = true;
   stop_sensing_services_();
   ESPECTRE_LOGW(RUNTIME_TAG,
-                "CSI callbacks missing after %u ms of traffic; refreshing the receive path",
+                "Insufficient CSI after %u ms of traffic, refreshing the receive path",
                 static_cast<unsigned>(elapsed));
 }
 
@@ -1186,6 +1244,7 @@ void EspIdfRuntime::start_sensing_services_(const esp_netif_ip_info_t &ip_info) 
 }
 
 void EspIdfRuntime::begin_capture_shutdown_(bool notify_listener) {
+  end_csi_receive_path_check_();
   cancel_calibration_(false);
   csi_pipeline_.set_traffic_filter({});
   csi_pipeline_.set_motion_state_callback({});
@@ -1215,10 +1274,13 @@ void EspIdfRuntime::hold_pending_traffic_restart(bool hold) {
 }
 
 void EspIdfRuntime::arm_csi_receive_path_check_() {
+  end_csi_receive_path_check_();
   csi_receive_path_check_pending_ = csi_pipeline_.is_enabled() && csi_traffic_service_.source_is_active();
-  csi_receive_path_traffic_total_ = (csi_traffic_service_.mode() != TrafficGeneratorMode::EXTERNAL_HOST
-                                         ? csi_traffic_service_.get_generator_packets_total()
-                                         : csi_traffic_service_.get_packets_received());
+  if (csi_receive_path_check_pending_ && verify_vht_reception_()) {
+    csi_receive_path_armed_ms_ = monotonic_now_ms();
+    csi_receive_path_track_replies_ = csi_traffic_service_.track_replies(true);
+  }
+  csi_receive_path_traffic_total_ = receive_path_traffic_();
   csi_receive_path_traffic_seen_ = false;
 }
 

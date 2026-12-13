@@ -88,6 +88,10 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   void finish_pending_sensing_start_();
   void request_csi_receive_path_check_(bool after_refresh);
   void arm_csi_receive_path_check_();
+  void end_csi_receive_path_check_();
+  bool verify_vht_reception_() const;
+  uint64_t receive_path_traffic_() const;
+  uint64_t receive_path_losses_() const;
   CsiCaptureProfile sensing_capture_profile_() const;
   void begin_capture_shutdown_(bool notify_listener);
   void stop_sensing_services_();
@@ -168,12 +172,16 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   bool csi_receive_path_check_pending_{false};
   bool csi_receive_path_refresh_in_progress_{false};
   bool csi_receive_path_traffic_seen_{false};
+  bool csi_receive_path_track_replies_{false};
   // The pending check verifies a completed refresh instead of requesting one.
   bool csi_receive_path_after_refresh_{false};
+  uint32_t csi_receive_path_armed_ms_{0U};
   uint32_t csi_receive_path_check_started_ms_{0U};
   uint32_t csi_receive_path_last_traffic_ms_{0U};
   uint32_t csi_receive_path_last_attempt_ms_{0U};
   uint64_t csi_receive_path_callbacks_at_start_{0U};
+  uint64_t csi_receive_path_accepted_at_start_{0U};
+  uint64_t csi_receive_path_losses_at_start_{0U};
   uint64_t csi_receive_path_traffic_at_start_{0U};
   uint64_t csi_receive_path_traffic_total_{0U};
   std::atomic<RuntimeOperationState> operation_state_{RuntimeOperationState::SENSING};

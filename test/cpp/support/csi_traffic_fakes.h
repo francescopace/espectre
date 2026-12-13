@@ -30,6 +30,7 @@ class FakeCsiTrafficGenerator : public ICsiTrafficGenerator {
     mode = traffic_mode;
     running = false;
     send_successes = 0U;
+    replies = 0U;
   }
 
   bool set_target_mac(const std::string &target) override { target_mac = target; return true; }
@@ -48,12 +49,19 @@ class FakeCsiTrafficGenerator : public ICsiTrafficGenerator {
   void loop() override { loop_calls++; }
   bool is_running() const override { return running; }
   uint32_t send_success_count() const override { return send_successes; }
+  bool track_replies(bool enabled) override {
+    tracking = enabled;
+    return true;
+  }
+  uint32_t reply_count() const override { return replies; }
   uint16_t icmp_identifier() const override { return identifier; }
 
   uint32_t rate_pps{0U};
   TrafficGeneratorMode mode{TrafficGeneratorMode::PING};
   uint32_t gateway_addr{0U};
   uint32_t send_successes{0U};
+  uint32_t replies{0U};
+  bool tracking{false};
   uint16_t identifier{0x1234U};
   bool start_result{true};
   bool running{false};

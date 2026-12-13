@@ -87,6 +87,10 @@ class ICsiTrafficGenerator {
   virtual uint32_t send_success_count() const = 0;
   /** ICMP identifier used by ping traffic, so its replies can be recognized. */
   virtual uint16_t icmp_identifier() const = 0;
+  /** Enable or disable matching replies to sent requests. Return false if unsupported. */
+  virtual bool track_replies(bool enabled) { (void)enabled; return false; }
+  /** Matched replies counted in this sender session, or zero without tracking support. */
+  virtual uint32_t reply_count() const { return 0U; }
 };
 
 /**
@@ -179,6 +183,10 @@ class CsiTrafficService {
   uint64_t get_packets_received() const;
   /** Successful internal generator sends; zero in external mode. */
   uint32_t get_generator_packets_total() const;
+  /** Request reply tracking for the current source. External UDP markers are always counted. */
+  bool track_replies(bool enabled);
+  /** Matched internal replies, or accepted UDP markers in external mode. */
+  uint64_t reply_count() const;
   /** ICMP identifier of the internal ping traffic. */
   uint16_t internal_icmp_identifier() const;
   /** Mode set by the last init(). */
