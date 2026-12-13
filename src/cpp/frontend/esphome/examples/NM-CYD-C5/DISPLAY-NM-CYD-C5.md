@@ -13,6 +13,7 @@ The ESPHome component (`src/cpp/frontend/esphome/components/espectre/`) auto-cre
 | 3 | **Movement Threshold** (normalized, 0.0–1.0, step 0.01; auto-selected at startup, runtime-adjustable) | `threshold_number` (number) | On calibration complete / manual change |
 | 4 | **Calibration state** | `calibration_active_sensor` (binary_sensor) | On trigger / completion |
 | 5 | **Recalibrate trigger** | `recalibrate_button` (button) | On press |
+| 6 | **Active detection profile** | `detector_select` (select) | At startup and when the profile changes |
 
 **Conclusion**: these entities cover everything needed for the requested features — **curve (1) + threshold line (3) + threshold adjustment (3) + calibration (4/5)**. The full loop is possible without touching C++ component code.
 
@@ -49,7 +50,7 @@ The approach mirrors `examples/espectre-s3-touch-lcd.yaml` (Waveshare S3 1.47" d
 ```
 
 - **Graph area** (y 28–154): a 272-point ring buffer, one point per published Movement value (~4 points/s at the default 250 ms evaluation interval, one screen ≈ 68 s of history); Y axis auto-scales to `max(2×threshold, history peak, 0.5)`; the threshold is drawn as a yellow dashed line; curve segments above threshold are red, others cyan.
-- **Header**: IP address while connected ("NO WIFI" otherwise), MOTION = red / IDLE = green / BOOT = yellow / CALIBRATING = flashing blue; algorithm (lightweight/high_accuracy) on the right.
+- **Header** shows the IP address while connected ("NO WIFI" otherwise) and the current state (red MOTION, green IDLE, yellow BOOT, or blue CALIBRATING). The active profile (`lightweight` or `high_accuracy`) appears on the right when the selector has a value. Changes appear on the next one-second refresh.
 - **Values row**: current Movement, Threshold (large font), WiFi RSSI.
 - **Buttons row**: three touch zones (touchscreen binary_sensor), see §4.
 
