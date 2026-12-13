@@ -1,7 +1,7 @@
 # Python dependencies for ESPectre
 
 # ESPHome build workflow
-esphome==2026.12.0b2
+esphome==2026.12.0b3
 aioesphomeapi==46.34.0  # required by ESPHome
 esptool==5.7.0          # required by ESPHome
 cryptography==50.0.2    # required by ESPHome; firmware and release catalog signatures
@@ -24,13 +24,13 @@ idf-component-manager==3.1.2  # SDK registry tooling and ESP-IDF 6.1 firmware bu
 prompt_toolkit==3.0.53  # interactive CLI support
 
 # Test dependencies
-ruff==0.17.6           # Python quality reports (SARIF)
+ruff==0.17.7           # Python quality reports (SARIF)
 cppcheck==1.5.3        # Cppcheck 2.17.1 wheel for C/C++ quality reports (SARIF)
 numpy==2.5.5            # ML environments must update through requirements-ml.txt
 pytest==9.2.0           # test framework
 pytest-cov==7.1.0       # Python coverage
 pytest-xdist==3.8.0     # parallel Python test execution
-gcovr==8.8              # C++ coverage reports
+gcovr==8.9              # C++ coverage reports
 
 # Documentation build dependencies
 Markdown==3.11.4        # generated website changelog
