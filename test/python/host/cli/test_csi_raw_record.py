@@ -4137,6 +4137,56 @@ def test_standalone_devices_are_found_by_mdns_or_address_and_read_only_supported
     assert lost["error"] == "The device did not answer." and not lost["can_control"]
 
 
+def test_standalone_full_discovery_keeps_saved_devices_visible_and_removable(tmp_path):
+    network = _FakeDirectNetwork()
+    found = [f"192.168.1.{i}" for i in range(1, standalone_devices.MAX_DEVICES + 1)]
+    for i, address in enumerate(found, 1):
+        network.add(address, f"{i:016x}")
+    saved_ip, saved_id = "192.168.2.1", "aaaaaaaaaaaaaaa1"
+    network.add(saved_ip, saved_id)
+    registry = _standalone_registry(tmp_path, network, found=found)
+    registry.scan()
+    registry.add(saved_ip)
+    reloaded = _standalone_registry(tmp_path, network, found=found)
+    reloaded.scan()
+    for current in (registry, reloaded):
+        devices = current.snapshot()["devices"]
+        assert len(devices) == standalone_devices.MAX_DEVICES
+        assert [row["id"] for row in devices if row["source"] == "manual"] == [saved_id]
+    reloaded.remove(saved_id)
+    assert json.loads((tmp_path / "devices.json").read_text())["manual"] == []
+
+
+def test_standalone_saved_address_limit_is_checked_before_and_after_probing(tmp_path, monkeypatch):
+    network = _FakeDirectNetwork()
+    limit = standalone_devices.MAX_MANUAL_ADDRESSES
+    saved = [f"192.168.1.{i}" for i in range(1, limit)]
+    path = tmp_path / "devices.json"
+    path.write_text(json.dumps({"manual": saved}))
+    registry = _standalone_registry(tmp_path, network)
+    first, second = "192.168.2.1", "192.168.2.2"
+    network.add(first, "aaaaaaaaaaaaaaa1")
+    network.add(second, "aaaaaaaaaaaaaaa2")
+    probe = registry.probe
+
+    def competing_probe(ip, port, source):
+        if ip == first:
+            registry.add(second)
+        return probe(ip, port, source)
+
+    # Another request saves the last address while the first probe is in flight.
+    monkeypatch.setattr(registry, "probe", competing_probe)
+    with pytest.raises(standalone_devices.RejectedInput, match=str(limit)):
+        registry.add(first)
+    assert json.loads(path.read_text())["manual"] == [*saved, second]
+
+    network.calls.clear()
+    with pytest.raises(standalone_devices.RejectedInput, match=str(limit)):
+        registry.add("192.168.2.3")
+    assert not network.calls
+    assert registry.add(second).ip_address == second
+
+
 def test_standalone_device_modes_change_each_device_on_its_own(tmp_path):
     async def exercise():
         network = _FakeDirectNetwork()

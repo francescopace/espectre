@@ -256,7 +256,12 @@ class DeviceRegistry:
             if address_text(device.ip_address, device.port) in self.manual:
                 device.source = "manual"
             if existing is None and len(self.devices) >= MAX_DEVICES:
-                return
+                if device.source != "manual":
+                    return
+                # Fewer addresses can be saved than displayed. Keep every saved
+                # address removable, even when discovery fills the entire list.
+                last_discovered = next(key for key, row in reversed(self.devices.items()) if row.source == "mdns")
+                del self.devices[last_discovered]
             self.devices[device.id] = device
 
     def scan(self):
@@ -302,18 +307,23 @@ class DeviceRegistry:
             return Device(id=UNIDENTIFIED + text, ip_address=ip, port=port, source="manual",
                           name=text, error=describe_error(error))
 
+    def _check_manual_capacity(self, text):
+        if text not in self.manual and len(self.manual) >= MAX_MANUAL_ADDRESSES:
+            raise RejectedInput(f"Add at most {MAX_MANUAL_ADDRESSES} addresses.")
+
     def add(self, address):
         ip, port = parse_address(address)
         text = address_text(ip, port)
         with self.lock:
-            if text not in self.manual and len(self.manual) >= MAX_MANUAL_ADDRESSES:
-                raise RejectedInput(f"Add at most {MAX_MANUAL_ADDRESSES} addresses.")
+            self._check_manual_capacity(text)
         try:
             device = self.probe(ip, port, "manual")
         except (DirectProtocolError, DirectRequestError, OSError, TimeoutError, ValueError) as error:
             # describe_error writes the same text the device list shows.
             raise RejectedInput(f"No ESPectre device answered at {text}: {describe_error(error)}") from None
         with self.lock:
+            # A concurrent request may have filled the last slot during the probe.
+            self._check_manual_capacity(text)
             if text not in self.manual:
                 self.manual.append(text)
                 self._save_manual()
