@@ -12,6 +12,10 @@
 | **v4.2.0** | Demand-gated | Add optional fleet, history, update, and alert workflows |
 | **v5.0.0** | Exploratory | Adopt IEEE 802.11bf or an equivalent sensing backend |
 
+## v3.2.3 - ESP32-C5 reception and ESPHome compatibility
+
+- [ ] Pin a stable ESPHome 2026.12.x release in [requirements.txt](../requirements.txt). Run the [mDNS alignment test](../test/python/contracts/test_ci_pipeline.py) and verify all six examples with the external component.
+
 ## v3.3.0 - Stationary presence detection
 
 **Product outcome**: tell a room with someone sitting still apart from an empty room, as a new result separate from motion. No identification, counting, or precise location.
@@ -20,13 +24,16 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 
 **Commitment**: stationary presence is planned work, not an open research question. The detector still ships only after it passes the gates below and in the [research pipeline](#research-pipeline).
 
-**Scope**:
+**Items**:
 
-- Ship the capture profile, CSI rate, and window changes that the presence detector depends on (R1 to R3 in the [research pipeline](#research-pipeline)), with C++/Python parity
-- Validate stationary presence across representative hardware and environments using paired same-session evidence
-- Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates
-- Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
-- Build official ESPHome images on an ESPHome release whose built-in component takes every sensing control, which starts with 2026.11, and remove the external component once those images match it in the browser tools and the CLI
+- [ ] Ship the capture profile, CSI rate, and window changes that the presence detector depends on (R1 to R3 in the [research pipeline](#research-pipeline)), with C++/Python parity
+- [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
+- [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates
+- [ ] Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
+- [ ] Build the official ESPHome images with a stable ESPHome release that includes SDK 3.2.2 or later and verify that the browser tools and CLI support the same sensing controls as the 3.2.x images
+- [ ] Once ESPHome merges the Improv Serial fix for partial USB CDC writes, pin the first stable release that includes it. Verify complete device information and provisioning URLs across the 64-byte boundary on an ESP32-S2 using the built-in component.
+- [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
+- [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager, which configures sensing paths and traffic sources from a map
 
 **Exit criteria**: the detector passes its data and performance gates, C++ and Python agree, all frontends report presence the same way, and the documentation says clearly what presence cannot tell. If a candidate misses a gate, record why in the [feature analysis](FEATURES.md) and move to the next one; the release waits until one passes. Official ESPHome images use the built-in component, and the browser tools and the CLI work with them as they do with 3.2 images.

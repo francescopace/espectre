@@ -8,7 +8,7 @@ ESPectre adds Wi-Fi motion detection to ESP-IDF firmware. It reads Channel State
 
 | Requirement | Supported configuration |
 |-------------|-------------------------|
-| ESP-IDF | `>=5.5.3`; release builds use 5.5.6 |
+| ESP-IDF | `>=5.5.3`; the repository toolchain uses 6.1.1 |
 | C++ | C++17 or later; CI builds use C++17, C++20, and C++23 |
 | Target | ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, or ESP32-C6 |
 | License | `GPL-3.0-only`, or a separate commercial license; see [Licensing](#licensing) |
@@ -30,7 +30,7 @@ On 2026-10-21 the `wifi_motion_detection` example, with all optional services en
 | `v6.0.3` | Pass | Pass | Pass | Pass | Pass | Pass |
 | `v6.1` | Pass | Pass | Pass | Pass | Pass | Pass |
 
-On every push, CI builds the SDK with all optional services on ESP32-C5 with ESP-IDF 5.5.3 and on ESP32-C6 with ESP-IDF 6.1 and 6.1.1. CI also compiles the Arduino library's `MotionDetection` example on all six targets with Arduino-ESP32 3.3.12 and 4.0.0. See the [ESP-IDF compatibility checks](RELEASING.md#esp-idf-compatibility-checks).
+On every push, CI builds the SDK with all optional services on ESP32-C5 with ESP-IDF 5.5.3 and on ESP32-C6 with ESP-IDF 6.1 and 6.1.1. CI also compiles the Arduino library's `MotionDetection` example on all six targets with Arduino-ESP32 3.3.13 and 4.0.0. See the [ESP-IDF compatibility checks](RELEASING.md#esp-idf-compatibility-checks).
 
 On ESP32-C5 hardware, Native verified [direct VHT20 traffic on 5 GHz](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-raw-vht20-driver-compatibility) with ESP-IDF 5.5.3 through 5.5.6 and 6.1.1. Broader hardware validation of ESP-IDF 6.x is pending.
 

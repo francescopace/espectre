@@ -30,6 +30,7 @@ from tools.lib.repo_paths import repo_root
 REPO_ROOT = repo_root()
 SCRIPTS_DIR = REPO_ROOT / ".github" / "scripts"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+ESPHOME_COMPONENTS = REPO_ROOT / "src/cpp/frontend/esphome/components"
 PROTOCOL_HEADER = REPO_ROOT / "src" / "cpp" / "runtime" / "espectre_protocol.h"
 PYTHON_COVERAGE_THRESHOLDS = REPO_ROOT / "test" / "python" / "coverage-thresholds.json"
 PYTHON_COVERAGE_RUNNER = REPO_ROOT / "test" / "python" / "run_coverage.sh"
@@ -1235,6 +1236,44 @@ def test_frontend_mdns_pins_match_installed_esphome(tmp_path: Path) -> None:
             pytest.fail(f"{frontend} must pin an exact espressif/mdns version, got {pin!r}")
 
     assert len(set(pins.values())) == 1, f"espressif/mdns version mismatch: {pins}"
+
+
+def _generate_esphome(tmp_path: Path, config: dict, *, sdk_root=None) -> subprocess.CompletedProcess:
+    """Run ESPHome validation and code generation without building firmware."""
+    path = tmp_path / "device.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    env = {**os.environ, "ESPHOME_DATA_DIR": str(tmp_path)}
+    env.pop("ESPECTRE_SDK_ROOT", None)
+    if sdk_root is not None:
+        env["ESPECTRE_SDK_ROOT"] = str(sdk_root)
+    return subprocess.run(
+        [sys.executable, "-m", "esphome", "compile", str(path), "--only-generate"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+
+
+@pytest.mark.parametrize("uart", ["USB_CDC", "UART0"])
+def test_esphome_external_s2_console(tmp_path: Path, uart: str) -> None:
+    config = {
+        "esphome": {"name": "usb-test", "build_path": "build"},
+        # PlatformIO defers the Improv download until compilation, keeping generation offline.
+        "esp32": {"variant": "ESP32S2", "framework": {"type": "esp-idf"}, "toolchain": "platformio"},
+        "logger": {"hardware_uart": uart},
+        "wifi": {"ap": {"ssid": "USB test"}},
+        "external_components": [{
+            "source": {"type": "local", "path": str(ESPHOME_COMPONENTS)},
+            "components": ["espectre"],
+        }],
+        "espectre": {},
+        "improv_serial": {},
+    }
+    result = _generate_esphome(tmp_path, config)
+    assert result.returncode == 0, result.stdout + result.stderr
+    sdkconfig = (tmp_path / "build/sdkconfig.usb-test").read_text(encoding="utf-8").splitlines()
+    tinyusb = uart == "USB_CDC"
+    assert ("CONFIG_ESPECTRE_TINYUSB_PRIMARY_CONSOLE=y" in sdkconfig) == tinyusb
+    assert ("CONFIG_TINYUSB_CDC_ENABLED=y" in sdkconfig) == tinyusb
+    assert ("CONFIG_ESP_CONSOLE_NONE=y" in sdkconfig) == tinyusb
 
 
 def test_release_sdk_rejects_a_version_tag_mismatch(tmp_path: Path) -> None:

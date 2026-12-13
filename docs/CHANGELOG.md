@@ -30,6 +30,7 @@ Existing integrations can rebuild against SDK 3.2.3 without code changes.
 
 - **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields no accepted CSI. Unrelated frames no longer prevent recovery. Capture stays on VHT20.
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
+- **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
 - **Device selection.** Web tools, the CLI, and the standalone traffic generator verify device identity before making changes. Select the device again if another device takes its IP address. Disconnecting clears unsaved MQTT credentials in **Device settings**.
 - **CSI collection.** `collect` handles hostnames, preserves explicit HTTP ports, and catalogs concurrent recordings. The SDK blocks new sessions during shutdown and checks that reception resumes after collection.
 - **Sensing recovery.** Matter refreshes occupancy when sensing resumes. Arduino reports ongoing motion after interruptions. Micro-ESPectre marks sensing unavailable during recalibration or after a full detector window without admitted samples.
@@ -43,7 +44,8 @@ Existing integrations can rebuild against SDK 3.2.3 without code changes.
 - **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports require a connected device.
 - **Website performance.** Loading browser tools on demand cuts initial homepage JavaScript by 47% before compression.
 - **Browser accessibility.** Improved keyboard navigation, confirmation dialogs for destructive actions, progress indicators, and text input. You can simulate motion with the keyboard in Monitor and Theremin.
-- **Dependencies.** Updated the web flasher to Improv Serial SDK 3.0.1 and ESPHome build tools to 2026.11.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in JavaScript quality checks.
+- **Firmware builds.** Native and Matter now use ESP-IDF 6.1.1. CI also tests Arduino-ESP32 4.0.0. Development builds use ESPHome 2026.12.0b2.
+- **Dependencies.** Updated the web flasher to Improv Serial SDK 3.0.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in JavaScript quality checks.
 
 ---
 

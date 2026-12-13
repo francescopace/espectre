@@ -565,19 +565,12 @@ async def to_code(config):
 
     if _uses_tinyusb_primary_console():
         # ESP-IDF's ROM CDC can enumerate without providing a reliable
-        # bidirectional application channel. Keep ESPHome's standard logger
-        # and Improv Serial interfaces, but route their CDC operations through
-        # the shared TinyUSB primary console.
+        # bidirectional application channel. ESPHome selects the logger UART
+        # itself. Route its CDC operations and Improv Serial through TinyUSB.
         CORE.add_job(_configure_tinyusb_primary_console)
         cg.add_define("CONFIG_ESP_CONSOLE_USB_CDC", 1)
         cg.add_define("USE_LOGGER_USB_CDC")
         cg.add_define("USE_LOGGER_UART_SELECTION_USB_CDC")
-        logger_var = await cg.get_variable(CORE.config[CONF_LOGGER][CONF_ID])
-        cg.add(
-            logger_var.set_uart_selection(
-                logger.HARDWARE_UART_TO_UART_SELECTION[logger.USB_CDC]
-            )
-        )
 
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)

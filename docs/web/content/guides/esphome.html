@@ -17,7 +17,7 @@
   </details>
 
   <h2 id="esphome-choose">Built-in or external component</h2>
-  <p>The built-in component and the external component, the one in the ESPectre repository, run the same SDK. They differ in what comes around it. This guide covers ESPHome 2026.11.</p>
+  <p>Both components use the ESPectre SDK. The built-in component lets you choose which entities to add. Official ESPectre images still use the external component. This guide covers ESPHome 2026.12.</p>
   <div class="table-wrap"><table>
     <caption class="sr-only">Built-in component compared with the external component</caption>
     <thead><tr><th scope="col"></th><th scope="col">Built into ESPHome</th><th scope="col">External component</th></tr></thead>
@@ -28,8 +28,8 @@
       <tr><td>Updates</td><td>With each ESPHome release</td><td>With each ESPectre release, signed for official images</td></tr>
     </tbody>
   </table></div>
-  <p>Start with the built-in component when you already maintain an ESPHome configuration and want motion as one more entity. Use the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md" target="_blank" rel="noopener">external component</a> or an <a href="/guides/setup/">official image</a> for the browser tools.</p>
-  <p>The external component is deprecated and will be removed in ESPectre 3.3, when official images move to the built-in one. The <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-to-the-built-in-component" target="_blank" rel="noopener">ESPHome guide</a> shows how to move a configuration and how to add the browser tools with <code>espectre_direct</code>.</p>
+  <p>Start with the built-in component if you maintain your own YAML. For a ready-to-use sensor with browser tools, install an <a href="/guides/setup/">official image</a>.</p>
+  <p>The external component is deprecated. ESPectre 3.3 will remove it and switch official images to the built-in component. See <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-to-the-built-in-component" target="_blank" rel="noopener">how to migrate your configuration</a>.</p>
 
   <h2 id="esphome-start">Your first configuration</h2>
   <p>Add the hub and a motion sensor to a configuration that already sets up Wi-Fi:</p>
