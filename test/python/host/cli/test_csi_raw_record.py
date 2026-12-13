@@ -1988,6 +1988,7 @@ def test_ha_panel_manager_places_addressless_tv_without_offering_raw():
     ("esphome", "2026.11.0 (Nov 18 2026, 10:00:00)", None, None),
     ("esphome", "3.0.0 (ESPHome 2026.11.0)", ("francescopace", "espectre"), "ESPectre 3.1"),
     ("esphome", "3.1.0 (ESPHome 2026.10.2)", ("francescopace", "espectre"), None),
+    ("esphome", "0.0.0-main (ESPHome 2026.12.0)", ("francescopace", "espectre"), None),
     ("esphome", "1.0.0 (ESPHome 2026.10.2)", ("acme", "hall"), None),
     ("mqtt", "3.0.0", None, "ESPectre 3.1"),
     ("mqtt", "3.1.0", None, None),
@@ -2539,6 +2540,72 @@ def test_ha_panel_map_loads_while_shared_address_discovery_is_pending(monkeypatc
     asyncio.run(exercise())
 
 
+def test_ha_panel_idle_map_stops_discovery_and_reopens_with_fresh_inventory(monkeypatch):
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        ha, generator = _MapHA(), _MapGenerator()
+        discovery = SimpleNamespace(devices_on_network=AsyncMock(return_value=[]))
+        app = manager.Manager(ha, generator, discovery=discovery)
+        monkeypatch.setattr(manager, "MAP_REFRESH_SECONDS", 0)
+        try:
+            async with asyncio.timeout(2):
+                await app.map_view()
+                await app.refresh_task
+                assert discovery.devices_on_network.await_count == 1
+                assert generator.running and generator.targets == ["239.255.0.1"]
+                await ha.set_source("bed", "external")
+                reopened = await app.map_view()
+                assert next(n for n in reopened["nodes"] if n["id"] == "bed")["mode"] == "external"
+                await app.refresh_task
+                assert discovery.devices_on_network.await_count == 2
+        finally:
+            await app.close()
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_rechecks_imported_recipients_before_protocol_change_after_idle(monkeypatch, tmp_path):
+    from tools.home_assistant_addon import manager, map_settings
+
+    async def exercise():
+        ha, generator = _MapHA(), _MapGenerator()
+        group = next(s for s in ha.registry[2] if s["entity_id"] == "sensor.renamed_group_bed")
+        group["state"] = "239.1.2.3"
+        preview = copy.deepcopy(ha.registry)
+        next(d for d in preview[0] if d["id"] == "bed").pop("configuration_url")
+        monkeypatch.setattr(ha, "registry_snapshot", AsyncMock(return_value=preview))
+        monkeypatch.setattr(manager, "arp_cache", lambda: {})
+        path = tmp_path / "manager.json"
+        map_settings.prepare_map(path, {"protocol": "icmp", "targets": ["192.168.1.2"]})
+        app = manager.Manager(ha, generator, path)
+        release = asyncio.Event()
+
+        async def inventory():
+            await release.wait()
+            return ha.registry
+
+        try:
+            async with asyncio.timeout(2):
+                with monkeypatch.context() as idle:
+                    idle.setattr(manager, "MAP_REFRESH_SECONDS", 0)
+                    await app.map_view()
+                    await app.refresh_task
+                monkeypatch.setattr(ha, "inventory", inventory)
+                reopened = await app.map_view()
+                assert reopened["members"] == ["ip:192.168.1.2"]
+                asyncio.get_running_loop().call_soon(release.set)
+                with pytest.raises(ValueError, match="different multicast group"):
+                    await app.edit_map({"action": "generator", "generator_mode": "icmp-multicast"})
+                assert (await app.map_view())["members"] == ["bed"]
+                assert generator.running and generator.targets == ["192.168.1.2"]
+                assert app.state["generator"]["mode"] == "icmp-unicast"
+        finally:
+            await app.close()
+
+    asyncio.run(exercise())
+
+
 def test_ha_panel_sensing_edits_use_available_ha_controls(monkeypatch):
     from tools.home_assistant_addon import manager
 
@@ -2695,6 +2762,26 @@ def test_ha_panel_checks_esphome_udp_port_before_changing_path(delivery, port, r
                 await app.apply(path)
             assert ha.sensor_state["bed"]["traffic_generator_mode"] == "ping"
             assert not app.state["generator"]["members"]
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_manual_address_cannot_bypass_sensor_path_checks():
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        ha, generator = _MapHA(), _MapGenerator()
+        app = manager.Manager(ha, generator)
+        group = next(s for s in ha.registry[2] if s["entity_id"] == "sensor.renamed_group_bed")
+        group["state"] = "239.1.2.3"
+        await app.apply({"action": "generator", "generator_mode": "icmp-multicast"})
+        with pytest.raises(ValueError):
+            await app.apply({"action": "add_ip", "address": "192.168.1.2"})
+        assert not generator.running and not generator.targets
+        assert not app.state["generator"]["members"]
+        assert ha.sensor_state["bed"]["traffic_generator_mode"] == "ping"
+        await app.apply({"action": "add_ip", "address": "192.168.1.99"})
+        assert app.state["generator"]["members"] == ["ip:192.168.1.99"]
 
     asyncio.run(exercise())
 

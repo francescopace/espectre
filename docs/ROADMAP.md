@@ -4,7 +4,7 @@
 
 | Milestone | Status | Product outcome |
 | --- | --- | --- |
-| **v3.2.3** | In progress | Restore ESP32-C5 sensing on 5 GHz and retain the external ESPHome component |
+| **v3.2.3** | In progress | Restore ESP32-C5 sensing on 5 GHz, retain the external ESPHome component, and manage sensing paths in Home Assistant |
 | **v3.3.0** | In progress | Add stationary presence as a distinct sensing output, and move official ESPHome images to the built-in component |
 | **v3.4.0** | Research-gated | Release a supported gesture or non-medical micro-motion capability |
 | **v4.0.0** | Planned | Coordinate sensing nodes on the local network |
@@ -15,6 +15,7 @@
 ## v3.2.3 - ESP32-C5 reception and ESPHome compatibility
 
 - [x] Restore ESP32-C5 sensing on 5 GHz when traffic starts but the sensor receives too few usable CSI samples.
+- [x] Replace the Home Assistant traffic generator with ESPectre Manager so users can configure sensing paths and traffic sources on a map.
 - [x] Check the ESPectre version in signed ESPHome images and show it in the web flasher.
 - [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
 - [ ] Pin a stable ESPHome 2026.12.x release in [requirements.txt](../requirements.txt). Run the [mDNS alignment test](../test/python/contracts/test_ci_pipeline.py) and verify all six examples with the external component.
@@ -39,7 +40,6 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
 - [ ] Replace the development MicroPython pin with the first stable upstream release whose tag contains commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six Micro-ESPectre targets with ESP-IDF 6.1.1 before releasing ESPectre v3.3.0
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
-- [x] Replace the Home Assistant traffic generator with ESPectre Manager, which configures sensing paths and traffic sources from a map
 
 **Exit criteria**: the detector passes its data and performance gates, C++ and Python agree, all frontends report presence the same way, and the documentation says clearly what presence cannot tell. If a candidate misses a gate, record why in the [feature analysis](FEATURES.md) and move to the next one; the release waits until one passes. Official ESPHome images use the built-in component, and the browser tools and the CLI work with them as they do with 3.2 images.
 

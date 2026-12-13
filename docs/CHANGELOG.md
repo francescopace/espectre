@@ -7,7 +7,6 @@ All notable changes to this project will be documented in this file.
 ### New features
 
 - **ESPectre Manager.** The ESPectre Traffic Generator app for Home Assistant upgrades in place to ESPectre Manager 0.5.0. Drag between devices on the live map to connect sensors and senders. Choose the protocol and recipients, then check reception, movement, and detector settings. The map imports your protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings stay in **Configuration**.
-- **Manager compatibility.** Fixed Wi-Fi Raw destinations require Native, the external ESPHome component, or ESPHome 2026.12+ with the built-in component. Multicast ping requires ESPectre 3.1+ or the built-in component in ESPHome 2026.11+.
 - **Native MQTT discovery.** Home Assistant adds a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` until sensing is ready again. The retained `wifi` payload includes the connected AP’s `bssid`.
 - **Wi-Fi Raw destinations.** Home Assistant can change the destination on supported senders using `auto` or `lltf`. Use **CSI Traffic Target MAC** on Native or **Wi-Fi Raw Destination** on the external ESPHome component.
 - **ESPHome diagnostics.** The external component adds **CSI Traffic Multicast Group** and **CSI Traffic UDP Port**. Source examples also expose **WiFi BSSID**.
@@ -36,6 +35,7 @@ Existing integrations can rebuild against SDK 3.2.3 without code changes.
 - **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
 - **CYD-C5 display.** The header follows the active detection profile, including changes made at runtime.
 - **ESPHome firmware versions.** CI checks the version in signed OTA images. The web flasher can read it when Improv metadata is unavailable.
+- **Traffic management.** ESPectre Manager checks known recipients through their Home Assistant controls and pauses discovery when the map is idle.
 - **Device selection.** Web tools, the CLI, and the standalone traffic generator verify device identity before making changes. Select the device again if another device takes its IP address. Disconnecting clears unsaved MQTT credentials in **Device settings**.
 - **CSI collection.** `collect` handles hostnames, preserves explicit HTTP ports, and catalogs concurrent recordings. The SDK blocks new sessions during shutdown and checks that reception resumes after collection.
 - **Sensing recovery.** Matter refreshes occupancy when sensing resumes. Arduino reports ongoing motion after interruptions. Micro-ESPectre marks sensing unavailable during recalibration or after a full detector window without admitted samples.

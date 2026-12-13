@@ -11,10 +11,10 @@ ESPectre sensors measure motion from the Wi-Fi packets they receive. ESPectre Ma
 
 Some features need newer firmware:
 
-| Feature | ESPectre firmware | Component built into ESPHome |
+| Feature | ESPectre Native or external ESPHome component | Component built into ESPHome |
 | --- | --- | --- |
 | Multicast ping | 3.1.0 or later | ESPHome 2026.11 or later |
-| Wi-Fi Raw to a device other than the access point | 3.3.0 or later | ESPHome 2026.12 or later |
+| Wi-Fi Raw to a device other than the access point | 3.2.3 or later | ESPHome 2026.12 or later |
 
 Older firmware answers only pings sent to its own IP address, so use unicast ping for it. An ESP32-C6 can receive Wi-Fi Raw traffic but cannot send it.
 
@@ -69,7 +69,7 @@ Select **Home Assistant** on the map, choose a protocol, and tick the sensors un
 
 Unicast sends one packet to each recipient's IPv4 address, so reserve those addresses in DHCP. Multicast sends one packet to the group, and any device listening on that group also receives it. The manager rejects a multicast recipient that reports a different group, and flags recipients whose group is unknown.
 
-To add a receiver that is not in Home Assistant, enter its address under **Recipient IPv4 address**. You can also enter a multicast group. Switching to unicast removes group-only recipients. Before saving, the manager checks that it can send to every address. If one fails, the panel reports it and keeps the previous settings.
+To add a receiver that is not in Home Assistant, enter its address under **Recipient IPv4 address**. If the manager recognizes that address as a sensor, select the sensor under **Recipients** so the manager can check compatibility and set its traffic source. You can also enter a multicast group. Switching to unicast removes group-only recipients. Before saving, the manager checks that it can send to every address. If one fails, the panel reports it and keeps the previous settings.
 
 ## Add devices to the map
 
@@ -96,7 +96,7 @@ Sensors connected to the same access point share one access point on the map. Th
 
 ### What the panel does in the background
 
-While the panel is open and visible, it presses each device's **Refresh Diagnostics** button about once a second to keep the numbers fresh. It stops when nobody has the panel open. The traffic keeps going either way. Devices without that button update on their own schedule. With the ESPHome `espectre` component, that means the diagnostics' `update_interval`, and without one they never update.
+While the panel is open and visible, it presses each device's **Refresh Diagnostics** button about once a second to keep the numbers fresh. When the last panel closes or becomes hidden, diagnostic requests stop and map discovery pauses after two missed polls. The traffic keeps going either way. Devices without that button update on their own schedule. With the ESPHome `espectre` component, that means the diagnostics' `update_interval`, and without one they never update.
 
 If the connection to Home Assistant drops, the panel reconnects by itself. It never retries a mode change on its own.
 

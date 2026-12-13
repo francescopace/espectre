@@ -35,6 +35,7 @@ GENERATOR = "ha"
 GENERATOR_MODES = ("icmp-multicast", "icmp-unicast", "udp-multicast", "udp-unicast")
 MODES = ("wifi_raw", "ping", "dns", "dns_tcp")
 PATH_ERRORS = (ValueError, OSError, aiohttp.ClientError, HomeAssistantError)
+MAP_REFRESH_SECONDS = 20
 # ESPectre answers ping on its multicast group from 3.1. The component built into
 # ESPHome 2026.10 bundles SDK 3.0; ESPHome 2026.11 is the first with SDK 3.1 or later.
 ESPECTRE_MULTICAST_PING = (3, 1)
@@ -45,6 +46,9 @@ def multicast_ping_requirement(node):
     """Name the firmware a sensor needs for multicast ping, or None when supported or unknown."""
     firmware = str(node.get("firmware") or "")
     if node.get("platform") == "esphome":
+        # Adopted configurations build from main and report a placeholder project version.
+        if firmware.startswith("0.0.0-main (ESPHome "):
+            return None
         if project := re.match(r"(\d+)\.(\d+)\.\S* \(ESPHome ", firmware):
             # HA reports a project version only when the YAML declares a project.
             outdated = node.get("espectre_project") and tuple(map(int, project.groups())) < ESPECTRE_MULTICAST_PING
@@ -345,6 +349,7 @@ class Manager:
         self.map_inputs = ([], [], {}, {}, None)
         self.latest_map = None
         self.refresh_task = None
+        self.refresh_until = 0
         self.map_ready = asyncio.Event()
         self.full_map_ready = asyncio.Event()
         self.refresh_lock = asyncio.Lock()
@@ -401,6 +406,8 @@ class Manager:
             await refresh_neighbor(ip)
 
     async def map_view(self):
+        # Visible panels poll every 20 seconds. Allow a missed poll from any client.
+        self.refresh_until = asyncio.get_running_loop().time() + 2 * MAP_REFRESH_SECONDS
         if self.refresh_task is None:
             self.refresh_task = asyncio.create_task(self.refresh_maps())
         await self.map_ready.wait()
@@ -435,15 +442,31 @@ class Manager:
                                    "inventory_error": "Could not refresh the sensing map. Retrying…"}
                 self.map_ready.set()
                 self.full_map_ready.set()
-            await asyncio.sleep(20)
+            await asyncio.sleep(MAP_REFRESH_SECONDS)
+            async with self.refresh_lock:
+                if asyncio.get_running_loop().time() >= self.refresh_until:
+                    self.latest_map = None
+                    self.map_inputs = ([], [], {}, {}, None)
+                    self.map_ready.clear()
+                    self.full_map_ready.clear()
+                    self.refresh_task = None
+                    return
 
     async def edit_map(self, payload):
         view = await self.map_view()
         action = payload.get("action") if isinstance(payload, dict) else None
-        if action in ("path", "detach", "remove") and view.get("enriching") and any(
-                n.get("mode") == "wifi_raw" and not n.get("raw_target") for n in view["nodes"]):
-            # A cold registry preview cannot identify an existing raw receiver.
-            await self.full_map_ready.wait()
+        if view.get("enriching"):
+            # The preview can lack sensor IPs, traffic settings, and existing raw receivers.
+            missing_receiver = action in ("path", "detach", "remove") and any(
+                n.get("mode") == "wifi_raw" and not n.get("raw_target") for n in view["nodes"])
+            edits_generator = action in ("generator", "add_ip", "remove_ip", "detach")
+            if action == "path":
+                # Either endpoint can replace a recipient still listed by its imported IP.
+                endpoints = (payload.get("id"), payload.get("peer"))
+                edits_generator = GENERATOR in endpoints or any(
+                    member in endpoints or member.startswith("ip:") for member in view["members"])
+            if edits_generator or missing_receiver:
+                await self.full_map_ready.wait()
         async with self.refresh_lock:
             if action in ("reset_raw_target", "sensing"):
                 if action == "sensing":
@@ -813,6 +836,8 @@ class Manager:
                 raise ValueError("Choose a multicast protocol to add a multicast group.")
             if any(nodes[m].get("ip_address") == ip for m in members):
                 return
+            if any(n["kind"] == "sensor" and n.get("ip_address") == ip for n in topo["nodes"]):
+                raise ValueError("This address belongs to a Home Assistant sensor. Select it under Recipients.")
             member = GROUP_MEMBER if ip == self.group else "ip:" + ip
             nodes[member] = {"id": member, "kind": "address", "name": ip, "ip_address": ip}
             members.append(member)
