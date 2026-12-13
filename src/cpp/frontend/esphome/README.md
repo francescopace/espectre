@@ -146,7 +146,7 @@ Once the device is flashed and connected to Wi-Fi:
 How entities update:
 
 - Writable entities always show the value the device is using, even after a rejected change.
-- Movement Score updates at every evaluation (250 ms by default). Motion Detected updates only when the state changes.
+- Movement Score updates at every evaluation (250 ms by default). Motion Detected reports its initial state as soon as sensing is ready, then updates when the state changes.
 - Threshold also updates after calibration and when Lightweight lowers it automatically.
 
 Movement Score produces a lot of history. To keep the recorder small, exclude `sensor.*_movement_score` rather than slowing the evaluation interval.

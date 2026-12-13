@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -291,6 +292,7 @@ class ESpectreComponent : public Component, public IRuntimeListener
   binary_sensor::BinarySensor *calibration_active_sensor_{nullptr};
 
   RuntimeEventMailbox runtime_events_{};
+  std::optional<MotionState> last_queued_motion_;
   bool direct_api_enabled_{true};
   bool live_telemetry_enabled_{true};
 

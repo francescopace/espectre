@@ -61,10 +61,18 @@ bool EspIdfRuntime::setup() {
 void EspIdfRuntime::shutdown() { frontend_runtime_shim::state.shutdown_called = true; }
 
 void EspIdfRuntime::loop() {
-  frontend_runtime_shim::state.loop_calls++;
-  if (frontend_runtime_shim::state.emit_threshold_on_next_loop && listener_ != nullptr) {
-    frontend_runtime_shim::state.emit_threshold_on_next_loop = false;
-    snapshot_ = frontend_runtime_shim::state.snapshot;
+  auto &state = frontend_runtime_shim::state;
+  state.loop_calls++;
+  if (state.apply_snapshot_on_next_loop || state.emit_motion_on_next_loop || state.emit_threshold_on_next_loop) {
+    state.apply_snapshot_on_next_loop = false;
+    snapshot_ = state.snapshot;
+  }
+  if (state.emit_motion_on_next_loop && listener_ != nullptr) {
+    state.emit_motion_on_next_loop = false;
+    listener_->on_motion_state_changed(snapshot_);
+  }
+  if (state.emit_threshold_on_next_loop && listener_ != nullptr) {
+    state.emit_threshold_on_next_loop = false;
     listener_->on_threshold_changed(snapshot_);
   }
 }

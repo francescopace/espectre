@@ -906,7 +906,10 @@ void ESpectreComponent::trigger_recalibration() {
 }
 
 void ESpectreComponent::on_sensing_readiness_changed(const RuntimeSnapshot &snapshot) {
-  (void) snapshot;
+  // An idle room can become ready without a motion transition.
+  if (snapshot.ready_to_publish && this->last_queued_motion_ != snapshot.motion_state) {
+    this->on_motion_state_changed(snapshot);
+  }
   (void) this->direct_bridge_.publish_changes(FrontendCommandChange::SENSING);
 }
 
@@ -920,6 +923,7 @@ void ESpectreComponent::on_motion_state_changed(const RuntimeSnapshot &snapshot)
   }
   // Runtime stop and CSI restart events reset motion before sensing is ready.
   (void) this->runtime_events_.post_motion_state(snapshot);
+  this->last_queued_motion_ = snapshot.motion_state;
 }
 
 void ESpectreComponent::on_periodic_update(const RuntimeSnapshot &snapshot, uint32_t csi_accepted) {

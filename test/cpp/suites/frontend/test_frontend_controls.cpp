@@ -825,6 +825,53 @@ void test_sensing_switch_initial_state_matches_runtime(void) {
   }
 }
 
+void test_motion_is_initialized_when_sensing_becomes_ready(void) {
+  for (bool direct_api : {true, false}) {
+    for (MotionState initial : {MotionState::IDLE, MotionState::MOTION}) {
+      frontend_runtime_shim::reset();
+      auto &backend = frontend_runtime_shim::state;
+      esphome::binary_sensor::BinarySensor motion;
+      ESpectreComponent component;
+      component.set_direct_api(direct_api);
+      component.set_motion_binary_sensor(&motion);
+      component.setup();
+      TEST_ASSERT_FALSE(component.is_failed());
+
+      // The controller derives readiness from the backend snapshot after each loop.
+      auto update = [&](bool ready, MotionState state, bool motion_changed = false) {
+        backend.snapshot.ready_to_publish = ready;
+        backend.snapshot.motion_state = state;
+        backend.apply_snapshot_on_next_loop = true;
+        backend.emit_motion_on_next_loop = motion_changed;
+        component.loop();
+      };
+
+      update(false, initial);
+      TEST_ASSERT_FALSE(motion.has_state());
+      update(true, initial);
+      TEST_ASSERT_TRUE(motion.has_state());
+      TEST_ASSERT_EQUAL(initial == MotionState::MOTION, motion.get_state());
+
+      update(false, initial);
+      update(true, initial);
+      TEST_ASSERT_EQUAL(1, motion.get_publish_count());
+
+      // A real transition can arrive before the readiness callback in the same loop.
+      const auto changed = initial == MotionState::IDLE ? MotionState::MOTION : MotionState::IDLE;
+      update(false, initial);
+      update(true, changed, true);
+      TEST_ASSERT_EQUAL(changed == MotionState::MOTION, motion.get_state());
+      TEST_ASSERT_EQUAL(2, motion.get_publish_count());
+
+      // A reset during a gap can also change the state without sending an event.
+      update(false, changed);
+      update(true, initial);
+      TEST_ASSERT_EQUAL(initial == MotionState::MOTION, motion.get_state());
+      TEST_ASSERT_EQUAL(3, motion.get_publish_count());
+    }
+  }
+}
+
 void test_motion_reset_is_published_when_runtime_is_not_ready(void) {
   for (bool drain_motion_first : {true, false}) {
     ESpectreComponentProbe component;
@@ -1233,6 +1280,7 @@ int process(void) {
   RUN_TEST(test_motion_hits_number_behaviors_cover_parent_and_no_parent_paths);
   RUN_TEST(test_sensing_switch_and_recalibrate_button_use_the_command_engine);
   RUN_TEST(test_sensing_switch_initial_state_matches_runtime);
+  RUN_TEST(test_motion_is_initialized_when_sensing_becomes_ready);
   RUN_TEST(test_motion_reset_is_published_when_runtime_is_not_ready);
   RUN_TEST(test_detector_select_switches_and_republishes_runtime_state);
   RUN_TEST(test_traffic_mode_selects_switch_and_republish_runtime_state);

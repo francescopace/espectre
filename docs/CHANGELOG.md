@@ -33,6 +33,7 @@ Existing integrations can rebuild against SDK 3.2.3 without code changes.
 - **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields too few accepted CSI samples. Unrelated frames and isolated samples no longer prevent recovery. Capture stays on VHT20.
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
 - **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
+- **ESPHome motion after reboot.** The external component reports **Motion Detected** as soon as sensing is ready. In an empty room, Home Assistant now shows `off` without waiting for the first movement.
 - **CYD-C5 display.** The header follows the active detection profile, including changes made at runtime.
 - **ESPHome firmware versions.** CI checks the version in signed OTA images. The web flasher checks the OTA slot selection before reporting an installed version from flash.
 - **Traffic management.** ESPectre Manager checks known recipients through their Home Assistant controls and pauses discovery when the map is idle. The standalone traffic generator keeps manually saved addresses visible when the device list fills up.
