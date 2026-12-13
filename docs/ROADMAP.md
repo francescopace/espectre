@@ -33,6 +33,7 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] Build the official ESPHome images with a stable ESPHome release that includes SDK 3.2.2 or later and verify that the browser tools and CLI support the same sensing controls as the 3.2.x images
 - [ ] Once ESPHome merges the Improv Serial fix for partial USB CDC writes, pin the first stable release that includes it. Verify complete device information and provisioning URLs across the 64-byte boundary on an ESP32-S2 using the built-in component.
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
+- [ ] Replace the development MicroPython pin with the first stable upstream release whose tag contains commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six Micro-ESPectre targets with ESP-IDF 6.1.1 before releasing ESPectre v3.3.0
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager, which configures sensing paths and traffic sources from a map
 
