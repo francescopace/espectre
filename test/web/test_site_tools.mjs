@@ -2685,7 +2685,10 @@ describe('website tool contracts', () => {
         for (const [project, version, frontend, expectedVersion] of [
             ['espectre-native', '2.8.0-417-g2b49a9c', 'native', '2.8.0-417-g2b49a9c'],
             ['espectre-matter', '2.8.0-417-g2b49a9c', 'matter', '2.8.0-417-g2b49a9c'],
+            ['espectre', '3.2.3', 'esphome', '3.2.3'],
+            ['espectre', '3.2.3-1-gabcdef0', 'esphome', '3.2.3-1-gabcdef0'],
             ['espectre', '2026.7.4', 'esphome', ''],
+            ['espectre', '2026.12.0b3', 'esphome', ''],
             ['unrelated', '1.0.0', '', ''],
         ]) {
             const header = new Uint8Array(0x100);

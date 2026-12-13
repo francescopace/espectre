@@ -2526,7 +2526,11 @@ def test_esp_idf_signatures_reject_unsigned_corrupt_and_wrong_key_images(tmp_pat
     private.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                           serialization.NoEncryption()))
     image = tmp_path / "app.bin"
-    image.write_bytes(b"firmware payload" * 256)
+    payload = bytearray(b"firmware payload" * 256)
+    payload[32:36] = (0xABCD5432).to_bytes(4, "little")
+    version = "3.3.0-rc." + "a" * 22  # Longest version that fits with its NUL terminator.
+    payload[48:80] = version.encode() + b"\0"
+    image.write_bytes(payload)
     with pytest.raises(ValueError, match="signature"):
         signing.verify_app(image, key.public_key(), legacy=legacy)
     subprocess.run([sys.executable, "-m", "espsecure", "sign-data", str(image), "--version", "1" if legacy else "2",
@@ -2540,6 +2544,10 @@ def test_esp_idf_signatures_reject_unsigned_corrupt_and_wrong_key_images(tmp_pat
     signed_app = image.read_bytes()
     factory[0x10000:0x10000 + len(signed_app)] = signed_app
     (tmp_path / "factory.bin").write_bytes(factory)
+    builder = load_script("build_signed_firmware")
+    builder.validate_images(tmp_path / "factory.bin", image, key, legacy=legacy, expected_version=version)
+    with pytest.raises(ValueError, match="Signed OTA image version"):
+        builder.validate_images(tmp_path / "factory.bin", image, key, legacy=legacy, expected_version="3.3.0")
     catalog = {"frontends": {
         "native": {"artifacts": [
             {"build_type": "ota", "chip": "esp32" if legacy else "esp32c6", "filename": "app.bin"},
@@ -2559,6 +2567,17 @@ def test_esp_idf_signatures_reject_unsigned_corrupt_and_wrong_key_images(tmp_pat
     image.write_bytes(data)
     with pytest.raises(ValueError, match="signature"):
         signing.verify_app(image, key.public_key(), legacy=legacy)
+
+
+def test_signed_esphome_build_rejects_versions_that_idf_would_truncate(monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    builder = load_script("build_signed_firmware")
+    monkeypatch.setattr(sys, "argv", ["build_signed_firmware.py", "esphome", "--config", "example.yaml",
+                                      "--target", "esp32c5", "--version", "3.3.0-" + "é" * 13])
+    with pytest.raises(SystemExit) as exc:
+        builder.main()
+    assert exc.value.code == 2
+    assert "31 UTF-8 bytes" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("legacy", [False, True])

@@ -52,13 +52,23 @@ def native_profile(key_path: str, *, legacy: bool) -> str:
     ])
 
 
-def validate_images(factory: Path, ota: Path, key, *, legacy: bool) -> None:
+def validate_images(factory: Path, ota: Path, key, *, legacy: bool, expected_version: str | None = None) -> None:
     verify_app(ota, key.public_key(), legacy=legacy)
     data = factory.read_bytes()
     address, size = factory_app(data)
     app = ota.read_bytes()
     if len(app) > size or data[address:address + len(app)] != app:
         raise ValueError("The factory image must contain the complete signed OTA application")
+    if expected_version is not None:
+        # esp_app_desc_t follows the image and first segment headers (24 + 8 bytes).
+        descriptor = app[32:80]
+        if len(descriptor) != 48 or int.from_bytes(descriptor[:4], "little") != 0xABCD5432:
+            raise ValueError("Missing ESP-IDF application descriptor in the signed OTA image")
+        version, terminator, _ = descriptor[16:48].partition(b"\0")
+        if not terminator:
+            raise ValueError("Unterminated version in the signed OTA image")
+        if version != expected_version.encode("utf-8"):
+            raise ValueError(f"Signed OTA image version {version!r} differs from {expected_version!r}")
 
 
 def build_native(directory: Path, key_path: Path, args, key) -> None:
@@ -109,7 +119,8 @@ def build_esphome(key_path: Path, args, key) -> None:
     description = json.loads(descriptions[0].read_text())
     validate_sdkconfig(Path(description["config_file"]), legacy=args.legacy)
     build = descriptions[0].parent
-    validate_images(build / "firmware.factory.bin", build / "firmware.ota.bin", key, legacy=args.legacy)
+    validate_images(build / "firmware.factory.bin", build / "firmware.ota.bin", key,
+                    legacy=args.legacy, expected_version=args.version)
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as file:
             file.write(f"factory_bin={build / 'firmware.factory.bin'}\n"
@@ -127,6 +138,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.frontend == "esphome" and not all((args.config, args.target, args.version)):
         parser.error("ESPHome requires --config, --target, and --version")
+    # ESP-IDF silently truncates PROJECT_VER to fit char version[32].
+    if args.frontend == "esphome" and len(args.version.encode("utf-8")) > 31:
+        parser.error("ESPHome --version must fit the ESP-IDF application descriptor (31 UTF-8 bytes)")
     args.legacy = (args.target or os.environ.get("NATIVE_TARGET")) == "esp32"
     if args.test_key:
         key = ec.generate_private_key(ec.SECP256R1()) if args.legacy else rsa.generate_private_key(65537, 3072)
