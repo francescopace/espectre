@@ -1252,6 +1252,61 @@ def _generate_esphome(tmp_path: Path, config: dict, *, sdk_root=None) -> subproc
     )
 
 
+def _esphome_sdk_dependency(tmp_path: Path, *, direct=None, sdk_root=None, components=ESPHOME_COMPONENTS) -> dict:
+    """Read the SDK selected by ESPHome without building firmware."""
+    config = {
+        "esphome": {"name": "sdk-test", "build_path": "build"},
+        "esp32": {"variant": "ESP32C5", "framework": {"type": "esp-idf"}},
+        "logger": {},
+        "wifi": {"ap": {"ssid": "SDK test"}},
+        "espectre": {},
+    }
+    if direct is not None:
+        config["external_components"] = [{
+            "source": {"type": "local", "path": str(components)},
+            "components": ["espectre_direct"],
+        }]
+        config["espectre_direct"] = direct
+    result = _generate_esphome(tmp_path, config, sdk_root=sdk_root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    manifest = yaml.safe_load((tmp_path / "build/src/idf_component.yml").read_text(encoding="utf-8"))
+    return manifest["dependencies"]["francescopace/espectre"]
+
+
+def test_esphome_direct_uses_checkout_sdk_when_available(tmp_path: Path) -> None:
+    source = REPO_ROOT / "src/cpp"
+    selected = _esphome_sdk_dependency(tmp_path, direct={})
+    staged = Path(selected["path"])
+    assert (staged / "espectre_sdk.h").read_bytes() == (source / "espectre_sdk.h").read_bytes()
+
+    components = tmp_path / "standalone/components"
+    shutil.copytree(ESPHOME_COMPONENTS / "espectre_direct", components / "espectre_direct")
+    builtin = _esphome_sdk_dependency(tmp_path)
+    assert _esphome_sdk_dependency(tmp_path, direct={}, components=components) == builtin
+    explicit = _esphome_sdk_dependency(
+        tmp_path, direct={"sdk": {"version": "3.2.2"}}, sdk_root=tmp_path / "missing",
+    )
+    assert explicit["version"] == "3.2.2"
+
+
+def test_esphome_direct_accepts_sdk_directory_overrides(tmp_path: Path) -> None:
+    source = REPO_ROOT / "src/cpp"
+    selected = _esphome_sdk_dependency(tmp_path, direct={}, sdk_root=source)
+    staged = Path(selected["path"])
+    assert staged.is_relative_to(tmp_path / "build")
+    assert staged.name in {"espectre", "francescopace__espectre"}
+    for name in ("espectre_sdk.h", "CMakeLists.txt", "idf_component.yml", "core/ml_weights.h",
+                 "runtime/espectre_sdk_version.h", "runtime/esp_idf/espectre_config/Kconfig.projbuild"):
+        assert (staged / name).read_bytes() == (source / name).read_bytes()
+
+    local = tmp_path / "francescopace__espectre"
+    shutil.copytree(staged, local)
+    selected = _esphome_sdk_dependency(tmp_path, direct={}, sdk_root=local)
+    assert Path(selected["path"]).samefile(local)
+    selected = _esphome_sdk_dependency(tmp_path, direct={"sdk": {"path": local.name}}, sdk_root=source)
+    assert Path(selected["path"]).samefile(local)
+
+
 @pytest.mark.parametrize("uart", ["USB_CDC", "UART0"])
 def test_esphome_external_s2_console(tmp_path: Path, uart: str) -> None:
     config = {

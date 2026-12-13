@@ -14,6 +14,7 @@
 
 ## v3.2.3 - ESP32-C5 reception and ESPHome compatibility
 
+- [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
 - [ ] Pin a stable ESPHome 2026.12.x release in [requirements.txt](../requirements.txt). Run the [mDNS alignment test](../test/python/contracts/test_ci_pipeline.py) and verify all six examples with the external component.
 
 ## v3.3.0 - Stationary presence detection

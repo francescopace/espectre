@@ -10,6 +10,7 @@ the built-in component, so its entities and saved settings stay right.
 Author: Francesco Pace <francesco.pace@gmail.com>
 """
 
+import os
 from pathlib import Path
 
 import esphome.codegen as cg
@@ -19,6 +20,8 @@ import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_PATH, CONF_PORT, CONF_VERSION
 from esphome.core import CORE, EsphomeError
 from esphome.coroutine import CoroPriority, coroutine_with_priority
+from esphome.helpers import copy_file_if_changed
+from esphome.yaml_util import ESPHomeDataBase, make_data_base
 
 CODEOWNERS = ["@francescopace"]
 DEPENDENCIES = ["espectre", "wifi"]
@@ -31,6 +34,9 @@ CONF_SDK = "sdk"
 DIRECT_HTTP_PORT = 62587
 SDK_COMPONENT = "francescopace/espectre"
 SDK_DIRECTORIES = ("francescopace__espectre", "espectre")
+SDK_SOURCE_DIRECTORIES = ("core", "runtime")
+SDK_SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cpp", ".cmake"}
+SDK_BUILD_FILES = {"CMakeLists.txt", "Kconfig.projbuild", "idf_component.yml"}
 # The first SDK with guest access to a runtime that another component owns.
 MIN_SDK_VERSION = (3, 2, 0)
 
@@ -39,13 +45,44 @@ ESPectreDirect = espectre_direct_ns.class_("ESPectreDirect", cg.Component)
 
 
 def _sdk_path(value):
-    path = Path(cv.directory(value))
-    if not (path / "espectre_sdk.h").is_file():
-        raise cv.Invalid("This directory does not contain the ESPectre SDK (espectre_sdk.h is missing)")
-    # ESP-IDF names a local component after its real directory, so a symbolic link does not rename it.
-    if path.resolve().name not in SDK_DIRECTORIES:
-        raise cv.Invalid(f"The SDK directory must be named {' or '.join(SDK_DIRECTORIES)}")
-    return str(path)
+    # A relative directory can exist beside both the main YAML and an included
+    # package. Let ESPHome resolve the header using the declaring document.
+    header = str(Path(cv.string_strict(value)) / "espectre_sdk.h")
+    if isinstance(value, ESPHomeDataBase):
+        header = make_data_base(header, value)
+    return str(cv.file_(header).parent.resolve())
+
+
+def _sdk_source_files(source):
+    """Keep the SDK build inputs separate from frontend and example trees."""
+    for root, dirs, files in source.walk():
+        if root == source:
+            dirs[:] = [d for d in dirs if d in SDK_SOURCE_DIRECTORIES]
+        else:
+            dirs[:] = [d for d in dirs if not d.startswith((".", "build")) and d != "managed_components"]
+        for name in files:
+            path = root / name
+            if name.startswith(".") or path.is_symlink():
+                continue
+            if name in SDK_BUILD_FILES or path.suffix in SDK_SOURCE_SUFFIXES:
+                yield path
+
+
+def _stage_sdk(source):
+    """ESP-IDF names a local component after its real directory, even for symlinks."""
+    if source.name in SDK_DIRECTORIES:
+        return source
+    staged = CORE.relative_build_path("espectre_sdk", "espectre")
+    wanted = set()
+    for path in _sdk_source_files(source):
+        target = staged / path.relative_to(source)
+        copy_file_if_changed(path, target)
+        wanted.add(target)
+    # A source removed between builds must not survive in the copy.
+    for path in _sdk_source_files(staged):
+        if path not in wanted:
+            path.unlink()
+    return staged
 
 
 CONFIG_SCHEMA = cv.All(
@@ -55,7 +92,7 @@ CONFIG_SCHEMA = cv.All(
             cv.GenerateID(espectre.CONF_ESPECTRE_ID): cv.use_id(espectre.ESPectreComponent),
             cv.Optional(CONF_PORT, default=DIRECT_HTTP_PORT): cv.port,
             cv.Optional(CONF_RAW_CSI, default=True): cv.boolean,
-            # Replace the SDK that ESPHome pins when it is older than this add-on needs.
+            # Explicit YAML settings take precedence over ESPECTRE_SDK_ROOT.
             cv.Optional(CONF_SDK): cv.Schema(
                 {
                     cv.Exclusive(CONF_VERSION, CONF_SDK): cv.string_strict,
@@ -89,7 +126,7 @@ def _require_guest_access_sdk():
         minimum = ".".join(str(part) for part in MIN_SDK_VERSION)
         raise EsphomeError(
             f"espectre_direct needs ESPectre SDK {minimum} or later, and this ESPHome builds with "
-            f"{pinned[KEY_REF]}. Add `sdk: {{version: \"{minimum}\"}}` under espectre_direct."
+            f"{pinned[KEY_REF]}. Select a compatible release with `espectre_direct.sdk.version`."
         )
 
 
@@ -111,11 +148,20 @@ async def to_code(config):
         cg.add_define("ESPECTRE_DIRECT_MOTION_HITS_MAX", motion_hits_max)
 
     sdk = config.get(CONF_SDK, {})
-    if CONF_PATH in sdk:
-        esp32.add_idf_component(name=SDK_COMPONENT, path=sdk[CONF_PATH])
-    elif CONF_VERSION in sdk:
+    if CONF_VERSION in sdk:
         esp32.add_idf_component(name=SDK_COMPONENT, ref=sdk[CONF_VERSION])
+    elif override := sdk.get(CONF_PATH) or os.environ.get("ESPECTRE_SDK_ROOT"):
+        try:
+            source = sdk[CONF_PATH] if CONF_PATH in sdk else _sdk_path(override)
+        except cv.Invalid as err:
+            raise EsphomeError(f"Invalid ESPECTRE_SDK_ROOT: {err}") from err
+        esp32.add_idf_component(name=SDK_COMPONENT, path=str(_stage_sdk(Path(source))))
     else:
-        _require_guest_access_sdk()
+        # A Git add-on carries its own checkout, even in Device Builder.
+        checkout_sdk = (Path(__file__).parent / "../../../..").resolve()
+        if (checkout_sdk / "espectre_sdk.h").is_file():
+            esp32.add_idf_component(name=SDK_COMPONENT, path=str(_stage_sdk(checkout_sdk)))
+        else:
+            _require_guest_access_sdk()
     esp32.add_idf_sdkconfig_option("CONFIG_ESPECTRE_SDK_ENABLE_DIRECT", True)
     esp32.include_builtin_idf_component("esp_http_server")

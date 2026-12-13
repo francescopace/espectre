@@ -230,28 +230,35 @@ The example YAML and normal Device Builder builds are not signed, and a device w
 
 Since ESPHome 2026.10, `espectre` is also built into ESPHome, so a YAML needs no `external_components` entry for sensing. See the [ESPHome documentation](https://esphome.io/components/espectre/) and the [website guide](https://espectre.dev/guides/esphome/), which compares the two components. Official images use the external component until ESPectre 3.3.
 
-The built-in component has no Direct API. The `espectre_direct` add-on in this repository adds it, so the [browser tools](https://espectre.dev/tools/) and the CLI commands that talk to the device work:
+Add `espectre_direct` to an ESPHome configuration with Wi-Fi to use the [browser tools](https://espectre.dev/tools/) and CLI with built-in sensing. Leave `espectre` out of `external_components` so ESPHome keeps its built-in component.
 
 ```yaml
 external_components:
   - source:
       type: git
       url: https://github.com/francescopace/espectre
+      ref: 3.2.3
       path: src/cpp/frontend/esphome/components
     components: [espectre_direct]
 
 espectre:
 
 espectre_direct:
-  sdk:
-    version: "3.2.2"
 ```
+
+From ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout. Pin `ref` to a release tag or commit to keep both versions fixed. For development builds, use `ref: develop` to update both together. If you copy the add-on without the SDK, ESPHome selects the SDK.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `port` | `62587` | Port of the Direct API |
 | `raw_csi` | `true` | Offer CSI collection |
-| `sdk` | none | SDK to build with, as `version` or as `path` to a directory named `francescopace__espectre`. Set it while ESPHome pins an SDK older than 3.2.0 |
+| `sdk` | SDK from the add-on checkout, if present | Set either `version` for a registry release or `path` for a local SDK. The add-on needs SDK 3.2.0 or later. |
+
+To override the default, set `espectre_direct.sdk.version` or `espectre_direct.sdk.path` in YAML. For example, `sdk: {version: "3.2.2"}` selects a registry release compatible with mDNS 1.15.0. SDK 3.2.0 excludes that mDNS version when Direct is enabled.
+
+For a local SDK, point `sdk.path` to the directory containing `espectre_sdk.h` in a checkout or extracted SDK bundle. Any directory name works. ESPHome resolves relative paths from the main YAML and then from the included package. To override the checkout without editing YAML, set `ESPECTRE_SDK_ROOT` to the absolute SDK directory. Explicit YAML settings take priority.
+
+ESPHome may warn that the SDK version was `replaced by None` when switching from a registry version to a directory. Check the `path` for `francescopace/espectre` in the generated `src/idf_component.yml` to confirm which SDK it selected.
 
 The add-on serves the device and sensing resources, live events, CSI collection, and discovery. It never changes sensing itself: it hands each change to the built-in component, which applies it, updates its entity, and saves it. The device accepts a change only where the built-in component takes it:
 
@@ -428,4 +435,5 @@ This section is for component maintainers. `sensing_schema.py` is generated from
 - [`recalibrate_button.cpp`](components/espectre/recalibrate_button.cpp): runtime recalibration action
 - [`traffic_mode_select.cpp`](components/espectre/traffic_mode_select.cpp): runtime traffic generator mode control
 - [`sample_spacing_select.cpp`](components/espectre/sample_spacing_select.cpp): runtime CSI sample spacing control
+- [`espectre_direct/`](components/espectre_direct/): SDK selection and Direct API support for built-in sensing
 - [`examples/`](examples/): production and local-development configurations for ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6, plus the Home Assistant dashboard
