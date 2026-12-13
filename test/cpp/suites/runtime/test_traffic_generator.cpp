@@ -8,7 +8,6 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "test_harness.h"
-#include "esp_idf_version.h"
 #include <poll.h>
 #include <cstdint>
 #include <cstring>
@@ -873,16 +872,16 @@ void test_raw_vht20_compatibility_preserves_unrelated_driver_errors(void) {
   TEST_ASSERT_EQUAL(ESP_OK, apply_raw_tx_rate(ap, true));
   TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.raw_rate_compat_call_count);
   g_esp_wifi_mock.raw_rate_result = ESP_FAIL;
-#if ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 5) || ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 6)
-  TEST_ASSERT_EQUAL(ESP_OK, apply_raw_tx_rate(ap, true));
-  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.raw_rate_compat_call_count);
-  TEST_ASSERT_EQUAL(WIFI_IF_STA, g_esp_wifi_mock.raw_rate_interface);
-  TEST_ASSERT_EQUAL(WIFI_PHY_MODE_VHT20, g_esp_wifi_mock.raw_rate_config.phymode);
-  TEST_ASSERT_EQUAL(WIFI_PHY_RATE_MCS0_LGI, g_esp_wifi_mock.raw_rate_config.rate);
-#else
-  TEST_ASSERT_EQUAL(ESP_FAIL, apply_raw_tx_rate(ap, true));
-  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.raw_rate_compat_call_count);
-#endif
+  if constexpr (EXPECT_VHT20_COMPAT) {
+    TEST_ASSERT_EQUAL(ESP_OK, apply_raw_tx_rate(ap, true));
+    TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.raw_rate_compat_call_count);
+    TEST_ASSERT_EQUAL(WIFI_IF_STA, g_esp_wifi_mock.raw_rate_interface);
+    TEST_ASSERT_EQUAL(WIFI_PHY_MODE_VHT20, g_esp_wifi_mock.raw_rate_config.phymode);
+    TEST_ASSERT_EQUAL(WIFI_PHY_RATE_MCS0_LGI, g_esp_wifi_mock.raw_rate_config.rate);
+  } else {
+    TEST_ASSERT_EQUAL(ESP_FAIL, apply_raw_tx_rate(ap, true));
+    TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.raw_rate_compat_call_count);
+  }
   const int calls = g_esp_wifi_mock.raw_rate_compat_call_count;
   TEST_ASSERT_EQUAL(ESP_FAIL, apply_raw_tx_rate(ap, false));
   ap.primary = 2;
@@ -899,6 +898,50 @@ void test_raw_vht20_compatibility_preserves_unrelated_driver_errors(void) {
   TEST_ASSERT_EQUAL(calls, g_esp_wifi_mock.raw_rate_compat_call_count);
 #endif
 }
+
+#if CONFIG_IDF_TARGET_ESP32C5
+void test_raw_vht20_peer_recovers_after_ap_and_2g_rates(void) {
+  TrafficGeneratorService generator;
+  active_generator = &generator;
+  auto &wifi = g_esp_wifi_mock;
+  wifi.current_ap_info.bssid[0] = 0x02U;
+  wifi.raw_tx_hook = stop_raw_test_generator;
+  int expected_fallbacks = 0;
+  const auto start = [&](uint8_t channel, bool peer, wifi_phy_mode_t mode) {
+    wifi.current_ap_info.primary = channel;
+    wifi.negotiated_phymode = channel > 14 ? WIFI_PHY_MODE_VHT20 : WIFI_PHY_MODE_HT20;
+    // Both OFDM and HT20 overwrite the previous peer rate in the driver.
+    const bool rejected = mode == WIFI_PHY_MODE_VHT20;
+    wifi.raw_rate_result = rejected ? ESP_FAIL : ESP_OK;
+    wifi.raw_tx_call_count = 0;
+    TEST_ASSERT_TRUE(generator.set_target_mac(peer ? "10:B4:1D:E8:EC:00" : "auto"));
+    generator.init(100, TrafficGeneratorMode::WIFI_RAW);
+    const bool started = generator.start(0);
+    if (rejected && !EXPECT_VHT20_COMPAT) {
+      TEST_ASSERT_FALSE(started);
+      TEST_ASSERT_EQUAL(0, wifi.raw_tx_call_count);
+    } else {
+      TEST_ASSERT_TRUE(started);
+      TEST_ASSERT_EQUAL(3, wifi.raw_tx_call_count);
+      TEST_ASSERT_EQUAL(mode, wifi.raw_rate_config.phymode);
+      TEST_ASSERT_EQUAL(peer ? WIFI_PHY_RATE_MCS0_LGI : WIFI_PHY_RATE_6M, wifi.raw_rate_config.rate);
+      if (rejected) ++expected_fallbacks;
+    }
+    TEST_ASSERT_EQUAL(expected_fallbacks, wifi.raw_rate_compat_call_count);
+  };
+  start(48, true, WIFI_PHY_MODE_VHT20);
+  start(48, false, WIFI_PHY_MODE_11A);
+  start(48, true, WIFI_PHY_MODE_VHT20);
+  start(3, true, WIFI_PHY_MODE_HT20);
+  start(48, true, WIFI_PHY_MODE_VHT20);
+  wifi.raw_tx_hook = nullptr;
+  active_generator = nullptr;
+  TEST_ASSERT_EQUAL(0, wifi.set_protocols_call_count);
+  TEST_ASSERT_EQUAL(0, wifi.set_protocol_call_count);
+  TEST_ASSERT_EQUAL(0, wifi.stop_call_count);
+  TEST_ASSERT_EQUAL(0, wifi.disconnect_call_count);
+}
+#endif
 
 void test_raw_peer_destination_and_return_to_auto(void) {
   TrafficGeneratorService generator;
@@ -1025,6 +1068,9 @@ int process(void) {
     RUN_TEST(test_raw_peer_destination_and_return_to_auto);
     RUN_TEST(test_explicit_raw_target_uses_ap_frames_only_while_associated_to_that_bssid);
     RUN_TEST(test_raw_vht20_compatibility_preserves_unrelated_driver_errors);
+#if CONFIG_IDF_TARGET_ESP32C5
+    RUN_TEST(test_raw_vht20_peer_recovers_after_ap_and_2g_rates);
+#endif
     RUN_TEST(test_raw_destination_waits_for_the_old_worker_before_retargeting);
     RUN_TEST(test_dns_udp_generator_sends_one_paced_query_per_wait);
     RUN_TEST(test_ping_generator_counts_rejected_sends_as_errors);

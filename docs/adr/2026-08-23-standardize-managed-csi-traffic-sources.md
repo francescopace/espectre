@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-23
-- Updated: 2026-10-21
+- Updated: 2026-12-13
 
 ## Context
 
@@ -61,6 +61,8 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 | 2026-10-17 | `wifi_raw` stable on supported chips, with an optional explicit peer | Accepted after operational validation |
 | 2026-10-18 | Two zero padding bytes on peer HT20/VHT20 Null Data | Accepted: C6 needs 30-byte frames for valid HT20 CSI |
 | 2026-10-21 | Extend the C5 raw VHT20 driver workaround to ESP-IDF 5.5.6 | Accepted: 5.5.6 still rejects the public configuration |
+| 2026-12-12 | Extend the same C5 workaround to ESP-IDF 6.1.1 | Validated with two Native C5 boards on channel 48 |
+| 2026-12-13 | Include ESP-IDF 5.5.3 and 5.5.4 in the C5 workaround | Both releases required the fallback on channel 48 |
 
 ## Evidence
 
@@ -130,9 +132,33 @@ At 54 Mbps validity was mixed between 18 and 21 bytes of padding, so there is no
 
 ESP-IDF 5.5.5 rejects raw VHT20 configuration on C5 with `ESP_FAIL` and `invalid phymode`, even on a confirmed 802.11ac association. Both automatic band selection and a fixed 5 GHz build reproduced the failure. Inspection of the linked driver showed that `esp_wifi_config_80211_tx()` reads the interface's 2.4 GHz PHY field when validating the requested PHY; the 5 GHz configuration is stored separately. A temporary probe using the setter called by the public API's successful path transmitted padded VHT20 Null Data and produced valid CSI on the receiving C5, with ACK/LLTF on the sender.
 
-ESP-IDF 5.5.6 still has the bug. On 2026-10-21 a C5 rev 1.0 on a 5 GHz channel 44 association ran Native builds that differed only in this workaround. With an explicit peer and the workaround disabled, the generator did not start (0 pps). With the workaround enabled, it sent about 100 pps; the `auto` destination also sent about 100 pps. The peer MAC was a placeholder, so this check confirms raw transmission only; the CSI validation above was done on 5.5.5.
+On 2026-10-21 a C5 rev 1.0 running Native on ESP-IDF 5.5.6 reproduced the failure on channel 44. Enabling the workaround restored direct transmission from 0 to about 100 pps. The peer MAC was a placeholder, so this check covered transmission only.
 
-The compatibility path is restricted to C5 with ESP-IDF 5.5.5 or 5.5.6, an explicit peer on a 5 GHz channel, a public API result of `ESP_FAIL`, and a confirmed VHT20 association. It applies the fixed MCS0, long-GI configuration through the driver's `ic_set_80211_tx_rate_config` symbol. Other errors, PHYs, bands, and SDK versions retain the public API result. This is a dependency on an undocumented driver ABI; remove the workaround when a driver with corrected validation is adopted.
+On 2026-12-12, Native on ESP-IDF 6.1.1 reproduced the same error with two C5 rev 1.0 boards on 5 GHz channel 48. The driver still checked the 2.4 GHz PHY and used the same internal setter with a 12-byte configuration on success. Updating only the sender restored direct traffic. The external receiver accepted zero packets with the sender off. A 35 s CLI capture with `--no-udp` then saved 3,503 VHT20/VHT-LTF packets at 100.0 packets/s, with no sequence gaps or device drops. The standard HT20 training filter excludes this capture.
+
+The [ESP-IDF 6.1.1 API](https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_wifi/include/esp_wifi.h#L1616-L1628) places raw TX configuration between Wi-Fi initialization and start. In that interval, the C5 rejected both HT20 and VHT20, and selecting 5 GHz returned `ESP_ERR_WIFI_NOT_STARTED`.
+
+Two Native C5 boards tested the alternatives on 2026-12-12. The sender ran ESP-IDF 5.5.6 and 6.1.1 in turn. The external receiver stayed on 6.1.1. Both sender versions showed the same behavior.
+
+- With the station restricted to 5 GHz from startup, the public API accepted VHT20 after association. Direct CSI resumed after switching the raw destination to the AP and back. Pinning the AP on channel 48 with automatic band selection left the failure intact.
+- In automatic band mode, temporarily enabling 802.11ax in the 2.4 GHz mask before association allowed the public call to set VHT20. The 5 GHz mask stayed at 11a/n/ac. Restoring the original masks preserved the rate through a same-AP reconnect. Sending OFDM to the AP or HT20 to the peer on channel 3 overwrote it. Returning to the peer on channel 48 then failed with `ESP_FAIL` and zero accepted CSI.
+- Changing and restoring the mask on an associated station returned `ESP_OK` for VHT20 but disconnected the station and triggered two stop/start cycles. The stream recovered only after reconnecting.
+- With the existing fallback, the receiver again accepted about 100 CSI packets/s after both the AP-to-peer switch and the return from 2.4 GHz. We keep the fallback for automatic band selection. A successful public call already skips it.
+
+On 2026-12-13, two Native C5 rev 1.0 boards repeated the comparison on channel 48 with automatic band selection and a target of 100 packets/s. Only the sender changed. The external receiver ran ESP-IDF 6.1.1. Each rate below uses the receiver's accepted CSI count over approximately 10 seconds. The public API returned `ESP_FAIL` with `invalid phymode` on all four builds.
+
+| Sender ESP-IDF | Public API only (packets/s) | With fallback (packets/s) | After switching to the AP and back (packets/s) |
+| --- | ---: | ---: | ---: |
+| 5.5.3 | 0 | 99.77 | 99.70 |
+| 5.5.4 | 0 | 99.73 | 99.72 |
+| [`release/v5.5` at `a45de8cc`](https://github.com/espressif/esp-idf/commit/a45de8ccca14543ede6e6342f1e16931a9c601ac) | 0 | 99.61 | 99.77 |
+| [`release/v6.1` at `f055aa28`](https://github.com/espressif/esp-idf/commit/f055aa2808c74600d73215977dc53365f2b4010d) | 0 | 99.88 | 99.71 |
+
+The receiver accepted zero packets while the sender targeted the AP. Across the eight peer windows with the fallback, it accepted 7,911 VHT20 packets with zero hardware errors. The two branch snapshots still reported version numbers 5.5.6 and 6.1.1. The host tests simulate 5.5.7 and 6.1.2 to check that a new patch version cannot silently enable the fallback.
+
+The older releases also exposed a separate [UART0 clock issue](https://github.com/espressif/esp-idf/issues/19080) on reset with the USB Serial/JTAG console. Restoring the clock via JTAG allowed the ROM to finish booting. ESP-IDF [5.5.5 keeps the clock enabled](https://github.com/espressif/esp-idf/blob/v5.5.5/components/esp_system/port/soc/esp32c5/clk.c#L252-L263) on affected C5 revisions.
+
+The compatibility path requires a C5 running ESP-IDF 5.5.3, 5.5.4, 5.5.5, 5.5.6, or 6.1.1, an explicit peer on a 5 GHz channel, a public API result of `ESP_FAIL`, and a confirmed VHT20 association. It applies the fixed MCS0, long-GI configuration through the driver's `ic_set_80211_tx_rate_config` symbol. Other errors, PHYs, bands, and SDK versions retain the public API result. Before adding a version, verify that the setter still copies the same 12-byte configuration and repeat the two-board comparison. Remove this dependency on an undocumented driver ABI when a driver with corrected validation is adopted.
 
 ### Station TX-rate comparison
 

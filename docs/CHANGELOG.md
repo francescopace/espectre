@@ -25,6 +25,7 @@ All four additions are backward compatible at the source level. Existing integra
 
 ### Fixes
 
+- **ESP32-C5 direct sensing.** With automatic band selection enabled, `wifi_raw` can now send VHT20 traffic directly to a peer on 5 GHz with ESP-IDF 5.5.3, 5.5.4, and 6.1.1. The same workaround remains active on 5.5.5 and 5.5.6.
 - **Device selection.** The web tools, CLI, and standalone traffic generator check the selected device’s identity before making changes. If a different device takes its IP address, select the device again. Device settings also clears unsaved MQTT credentials when you disconnect.
 - **CSI collection.** `collect` accepts records from targets specified by hostname, preserves explicit HTTP ports, and keeps concurrent recordings in the dataset catalog. The SDK rejects a new session while the previous capture is shutting down and checks that reception resumes after collection.
 - **Sensing recovery.** Matter refreshes occupancy when sensing becomes ready again. Arduino reports motion that continues across a loss of readiness. Micro-ESPectre reports sensing as unavailable during recalibration and when an entire detector window passes without admitted input.

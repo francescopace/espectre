@@ -16,14 +16,17 @@
 #endif
 
 #if CONFIG_IDF_TARGET_ESP32C5 && \
-    (ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 5) || ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 6))
+    (ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 3) || \
+     ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 4) || \
+     ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 5) || \
+     ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 6) || \
+     ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(6, 1, 1))
 #define ESPECTRE_C5_RAW_VHT_COMPAT 1
-// ESP-IDF 5.5.5 and 5.5.6 validate raw VHT against the interface's 2.4 GHz PHY
-// field, even on a 5 GHz link. Their successful public path delegates to this
-// setter, which copies one wifi_tx_rate_config_t. Keep the ABI workaround
-// bound to the versions validated on hardware.
+// In automatic band mode these C5 drivers check the 2.4 GHz PHY even on
+// a 5 GHz link. The public API calls this private setter on success.
+// Add a version only after checking the ABI and testing it on hardware.
 extern "C" void ic_set_80211_tx_rate_config(uint8_t ifx, const wifi_tx_rate_config_t *config);
-static_assert(sizeof(wifi_tx_rate_config_t) == 12U, "Unexpected ESP-IDF 5.5.x raw TX ABI");
+static_assert(sizeof(wifi_tx_rate_config_t) == 12U, "Unexpected ESP-IDF C5 raw TX ABI");
 #else
 #define ESPECTRE_C5_RAW_VHT_COMPAT 0
 #endif

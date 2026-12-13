@@ -94,42 +94,45 @@ target_compile_definitions(test_traffic_generator_ampdu PRIVATE
     CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=1
 )
 
-# Explicit choices override the shared default; C5 exercises the modern raw API.
-foreach(variant IN ITEMS auto s2_auto c5_auto c5_fixed c5_prev_idf c5_next_idf)
-    add_espectre_test(test_traffic_generator_${variant}
+# Compile both implementations with the same target and version as the test.
+function(add_traffic_generator_variant variant)
+    set(target test_traffic_generator_${variant})
+    add_espectre_test(${target}
         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_traffic_generator.cpp"
         LIBRARIES espectre_runtime_testlib
     )
-    target_sources(test_traffic_generator_${variant} PRIVATE
+    target_sources(${target} PRIVATE
         "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/traffic_generator_service.cpp"
         "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_tx_rate.cpp"
     )
-endforeach()
-target_compile_definitions(test_traffic_generator_auto PRIVATE
-    CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"0\"
-)
-target_compile_definitions(test_traffic_generator_s2_auto PRIVATE
+    target_compile_definitions(${target} PRIVATE ${ARGN})
+endfunction()
+
+add_traffic_generator_variant(auto CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"0\")
+add_traffic_generator_variant(s2_auto
     CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32S2=1
     CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"0\"
 )
-target_compile_definitions(test_traffic_generator_c5_auto PRIVATE
-    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1
-    CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"0\"
-)
-target_compile_definitions(test_traffic_generator_c5_fixed PRIVATE
-    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1
-    CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"6\"
-)
 
-target_compile_definitions(test_traffic_generator_c5_prev_idf PRIVATE
-    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1 ESP_IDF_VERSION=0x050505
-    CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"0\"
-)
+function(add_c5_traffic_variant variant idf_version tx_rate expect_compat)
+    add_traffic_generator_variant(c5_${variant}
+        CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1
+        CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"${tx_rate}\"
+        ESP_IDF_VERSION=${idf_version} EXPECT_VHT20_COMPAT=${expect_compat}
+    )
+endfunction()
 
-target_compile_definitions(test_traffic_generator_c5_next_idf PRIVATE
-    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1 ESP_IDF_VERSION=0x050507
-    CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"0\"
-)
+# Keep expected outcomes independent of the driver guard. The next patch
+# numbers are synthetic probes for accidental use of the private setter.
+add_c5_traffic_variant(idf_553  0x050503 0 true)
+add_c5_traffic_variant(idf_554  0x050504 0 true)
+add_c5_traffic_variant(prev_idf 0x050505 0 true)
+add_c5_traffic_variant(auto     0x050506 0 true)
+add_c5_traffic_variant(fixed    0x050506 6 true)
+add_c5_traffic_variant(next_idf 0x050507 0 false)
+add_c5_traffic_variant(idf_610  0x060100 0 false)
+add_c5_traffic_variant(idf_611  0x060101 0 true)
+add_c5_traffic_variant(idf_612  0x060102 0 false)
 
 add_espectre_test(test_runtime_helpers
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_runtime_helpers.cpp"
