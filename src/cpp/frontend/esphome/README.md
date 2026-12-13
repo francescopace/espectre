@@ -259,6 +259,9 @@ The add-on serves the device and sensing resources, live events, CSI collection,
 |---------|-------------------------------|
 | 2026.10 | Recalibration and the traffic source |
 | 2026.11 and later | Also threshold, motion hits, detection profile, packet spacing, and the sensing switch, each when its entity type is in the YAML |
+| 2026.12 and later | Also the Wi-Fi Raw destination when the target MAC entity is enabled |
+
+On ESPHome 2026.12 or later, Wi-Fi Raw senders using the built-in component can include the [optional target MAC entity](examples/espectre-traffic-target-mac.yaml) for Home Assistant.
 
 Direct accepts the motion hit counts that the built-in ESPHome component accepts, even when you select a newer SDK, and lists that range in its capabilities.
 

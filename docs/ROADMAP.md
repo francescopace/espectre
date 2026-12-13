@@ -30,6 +30,7 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
 - [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates
 - [ ] Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
+- [ ] Enable the `traffic_generator_target_mac` text entity and its Direct control by default in ESPHome images and examples that support `wifi_raw`
 - [ ] Build the official ESPHome images with a stable ESPHome release that includes SDK 3.2.2 or later and verify that the browser tools and CLI support the same sensing controls as the 3.2.x images
 - [ ] Once ESPHome merges the Improv Serial fix for partial USB CDC writes, pin the first stable release that includes it. Verify complete device information and provisioning URLs across the 64-byte boundary on an ESP32-S2 using the built-in component.
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device

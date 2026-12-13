@@ -48,9 +48,9 @@ binary_sensor:
     <thead><tr><th scope="col">Option</th><th scope="col">Values</th></tr></thead>
     <tbody>
       <tr><td><code>detection_algorithm</code></td><td><code>lightweight</code> (default) or <code>high_accuracy</code>. See <a href="/guides/detectors/">detection profiles</a>.</td></tr>
-      <tr><td><code>traffic_generator_mode</code></td><td><code>ping</code> (default), <code>dns</code>, <code>dns_tcp</code>, <code>wifi_raw</code>, or <code>external</code>. <code>wifi_raw</code> is not available on ESP32-C6.</td></tr>
+      <tr><td><code>traffic_generator_mode</code></td><td><code>ping</code> (default), <code>dns</code>, <code>dns_tcp</code>, <code>wifi_raw</code>, or <code>external</code>. <code>wifi_raw</code> is unavailable on ESP32-C6 or with the <code>ht_vht</code> capture profile.</td></tr>
       <tr><td><code>traffic_generator_target_ip</code></td><td>A unicast IPv4 address for <code>ping</code>, <code>dns</code>, or <code>dns_tcp</code> traffic, instead of the gateway</td></tr>
-      <tr><td><code>traffic_generator_target_mac</code></td><td>A unicast MAC address for <code>wifi_raw</code> traffic, such as another ESPectre device</td></tr>
+      <tr><td><code>traffic_generator_target_mac</code></td><td>Default destination for <code>wifi_raw</code>. Set a peer's unicast MAC address or omit this option to use the connected access point.</td></tr>
       <tr><td><code>csi_traffic_multicast_group</code></td><td>The multicast group of an external traffic source, with <code>external</code> mode</td></tr>
       <tr><td><code>motion_on_hits</code>, <code>motion_off_hits</code></td><td>How many detections in a row turn motion on or off, from 1 to 20</td></tr>
       <tr><td><code>csi_target_pps</code></td><td>CSI packets per second to aim for, from 1 to 500</td></tr>
@@ -106,6 +106,11 @@ button:
     <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>traffic_rx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
     <li><strong>ESPectre Manager</strong> uses these entities to show sensors on its map. See the <a href="/guides/home-assistant/">Home Assistant guide</a>.</li>
   </ul>
+  <p>On ESPHome 2026.12 or later, add this text entity to a <code>wifi_raw</code> sender to change the destination from Home Assistant or the Direct API. Enter a peer's MAC address or <code>auto</code> to follow the connected access point.</p>
+  <pre class="code"><code>text:
+  - platform: espectre
+    traffic_generator_target_mac:
+      name: CSI Traffic Target MAC</code></pre>
 
   <h2 id="esphome-radio">What the component changes in ESPHome</h2>
   <p>CSI needs a steady stream of received packets, so the component adjusts the radio:</p>
