@@ -336,6 +336,8 @@ void test_c5_external_requires_markers_and_rearms_after_mode_change(void) {
   FakeCsiTrafficGenerator generator;
   FakeCsiTrafficIngress ingress;
   EspIdfRuntime runtime(config, generator, ingress);
+  DetectorListener listener;
+  runtime.set_listener(&listener);
   TEST_ASSERT_TRUE(runtime.setup());
   connect_c5(runtime);
   esp_timer_mock::advance(20000000);
@@ -377,10 +379,44 @@ void test_c5_external_requires_markers_and_rearms_after_mode_change(void) {
   ++ingress.packets_received;
   runtime.loop();
   const auto accepted = runtime.get_diagnostics().csi.accepted_total;
-  deliver_vht_peer(1U);
-  runtime.loop();
+  for (unsigned i = 0; i < 10; ++i) {
+    ingress.packets_received += 10U;
+    esp_timer_mock::advance(100000);
+    deliver_vht_peer(1U);
+    runtime.loop();
+  }
+  TEST_ASSERT_EQUAL(accepted + 10U, runtime.get_diagnostics().csi.accepted_total);
   TEST_ASSERT_FALSE(runtime.csi_receive_path_check_pending_);
-  TEST_ASSERT_EQUAL(accepted + 1U, runtime.get_diagnostics().csi.accepted_total);
+  TEST_ASSERT_EQUAL(2, g_esp_wifi_mock.scan_start_call_count);
+  TEST_ASSERT_EQUAL(0, listener.faults);
+  runtime.shutdown();
+}
+
+void test_c5_one_accepted_vht_sample_does_not_hide_a_stalled_receiver(void) {
+  esp_timer_mock::reset(0, 0);
+  RuntimeConfig config;
+  config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  DetectorListener listener;
+  runtime.set_listener(&listener);
+  TEST_ASSERT_TRUE(runtime.setup());
+  connect_c5(runtime);
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    ++ingress.packets_received;
+    runtime.loop();
+    const auto accepted = runtime.get_diagnostics().csi.accepted_total;
+    deliver_vht_peer(1U);
+    runtime.loop();
+    TEST_ASSERT_EQUAL(accepted + 1U, runtime.get_diagnostics().csi.accepted_total);
+    ingress.packets_received += 100U;
+    esp_timer_mock::advance(1000000);
+    runtime.loop();
+    TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.scan_start_call_count);
+    TEST_ASSERT_EQUAL(pass, listener.faults);
+    if (pass == 0) complete_csi_receive_path_refresh(runtime);
+  }
   runtime.shutdown();
 }
 
@@ -2287,6 +2323,7 @@ int main(int argc, char **argv) {
 #if CONFIG_IDF_TARGET_ESP32C5
   RUN_TEST(test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples);
   RUN_TEST(test_c5_external_requires_markers_and_rearms_after_mode_change);
+  RUN_TEST(test_c5_one_accepted_vht_sample_does_not_hide_a_stalled_receiver);
   RUN_TEST(test_c5_inconclusive_reception_stops_tracking_without_recovery);
   RUN_TEST(test_c5_only_tracks_replies_for_auto_vht20);
 #endif

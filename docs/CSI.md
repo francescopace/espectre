@@ -156,7 +156,9 @@ Sensing starts once Wi-Fi has an IPv4 address and stops on disconnect. After a r
 
 If traffic flows but CSI callbacks are missing at startup or after raw collection, the runtime tries one recovery scan on the current channel.
 
-On ESP32-C5 at 5 GHz, `csi_capture_profile: auto` also checks for accepted VHT20 samples when a traffic source starts. Unrelated frames can keep callbacks active while the selected source provides no usable CSI. If matching ping replies, DNS replies, or external UDP markers keep arriving without any accepted samples, the runtime tries the same recovery once and keeps VHT20. Sending requests alone or waiting for an external sender does not trigger a scan. Direct peer traffic can supply CSI without UDP markers. Internal `wifi_raw` and explicit profiles keep their usual callback check.
+On ESP32-C5 at 5 GHz, `csi_capture_profile: auto` also checks the rate of accepted VHT20 samples when a traffic source starts. With steady traffic, the runtime expects at least one accepted sample per ten matching ping replies, DNS replies, or external UDP markers over a detector window of at least one second. Unrelated frames can keep callbacks active, so the runtime allows a second window when callbacks keep pace but too few samples pass the filter. If reception still falls short, the runtime tries the same recovery once and keeps VHT20.
+
+Sending requests alone or waiting for an external sender does not trigger a scan. Direct peer traffic can supply CSI without UDP markers. Internal `wifi_raw` and explicit profiles keep their usual callback check.
 
 If recovery does not restore sensing, see [no CSI or insufficient input](TROUBLESHOOTING.md#no-csi-or-insufficient-input).
 

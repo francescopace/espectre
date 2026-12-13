@@ -14,6 +14,7 @@
 
 ## v3.2.3 - ESP32-C5 reception and ESPHome compatibility
 
+- [x] Restore ESP32-C5 sensing on 5 GHz when traffic starts but the sensor receives too few usable CSI samples.
 - [x] Check the ESPectre version in signed ESPHome images and show it in the web flasher.
 - [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
 - [ ] Pin a stable ESPHome 2026.12.x release in [requirements.txt](../requirements.txt). Run the [mDNS alignment test](../test/python/contracts/test_ci_pipeline.py) and verify all six examples with the external component.
@@ -173,7 +174,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last update: **December 11, 2026**
+Last update: **December 13, 2026**
 
 For discussion and proposed changes:
 

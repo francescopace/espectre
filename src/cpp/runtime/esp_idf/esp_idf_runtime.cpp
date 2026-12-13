@@ -49,10 +49,9 @@ static constexpr uint32_t CSI_ENABLE_SETTLE_MS = 100U;
 // observation lasts one window and never less than this floor.
 static constexpr uint32_t CSI_STARTUP_OBSERVATION_MS = 1000U;
 static constexpr uint32_t CSI_STARTUP_TRAFFIC_IDLE_MS = 1000U;
-// A working receive path reports about one callback per packet exchanged. A
-// path that went silent right after arming can still deliver one stray
-// callback, as S3 does after a reconnect, so only a steady rate counts.
-static constexpr uint64_t CSI_RECEIVE_PATH_PACKETS_PER_CALLBACK = 10U;
+// A receiver that stalls after arming can still deliver a stray frame.
+// Check the callback rate, or the accepted sample rate for verified traffic.
+static constexpr uint64_t CSI_RECEIVE_PATH_PACKETS_PER_SAMPLE = 10U;
 // A brief burst of replies must not trigger recovery on an idle link.
 static constexpr uint32_t CSI_MIN_REPLY_RATE_DIVISOR = 5U;
 static constexpr uint32_t CSI_REFRESH_RETRY_INTERVAL_MS = 500U;
@@ -1047,11 +1046,6 @@ void EspIdfRuntime::check_csi_receive_path_() {
     csi_receive_path_last_attempt_ms_ = now;
     return;
   }
-  if (csi_receive_path_track_replies_ &&
-      csi_pipeline_.accepted_packets_total() != csi_receive_path_accepted_at_start_) {
-    end_csi_receive_path_check_();
-    return;
-  }
   if (traffic != csi_receive_path_traffic_total_) {
     csi_receive_path_traffic_total_ = traffic;
     csi_receive_path_last_traffic_ms_ = now;
@@ -1069,9 +1063,11 @@ void EspIdfRuntime::check_csi_receive_path_() {
   }
   const uint32_t observation = std::max(CSI_STARTUP_OBSERVATION_MS, config_.window_size_ms);
   if (elapsed < observation) return;
-  const uint64_t observed = callbacks - csi_receive_path_callbacks_at_start_;
   const uint64_t exchanged = traffic - csi_receive_path_traffic_at_start_;
-  const bool callbacks_active = observed > 0U && observed * CSI_RECEIVE_PATH_PACKETS_PER_CALLBACK >= exchanged;
+  const auto keeps_pace = [exchanged](uint64_t count) {
+    return count > 0U && count * CSI_RECEIVE_PATH_PACKETS_PER_SAMPLE >= exchanged;
+  };
+  const bool callbacks_active = keeps_pace(callbacks - csi_receive_path_callbacks_at_start_);
   if (csi_receive_path_track_replies_) {
     if (receive_path_losses_() != csi_receive_path_losses_at_start_ ||
         now - csi_receive_path_last_traffic_ms_ >= observation / 2U ||
@@ -1080,8 +1076,12 @@ void EspIdfRuntime::check_csi_receive_path_() {
       csi_receive_path_traffic_seen_ = false;
       return;
     }
-    // An unrelated VHT peer can keep callbacks at full rate while every
-    // ping reply arrives without usable CSI. Give the filter two windows.
+    if (keeps_pace(csi_pipeline_.accepted_packets_total() - csi_receive_path_accepted_at_start_)) {
+      end_csi_receive_path_check_();
+      return;
+    }
+    // An unrelated VHT peer can keep callbacks at full rate while the
+    // selected source supplies too few samples. Give the filter two windows.
     if (callbacks_active && elapsed < 2U * observation) return;
   } else if (callbacks_active) {
     end_csi_receive_path_check_();
@@ -1092,7 +1092,7 @@ void EspIdfRuntime::check_csi_receive_path_() {
     // would otherwise leave sensing calibrating with no report at all.
     const bool missing_samples = csi_receive_path_track_replies_;
     end_csi_receive_path_check_();
-    notify_fault_(missing_samples ? "No CSI accepted under verified traffic after a receive-path refresh"
+    notify_fault_(missing_samples ? "Insufficient CSI accepted under verified traffic after a receive-path refresh"
                                   : "CSI callbacks still missing under active traffic after a receive-path refresh");
     return;
   }

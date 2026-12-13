@@ -31,7 +31,7 @@ Existing integrations can rebuild against SDK 3.2.3 without code changes.
 
 ### Fixes
 
-- **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields no accepted CSI. Unrelated frames no longer prevent recovery. Capture stays on VHT20.
+- **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields too few accepted CSI samples. Unrelated frames and isolated samples no longer prevent recovery. Capture stays on VHT20.
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
 - **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
 - **CYD-C5 display.** The header follows the active detection profile, including changes made at runtime.
