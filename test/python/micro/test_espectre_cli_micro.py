@@ -15,6 +15,7 @@ import os
 import sys
 import ast
 import hashlib
+import shutil
 import subprocess
 import tokenize
 from io import BytesIO
@@ -738,11 +739,15 @@ def test_micro_build_tracks_sdk_changes_and_return_to_checkout(
     idf_dir = tmp_path / "idf"
     idf_dir.mkdir()
     (idf_dir / "version.txt").write_text(f"v{idf_container.IDF_VERSION}\n", encoding="utf-8")
-    env = idf.ResolvedIdfEnvironment(mode="path", source="PATH", install_dir=idf_dir)
+    old_idf = tmp_path / "old-idf"
+    _put_idf_tools_on_path(monkeypatch, old_idf, idf_dir)
+    env = idf.ResolvedIdfEnvironment(mode="path", source="PATH", install_dir=idf_dir,
+                                     idf_path_entry=str(idf_dir / "tools" / "idf.py"))
+    monkeypatch.setenv("IDF_PATH", str(old_idf))
     monkeypatch.setattr(micro_firmware, "REPO_ROOT", repo_root)
     monkeypatch.setattr(
         micro_firmware, "resolve_idf_build_backend",
-        lambda *_args: idf.ResolvedIdfBuildBackend(
+        lambda *_args, **_kwargs: idf.ResolvedIdfBuildBackend(
             mode=backend, idf_environment=env, docker="docker"
         ),
     )
@@ -809,6 +814,8 @@ def test_micro_build_tracks_sdk_changes_and_return_to_checkout(
         selections.append(selection)
         assert environment["ESPECTRE_SDK_ROOT"] == selection
         if backend == "local":
+            assert environment["IDF_PATH"] == str(idf_dir)
+            assert shutil.which("idf.py", path=environment["PATH"]) == env.idf_path_entry
             assert selection == str(sdk_root)
             assert f"-DESPECTRE_FRONTEND_ROOT={checkout_sdk / 'frontend'}" in command
         else:
@@ -895,9 +902,59 @@ def test_micro_build_rejects_an_incompatible_local_idf(monkeypatch, tmp_path: Pa
     (tmp_path / "version.txt").write_text("v5.5.6\n", encoding="utf-8")
     env = idf.ResolvedIdfEnvironment(mode="active", source="IDF_PATH", install_dir=tmp_path)
     backend = idf.ResolvedIdfBuildBackend(mode="local", idf_environment=env)
-    monkeypatch.setattr(micro_firmware, "resolve_idf_build_backend", lambda *_args: backend)
+    monkeypatch.setattr(micro_firmware, "resolve_idf_build_backend", lambda *_args, **_kwargs: backend)
     with pytest.raises(RuntimeError, match="found 5.5.6"):
         micro_firmware.build_project_firmware(micro.PYTHON_SRC_DIR, chip="c5", cache_dir=tmp_path)
+
+
+def _put_idf_tools_on_path(monkeypatch, *installs: Path) -> None:
+    for install in installs:
+        tool = install / "tools" / "idf.py"
+        tool.parent.mkdir(parents=True)
+        tool.touch(mode=0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join(str(root / "tools") for root in installs))
+    monkeypatch.setenv("PATHEXT", ".PY")
+
+
+@pytest.mark.parametrize("fallback", ["esphome", "path", "docker"])
+def test_micro_auto_finds_compatible_idf_after_an_older_install(
+    monkeypatch, tmp_path: Path, fallback: str,
+) -> None:
+    old = tmp_path / "esp" / "esp-idf"
+    old.mkdir(parents=True)
+    (old / "export.sh").touch()
+    (old / "version.txt").write_text("v5.5.6\n", encoding="utf-8")
+    current = tmp_path / "compatible"
+    current.mkdir()
+    (current / "version.txt").write_text(f"v{idf_container.IDF_VERSION}\n", encoding="utf-8")
+    monkeypatch.delenv("IDF_PATH", raising=False)
+    monkeypatch.setattr(idf, "is_windows_host", lambda: False)
+    monkeypatch.setattr(idf.Path, "home", lambda: tmp_path)
+    esphome = idf.ResolvedIdfEnvironment(mode="esphome", source="ESPHome", install_dir=current)
+    monkeypatch.setattr(idf, "resolve_esphome_managed_idf_environment",
+                        lambda _version: esphome if fallback == "esphome" else None)
+    on_path = [old, tmp_path / "missing-version"]
+    if fallback != "docker":
+        on_path.append(current)
+    _put_idf_tools_on_path(monkeypatch, *on_path)
+    docker_calls = []
+
+    def docker(policy, *, image):
+        docker_calls.append((policy, image))
+        return "docker"
+
+    monkeypatch.setattr(idf, "ensure_docker_backend", docker)
+    with pytest.raises(RuntimeError, match="found 5.5.6"):
+        micro_firmware._resolve_micro_build_backend("local", "never")
+    resolved = micro_firmware._resolve_micro_build_backend("auto", "never")
+    if fallback == "docker":
+        assert resolved.mode == "docker"
+        assert docker_calls == [("never", idf_container.IDF_DOCKER_IMAGE)]
+    else:
+        assert resolved.mode == "local"
+        assert resolved.idf_environment.mode == fallback
+        assert resolved.idf_environment.install_dir == current
+        assert not docker_calls
 
 
 def test_project_firmware_rejects_bootloader_cache_from_another_idf(tmp_path: Path) -> None:

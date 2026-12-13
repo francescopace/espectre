@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - exercised on POSIX
 
 from .common import FIRMWARE_CACHE_DIR, REPO_ROOT
 from .idf import (
+    ResolvedIdfBuildBackend,
     resolve_idf_build_backend,
     resolve_idf_build_dir_name,
     run_in_idf_environment,
@@ -181,14 +182,6 @@ def _prepare_micropython_patch_revision(micropython_dir: Path, patch_profile: st
         check=True,
     )
     return stamp_path
-
-
-def _read_idf_version(idf_path: Path) -> str:
-    """Read and normalize the ESP-IDF release used by a local backend."""
-    version_file = idf_path / "version.txt"
-    if not version_file.is_file():
-        raise RuntimeError(f"ESP-IDF version file is missing: {version_file}")
-    return version_file.read_text(encoding="utf-8").strip().removeprefix("v")
 
 
 def _configure_project_identity(micropython_dir: Path) -> None:
@@ -1435,6 +1428,17 @@ def build_project_firmware(
                 msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+def _resolve_micro_build_backend(backend: str, pull_policy: str) -> ResolvedIdfBuildBackend:
+    """Require the ESP-IDF release used by the pinned MicroPython port."""
+    resolved = resolve_idf_build_backend(backend, pull_policy, match_version_in_auto=True)
+    if resolved.mode == "local":
+        assert resolved.idf_environment is not None
+        version = resolved.idf_environment.release_version()
+        if version != IDF_VERSION:
+            raise RuntimeError(f"Micro-ESPectre requires ESP-IDF {IDF_VERSION}, found {version}")
+    return resolved
+
+
 def _build_project_firmware_locked(
     source_dir: Path,
     *,
@@ -1454,20 +1458,7 @@ def _build_project_firmware_locked(
     if not sdk_root.is_dir():
         raise RuntimeError(f"ESPectre SDK directory does not exist: {sdk_root}")
 
-    resolved_backend = resolve_idf_build_backend(backend, pull_policy)
-
-    idf_path: Path | None = None
-    if resolved_backend.mode == "local":
-        idf_environment = resolved_backend.idf_environment
-        assert idf_environment is not None
-        idf_path = idf_environment.install_dir
-        if idf_path is None and idf_environment.idf_path_entry:
-            idf_path = Path(idf_environment.idf_path_entry).resolve().parents[1]
-        if idf_path is None:
-            raise RuntimeError("The resolved local ESP-IDF path is unavailable")
-        idf_version = _read_idf_version(idf_path)
-        if idf_version != IDF_VERSION:
-            raise RuntimeError(f"Micro-ESPectre requires ESP-IDF {IDF_VERSION}, found {idf_version}")
+    resolved_backend = _resolve_micro_build_backend(backend, pull_policy)
 
     workspace = cache_dir / "micro-esp32"
     micropython_dir = workspace / "micropython"
@@ -1513,6 +1504,8 @@ def _build_project_firmware_locked(
 
     incompatible_cache = False
     if resolved_backend.mode == "local" and build_dir.exists():
+        assert resolved_backend.idf_environment is not None
+        idf_path = resolved_backend.idf_environment.install_dir
         assert idf_path is not None
         incompatible_cache = not _local_build_cache_matches_toolchain(
             build_dir,
@@ -1607,6 +1600,14 @@ def _build_project_firmware_locked(
         process_env = dict(
             resolved_backend.idf_environment.process_env or os.environ
         )
+        if resolved_backend.idf_environment.mode == "path":
+            # Keep CMake and tools invoked by name on the same ESP-IDF release.
+            install_dir = resolved_backend.idf_environment.install_dir
+            assert install_dir is not None
+            process_env["IDF_PATH"] = str(install_dir)
+            tools_dir = str(install_dir / "tools")
+            search_path = [entry for entry in os.get_exec_path(process_env) if entry != tools_dir]
+            process_env["PATH"] = os.pathsep.join([tools_dir, *search_path])
         process_env.update(sdk_build_environment)
         idf_environment = replace(
             resolved_backend.idf_environment,

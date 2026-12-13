@@ -10,6 +10,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 import json
 import os
@@ -60,6 +61,8 @@ MATTER_QR_PATTERN = re.compile(rb"MATTER_QR=(MT:[A-Z0-9.\-]+)(?:\x1b\[0m)?\r?$")
 MATTER_MANUAL_CODE_PATTERN = re.compile(rb"MATTER_MANUAL_CODE=([0-9]{11}(?:[0-9]{10})?)(?:\x1b\[0m)?\r?$")
 IDF_TARGET_CONFIG_PATTERN = re.compile(r'^CONFIG_IDF_TARGET="([^"]+)"$', re.MULTILINE)
 ESPHOME_IDF_STAMP_FILE = ".esphome.stamp.json"
+
+
 @dataclass(frozen=True)
 class ResolvedIdfEnvironment:
     """Describe how the CLI will launch idf.py on the current host."""
@@ -72,6 +75,15 @@ class ResolvedIdfEnvironment:
     idf_path_entry: str | None = None
     python_executable: Path | None = None
     process_env: dict[str, str] | None = None
+
+    def release_version(self) -> str:
+        """Read the release from this installation without running its tools."""
+        if self.install_dir is None:
+            raise RuntimeError("The resolved local ESP-IDF path is unavailable")
+        version_file = self.install_dir / "version.txt"
+        if not version_file.is_file():
+            raise RuntimeError(f"ESP-IDF version file is missing: {version_file}")
+        return version_file.read_text(encoding="utf-8").strip().removeprefix("v")
 
 
 @dataclass(frozen=True)
@@ -385,10 +397,10 @@ def resolve_esphome_managed_idf_environment(version: str = IDF_VERSION) -> Resol
     )
 
 
-def resolve_idf_environment(version: str = IDF_VERSION) -> ResolvedIdfEnvironment:
-    """Resolve how the CLI should launch idf.py on this host."""
+def _iter_idf_environments(version: str) -> Iterator[ResolvedIdfEnvironment]:
+    """Try local toolchains in priority order, deferring ESPHome setup until needed."""
     if is_idf_environment_active():
-        return ResolvedIdfEnvironment(
+        yield ResolvedIdfEnvironment(
             mode="active",
             source="active ESP-IDF shell",
             install_dir=Path(os.environ["IDF_PATH"]).expanduser(),
@@ -399,7 +411,7 @@ def resolve_idf_environment(version: str = IDF_VERSION) -> ResolvedIdfEnvironmen
         if export_script is None:
             continue
         script_path, script_kind = export_script
-        return ResolvedIdfEnvironment(
+        yield ResolvedIdfEnvironment(
             mode="export",
             source=source,
             install_dir=install_dir,
@@ -408,11 +420,29 @@ def resolve_idf_environment(version: str = IDF_VERSION) -> ResolvedIdfEnvironmen
         )
 
     if esphome_env := resolve_esphome_managed_idf_environment(version):
-        return esphome_env
+        yield esphome_env
 
-    idf_on_path = shutil.which("idf.py")
-    if idf_on_path:
-        return ResolvedIdfEnvironment(mode="path", source="PATH", idf_path_entry=idf_on_path)
+    # A different ESP-IDF release can shadow the required one on PATH.
+    for directory in dict.fromkeys(os.get_exec_path()):
+        idf_on_path = shutil.which("idf.py", path=directory)
+        if not idf_on_path:
+            continue
+        yield ResolvedIdfEnvironment(
+            mode="path", source="PATH", idf_path_entry=idf_on_path,
+            install_dir=Path(idf_on_path).resolve().parent.parent,
+        )
+
+
+def resolve_idf_environment(version: str = IDF_VERSION, exact_version: bool = False) -> ResolvedIdfEnvironment:
+    """Resolve how the CLI should launch idf.py on this host."""
+    for candidate in _iter_idf_environments(version):
+        if exact_version:
+            try:
+                if candidate.release_version() != version:
+                    continue
+            except (OSError, RuntimeError, UnicodeError):
+                continue
+        return candidate
 
     raise FileNotFoundError("idf.py")
 
@@ -483,6 +513,8 @@ def resolve_idf_build_backend(
     pull_policy: str = "ask",
     version: str = IDF_VERSION,
     image: str = IDF_DOCKER_IMAGE,
+    *,
+    match_version_in_auto: bool = False,
 ) -> ResolvedIdfBuildBackend:
     """Select the common local-first or pinned-Docker ESP-IDF backend."""
     if requested_backend not in {"auto", "local", "docker"}:
@@ -492,7 +524,7 @@ def resolve_idf_build_backend(
         try:
             return ResolvedIdfBuildBackend(
                 mode="local",
-                idf_environment=resolve_idf_environment(version),
+                idf_environment=resolve_idf_environment(version, match_version_in_auto and requested_backend == "auto"),
             )
         except FileNotFoundError:
             if requested_backend == "local":

@@ -30,7 +30,10 @@ Native, Matter, and Micro-ESPectre builds need ESP-IDF. The CLI looks for it in 
 1. An active `IDF_PATH` environment.
 2. A standard local ESP-IDF installation.
 3. The ESP-IDF toolchain already installed by ESPHome.
-4. The pinned ESP-IDF Docker image, if Docker is running.
+4. `idf.py` on `PATH`.
+5. The pinned ESP-IDF Docker image, if Docker is running.
+
+For `micro build --backend auto`, the CLI skips local installations whose version is missing or differs from the required ESP-IDF release. It checks each `idf.py` on `PATH` in order until it finds a compatible release. If none is available, it tries Docker. With `--backend local`, the CLI reports a version mismatch on the selected installation.
 
 ```bash
 ./espectre native build --chip c3
