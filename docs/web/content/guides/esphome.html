@@ -52,7 +52,7 @@ binary_sensor:
       <tr><td><code>traffic_generator_target_ip</code></td><td>A unicast IPv4 address for <code>ping</code>, <code>dns</code>, or <code>dns_tcp</code> traffic, instead of the gateway</td></tr>
       <tr><td><code>traffic_generator_target_mac</code></td><td>Default destination for <code>wifi_raw</code>. Set a peer's unicast MAC address or omit this option to use the connected access point.</td></tr>
       <tr><td><code>csi_traffic_multicast_group</code></td><td>The multicast group of an external traffic source, with <code>external</code> mode</td></tr>
-      <tr><td><code>motion_on_hits</code>, <code>motion_off_hits</code></td><td>How many detections in a row turn motion on or off, from 1 to 20</td></tr>
+      <tr><td><code>motion_on_hits</code>, <code>motion_off_hits</code></td><td>Consecutive readings to detect motion (default 4) or clear it (default 3). The built-in component accepts 1 to 20 or 1 to 255, depending on the version.</td></tr>
       <tr><td><code>csi_target_pps</code></td><td>CSI packets per second to aim for, from 1 to 500</td></tr>
       <tr><td><code>csi_sample_spacing</code></td><td><code>half_slot</code> (default) or <code>distinct</code>. On a busy channel, <code>distinct</code> keeps packets that arrive in back-to-back pairs.</td></tr>
       <tr><td><code>window_size</code>, <code>evaluation_interval</code></td><td>The detection window, from 1 to 2 seconds, and how often it is evaluated, from 10&nbsp;ms to 10&nbsp;s</td></tr>

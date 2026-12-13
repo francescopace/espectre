@@ -26,7 +26,7 @@ static const char *const TAG = "espectre_direct";
 
 namespace {
 
-// SDK releases through 3.2.x have no motion_hits_max and accept counts up to 20, as the built-in component does.
+// Older SDKs without motion_hits_max already enforce the built-in component's limit of 20.
 template<typename Sink, typename = void> struct HasMotionHitsMax : std::false_type {};
 template<typename Sink>
 struct HasMotionHitsMax<Sink, std::void_t<decltype(std::declval<Sink &>().motion_hits_max)>> : std::true_type {};

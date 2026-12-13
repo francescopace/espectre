@@ -87,7 +87,7 @@ Mutations return a result object:
 | `features.csi` | boolean | Whether `GET /csi` is available |
 | `features.traffic_generator_target_mac` | boolean, optional | Whether `update_sensing` accepts a raw destination MAC; absent means unsupported |
 | `features.csi_sample_spacing` | boolean, optional | Whether `update_sensing` accepts `csi_sample_spacing`; absent means unsupported |
-| `limits.motion_hits` | object, optional | `{min, max}`, the integers that `update_sensing` accepts for `motion_on_hits` and `motion_off_hits`. Listed when the device accepts both fields. Firmware before 3.3.0 does not list it and accepts `1` through `20` |
+| `limits.motion_hits` | object, optional | `{min, max}`, the inclusive range that `update_sensing` accepts for both `motion_on_hits` and `motion_off_hits`. Use the advertised limits regardless of firmware version. If the device accepts both fields but omits the limits, use `1` through `20` |
 | `csi` | object, optional | CSI endpoint, framing versions, queue parameters, and external traffic settings |
 | `csi.usb_serial_jtag` | boolean, optional | When true, the client can select native USB delivery for a [CSI collection session](#csi-collection). |
 
