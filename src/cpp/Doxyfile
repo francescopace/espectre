@@ -81,6 +81,7 @@ INPUT                  = src/cpp/espectre_sdk.h \
                          src/cpp/espectre_services_sdk.h \
                          src/cpp/espectre_mqtt_sdk.h \
                          src/cpp/espectre_protocol_sdk.h \
+                         src/cpp/runtime/csi_traffic_service.h \
                          src/cpp/runtime/esp_idf/device_config_store.h \
                          src/cpp/runtime/esp_idf/direct_http_service_esp_idf.h \
                          src/cpp/runtime/esp_idf/direct_wifi_snapshot_esp_idf.h \
@@ -98,7 +99,6 @@ INPUT                  = src/cpp/espectre_sdk.h \
                          src/cpp/runtime/esp_idf/task_scheduling_config.h \
                          src/cpp/runtime/esp_idf/traffic_generator_service.h \
                          src/cpp/runtime/esp_idf/null_data_frame.h \
-                         src/cpp/runtime/csi_traffic_service.h \
                          src/cpp/runtime/udp_datagram_socket.h \
                          src/cpp/runtime/esp_idf/wifi_band_helpers.h \
                          src/cpp/runtime/esp_idf/wifi_bssid_pin_service.h \

@@ -392,11 +392,11 @@ void test_internal_generators_preserve_station_rate_through_start_pause_and_stop
             TEST_ASSERT_TRUE(manager.start(0x0101A8C0U));
             TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.create_calls);
             manager.pause();
-            manager.set_raw_link_ready(false);
+            manager.on_raw_link_state_changed(RawLinkState::BLOCKED);
             TEST_ASSERT_EQUAL(fixed_rate, g_esp_wifi_fixed_rate_mock.enabled);
             manager.resume();
             TEST_ASSERT_EQUAL(mode == TrafficGeneratorMode::WIFI_RAW, manager.is_paused());
-            manager.set_raw_link_ready(true);
+            manager.on_raw_link_state_changed(RawLinkState::READY);
             TEST_ASSERT_EQUAL(mode == TrafficGeneratorMode::WIFI_RAW, manager.is_paused());
             manager.stop();
             TEST_ASSERT_FALSE(manager.is_running());
@@ -422,7 +422,7 @@ void test_deferred_raw_restart_waits_for_a_valid_link_across_init(void) {
     manager.stop();
     manager.init(100U, TrafficGeneratorMode::WIFI_RAW);
     TEST_ASSERT_TRUE(manager.start(0U));
-    manager.set_raw_link_ready(false);
+    manager.on_raw_link_state_changed(RawLinkState::BLOCKED);
     finish_stopping_task();
     g_esp_wifi_mock.get_ap_info_result = ESP_ERR_WIFI_NOT_CONNECT;
     const auto queries = g_esp_wifi_mock.get_ap_info_call_count;
@@ -433,7 +433,7 @@ void test_deferred_raw_restart_waits_for_a_valid_link_across_init(void) {
     TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.create_calls);
 
     g_esp_wifi_mock.get_ap_info_result = ESP_OK;
-    manager.set_raw_link_ready(true);
+    manager.on_raw_link_state_changed(RawLinkState::READY);
     manager.loop();
     TEST_ASSERT_TRUE(manager.has_live_worker());
     TEST_ASSERT_FALSE(manager.is_paused());
@@ -784,9 +784,9 @@ void test_raw_disconnect_during_rate_configuration_defers_the_worker(void) {
     active_generator = &manager;
     for (esp_err_t result : {ESP_OK, ESP_FAIL}) {
         manager.init(100U, TrafficGeneratorMode::WIFI_RAW);
-        manager.set_raw_link_ready(true);
+        manager.on_raw_link_state_changed(RawLinkState::READY);
         g_esp_wifi_mock.raw_rate_result = result;
-        g_esp_wifi_mock.raw_rate_hook = [] { active_generator->set_raw_link_ready(false); };
+        g_esp_wifi_mock.raw_rate_hook = [] { active_generator->on_raw_link_state_changed(RawLinkState::BLOCKED); };
         TEST_ASSERT_TRUE(manager.start(0U));
         g_esp_wifi_mock.raw_rate_hook = nullptr;
         TEST_ASSERT_EQUAL(0U, g_freertos_task_mock.create_calls);

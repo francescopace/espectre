@@ -40,11 +40,17 @@ struct CsiTrafficServiceConfig {
   std::string target_mac{"auto"};
 };
 
+/** Station state for raw Wi-Fi traffic. */
+enum class RawLinkState : uint8_t {
+  BLOCKED,  ///< Suspend the current raw worker and block new starts.
+  READY,    ///< Allow a new raw worker without resuming the old one.
+};
+
 /**
  * Internal traffic source that makes an access point or peer answer the device.
  *
  * TrafficGeneratorService is the ESP-IDF implementation. Call every method
- * from the owner task except set_raw_link_ready(false).
+ * from the owner task except on_raw_link_state_changed(RawLinkState::BLOCKED).
  */
 class ICsiTrafficGenerator {
  public:
@@ -59,10 +65,11 @@ class ICsiTrafficGenerator {
   /** Signal the sender to stop. loop() releases it; this call does not block. */
   virtual void stop() = 0;
   /**
-   * Invalidate raw sends from the Wi-Fi event task (false), or allow a new
-   * worker from the owner task (true). Must not block or log.
+   * Both the Wi-Fi event task and the owner task can send RawLinkState::BLOCKED.
+   * Only the owner task sends RawLinkState::READY. Calls can overlap, so
+   * update shared flags atomically and avoid blocking or logging.
    */
-  virtual void set_raw_link_ready(bool) {}
+  virtual void on_raw_link_state_changed(RawLinkState) {}
   /**
    * Advance periodic work from the owner task.
    *
@@ -163,7 +170,9 @@ class CsiTrafficService {
   /** Stop the generator and the listener. */
   void stop();
   /** Forward a station transition without reading owner-task state. */
-  void set_raw_link_ready(bool ready) { traffic_generator_.set_raw_link_ready(ready); }
+  void set_raw_link_ready(bool ready) {
+    traffic_generator_.on_raw_link_state_changed(ready ? RawLinkState::READY : RawLinkState::BLOCKED);
+  }
   /** Forward hold_pending_restart() to the generator. */
   void hold_pending_restart(bool hold);
   /** Advance the running source, and let a stopped generator finish its stop. */

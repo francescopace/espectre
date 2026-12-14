@@ -611,9 +611,9 @@ void TrafficGeneratorService::resume() {
   pause_flags_.fetch_and(~PAUSE_REQUESTED, std::memory_order_relaxed);
 }
 
-void TrafficGeneratorService::set_raw_link_ready(bool ready) {
+void TrafficGeneratorService::on_raw_link_state_changed(RawLinkState state) {
   // Only the owner and worker can read mode_. Socket workers ignore both bits.
-  if (ready) {
+  if (state == RawLinkState::READY) {
     pause_flags_.fetch_and(~RAW_START_BLOCKED);
   } else {
     pause_flags_.fetch_or(RAW_LINK_LOST | RAW_START_BLOCKED);

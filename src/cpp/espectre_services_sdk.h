@@ -20,6 +20,7 @@
  */
 #include "espectre_protocol_sdk.h"
 
+#include "runtime/csi_traffic_service.h"
 #include "runtime/esp_idf/device_config_store.h"
 #include "runtime/esp_idf/direct_http_service_esp_idf.h"
 #include "runtime/esp_idf/direct_wifi_snapshot_esp_idf.h"
@@ -40,7 +41,6 @@
 #include "runtime/esp_idf/wifi_bssid_pin_service.h"
 #include "runtime/esp_idf/wifi_lifecycle.h"
 #include "runtime/esp_idf/wifi_provisioning_service.h"
-#include "runtime/csi_traffic_service.h"
 #include "runtime/espectre_banner.h"
 #include "runtime/frontend_command_engine.h"
 #include "runtime/peer_discovery.h"

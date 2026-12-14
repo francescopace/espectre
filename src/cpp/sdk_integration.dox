@@ -104,6 +104,10 @@ For a planned radio stop or removal of the station interface, save the armed sta
 
 On station disconnect, stop, or reassociation, the Wi-Fi event handler suspends `wifi_raw` sends and blocks new starts. The owner loop stops the old worker and allows a new frame only after processing the current connection. The event can arrive after driver shutdown begins. A send that has passed the worker's final pause check can still enter the driver and fail. The generator counts these errors normally.
 
+For a custom raw generator, override `ICsiTrafficGenerator::on_raw_link_state_changed(RawLinkState)`. The default implementation does nothing. `CsiTrafficService::set_raw_link_ready(bool)` maps `false` to `RawLinkState::BLOCKED` and `true` to `RawLinkState::READY`.
+
+The Wi-Fi event task sends `BLOCKED`. The task running `loop()` sends `READY` and can immediately send `BLOCKED` if a newer station event has arrived. Calls can overlap. Update shared flags atomically and avoid blocking or logging in the callback.
+
 `StandaloneWifiService` applies the scan check itself; connect its `set_radio_work_ready_callback()` to `traffic_allows_radio_work()`, and pass its `has_deferred_radio_work()` to `hold_pending_traffic_restart()` before each `loop()`.
 
 Stopping managed traffic never blocks `loop()`. The generator's task leaves its send on its own; the runtime disables CSI and resumes sensing from a later `loop()` once it has. A task still inside a socket call is left to finish, because deleting a task inside lwIP could leave the stack locked. It is logged after 2 seconds and raises a runtime fault only after 30 seconds, since Wi-Fi TX stalls and beacon-timeout disconnects release it well before then. Once the worker exits, an unread timeout is dropped, so a later runtime does not report a stop that already finished.

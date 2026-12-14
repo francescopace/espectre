@@ -17,7 +17,8 @@
  *
  * Link ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_SOURCES and its ESP-IDF dependencies.
  * The firmware owns the object and calls stop() before tearing down Wi-Fi.
- * Call lifecycle and control methods from one owner task, except set_raw_link_ready(false).
+ * Call lifecycle and control methods from one owner task, except
+ * on_raw_link_state_changed(RawLinkState::BLOCKED).
  *
  * stop() only signals the worker and wakes it from a pacing wait, so it never
  * blocks the owner loop. Keep calling loop() after stop(): it reaps the worker
@@ -179,12 +180,12 @@ class TrafficGeneratorService final : public ICsiTrafficGenerator {
   /** Resume sends after pause(). */
   void resume();
   /**
-   * From the Wi-Fi event task, pass false to suspend the old raw worker and
-   * block new starts. A send past its final pause check can still reach the
-   * driver. From the owner task, pass true after connection to allow the next
-   * start. Neither true nor resume() revives the previous worker.
+   * The Wi-Fi event task sends RawLinkState::BLOCKED to suspend the old raw
+   * worker and block new starts. A send past its final pause check can still
+   * reach the driver. After connection, the owner task sends RawLinkState::READY
+   * to allow the next start. Neither READY nor resume() revives the old worker.
    */
-  void set_raw_link_ready(bool ready) override;
+  void on_raw_link_state_changed(RawLinkState state) override;
   bool is_paused() const {
     const uint32_t flags = pause_flags_.load(std::memory_order_relaxed);
     return (flags & PAUSE_REQUESTED) || (mode_ == TrafficGeneratorMode::WIFI_RAW && (flags & RAW_LINK_LOST));

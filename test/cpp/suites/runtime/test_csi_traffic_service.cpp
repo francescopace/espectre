@@ -96,7 +96,7 @@ void test_csi_traffic_service_selects_internal_generator(void) {
   TEST_ASSERT_EQUAL(1U, generator.loop_calls);
 }
 
-void test_csi_traffic_service_keeps_custom_generator_reply_methods_independent(void) {
+void test_csi_traffic_service_keeps_custom_generator_methods_independent(void) {
   // An SDK 3.2.2 generator can already use these names with different return types.
   class CustomGenerator final : public ICsiTrafficGenerator {
    public:
@@ -110,6 +110,11 @@ void test_csi_traffic_service_keeps_custom_generator_reply_methods_independent(v
 
     void track_replies(bool enabled) { tracking_ = enabled; }
     uint64_t reply_count() const { return tracking_ ? 7U : 0U; }
+    bool set_raw_link_ready(bool ready) {
+      raw_link_ready = ready;
+      return true;
+    }
+    bool raw_link_ready{false};
 
    private:
     bool tracking_{false};
@@ -124,6 +129,31 @@ void test_csi_traffic_service_keeps_custom_generator_reply_methods_independent(v
   generator.track_replies(true);
   TEST_ASSERT_EQUAL(7U, generator.reply_count());
   TEST_ASSERT_EQUAL(0U, service.reply_count());
+  TEST_ASSERT_TRUE(generator.set_raw_link_ready(true));
+  service.set_raw_link_ready(false);
+  TEST_ASSERT_TRUE(generator.raw_link_ready);
+}
+
+void test_csi_traffic_service_forwards_raw_link_state_changes(void) {
+  class LinkAwareGenerator final : public FakeCsiTrafficGenerator {
+   public:
+    void on_raw_link_state_changed(RawLinkState state) override {
+      last_state = state;
+      ++notifications;
+    }
+    RawLinkState last_state{RawLinkState::READY};
+    unsigned notifications{0U};
+  };
+
+  LinkAwareGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  CsiTrafficService service(generator, ingress);
+  service.set_raw_link_ready(false);
+  TEST_ASSERT_EQUAL(1U, generator.notifications);
+  TEST_ASSERT_TRUE(generator.last_state == RawLinkState::BLOCKED);
+  service.set_raw_link_ready(true);
+  TEST_ASSERT_EQUAL(2U, generator.notifications);
+  TEST_ASSERT_TRUE(generator.last_state == RawLinkState::READY);
 }
 
 void test_csi_traffic_projection_keeps_mode_separate_from_positive_target(void) {
@@ -153,7 +183,8 @@ int process(void) {
   UNITY_BEGIN();
   RUN_TEST(test_csi_traffic_service_selects_external_ingress_and_reports_diagnostics);
   RUN_TEST(test_csi_traffic_service_selects_internal_generator);
-  RUN_TEST(test_csi_traffic_service_keeps_custom_generator_reply_methods_independent);
+  RUN_TEST(test_csi_traffic_service_keeps_custom_generator_methods_independent);
+  RUN_TEST(test_csi_traffic_service_forwards_raw_link_state_changes);
   RUN_TEST(test_csi_traffic_projection_keeps_mode_separate_from_positive_target);
   return UNITY_END();
 }
