@@ -2039,6 +2039,204 @@ void test_runtime_channel_change_cold_resets_ml_without_calibration(void) {
   runtime.csi_traffic_service_.stop();
 }
 
+namespace {
+ip_event_got_ip_t emit_station_ip() {
+  ip_event_got_ip_t ip{};
+  ip.ip_info.ip.addr = g_esp_netif_mock.ip_addr = 0x3701A8C0U;
+  ip.ip_info.gw.addr = g_esp_netif_mock.gw_addr = 0x0101A8C0U;
+  ip.ip_info.netmask.addr = g_esp_netif_mock.netmask_addr;
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  return ip;
+}
+
+void emit_station_disconnect() { esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, nullptr); }
+
+// Leave the station event queued for two worker iterations. Even a worker
+// that missed the event must exit so the synchronous task mock cannot hang.
+void run_raw_worker_until_wifi_loop(DeferredTrafficTaskScope &scope) {
+  static DeferredTrafficTaskScope *owner;
+  static unsigned waits;
+  owner = &scope;
+  waits = 0U;
+  g_freertos_notify_hook = [] {
+    if (++waits == 2U) owner->runtime.loop();
+    if (waits > 2U) owner->generator.stop();
+  };
+  run_pending_traffic_task();
+  g_freertos_notify_hook = nullptr;
+  owner = nullptr;
+  TEST_ASSERT_TRUE_MESSAGE(waits <= 2U, "The test had to stop the worker after the owner loop");
+}
+
+enum class RawInterruption { BeforeWorker, BeforeDriver, DuringSend, QueueOverflow, LateOverflowCount };
+
+void check_raw_station_transition(wifi_event_t event, RawInterruption when = RawInterruption::BeforeWorker) {
+  prepare_deferred_traffic_task();
+  esp_timer_mock::reset(0, 0);
+  RuntimeConfig config;
+  config.traffic_generator_mode = TrafficGeneratorMode::WIFI_RAW;
+  config.traffic_generator_target_mac = "10:b4:1d:e8:ec:00";
+  TrafficGeneratorService generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  DeferredTrafficTaskScope scope(runtime, generator);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+  auto ip = emit_station_ip();
+  runtime.loop();
+  TEST_ASSERT_TRUE(generator.has_live_worker());
+
+  const bool during_send = when == RawInterruption::DuringSend;
+  const bool overflow = when == RawInterruption::QueueOverflow || when == RawInterruption::LateOverflowCount;
+  if (during_send) {
+    // The driver already owns this call. Its failure must still be counted.
+    g_esp_wifi_mock.raw_tx_result = ESP_FAIL;
+    g_esp_wifi_mock.raw_tx_hook = emit_station_disconnect;
+  } else if (when == RawInterruption::BeforeDriver) {
+    // Interrupt the worker as it timestamps the send path. It must still
+    // check the link before handing the frame to the driver.
+    esp_timer_mock::clock_us = []() -> int64_t {
+      esp_timer_mock::clock_us = nullptr;
+      emit_station_disconnect();
+      return esp_timer_mock::time_us;
+    };
+  } else {
+    esp_event_mock_emit(WIFI_EVENT, event, nullptr);
+    if (overflow) {
+      const int count = when == RawInterruption::LateOverflowCount ? 8 : 10;
+      for (int i = 0; i < count; ++i) esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+      // Another core can drain the queue before the producer publishes its
+      // diagnostic counter. The IP event itself must carry the transition.
+      if (when == RawInterruption::LateOverflowCount) {
+        TEST_ASSERT_EQUAL(1U, runtime.wifi_lifecycle_.dropped_events_.exchange(0U));
+      }
+    }
+  }
+  run_raw_worker_until_wifi_loop(scope);
+  if (when == RawInterruption::LateOverflowCount) runtime.wifi_lifecycle_.dropped_events_.fetch_add(1U);
+  TEST_ASSERT_EQUAL(during_send ? 1 : 0, g_esp_wifi_mock.raw_tx_call_count);
+  TEST_ASSERT_EQUAL(during_send ? 1U : 0U, generator.send_error_count());
+  TEST_ASSERT_EQUAL(0U, generator.send_success_count());
+
+  // Reassociation can retain the same IP without another GOT_IP.
+  if (event != WIFI_EVENT_STA_CONNECTED && !overflow) {
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  }
+  runtime.loop();
+  TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.delete_calls);
+  TEST_ASSERT_EQUAL(2U, g_freertos_task_mock.create_calls);
+  g_esp_wifi_mock.raw_tx_result = ESP_OK;
+  g_esp_wifi_mock.raw_tx_hook = emit_station_disconnect;
+  run_raw_worker_until_wifi_loop(scope);
+  TEST_ASSERT_EQUAL(1U, generator.send_success_count());
+  TEST_ASSERT_EQUAL(0U, generator.send_error_count());
+  runtime.loop();
+  TEST_ASSERT_TRUE(generator.is_quiescent());
+  TEST_ASSERT_EQUAL(2U, g_freertos_task_mock.delete_calls);
+}
+
+void check_raw_disconnect_during_csi_settle(esp_err_t ap_result) {
+  prepare_deferred_traffic_task();
+  esp_timer_mock::reset(0, 0);
+  RuntimeConfig config;
+  config.traffic_generator_mode = TrafficGeneratorMode::WIFI_RAW;
+  config.traffic_generator_target_mac = "10:b4:1d:e8:ec:00";
+  TrafficGeneratorService generator;
+  FakeCsiTrafficIngress ingress;
+  DetectorListener listener;
+  EspIdfRuntime runtime(config, generator, ingress);
+  DeferredTrafficTaskScope scope(runtime, generator);
+  runtime.set_listener(&listener);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+  emit_station_ip();
+  // The driver can still return the old AP while the station is going down.
+  static esp_err_t after_disconnect;
+  after_disconnect = ap_result;
+  g_freertos_delay_hook = [] {
+    if (!g_esp_wifi_mock.csi_enabled) return;
+    g_freertos_delay_hook = nullptr;
+    g_esp_wifi_mock.get_ap_info_result = after_disconnect;
+    emit_station_disconnect();
+  };
+  runtime.loop();
+  const bool interrupted = g_freertos_delay_hook == nullptr;
+  g_freertos_delay_hook = nullptr;
+  TEST_ASSERT_TRUE(interrupted);
+  TEST_ASSERT_EQUAL(0U, g_freertos_task_mock.create_calls);
+  TEST_ASSERT_EQUAL(0, listener.faults);
+  TEST_ASSERT_FALSE(g_esp_wifi_mock.csi_enabled);
+
+  g_esp_wifi_mock.get_ap_info_result = ESP_OK;
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+  emit_station_ip();
+  runtime.loop();
+  TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.create_calls);
+  g_esp_wifi_mock.raw_tx_hook = emit_station_disconnect;
+  run_raw_worker_until_wifi_loop(scope);
+  TEST_ASSERT_EQUAL(1U, generator.send_success_count());
+  TEST_ASSERT_EQUAL(0, listener.faults);
+}
+}  // namespace
+
+void test_duplicate_ip_overflow_preserves_external_raw_collection(void) {
+  RuntimeConfig config;
+  config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+  auto ip = emit_station_ip();
+  runtime.loop();
+  runtime.capabilities_.supports_raw_csi = true;
+  TEST_ASSERT_TRUE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+  const auto stops = ingress.stop_calls;
+  for (int i = 0; i < 9; ++i) esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  runtime.loop();
+  TEST_ASSERT_EQUAL(RuntimeOperationState::RAW_COLLECTION, runtime.operation_state());
+  TEST_ASSERT_TRUE(runtime.csi_pipeline_.raw_capture_active());
+  TEST_ASSERT_EQUAL(stops, ingress.stop_calls);
+  runtime.shutdown();
+}
+
+void test_raw_disconnect_during_csi_settle_with_cached_ap_cancels_launch(void) {
+  check_raw_disconnect_during_csi_settle(ESP_OK);
+}
+
+void test_raw_disconnect_during_csi_settle_with_unavailable_ap_avoids_fault(void) {
+  check_raw_disconnect_during_csi_settle(ESP_ERR_WIFI_NOT_CONNECT);
+}
+
+void test_raw_disconnect_prevents_sends_before_the_runtime_loop(void) {
+  check_raw_station_transition(WIFI_EVENT_STA_DISCONNECTED);
+}
+
+void test_raw_disconnect_before_driver_entry_cancels_send_without_error(void) {
+  check_raw_station_transition(WIFI_EVENT_STA_DISCONNECTED, RawInterruption::BeforeDriver);
+}
+
+void test_raw_station_stop_without_disconnect_prevents_sends_and_allows_restart(void) {
+  check_raw_station_transition(WIFI_EVENT_STA_STOP);
+}
+
+void test_raw_sender_recovers_when_duplicate_ip_events_overwrite_disconnect(void) {
+  check_raw_station_transition(WIFI_EVENT_STA_DISCONNECTED, RawInterruption::QueueOverflow);
+}
+
+void test_raw_sender_recovers_before_overflow_counter_is_published(void) {
+  check_raw_station_transition(WIFI_EVENT_STA_DISCONNECTED, RawInterruption::LateOverflowCount);
+}
+
+void test_raw_disconnect_preserves_an_in_flight_error_and_blocks_retries(void) {
+  check_raw_station_transition(WIFI_EVENT_STA_DISCONNECTED, RawInterruption::DuringSend);
+}
+
+void test_raw_reassociation_without_disconnect_blocks_the_old_worker(void) {
+  check_raw_station_transition(WIFI_EVENT_STA_CONNECTED);
+}
+
 void test_runtime_reassociation_restarts_traffic_without_ip_or_channel_change(void) {
   for (const bool reports_disconnect : {false, true}) {
     esp_event_mock_reset();
@@ -2341,6 +2539,18 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_traffic_destination_tracks_config_across_restarts_and_gateway_changes);
   RUN_TEST(test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality_gap);
   RUN_TEST(test_runtime_readiness_holds_brief_coverage_dips_and_drops_on_real_loss);
+  RUN_TEST(test_duplicate_ip_overflow_preserves_external_raw_collection);
+  if (kSupportsWifiRaw) {
+    RUN_TEST(test_raw_disconnect_during_csi_settle_with_cached_ap_cancels_launch);
+    RUN_TEST(test_raw_disconnect_during_csi_settle_with_unavailable_ap_avoids_fault);
+    RUN_TEST(test_raw_disconnect_before_driver_entry_cancels_send_without_error);
+    RUN_TEST(test_raw_disconnect_prevents_sends_before_the_runtime_loop);
+    RUN_TEST(test_raw_station_stop_without_disconnect_prevents_sends_and_allows_restart);
+    RUN_TEST(test_raw_sender_recovers_when_duplicate_ip_events_overwrite_disconnect);
+    RUN_TEST(test_raw_sender_recovers_before_overflow_counter_is_published);
+    RUN_TEST(test_raw_disconnect_preserves_an_in_flight_error_and_blocks_retries);
+    RUN_TEST(test_raw_reassociation_without_disconnect_blocks_the_old_worker);
+  }
   RUN_TEST(test_runtime_reassociation_restarts_traffic_without_ip_or_channel_change);
   RUN_TEST(test_wifi_raw_switch_preserves_ml_threshold_and_recalibrates_lightweight_only);
   RUN_TEST(test_runtime_calibration_consumes_evaluations_resets_on_gaps_and_finishes);

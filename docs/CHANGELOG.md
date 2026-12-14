@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 Rebuild the SDK and your firmware together. The default motion hit range remains 1 through 20 for existing SDK integrations.
 
 - **Traffic replies.** `CsiTrafficService` adds `track_replies()` and `reply_count()`. Custom generators can implement `ICsiTrafficGenerator::track_csi_traffic_replies()` and `csi_traffic_reply_count()`. Existing generators keep the callback-based startup check and can still define their own `reply_count()`.
+- **Raw Wi-Fi lifecycle.** Custom traffic generators can override `ICsiTrafficGenerator::set_raw_link_ready()` to pause raw transmissions on Wi-Fi events. Integrations that manage Wi-Fi directly can use `WiFiLifecycleManager::set_raw_link_callback()` to forward those events.
 - **Home Assistant MQTT discovery.** Custom frontends opt in to the Sensing switch and Wi-Fi Raw destination discovery by setting both `sensing_state_topic` and `command_request_topic`. The SDK leaves both discovery records untouched by default. Native opts in.
 - **Raw CSI over USB.** Enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` on supported targets. Direct clients can select USB when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both use V1 framing and V8 records.
 - **Raw CSI buffers.** `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of 4 records per batch and 16 queued records.
@@ -35,6 +36,7 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 - **SDK registry package.** The ESP-IDF component archive now includes its own `idf_component.yml` manifest.
 - **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields too few accepted CSI samples. Unrelated frames and isolated samples no longer prevent recovery. Capture stays on VHT20.
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
+- **Wi-Fi Raw recovery.** The `wifi_raw` generator pauses when the station disconnects, stops, or reassociates. It rebuilds the frame using the current connection before resuming. This reduces transmission errors during band changes, radio restarts, and roaming. A send already in progress can still fail.
 - **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
 - **ESPHome motion after reboot.** The external component reports **Motion Detected** as soon as sensing is ready. In an empty room, Home Assistant now shows `off` without waiting for the first movement.
 - **CYD-C5 display.** The header follows the active detection profile, including changes made at runtime.

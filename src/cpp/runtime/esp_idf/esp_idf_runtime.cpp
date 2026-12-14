@@ -249,6 +249,7 @@ bool EspIdfRuntime::setup() {
   });
   update_live_telemetry_callback_();
 
+  wifi_lifecycle_.set_raw_link_callback([this](bool ready) { csi_traffic_service_.set_raw_link_ready(ready); });
   if (wifi_lifecycle_.register_handlers([this](const esp_netif_ip_info_t &ip_info) {
                                           on_wifi_connected_(ip_info);
                                         },

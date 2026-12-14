@@ -472,6 +472,10 @@ esp_err_t WiFiLifecycleManager::init() {
   return ESP_OK;
 }
 
+void WiFiLifecycleManager::set_raw_link_callback(std::function<void(bool)> callback) {
+  raw_link_callback_ = std::move(callback);
+}
+
 esp_err_t WiFiLifecycleManager::register_handlers(wifi_connected_callback_t connected_cb,
                                                   wifi_disconnected_callback_t disconnected_cb,
                                                   WifiBandPolicy band_policy) {
@@ -544,6 +548,11 @@ esp_err_t WiFiLifecycleManager::register_handlers(wifi_connected_callback_t conn
   err = esp_event_handler_instance_register(
       WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &WiFiLifecycleManager::wifi_event_handler_,
       this, &associated_instance_);
+  if (err == ESP_OK) {
+    err = esp_event_handler_instance_register(
+        WIFI_EVENT, WIFI_EVENT_STA_STOP, &WiFiLifecycleManager::wifi_event_handler_,
+        this, &stopped_instance_);
+  }
   if (err != ESP_OK) {
     unregister_handlers();
     return err;
@@ -572,12 +581,10 @@ esp_err_t WiFiLifecycleManager::register_handlers(wifi_connected_callback_t conn
     }
     restore_current_station = !station_restarted;
   }
-  if (restore_current_station &&
-      !pending_events_.post_overwrite_oldest(
-          PendingWifiEvent{PendingWifiEventType::CONNECTED, current_ip})) {
-    ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG,
-             "Wi-Fi event queue overflowed while restoring the current station state");
-  }
+  // Re-read the station from the loop, after any intervening transitions.
+  // A roam can keep IPv4 and never deliver another GOT_IP.
+  can_reuse_ip_ = restore_current_station;
+  retained_ip_pending_ = restore_current_station;
   
   ESPECTRE_LOGI(WIFI_LIFECYCLE_TAG, "Wi-Fi event handlers registered");
   return ESP_OK;
@@ -598,12 +605,19 @@ void WiFiLifecycleManager::unregister_handlers() {
     connected_instance_ = nullptr;
   }
 
+  if (stopped_instance_) {
+    esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_STA_STOP, stopped_instance_);
+    stopped_instance_ = nullptr;
+  }
   if (disconnected_instance_) {
     esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, disconnected_instance_);
     disconnected_instance_ = nullptr;
   }
 
   pending_events_.clear();
+  dropped_events_.store(0U, std::memory_order_relaxed);
+  processed_generation_ = station_generation_.load();
+  raw_link_callback_ = {};
   disarm_late_policy_reconnect_();
   station_tx_rate_attempted_ = false;
   station_tx_rate_err_ = ESP_OK;
@@ -614,20 +628,31 @@ void WiFiLifecycleManager::unregister_handlers() {
   started_policy_driver_generation_.store(
       wifi_driver_generation.load(std::memory_order_acquire), std::memory_order_relaxed);
   ready_ = false;
-  roaming_ = false;
+  can_reuse_ip_ = false;
   retained_ip_pending_ = false;
   active_ip_info_ = {};
   ESPECTRE_LOGI(WIFI_LIFECYCLE_TAG, "Wi-Fi event handlers unregistered");
+}
+
+void WiFiLifecycleManager::post_event_(const PendingWifiEvent &event) {
+  if (!pending_events_.post_overwrite_oldest(event)) {
+    dropped_events_.fetch_add(1U, std::memory_order_relaxed);
+  }
 }
 
 esp_err_t WiFiLifecycleManager::process_pending_events() {
   // Give other event consumers one loop turn to retrieve their scan snapshot.
   // Retain the SDK reservation through cleanup of SDK-managed results.
   if (csi_rx_refresh_cleanup_pending_) release_csi_receive_path_refresh_();
+  const uint32_t dropped = dropped_events_.exchange(0U, std::memory_order_relaxed);
+  if (dropped != 0U) {
+    ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Wi-Fi event queue overflowed, discarded %u oldest events",
+                  static_cast<unsigned>(dropped));
+  }
   PendingWifiEvent event;
   while (pending_events_.take(event)) {
     if (event.type == PendingWifiEventType::CSI_RX_REFRESHED) {
-      if (event.refresh_generation !=
+      if (event.generation !=
           csi_rx_refresh_generation_.load(std::memory_order_acquire)) {
         continue;
       }
@@ -640,23 +665,37 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
       }
       continue;
     }
-    if (event.type == PendingWifiEventType::DISCONNECTED) {
+    // A surviving IP event carries the station transition even if the queue
+    // discarded it. Losing only duplicate IP events must not stop capture.
+    if (event.type == PendingWifiEventType::CONNECTED && event.generation != processed_generation_) {
+      station_tx_rate_attempted_ = false;
+      can_reuse_ip_ = false;
+      if (ready_) {
+        ready_ = false;
+        if (disconnected_callback_) disconnected_callback_();
+      }
+    }
+    processed_generation_ = event.generation;
+    const bool stopped = event.type == PendingWifiEventType::STOPPED;
+    if (event.type == PendingWifiEventType::DISCONNECTED || stopped) {
+      // STA_STOP may arrive alone or after DISCONNECTED for the same link.
+      const bool notify = !stopped || ready_;
       // ASSOC_LEAVE is the station leaving on request: this manager's own
       // restart, or the product disconnecting on purpose. Neither asks for a
       // reconnect, so it also cancels one that a refusal already scheduled.
-      if (event.reason == WIFI_REASON_ASSOC_LEAVE) {
+      if (stopped || event.reason == WIFI_REASON_ASSOC_LEAVE) {
         late_policy_reconnect_due_us_ = 0U;
       } else if (late_policy_reconnect_armed_) {
         late_policy_reconnect_due_us_ =
             static_cast<uint64_t>(esp_timer_get_time()) + late_policy_reconnect_delay_us_;
       }
-      roaming_ = event.roaming && (ready_ || roaming_ || retained_ip_pending_);
+      can_reuse_ip_ = event.roaming && can_reuse_ip_;
       retained_ip_pending_ = false;
       station_tx_rate_attempted_ = false;
       station_tx_rate_err_ = ESP_OK;
       ready_ = false;
       active_ip_info_ = {};
-      if (disconnected_callback_) {
+      if (notify && disconnected_callback_) {
         disconnected_callback_();
       }
       continue;
@@ -664,7 +703,6 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
 
     if (event.type == PendingWifiEventType::ASSOCIATED) {
       late_policy_reconnect_due_us_ = 0U;
-      retained_ip_pending_ = ready_ || roaming_ || retained_ip_pending_;
       if (ready_ && disconnected_callback_) {
         disconnected_callback_();
       }
@@ -674,6 +712,7 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
       // the previous AP must not prevent DHCP on an 802.11b-only network.
       station_tx_rate_err_ = apply_station_tx_rate();
       station_tx_rate_attempted_ = true;
+      retained_ip_pending_ = can_reuse_ip_ && station_tx_rate_err_ == ESP_OK;
       if (station_tx_rate_err_ != ESP_OK) return station_tx_rate_err_;
       // Initial association and ordinary reconnects must wait for GOT_IP.
       // Roaming can retain the IP stack and omit that event altogether.
@@ -683,9 +722,9 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
     const esp_err_t err = handle_connected_(event.ip_info);
     if (err != ESP_OK) return err;
   }
-  // Reassociation can precede readable netif/AP state without a later GOT_IP.
-  // Retry only after ASSOCIATED, and cancel on a subsequent disconnect.
-  if (retained_ip_pending_) {
+  // Late registration and reassociation can both miss GOT_IP. A subsequent
+  // disconnect cancels the retry, even if its handler is still posting it.
+  if (retained_ip_pending_ && processed_generation_ == station_generation_.load()) {
     esp_netif_t *station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip_info{};
     wifi_ap_record_t ap{};
@@ -722,6 +761,9 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
 }
 
 esp_err_t WiFiLifecycleManager::handle_connected_(const esp_netif_ip_info_t &ip_info) {
+  // Retry only while waiting for the address and AP. Once both are available,
+  // a failed policy or init must not report the same fault on every loop.
+  retained_ip_pending_ = false;
   const bool duplicate = ready_ &&
       active_ip_info_.ip.addr == ip_info.ip.addr &&
       active_ip_info_.netmask.addr == ip_info.netmask.addr &&
@@ -742,8 +784,13 @@ esp_err_t WiFiLifecycleManager::handle_connected_(const esp_netif_ip_info_t &ip_
   if (err != ESP_OK) return err;
   disarm_late_policy_reconnect_();
   active_ip_info_ = ip_info;
-  roaming_ = false;
-  retained_ip_pending_ = false;
+  can_reuse_ip_ = true;
+  if (raw_link_callback_) {
+    // Only the owner can start a worker. Grant before checking the generation
+    // so a simultaneous invalidation cannot be cleared by a stale GOT_IP.
+    raw_link_callback_(true);
+    if (processed_generation_ != station_generation_.load()) raw_link_callback_(false);
+  }
   if (connected_callback_) connected_callback_(ip_info);
   return ESP_OK;
 }
@@ -884,10 +931,8 @@ void WiFiLifecycleManager::ip_event_handler_(void* arg, esp_event_base_t event_b
 
   if (manager != nullptr && event_id == IP_EVENT_STA_GOT_IP && event_data != nullptr) {
     const auto *event = static_cast<const ip_event_got_ip_t *>(event_data);
-    if (!manager->pending_events_.post_overwrite_oldest(
-            PendingWifiEvent{PendingWifiEventType::CONNECTED, event->ip_info})) {
-      ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Wi-Fi event queue overflowed; oldest transition discarded");
-    }
+    manager->post_event_({PendingWifiEventType::CONNECTED, event->ip_info, ESP_OK,
+                          manager->station_generation_.load()});
   }
 }
 
@@ -917,19 +962,22 @@ void WiFiLifecycleManager::wifi_event_handler_(void* arg, esp_event_base_t event
             current_driver_generation, std::memory_order_relaxed);
       }
     }
-  } else if (event_id == WIFI_EVENT_STA_CONNECTED) {
-    if (!manager->pending_events_.post_overwrite_oldest(
-            PendingWifiEvent{PendingWifiEventType::ASSOCIATED, {}})) {
-      ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Wi-Fi event queue overflowed; oldest transition discarded");
-    }
-  } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
-    const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(event_data);
+  } else if (event_id == WIFI_EVENT_STA_CONNECTED || event_id == WIFI_EVENT_STA_DISCONNECTED ||
+             event_id == WIFI_EVENT_STA_STOP) {
+    // The owner loop can be inside esp_wifi_stop(). A new association also
+    // invalidates a raw frame built for the previous AP, even with no IP change.
     PendingWifiEvent pending{PendingWifiEventType::DISCONNECTED, {}};
-    pending.reason = event != nullptr ? event->reason : 0U;
-    pending.roaming = pending.reason == WIFI_REASON_ROAMING;
-    if (!manager->pending_events_.post_overwrite_oldest(pending)) {
-      ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Wi-Fi event queue overflowed; oldest transition discarded");
+    pending.generation = manager->station_generation_.fetch_add(1U) + 1U;
+    if (manager->raw_link_callback_) manager->raw_link_callback_(false);
+    if (event_id == WIFI_EVENT_STA_CONNECTED) {
+      pending.type = PendingWifiEventType::ASSOCIATED;
+    } else if (event_id == WIFI_EVENT_STA_STOP) {
+      pending.type = PendingWifiEventType::STOPPED;
+    } else if (event_data != nullptr) {
+      pending.reason = static_cast<const wifi_event_sta_disconnected_t *>(event_data)->reason;
+      pending.roaming = pending.reason == WIFI_REASON_ROAMING;
     }
+    manager->post_event_(pending);
   } else if (event_id == WIFI_EVENT_SCAN_DONE) {
     if (!manager->csi_rx_scan_running_.exchange(false, std::memory_order_acq_rel)) {
       manager->csi_rx_scan_results_owned_.store(false, std::memory_order_release);
@@ -940,13 +988,8 @@ void WiFiLifecycleManager::wifi_event_handler_(void* arg, esp_event_base_t event
     // Failed scans can retain partial results too. Only the configured result
     // owner may release them.
     manager->csi_rx_scan_results_owned_.store(true, std::memory_order_release);
-    if (!manager->pending_events_.post_overwrite_oldest(
-            PendingWifiEvent{PendingWifiEventType::CSI_RX_REFRESHED, {}, result,
-                             manager->csi_rx_refresh_generation_.load(
-                                 std::memory_order_acquire)})) {
-      ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG,
-                    "Wi-Fi event queue overflowed; CSI receive refresh discarded");
-    }
+    manager->post_event_({PendingWifiEventType::CSI_RX_REFRESHED, {}, result,
+                          manager->csi_rx_refresh_generation_.load(std::memory_order_acquire)});
   }
 }
 

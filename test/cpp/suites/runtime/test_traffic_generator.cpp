@@ -392,8 +392,12 @@ void test_internal_generators_preserve_station_rate_through_start_pause_and_stop
             TEST_ASSERT_TRUE(manager.start(0x0101A8C0U));
             TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.create_calls);
             manager.pause();
+            manager.set_raw_link_ready(false);
             TEST_ASSERT_EQUAL(fixed_rate, g_esp_wifi_fixed_rate_mock.enabled);
             manager.resume();
+            TEST_ASSERT_EQUAL(mode == TrafficGeneratorMode::WIFI_RAW, manager.is_paused());
+            manager.set_raw_link_ready(true);
+            TEST_ASSERT_EQUAL(mode == TrafficGeneratorMode::WIFI_RAW, manager.is_paused());
             manager.stop();
             TEST_ASSERT_FALSE(manager.is_running());
             TEST_ASSERT_EQUAL(fixed_rate, g_esp_wifi_fixed_rate_mock.enabled);
@@ -407,6 +411,36 @@ void test_internal_generators_preserve_station_rate_through_start_pause_and_stop
             }
         }
     }
+}
+
+void test_deferred_raw_restart_waits_for_a_valid_link_across_init(void) {
+    prepare_lifecycle_test();
+    g_esp_wifi_mock.current_ap_info.bssid[0] = 0x02U;
+    TrafficGeneratorService manager;
+    manager.init(100U, TrafficGeneratorMode::WIFI_RAW);
+    TEST_ASSERT_TRUE(manager.start(0U));
+    manager.stop();
+    manager.init(100U, TrafficGeneratorMode::WIFI_RAW);
+    TEST_ASSERT_TRUE(manager.start(0U));
+    manager.set_raw_link_ready(false);
+    finish_stopping_task();
+    g_esp_wifi_mock.get_ap_info_result = ESP_ERR_WIFI_NOT_CONNECT;
+    const auto queries = g_esp_wifi_mock.get_ap_info_call_count;
+    manager.loop();
+    TEST_ASSERT_EQUAL(queries, g_esp_wifi_mock.get_ap_info_call_count);
+    TEST_ASSERT_FALSE(manager.consume_start_failure());
+    TEST_ASSERT_FALSE(manager.has_live_worker());
+    TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.create_calls);
+
+    g_esp_wifi_mock.get_ap_info_result = ESP_OK;
+    manager.set_raw_link_ready(true);
+    manager.loop();
+    TEST_ASSERT_TRUE(manager.has_live_worker());
+    TEST_ASSERT_FALSE(manager.is_paused());
+    TEST_ASSERT_EQUAL(2U, g_freertos_task_mock.create_calls);
+    manager.stop();
+    finish_stopping_task();
+    manager.loop();
 }
 
 void test_stop_signals_the_task_without_waiting_for_it(void) {
@@ -741,6 +775,25 @@ void test_wifi_raw_uses_ofdm_for_each_band_and_rejects_rate_configuration_failur
     TEST_ASSERT_EQUAL(0U, g_esp_wifi_mock.raw_tx_call_count);
     g_esp_wifi_mock.raw_tx_hook = nullptr;
     active_generator = nullptr;
+}
+
+void test_raw_disconnect_during_rate_configuration_defers_the_worker(void) {
+    prepare_lifecycle_test();
+    g_esp_wifi_mock.current_ap_info.bssid[0] = 0x02U;
+    TrafficGeneratorService manager;
+    active_generator = &manager;
+    for (esp_err_t result : {ESP_OK, ESP_FAIL}) {
+        manager.init(100U, TrafficGeneratorMode::WIFI_RAW);
+        manager.set_raw_link_ready(true);
+        g_esp_wifi_mock.raw_rate_result = result;
+        g_esp_wifi_mock.raw_rate_hook = [] { active_generator->set_raw_link_ready(false); };
+        TEST_ASSERT_TRUE(manager.start(0U));
+        g_esp_wifi_mock.raw_rate_hook = nullptr;
+        TEST_ASSERT_EQUAL(0U, g_freertos_task_mock.create_calls);
+        TEST_ASSERT_TRUE(manager.is_running());
+        TEST_ASSERT_FALSE(manager.has_live_worker());
+        manager.stop();
+    }
 }
 
 void test_wifi_raw_requires_association_and_valid_station_identity(void) {
@@ -1189,6 +1242,7 @@ int process(void) {
     RUN_TEST(test_internal_generators_preserve_station_rate_through_start_pause_and_stop);
     RUN_TEST(test_stop_signals_the_task_without_waiting_for_it);
     RUN_TEST(test_restart_waits_for_the_stopping_task_to_exit);
+    RUN_TEST(test_deferred_raw_restart_waits_for_a_valid_link_across_init);
     RUN_TEST(test_loop_reports_a_task_that_misses_the_stop_deadline_without_deleting_it);
     RUN_TEST(test_completed_stop_drops_an_unread_timeout);
     RUN_TEST(test_loop_deletes_a_stopped_task_only_after_it_suspends);
@@ -1203,6 +1257,7 @@ int process(void) {
     RUN_TEST(test_send_error_state_initialization);
     RUN_TEST(test_wifi_raw_targets_current_bssid_without_gateway_and_counts_sends);
     RUN_TEST(test_wifi_raw_uses_ofdm_for_each_band_and_rejects_rate_configuration_failure);
+    RUN_TEST(test_raw_disconnect_during_rate_configuration_defers_the_worker);
     RUN_TEST(test_wifi_raw_requires_association_and_valid_station_identity);
     
     // handle_send_error tests

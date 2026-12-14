@@ -424,7 +424,7 @@ void TrafficGeneratorService::apply_init_() {
   icmp_identifier_ = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(this));
   target_pps_ = staged_target_pps_;
   current_rate_pps_.store(staged_target_pps_, std::memory_order_relaxed);
-  paused_.store(false, std::memory_order_relaxed);
+  resume();
   reset_runtime_state_();
   init_pending_ = false;
 
@@ -481,11 +481,22 @@ bool TrafficGeneratorService::launch_(uint32_t target_addr) {
   target_addr_ = target_addr;
 
   if (mode_ == TrafficGeneratorMode::WIFI_RAW) {
+    // The old worker has exited. Only a validated connection can release
+    // the start gate, including for a launch deferred across stop() or init().
+    const auto defer_if_disconnected = [&]() {
+      if (!(pause_flags_.load() & RAW_START_BLOCKED)) return false;
+      restart_pending_ = true;
+      restart_target_addr_ = target_addr;
+      return true;
+    };
+    if (defer_if_disconnected()) return true;
+    pause_flags_.fetch_and(~RAW_LINK_LOST);
     wifi_ap_record_t ap{};
     uint8_t station_mac[6]{};
     uint8_t peer_mac[6]{};
     if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK ||
         esp_wifi_get_mac(WIFI_IF_STA, station_mac) != ESP_OK) {
+      if (defer_if_disconnected()) return true;
       ESPECTRE_LOGE(TAG, "Associated AP or station MAC is unavailable");
       return false;
     }
@@ -502,7 +513,10 @@ bool TrafficGeneratorService::launch_(uint32_t target_addr) {
       ESPECTRE_LOGE(TAG, "Cannot build raw Null Data for the associated AP");
       return false;
     }
-    if (apply_raw_tx_rate(ap, direct_peer) != ESP_OK) return false;
+    if (defer_if_disconnected()) return true;
+    const esp_err_t rate_err = apply_raw_tx_rate(ap, direct_peer);
+    if (defer_if_disconnected()) return true;
+    if (rate_err != ESP_OK) return false;
     const uint8_t *destination = null_data_frame_ + 4U;
     ESPECTRE_LOGI(TAG, "Raw destination %02x:%02x:%02x:%02x:%02x:%02x (%s)",
                   destination[0], destination[1], destination[2], destination[3],
@@ -590,11 +604,20 @@ void TrafficGeneratorService::loop() {
 }
 
 void TrafficGeneratorService::pause() {
-  paused_.store(true, std::memory_order_relaxed);
+  pause_flags_.fetch_or(PAUSE_REQUESTED, std::memory_order_relaxed);
 }
 
 void TrafficGeneratorService::resume() {
-  paused_.store(false, std::memory_order_relaxed);
+  pause_flags_.fetch_and(~PAUSE_REQUESTED, std::memory_order_relaxed);
+}
+
+void TrafficGeneratorService::set_raw_link_ready(bool ready) {
+  // Only the owner and worker can read mode_. Socket workers ignore both bits.
+  if (ready) {
+    pause_flags_.fetch_and(~RAW_START_BLOCKED);
+  } else {
+    pause_flags_.fetch_or(RAW_LINK_LOST | RAW_START_BLOCKED);
+  }
 }
 
 void TrafficGeneratorService::stop() {
@@ -722,12 +745,15 @@ void TrafficGeneratorService::traffic_task_(void *arg) {
     return created >= 0;
   };
 
+  const bool raw = generator->mode_ == TrafficGeneratorMode::WIFI_RAW;
+  const auto wait_if_paused = [&]() {
+    if (!generator->is_paused()) return false;
+    next_send_deadline_us = 0;
+    generator->wait_for_stop_(pdMS_TO_TICKS(50));
+    return true;
+  };
   while (generator->running_.load(std::memory_order_relaxed)) {
-    if (generator->paused_.load(std::memory_order_relaxed)) {
-      next_send_deadline_us = 0;
-      generator->wait_for_stop_(pdMS_TO_TICKS(50));
-      continue;
-    }
+    if (!raw && wait_if_paused()) continue;
 
     const int sock = generator->sock_.load(std::memory_order_acquire);
     if (protocol->connection_oriented() && connection_state != TcpConnectionState::CONNECTED) {
@@ -812,6 +838,8 @@ void TrafficGeneratorService::traffic_task_(void *arg) {
       continue;
     }
     const int64_t send_started_us = esp_timer_get_time();
+    // Raw traffic needs no socket work. Check its gate once, just before TX.
+    if (raw && wait_if_paused()) continue;
     const ssize_t sent = protocol->send_packet(sock, destination);
 #if CONFIG_IDF_TARGET_ESP32C5
     if (tracking) replies.sent(protocol->request_id, sent > 0);

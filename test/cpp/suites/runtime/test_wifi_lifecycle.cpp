@@ -539,22 +539,28 @@ void test_wifi_lifecycle_started_policy_skips_matching_radio_settings(void) {
 
 void test_wifi_lifecycle_register_handlers_dispatches_and_unregisters(void) {
   WiFiLifecycleManager manager;
+  // SDK clients can store the published three-argument member function.
+  const auto register_handlers = &WiFiLifecycleManager::register_handlers;
   int connected_calls = 0;
   int disconnected_calls = 0;
   std::string callback_order;
   esp_netif_ip_info_t observed_ip_info{};
+  bool raw_link_ready = true;
+  bool raw_allowed_at_connect = true;
+  manager.set_raw_link_callback([&](bool ready) { raw_link_ready = ready; });
 
-  TEST_ASSERT_EQUAL(
-      ESP_OK, manager.register_handlers([&](const esp_netif_ip_info_t &ip_info) {
-                                          connected_calls++;
-                                          callback_order += "connected ";
-                                          observed_ip_info = ip_info;
-                                        },
-                                        [&disconnected_calls, &callback_order]() {
-                                          disconnected_calls++;
-                                          callback_order += "disconnected";
-                                        }));
-  TEST_ASSERT_EQUAL(4, g_esp_event_mock.register_call_count);
+  TEST_ASSERT_EQUAL(ESP_OK, (manager.*register_handlers)(
+      [&](const esp_netif_ip_info_t &ip_info) {
+        connected_calls++;
+        callback_order += "connected ";
+        observed_ip_info = ip_info;
+        raw_allowed_at_connect = raw_link_ready;
+      },
+      [&]() {
+        disconnected_calls++;
+        callback_order += "disconnected";
+      }, WifiBandPolicy::BAND_2G));
+  TEST_ASSERT_EQUAL(5, g_esp_event_mock.register_call_count);
 
   ip_event_got_ip_t event{};
   event.ip_info.ip.addr = 0x0101A8C0U;
@@ -562,19 +568,23 @@ void test_wifi_lifecycle_register_handlers_dispatches_and_unregisters(void) {
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
   esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &event);
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, nullptr);
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_STOP, nullptr);
 
-  // Handlers only record events; callbacks fire from process_pending_events().
+  // Only the raw link signal runs immediately. The older IP event must not
+  // allow a new sender while the owner delivers the callbacks in order.
+  TEST_ASSERT_FALSE(raw_link_ready);
   TEST_ASSERT_EQUAL(0, connected_calls);
   TEST_ASSERT_EQUAL(0, disconnected_calls);
 
   manager.process_pending_events();
+  TEST_ASSERT_FALSE(raw_allowed_at_connect);
   TEST_ASSERT_EQUAL(1, connected_calls);
   TEST_ASSERT_EQUAL(1, disconnected_calls);
   TEST_ASSERT_EQUAL_STRING("connected disconnected", callback_order.c_str());
   TEST_ASSERT_EQUAL(event.ip_info.gw.addr, observed_ip_info.gw.addr);
 
   manager.unregister_handlers();
-  TEST_ASSERT_EQUAL(4, g_esp_event_mock.unregister_call_count);
+  TEST_ASSERT_EQUAL(5, g_esp_event_mock.unregister_call_count);
 
   esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &event);
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, nullptr);
@@ -997,6 +1007,72 @@ void test_wifi_lifecycle_restores_an_already_connected_station(void) {
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_ps_call_count);
 }
 
+void test_wifi_lifecycle_failed_ip_restore_waits_for_a_new_association(void) {
+  for (bool reassociated : {false, true}) {
+    WiFiLifecycleManager manager;
+    unsigned connections = 0U;
+    bool raw_ready = false;
+    manager.set_raw_link_callback([&](bool ready) { raw_ready = ready; });
+    g_esp_netif_mock.ip_addr = 0x3701A8C0U;
+    g_esp_wifi_mock.protocol_bitmap = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+    g_esp_wifi_mock.bandwidth = WIFI_BW_HT20;
+    TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers(
+        [&](const esp_netif_ip_info_t &) { ++connections; }, []() {}));
+
+    // Fail either the initial restore or a subsequent roam that keeps IPv4.
+    if (reassociated) {
+      TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+      TEST_ASSERT_TRUE(raw_ready);
+      esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+      TEST_ASSERT_FALSE(raw_ready);
+      connections = 0U;
+    }
+    g_esp_wifi_fixed_rate_mock.enable_result = ESP_FAIL;
+    TEST_ASSERT_EQUAL(FIXED_STA_RATE ? ESP_FAIL : ESP_OK, manager.process_pending_events());
+    g_esp_wifi_fixed_rate_mock.enable_result = ESP_OK;
+
+    const auto reads = g_esp_netif_mock.get_ip_info_call_count;
+    const auto ps_calls = g_esp_wifi_mock.set_ps_call_count;
+    TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+    TEST_ASSERT_EQUAL(reads, g_esp_netif_mock.get_ip_info_call_count);
+    TEST_ASSERT_EQUAL(ps_calls, g_esp_wifi_mock.set_ps_call_count);
+    TEST_ASSERT_EQUAL(!FIXED_STA_RATE, raw_ready);
+    TEST_ASSERT_EQUAL(FIXED_STA_RATE ? 0U : 1U, connections);
+
+    // A real association can retry the rate without a new GOT_IP.
+    const unsigned previous_connections = connections;
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+    TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+    TEST_ASSERT_TRUE(raw_ready);
+    TEST_ASSERT_EQUAL(previous_connections + 1U, connections);
+    manager.unregister_handlers();
+  }
+}
+
+void test_wifi_lifecycle_restores_current_address_after_roam_before_first_loop(void) {
+  for (bool reported_disconnect : {false, true}) {
+    WiFiLifecycleManager manager;
+    unsigned connections = 0U;
+    uint32_t address = 0U;
+    g_esp_netif_mock.ip_addr = 0x3701A8C0U;
+    g_esp_wifi_mock.protocol_bitmap = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+    g_esp_wifi_mock.bandwidth = WIFI_BW_HT20;
+    TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers(
+        [&](const esp_netif_ip_info_t &ip) { ++connections; address = ip.ip.addr; }, []() {}));
+    if (reported_disconnect) {
+      wifi_event_sta_disconnected_t event{};
+      event.reason = WIFI_REASON_ROAMING;
+      esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &event);
+    }
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+    g_esp_netif_mock.ip_addr = 0x3801A8C0U;
+    TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+    TEST_ASSERT_EQUAL(1U, connections);
+    TEST_ASSERT_EQUAL(g_esp_netif_mock.ip_addr, address);
+    manager.unregister_handlers();
+  }
+}
+
 void test_wifi_lifecycle_waits_for_fresh_ip_after_late_policy_change(void) {
   WiFiLifecycleManager manager;
   int connected_calls = 0;
@@ -1080,7 +1156,7 @@ void test_wifi_lifecycle_propagates_fatal_late_policy_failure(void) {
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_protocol_call_count);
   TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.disconnect_call_count);
   TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.connect_call_count);
-  TEST_ASSERT_EQUAL(4, g_esp_event_mock.unregister_call_count);
+  TEST_ASSERT_EQUAL(5, g_esp_event_mock.unregister_call_count);
 }
 
 void test_wifi_lifecycle_propagates_late_station_restart_failure(void) {
@@ -1096,7 +1172,7 @@ void test_wifi_lifecycle_propagates_late_station_restart_failure(void) {
       ESP_FAIL, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {}));
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.disconnect_call_count);
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.connect_call_count);
-  TEST_ASSERT_EQUAL(4, g_esp_event_mock.unregister_call_count);
+  TEST_ASSERT_EQUAL(5, g_esp_event_mock.unregister_call_count);
 }
 
 void test_wifi_lifecycle_does_not_restore_stale_ip_while_station_reconnects(void) {
@@ -2128,6 +2204,8 @@ int process(void) {
   RUN_TEST(test_wifi_lifecycle_lost_scan_completion_still_times_out_and_cleans_up);
   RUN_TEST(test_standalone_wifi_service_defers_scans_until_csi_refresh_cleanup);
   RUN_TEST(test_wifi_lifecycle_restores_an_already_connected_station);
+  RUN_TEST(test_wifi_lifecycle_failed_ip_restore_waits_for_a_new_association);
+  RUN_TEST(test_wifi_lifecycle_restores_current_address_after_roam_before_first_loop);
   RUN_TEST(test_wifi_lifecycle_waits_for_fresh_ip_after_late_policy_change);
   RUN_TEST(test_wifi_lifecycle_restarts_station_when_late_policy_getter_fails);
   RUN_TEST(test_wifi_lifecycle_restarts_station_after_nonfatal_bandwidth_failure);

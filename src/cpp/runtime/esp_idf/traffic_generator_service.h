@@ -17,7 +17,7 @@
  *
  * Link ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_SOURCES and its ESP-IDF dependencies.
  * The firmware owns the object and calls stop() before tearing down Wi-Fi.
- * Call lifecycle and control methods from one owner task.
+ * Call lifecycle and control methods from one owner task, except set_raw_link_ready(false).
  *
  * stop() only signals the worker and wakes it from a pacing wait, so it never
  * blocks the owner loop. Keep calling loop() after stop(): it reaps the worker
@@ -178,7 +178,17 @@ class TrafficGeneratorService final : public ICsiTrafficGenerator {
   void pause();
   /** Resume sends after pause(). */
   void resume();
-  bool is_paused() const { return paused_.load(std::memory_order_relaxed); }
+  /**
+   * From the Wi-Fi event task, pass false to suspend the old raw worker and
+   * block new starts. A send past its final pause check can still reach the
+   * driver. From the owner task, pass true after connection to allow the next
+   * start. Neither true nor resume() revives the previous worker.
+   */
+  void set_raw_link_ready(bool ready) override;
+  bool is_paused() const {
+    const uint32_t flags = pause_flags_.load(std::memory_order_relaxed);
+    return (flags & PAUSE_REQUESTED) || (mode_ == TrafficGeneratorMode::WIFI_RAW && (flags & RAW_LINK_LOST));
+  }
 
   /** Rate requested by init(), in packets per second. */
   uint32_t target_rate_pps() const { return target_pps_; }
@@ -224,7 +234,10 @@ class TrafficGeneratorService final : public ICsiTrafficGenerator {
   size_t null_data_frame_length_{0U};
   std::atomic<uint32_t> current_rate_pps_{0U};
   std::atomic<bool> running_{false};
-  std::atomic<bool> paused_{false};
+  static constexpr uint32_t PAUSE_REQUESTED = 1U;
+  static constexpr uint32_t RAW_LINK_LOST = 2U;
+  static constexpr uint32_t RAW_START_BLOCKED = 4U;
+  std::atomic<uint32_t> pause_flags_{0U};
   std::atomic<bool> task_exited_{true};
   // Owner-task state: a signalled worker not yet reaped, and a start() that
   // waits for it to exit.

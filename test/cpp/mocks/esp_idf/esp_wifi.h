@@ -394,6 +394,7 @@ typedef struct {
   esp_err_t get_channel_result;
   esp_err_t raw_tx_result;
   esp_err_t raw_rate_result;
+  void (*raw_rate_hook)(void);
   int raw_rate_call_count;
   int raw_rate_compat_call_count;
   esp_err_t negotiated_phymode_result;
@@ -785,6 +786,7 @@ static inline esp_err_t esp_wifi_config_80211_tx_rate(wifi_interface_t ifx, wifi
   g_esp_wifi_mock.raw_rate_interface = ifx;
   g_esp_wifi_mock.raw_rate_config.rate = rate;
   g_esp_wifi_mock.raw_rate_legacy = true;
+  if (g_esp_wifi_mock.raw_rate_hook != nullptr) g_esp_wifi_mock.raw_rate_hook();
   return g_esp_wifi_mock.raw_rate_result;
 }
 
@@ -793,6 +795,7 @@ static inline esp_err_t esp_wifi_config_80211_tx(wifi_interface_t ifx, wifi_tx_r
   g_esp_wifi_mock.raw_rate_interface = ifx;
   g_esp_wifi_mock.raw_rate_config = *config;
   g_esp_wifi_mock.raw_rate_legacy = false;
+  if (g_esp_wifi_mock.raw_rate_hook != nullptr) g_esp_wifi_mock.raw_rate_hook();
   return g_esp_wifi_mock.raw_rate_result;
 }
 

@@ -44,6 +44,16 @@ using wifi_csi_rx_refresh_callback_t = std::function<void(esp_err_t)>;
 class WiFiLifecycleManager {
  public:
   /**
+   * Set before registering handlers. The Wi-Fi event task sends false on
+   * disconnect, stop, or association. The owner loop sends true to allow a
+   * new raw sender and may immediately revoke it with false if a newer
+   * station event superseded the connection. Calls from both tasks can
+   * overlap. Only update thread-safe generator flags here. Leave worker
+   * startup to the owner and avoid blocking or logging.
+   */
+  void set_raw_link_callback(std::function<void(bool)> callback);
+
+  /**
    * Register Wi-Fi event handlers
    * 
    * @param connected_cb Callback when Wi-Fi obtains or retains an IPv4 configuration;
@@ -51,7 +61,7 @@ class WiFiLifecycleManager {
    * @param disconnected_cb Callback when Wi-Fi disconnects
    * @param band_policy Station band policy used while applying connection settings
    * @return ESP_OK on success. If the default station already has an IPv4
-   *         address, its current state is queued for process_pending_events().
+   *         address, process_pending_events() restores the current connection.
    */
   esp_err_t register_handlers(wifi_connected_callback_t connected_cb,
                               wifi_disconnected_callback_t disconnected_cb,
@@ -125,11 +135,13 @@ class WiFiLifecycleManager {
   // Callbacks
   wifi_connected_callback_t connected_callback_;
   wifi_disconnected_callback_t disconnected_callback_;
+  std::function<void(bool)> raw_link_callback_;
   wifi_csi_rx_refresh_callback_t csi_rx_refresh_callback_;
   
   // Event handler instances
   esp_event_handler_instance_t connected_instance_{nullptr};
   esp_event_handler_instance_t disconnected_instance_{nullptr};
+  esp_event_handler_instance_t stopped_instance_{nullptr};
   esp_event_handler_instance_t associated_instance_{nullptr};
   esp_event_handler_instance_t started_instance_{nullptr};
   esp_event_handler_instance_t scan_done_instance_{nullptr};
@@ -137,6 +149,7 @@ class WiFiLifecycleManager {
   enum class PendingWifiEventType : uint8_t {
     CONNECTED,
     DISCONNECTED,
+    STOPPED,
     ASSOCIATED,
     CSI_RX_REFRESHED,
   };
@@ -145,14 +158,19 @@ class WiFiLifecycleManager {
     PendingWifiEventType type{PendingWifiEventType::DISCONNECTED};
     esp_netif_ip_info_t ip_info{};
     esp_err_t result{ESP_OK};
-    uint32_t refresh_generation{0U};
+    // Scan generation for CSI_RX_REFRESHED, station generation otherwise.
+    uint32_t generation{0U};
     uint8_t reason{0U};
     bool roaming{false};
   };
 
+  void post_event_(const PendingWifiEvent &event);
   // Wi-Fi transitions are infrequent; this absorbs a short event-loop burst
   // while preserving the latest state if the owner loop is delayed.
   PendingQueue<PendingWifiEvent, 8U> pending_events_;
+  std::atomic<uint32_t> dropped_events_{0U};
+  std::atomic<uint32_t> station_generation_{0U};
+  uint32_t processed_generation_{0U};
   std::atomic<esp_err_t> started_policy_err_{ESP_ERR_INVALID_STATE};
   std::atomic<bool> started_policy_applied_{false};
   std::atomic<uint32_t> started_policy_driver_generation_{0U};
@@ -177,7 +195,9 @@ class WiFiLifecycleManager {
   uint64_t late_policy_reconnect_delay_us_{0U};
   uint64_t late_policy_reconnect_due_us_{0U};
   bool ready_{false};
-  bool roaming_{false};
+  // Keep eligibility across a failed restore, but wait for a new association
+  // before requesting another lookup of the retained address.
+  bool can_reuse_ip_{false};
   bool retained_ip_pending_{false};
   esp_netif_ip_info_t active_ip_info_{};
 };
