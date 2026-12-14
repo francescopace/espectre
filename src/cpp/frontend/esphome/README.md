@@ -2,7 +2,7 @@
 
 The ESPHome frontend gives Home Assistant users motion detection as ESPHome entities. Sensing comes from the [`espectre` component built into ESPHome](https://esphome.io/components/espectre/). This repository adds the `espectre_direct` add-on for the browser tools and the CLI, the example configurations, and the official images. For installation, placement, and the first detection check, start with the [setup guide](../../../../docs/SETUP.md).
 
-The examples for ESP32, S2, S3, C3, and C5 need ESPHome 2026.12 or later. The C6 example also supports 2026.11. The external component that earlier releases loaded from this repository is gone; see [moving from the external component](#moving-from-the-external-component).
+All examples require ESPHome 2026.12.0 or later. The external component that earlier releases loaded from this repository is gone; see [moving from the external component](#moving-from-the-external-component).
 
 ## Getting started
 
@@ -283,7 +283,7 @@ Scanning for access points and setting or clearing a BSSID pin in Device setting
 
 ### Moving from the external component
 
-Earlier ESPectre releases loaded an `espectre` component from this repository through `external_components`. ESPectre 3.3 removes it. For the 3.3 examples, use ESPHome 2026.12 or later, remove `espectre` from `external_components`, add `espectre_direct` if you use the browser tools or the CLI, and declare the entities as platforms:
+Earlier ESPectre releases loaded an `espectre` component from this repository through `external_components`. ESPectre 3.3 removes it. For the 3.3 examples, use ESPHome 2026.12.0 or later, remove `espectre` from `external_components`, add `espectre_direct` if you use the browser tools or the CLI, and declare the entities as platforms:
 
 | External component, under `espectre:` | Built-in component |
 |----------------------------------------|--------------------|

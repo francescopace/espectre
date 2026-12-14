@@ -1,10 +1,11 @@
 # Python dependencies for ESPectre
 
 # ESPHome build workflow
-esphome==2026.12.0
+# ESPHome 2027.1.0-dev with the Improv Serial USB CDC fix (esphome/esphome#24287).
+esphome @ git+https://github.com/esphome/esphome.git@be18426974f4e89a183cce38f9851d9af0bd7c65
 aioesphomeapi==46.34.0  # required by ESPHome
 esptool==5.7.0          # required by ESPHome
-cryptography==50.0.2    # required by ESPHome; firmware and release catalog signatures
+cryptography==51.0.1    # required by ESPHome; firmware and release catalog signatures
 mpremote==1.29.0        # CLI wrapper coverage in Python tests
 mpy-cross-v6.3==1.1.1   # MicroPython 1.23+ bytecode compiler used by micro deploy
 pyserial==3.5           # serial helpers used by CLI/runtime tests

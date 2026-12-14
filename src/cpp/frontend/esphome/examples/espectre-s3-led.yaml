@@ -23,7 +23,7 @@ light:
     name: "Onboard Light"
     pin: GPIO48
     num_leds: 1
-    rgb_order: GRB
+    channel_colors: GRB
     chipset: ws2812
 
 # Follow the motion entity of the base config to drive the LED

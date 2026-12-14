@@ -1229,11 +1229,16 @@ def test_firmware_workaround_reviews_match_dependency_pins() -> None:
     lock = REPO_ROOT / "src/python/micro_espectre/firmware/lockfiles/dependencies.lock.esp32s2"
     s2_dependencies = yaml.safe_load(lock.read_text(encoding="utf-8"))["dependencies"]
     requirements = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
-    esphome = re.search(r"^esphome==([^\s#]+)", requirements, re.MULTILINE)
+    esphome = re.search(
+        r"^esphome(?:==(?P<version>[^\s#]+)|"
+        r" @ git\+https://github\.com/esphome/esphome\.git@(?P<commit>[0-9a-f]{40}))(?=\s|#|$)",
+        requirements,
+        re.MULTILINE,
+    )
     assert esphome, "Expected an exact ESPHome pin in requirements.txt"
     pins = {
         "esp-idf": IDF_VERSION,
-        "esphome": esphome.group(1),
+        "esphome": esphome["version"] or esphome["commit"][:12],
         "micropython": MICROPYTHON_FIRMWARE_BUILD,
         "tinyusb": s2_dependencies["espressif/tinyusb"]["version"][:12],
     }
