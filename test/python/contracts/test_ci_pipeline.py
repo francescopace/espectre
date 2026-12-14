@@ -1252,8 +1252,7 @@ def _generate_esphome(tmp_path: Path, config: dict, *, sdk_root=None) -> subproc
     )
 
 
-def _esphome_sdk_dependency(tmp_path: Path, *, direct=None, sdk_root=None, components=ESPHOME_COMPONENTS) -> dict:
-    """Read the SDK selected by ESPHome without building firmware."""
+def _esphome_direct_config(direct, components=ESPHOME_COMPONENTS) -> dict:
     config = {
         "esphome": {"name": "sdk-test", "build_path": "build"},
         "esp32": {"variant": "ESP32C5", "framework": {"type": "esp-idf"}},
@@ -1267,6 +1266,12 @@ def _esphome_sdk_dependency(tmp_path: Path, *, direct=None, sdk_root=None, compo
             "components": ["espectre_direct"],
         }]
         config["espectre_direct"] = direct
+    return config
+
+
+def _esphome_sdk_dependency(tmp_path: Path, *, direct=None, sdk_root=None, components=ESPHOME_COMPONENTS) -> dict:
+    """Read the SDK selected by ESPHome without building firmware."""
+    config = _esphome_direct_config(direct, components)
     result = _generate_esphome(tmp_path, config, sdk_root=sdk_root)
     assert result.returncode == 0, result.stdout + result.stderr
     manifest = yaml.safe_load((tmp_path / "build/src/idf_component.yml").read_text(encoding="utf-8"))
@@ -1284,9 +1289,121 @@ def test_esphome_direct_uses_checkout_sdk_when_available(tmp_path: Path) -> None
     builtin = _esphome_sdk_dependency(tmp_path)
     assert _esphome_sdk_dependency(tmp_path, direct={}, components=components) == builtin
     explicit = _esphome_sdk_dependency(
-        tmp_path, direct={"sdk": {"version": "3.2.2"}}, sdk_root=tmp_path / "missing",
+        tmp_path, direct={"sdk": {"version": "3.2.3"}}, sdk_root=tmp_path / "missing",
     )
-    assert explicit["version"] == "3.2.2"
+    assert explicit["version"] == "3.2.3"
+
+
+def _esphome_direct_sdk_fixture(tmp_path: Path, limit: int | None) -> tuple[Path, Path]:
+    from esphome.components import espectre
+
+    # Exercise the built-in contracts regardless of the ESPHome version installed in CI.
+    sdk = tmp_path / "sdk"
+    components = sdk / "frontend/esphome/components"
+    shutil.copytree(ESPHOME_COMPONENTS / "espectre_direct", components / "espectre_direct")
+    builtin = components / "espectre"
+    shutil.copytree(Path(espectre.__file__).parent, builtin, ignore=shutil.ignore_patterns("__pycache__"))
+    with (builtin / "__init__.py").open("a", encoding="utf-8") as module:
+        module.write(f"\nMOTION_HITS_MAX = {limit}\n")
+
+    # The checkout has guest access and a bridge limit, but no RuntimeConfig limit.
+    for name in ("espectre_sdk.h", "runtime/esp_idf/runtime_guest_access.h",
+                 "runtime/esp_idf/runtime_direct_http_bridge.h"):
+        (sdk / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / "src/cpp" / name, sdk / name)
+    (sdk / "runtime/runtime_config.h").write_text("struct RuntimeConfig {};\n", encoding="utf-8")
+    return sdk, components
+
+
+@pytest.mark.parametrize(("limit", "selection", "compatible"), [
+    (None, "3.2.0", True),
+    (20, "3.2.2", True),
+    (20, "3.1.0", False),
+    (20, "path", True),
+    (255, "3.2.2", False),
+    (255, "v3.2.2", False),
+    (255, "3.2.3", True),
+    (255, "path", False),
+    (255, "environment", False),
+    (255, "current-environment", True),
+    (255, "checkout", False),
+    (255, "current", True),
+])
+def test_esphome_direct_checks_selected_sdk(tmp_path: Path, limit: int | None, selection: str, compatible: bool) -> None:
+    sdk, components = _esphome_direct_sdk_fixture(tmp_path, limit)
+    settings = {}
+    sdk_root = None
+    if selection == "path":
+        settings["sdk"] = {"path": str(sdk)}
+        sdk_root = REPO_ROOT / "src/cpp"
+    elif selection == "current":
+        settings["sdk"] = {"path": str(REPO_ROOT / "src/cpp")}
+        sdk_root = sdk
+    elif selection == "environment":
+        sdk_root = sdk
+    elif selection == "current-environment":
+        sdk_root = REPO_ROOT / "src/cpp"
+    elif selection != "checkout":
+        settings["sdk"] = {"version": selection}
+    config = _esphome_direct_config(settings, components)
+    config["external_components"][0]["components"].append("espectre")
+    result = _generate_esphome(tmp_path, config, sdk_root=sdk_root)
+    log = result.stdout + result.stderr
+    if compatible:
+        assert result.returncode == 0, log
+        if limit is not None:
+            defines = (tmp_path / "build/src/esphome/core/defines.h").read_text(encoding="utf-8")
+            assert f"#define ESPECTRE_DIRECT_MOTION_HITS_MAX {limit}" in defines
+    else:
+        assert result.returncode != 0, log
+        assert "espectre_direct.sdk.version" in log
+        assert "espectre_direct.sdk.path" in log
+        assert ("3.2.3" if limit == 255 else "3.2.0") in log
+
+
+@pytest.mark.parametrize(("limit", "override", "compatible"), [
+    (20, "old-ref", True),
+    (20, "old-path", True),
+    (255, "old-ref", False),
+    (255, "old-path", False),
+    (255, "new-ref", True),
+    (255, "new-path", True),
+    (255, "relative-path", True),
+    (255, "git-subdirectory", True),
+])
+def test_esphome_direct_checks_final_framework_override(
+    tmp_path: Path, limit: int, override: str, compatible: bool,
+) -> None:
+    old, components = _esphome_direct_sdk_fixture(tmp_path, limit)
+    current = REPO_ROOT / "src/cpp"
+    # The final selection can also repair an incompatible Direct pin.
+    initial = "3.2.2" if compatible else "3.2.3"
+    config = _esphome_direct_config({"sdk": {"version": initial}}, components)
+    config["external_components"][0]["components"].append("espectre")
+    dependency = {
+        "old-ref": {"ref": "3.2.2"},
+        "old-path": {"path": str(old)},
+        "new-ref": {"ref": "3.2.3"},
+        "new-path": {"path": str(current)},
+        "relative-path": {"path": os.path.relpath(current, tmp_path / "build/src")},
+        "git-subdirectory": {
+            "source": "https://github.com/francescopace/espectre.git", "ref": "v3.2.3", "path": "src/cpp",
+        },
+    }[override]
+    name = "francescopace/espectre"
+    config["esp32"]["framework"]["components"] = [{"name": name, **dependency}]
+    result = _generate_esphome(tmp_path, config)
+    log = result.stdout + result.stderr
+    if compatible:
+        assert result.returncode == 0, log
+        manifest = yaml.safe_load((tmp_path / "build/src/idf_component.yml").read_text(encoding="utf-8"))
+        selected = manifest["dependencies"][name]
+        assert selected.get("version") == dependency.get("ref")
+        assert selected.get("path") == dependency.get("path")
+    else:
+        assert result.returncode != 0, log
+        assert "esp32.framework.components" in log
+        assert "3.2.3" in log and "255 motion hits" in log
 
 
 def test_esphome_direct_accepts_sdk_directory_overrides(tmp_path: Path) -> None:

@@ -252,13 +252,22 @@ From ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout.
 |--------|---------|---------|
 | `port` | `62587` | Port of the Direct API |
 | `raw_csi` | `true` | Offer CSI collection |
-| `sdk` | SDK from the add-on checkout, if present | Set either `version` for a registry release or `path` for a local SDK. The add-on needs SDK 3.2.0 or later. |
+| `sdk` | SDK from the add-on checkout, if present | Set either `version` for an exact registry release or `path` for a local SDK. The minimum depends on the built-in component. |
 
-To override the default, set `espectre_direct.sdk.version` or `espectre_direct.sdk.path` in YAML. For example, `sdk: {version: "3.2.2"}` selects a registry release compatible with mDNS 1.15.0. SDK 3.2.0 excludes that mDNS version when Direct is enabled.
+The built-in component determines which SDK you can use, even if you leave both motion counts at their defaults or omit the number entities.
+
+| Built-in motion hit range | Minimum SDK for Direct |
+|---------------------------|------------------------|
+| No motion hit controls, or 1 through 20 | 3.2.0 |
+| 1 through 255 | 3.2.3, with `RuntimeConfig::motion_hits_max` and `RuntimeControlSink::motion_hits_max` |
+
+Leave `sdk` unset to use the matching checkout. To pin a published registry release, use `espectre_direct.sdk.version`, for example `sdk: {version: "3.2.3"}` once available. The add-on checks the selected SDK during code generation. If an override is incompatible, remove it or select a compatible release or local directory. SDK 3.2.0 also excludes mDNS 1.15.0 when Direct is enabled.
 
 For a local SDK, point `sdk.path` to the directory containing `espectre_sdk.h` in a checkout or extracted SDK bundle. Any directory name works. ESPHome resolves relative paths from the main YAML and then from the included package. To override the checkout without editing YAML, set `ESPECTRE_SDK_ROOT` to the absolute SDK directory. Explicit YAML settings take priority.
 
-ESPHome may warn that the SDK version was `replaced by None` when switching from a registry version to a directory. Check the `path` for `francescopace/espectre` in the generated `src/idf_component.yml` to confirm which SDK it selected.
+ESPHome applies `esp32.framework.components` last. A `francescopace/espectre` entry there overrides even `espectre_direct.sdk`. Remove that entry to let Direct select the SDK. If you keep it, use a compatible `ref` or local `path`. ESP-IDF resolves relative paths from the generated `<build>/src/idf_component.yml`. With a Git `source`, `path` names a repository subdirectory, so use an exact release tag as the `ref` for a component that supports 255 readings.
+
+ESPHome may warn that the SDK version was `replaced by None` when switching from a registry version to a directory. Check the `francescopace/espectre` dependency in the generated manifest to confirm which SDK it selected.
 
 The add-on serves the device and sensing resources, live events, CSI collection, and discovery. It never changes sensing itself: it hands each change to the built-in component, which applies it, updates its entity, and saves it. The device accepts a change only where the built-in component takes it:
 
@@ -270,7 +279,7 @@ The add-on serves the device and sensing resources, live events, CSI collection,
 
 On ESPHome 2026.12 or later, Wi-Fi Raw senders using the built-in component can include the [optional target MAC entity](examples/espectre-traffic-target-mac.yaml) for Home Assistant.
 
-Direct accepts the motion hit counts that the built-in ESPHome component accepts, even when you select a newer SDK, and lists that range in its capabilities.
+With SDK 3.2.3 or later, Direct reports the smaller of the built-in component’s `MOTION_HITS_MAX` and the active runtime limit in `capabilities.limits.motion_hits`. Upgrading the SDK alone leaves older components at 1 through 20. SDK 3.2.0 through 3.2.2 omit the range from [capabilities](../../../../docs/API.md#capabilities) and work only with components that require at most 20 hits.
 
 With SDK 3.2.2 or later, Device settings can scan for access points and set or clear a BSSID pin. SDK 3.2.0 and 3.2.1 provide read-only Wi-Fi status. The add-on saves the pin once the device connects to the selected access point and obtains an IPv4 address. A timeout restores the previous pin. Opening a raw CSI stream during verification or rollback returns HTTP `409`. Retry once the change finishes.
 

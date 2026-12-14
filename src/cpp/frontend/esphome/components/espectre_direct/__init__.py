@@ -12,10 +12,11 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 
 import os
 from pathlib import Path
+import re
 
 import esphome.codegen as cg
 from esphome.components import esp32, espectre, socket, wifi
-from esphome.components.esp32.const import KEY_COMPONENTS, KEY_ESP32, KEY_REF
+from esphome.components.esp32.const import KEY_COMPONENTS, KEY_ESP32, KEY_PATH, KEY_REF, KEY_REPO
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_PATH, CONF_PORT, CONF_VERSION
 from esphome.core import CORE, EsphomeError
@@ -39,6 +40,8 @@ SDK_SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cpp", ".cmake"}
 SDK_BUILD_FILES = {"CMakeLists.txt", "Kconfig.projbuild", "idf_component.yml"}
 # The first SDK with guest access to a runtime that another component owns.
 MIN_SDK_VERSION = (3, 2, 0)
+MIN_EXTENDED_HITS_SDK_VERSION = (3, 2, 3)
+LEGACY_MOTION_HITS_MAX = 20
 
 espectre_direct_ns = cg.esphome_ns.namespace("espectre_direct")
 ESPectreDirect = espectre_direct_ns.class_("ESPectreDirect", cg.Component)
@@ -112,22 +115,54 @@ CONFIG_SCHEMA = cv.All(
 
 def _sdk_version(ref):
     """Return a release version as a tuple, or None for a branch, a commit, or a pre-release."""
-    parts = str(ref).removeprefix("v").split(".")
-    if len(parts) != 3 or not all(part.isdigit() for part in parts):
-        return None
-    return tuple(int(part) for part in parts)
+    match = re.fullmatch(r"(?:={1,2}\s*)?v?(\d+)\.(\d+)\.(\d+)", str(ref).strip())
+    return tuple(map(int, match.groups())) if match else None
 
 
-def _require_guest_access_sdk():
-    """Fail before the build when the SDK that ESPHome pins is too old for this add-on."""
-    pinned = CORE.data[KEY_ESP32][KEY_COMPONENTS].get(SDK_COMPONENT, {})
-    version = _sdk_version(pinned.get(KEY_REF))
-    if version is not None and version < MIN_SDK_VERSION:
-        minimum = ".".join(str(part) for part in MIN_SDK_VERSION)
-        raise EsphomeError(
-            f"espectre_direct needs ESPectre SDK {minimum} or later, and this ESPHome builds with "
-            f"{pinned[KEY_REF]}. Select a compatible release with `espectre_direct.sdk.version`."
-        )
+def _local_sdk_compatible(source, extended):
+    # Checkout versions are stamped only when packaging a release.
+    runtime = Path(source) / "runtime"
+    if not (runtime / "esp_idf/runtime_guest_access.h").is_file():
+        return False
+    if not extended:
+        return True
+    # The runtime and the Direct callbacks must both accept the extended range.
+    field = re.compile(rb"^\s*(?:std::)?uint8_t\s+motion_hits_max\b", re.MULTILINE)
+    for header in (runtime / "runtime_config.h", runtime / "esp_idf/runtime_direct_http_bridge.h"):
+        if not header.is_file() or not field.search(header.read_bytes()):
+            return False
+    return True
+
+
+# ESPHome applies esp32.framework.components at FINAL, after Direct selects its SDK.
+@coroutine_with_priority(CoroPriority.FINAL - 1)
+async def _require_compatible_sdk(motion_hits_max):
+    """Check the dependency that ESPHome will write to the ESP-IDF manifest."""
+    selected = CORE.data[KEY_ESP32][KEY_COMPONENTS].get(SDK_COMPONENT, {})
+    extended = motion_hits_max is not None and motion_hits_max > LEGACY_MOTION_HITS_MAX
+    minimum = MIN_EXTENDED_HITS_SDK_VERSION if extended else MIN_SDK_VERSION
+    if not selected.get(KEY_REPO) and (path := selected.get(KEY_PATH)):
+        # Local paths are relative to the manifest. Git paths name a repository subdirectory.
+        source = (CORE.relative_build_path("src") / os.path.expandvars(path)).resolve()
+        compatible = _local_sdk_compatible(source, extended)
+        choice = f"the local SDK at {path}"
+    else:
+        ref = selected.get(KEY_REF)
+        version = _sdk_version(ref)
+        # Preserve non-release references for legacy components.
+        compatible = version >= minimum if version is not None else not extended
+        choice = f"SDK version {ref!r}"
+
+    if compatible:
+        return
+    required = ".".join(map(str, minimum))
+    reason = f"the built-in espectre component with up to {motion_hits_max} motion hits" if extended else "guest access"
+    raise EsphomeError(
+        f"espectre_direct cannot use {choice} for {reason}. "
+        "Remove any `francescopace/espectre` override from `esp32.framework.components`. "
+        f"Set `espectre_direct.sdk.version` to an exact release of ESPectre SDK {required} or later, "
+        "or point `espectre_direct.sdk.path` to a compatible SDK directory."
+    )
 
 
 # Runs after the built-in component, whose SDK version this may replace.
@@ -161,7 +196,6 @@ async def to_code(config):
         checkout_sdk = (Path(__file__).parent / "../../../..").resolve()
         if (checkout_sdk / "espectre_sdk.h").is_file():
             esp32.add_idf_component(name=SDK_COMPONENT, path=str(_stage_sdk(checkout_sdk)))
-        else:
-            _require_guest_access_sdk()
+    CORE.add_job(_require_compatible_sdk, motion_hits_max)
     esp32.add_idf_sdkconfig_option("CONFIG_ESPECTRE_SDK_ENABLE_DIRECT", True)
     esp32.include_builtin_idf_component("esp_http_server")
