@@ -7,6 +7,32 @@
 #include "runtime/protocol_json.h"
 #include <regex>
 
+void test_sdk_ha_discovery_leaves_protocol_controls_untouched_without_both_topics(void) {
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000111122223333ULL;
+  for (bool supports_target : {false, true}) {
+    EspectreDeviceInfo info;
+    info.supports_traffic_target_mac = supports_target;
+    auto settings = build_frontend_ha_mqtt_settings(config, info, "custom");
+    TEST_ASSERT_FALSE(settings.supports_traffic_target_mac);
+    const auto check_discovery = [&]() {
+      const auto messages = build_frontend_ha_discovery_messages(settings, info, false, false, true);
+      const auto published = [&](const char *topic) {
+        return std::any_of(messages.begin(), messages.end(), [&](const auto &entry) { return entry.topic == topic; });
+      };
+      TEST_ASSERT_TRUE(published("homeassistant/select/custom_0000111122223333_csi_traffic_source/config"));
+      TEST_ASSERT_FALSE(published("homeassistant/switch/custom_0000111122223333_sensing/config"));
+      TEST_ASSERT_FALSE(published("homeassistant/text/custom_0000111122223333_traffic_generator_target_mac/config"));
+    };
+    check_discovery();
+    settings.command_request_topic = espectre_topic(config, "commands/request");
+    check_discovery();
+    settings.command_request_topic.clear();
+    settings.sensing_state_topic = espectre_topic(config, "sensing");
+    check_discovery();
+  }
+}
+
 void test_native_frontend_mqtt_connect_publishes_ha_discovery_and_subscribes_birth_topics(void) {
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
   frontend_runtime_shim::state.capabilities.supports_traffic_target_mac = false;
@@ -886,6 +912,7 @@ int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
+  RUN_TEST(test_sdk_ha_discovery_leaves_protocol_controls_untouched_without_both_topics);
   RUN_TEST(test_native_frontend_mqtt_connect_publishes_ha_discovery_and_subscribes_birth_topics);
   RUN_TEST(test_native_frontend_ha_birth_message_republishes_discovery_and_state);
   RUN_TEST(test_native_frontend_retries_the_complete_ha_snapshot_after_queue_backpressure);

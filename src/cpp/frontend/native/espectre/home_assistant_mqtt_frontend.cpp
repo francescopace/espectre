@@ -157,6 +157,12 @@ void HomeAssistantMqttFrontend::schedule_discovery() {
     return;
   }
   settings_ = build_frontend_ha_mqtt_settings(owner_.device_config_, owner_.mqtt_protocol_device_info_(), "native");
+  const auto profile = owner_.command_capability_profile_(false);
+  if (profile.supports(EspectreDirectMethod::SET_SENSING) && profile.sensing_enabled_writable) {
+    settings_.sensing_state_topic = espectre_topic(owner_.device_config_, "sensing");
+    settings_.command_request_topic = espectre_topic(owner_.device_config_, "commands/request");
+    settings_.supports_traffic_target_mac = profile.supports(EspectreDirectMethod::SET_TRAFFIC_GENERATOR_TARGET_MAC);
+  }
   settings_.profile_allows_wifi_raw = runtime_capture_profile_supports_traffic(
       owner_.runtime_.config().csi_capture_policy, TrafficGeneratorMode::WIFI_RAW);
   pending_discovery_ = true;

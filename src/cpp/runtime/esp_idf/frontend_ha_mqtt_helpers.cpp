@@ -397,9 +397,6 @@ FrontendHaMqttSettings build_frontend_ha_mqtt_settings(const EspectreDeviceConfi
   settings.discovery_prefix = CONFIG_ESPECTRE_HA_DISCOVERY_PREFIX;
   settings.birth_topic = kHomeAssistantBirthTopic;
   settings.availability_topic = espectre_topic(config, "health");
-  settings.sensing_state_topic = espectre_topic(config, "sensing");
-  settings.command_request_topic = espectre_topic(config, "commands/request");
-  settings.supports_traffic_target_mac = info.supports_traffic_target_mac;
   settings.availability_template = kStatusAvailabilityTemplate;
   settings.motion_state_topic = ha_entity_base_topic(config, "motion/state");
   settings.movement_state_topic = ha_entity_base_topic(config, "movement/state");
@@ -472,7 +469,8 @@ bool build_frontend_ha_discovery_message(
     };
     return true;
   }
-  if (!settings.command_request_topic.empty() && index-- == 0U) {
+  const bool sensing_controls = !settings.sensing_state_topic.empty() && !settings.command_request_topic.empty();
+  if (sensing_controls && index-- == 0U) {
     const std::string id = settings.ha_object_prefix + "_sensing";
     *message = {build_discovery_topic("switch", settings.discovery_prefix, id),
                 build_sensing_switch_payload(settings, info, id)};
@@ -535,7 +533,7 @@ bool build_frontend_ha_discovery_message(
       return true;
     }
   }
-  if (!settings.ha_object_prefix.empty() && index-- == 0U) {
+  if (sensing_controls && !settings.ha_object_prefix.empty() && index-- == 0U) {
     const std::string id = settings.ha_object_prefix + "_traffic_generator_target_mac";
     // Clear the retained discovery record if a firmware or profile change removes Wi-Fi Raw.
     const bool writable = settings.profile_allows_wifi_raw && settings.supports_traffic_target_mac;
