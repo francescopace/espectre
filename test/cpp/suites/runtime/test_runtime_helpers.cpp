@@ -755,6 +755,26 @@ void test_runtime_control_update_applies_fields_as_the_setters_do(void) {
                      RuntimeConfigError::CSI_CAPTURE_PROFILE_TRAFFIC);
 }
 
+void test_runtime_config_motion_hits_limit_defaults_to_twenty_and_can_be_overridden(void) {
+    RuntimeConfig config;
+    TEST_ASSERT_EQUAL_UINT8(20U, config.motion_hits_max);
+    config.motion_on_hits = 20U;
+    config.motion_off_hits = 20U;
+    TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::NONE);
+    config.motion_off_hits = 21U;
+    TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::MOTION_HITS);
+    config.motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+    config.motion_on_hits = 255U;
+    TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::NONE);
+    config.motion_hits_max = 1U;
+    config.motion_off_hits = 1U;
+    TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::MOTION_HITS);
+    config.motion_on_hits = 1U;
+    TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::NONE);
+    config.motion_hits_max = 0U;
+    TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::MOTION_HITS);
+}
+
 void test_runtime_config_validator_covers_the_public_schema(void) {
     RuntimeConfig config;
     TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::NONE);
@@ -1316,6 +1336,7 @@ int process(void) {
     RUN_TEST(test_csi_capture_service_tracks_format_drop_reasons);
     RUN_TEST(test_runtime_config_utils_validate_and_name_values);
     RUN_TEST(test_runtime_control_update_applies_fields_as_the_setters_do);
+    RUN_TEST(test_runtime_config_motion_hits_limit_defaults_to_twenty_and_can_be_overridden);
     RUN_TEST(test_runtime_config_validator_covers_the_public_schema);
     RUN_TEST(test_capture_profile_selection_and_source_constraints);
     RUN_TEST(test_runtime_traffic_target_resolves_unicast_ipv4_and_rejects_invalid_addresses);

@@ -800,12 +800,70 @@ void test_sample_spacing_commands_publish_identical_direct_and_mqtt_state(void) 
   expect_sensing_field_parity("csi_sample_spacing", "csi_sample_spacing", "distinct", "half_slot");
 }
 
+void expect_native_motion_hits_limit(const RuntimeConfig &runtime_config, unsigned max_hits) {
+  MockMqttTransport mqtt;
+  MockDirectHttpService direct;
+  NativeFrontend frontend(&mqtt, nullptr, &direct);
+  frontend.set_runtime_config(runtime_config);
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000abcdeffedcbaULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  frontend.set_device_config(config);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+
+  const std::string limit = R"("motion_hits":{"min":1,"max":)" + std::to_string(max_hits) + "}";
+  const auto catalog = direct.emit_request(DirectRequest{"", "capabilities", "{}", "/espectre/v1/capabilities", "GET"});
+  TEST_ASSERT_TRUE(catalog.find(limit) != std::string::npos);
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/capabilities", limit.c_str()));
+
+  // An invalid count must reject the entire command before a threshold write.
+  const std::string fields = R"("threshold":0.45,"motion_on_hits":4,"motion_off_hits":)";
+  const std::string invalid = fields + std::to_string(max_hits + 1U);
+  const auto rejected = direct.emit_deferred_request(77U, DirectRequest{"bad", "update_sensing", "{" + invalid + "}"});
+  TEST_ASSERT_FALSE(rejected.deferred);
+  TEST_ASSERT_TRUE(rejected.response.find(R"("code":"invalid_params")") != std::string::npos);
+  mqtt.emit_command(R"({"command_id":"bad","command":"update_sensing",)" + invalid + "}");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/commands/result",
+                                               R"("code":"invalid_params")"));
+  TEST_ASSERT_EQUAL(0, frontend_runtime_shim::state.set_threshold_calls);
+  TEST_ASSERT_EQUAL(0, frontend_runtime_shim::state.set_motion_hits_calls);
+
+  const std::string valid = fields + std::to_string(max_hits);
+  const auto accepted = direct.emit_request(DirectRequest{"ok", "update_sensing", "{" + valid + "}"});
+  TEST_ASSERT_TRUE(accepted.find(R"("accepted":true)") != std::string::npos);
+  TEST_ASSERT_EQUAL(1, frontend_runtime_shim::state.set_motion_hits_calls);
+  TEST_ASSERT_EQUAL_UINT8(max_hits, frontend_runtime_shim::state.last_motion_off_hits);
+  mqtt.emit_command(R"({"command_id":"ok","command":"update_sensing",)" + valid + "}");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/commands/result",
+                                               R"("accepted":true)"));
+  TEST_ASSERT_EQUAL(2, frontend_runtime_shim::state.set_motion_hits_calls);
+  TEST_ASSERT_EQUAL_UINT8(max_hits, frontend_runtime_shim::state.last_motion_off_hits);
+}
+
+void test_native_motion_hits_default_limit_matches_direct_and_mqtt(void) {
+  expect_native_motion_hits_limit(RuntimeConfig{}, 20U);
+}
+
+void test_native_motion_hits_extended_limit_matches_direct_and_mqtt(void) {
+  RuntimeConfig config;
+  config.motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+  expect_native_motion_hits_limit(config, 255U);
+}
+
 int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
   RUN_TEST(test_raw_destination_commands_publish_identical_direct_and_mqtt_state);
   RUN_TEST(test_sample_spacing_commands_publish_identical_direct_and_mqtt_state);
+  RUN_TEST(test_native_motion_hits_default_limit_matches_direct_and_mqtt);
+  RUN_TEST(test_native_motion_hits_extended_limit_matches_direct_and_mqtt);
   RUN_TEST(test_native_frontend_direct_service_follows_station_address_lifecycle);
   RUN_TEST(test_native_frontend_direct_requests_share_command_dispatch_and_return_correlated_results);
   RUN_TEST(test_native_frontend_peer_discovery_is_capability_gated_correlated_and_bounded);

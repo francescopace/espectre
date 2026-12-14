@@ -119,9 +119,9 @@ struct RuntimeControlSink {
    */
   bool queued{false};
   /**
-   * Largest motion hit count the owner accepts, capped at
-   * `RUNTIME_MOTION_HITS_MAX`. The bridge lists it in `capabilities` and
-   * refuses a larger count before any field of the request applies.
+   * Largest motion hit count the owner accepts. Guest callbacks default to
+   * 20. The bridge advertises the smaller of this and the runtime limit and
+   * rejects larger counts before applying any field of the request.
    */
   uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
 };
@@ -221,7 +221,7 @@ class RuntimeDirectHttpBridge {
   RuntimeControlSink runtime_sink_();
   bool owner_applied_(const EspectreCommand &command) const;
   RuntimeCapabilities control_capabilities_() const;
-  EspectreCapabilityProfile capability_profile_() const;
+  EspectreCommandProfile capability_profile_() const;
   std::string device_label_() const;
   DirectWifiSnapshot wifi_snapshot_() const;
   std::string capabilities_payload_() const;

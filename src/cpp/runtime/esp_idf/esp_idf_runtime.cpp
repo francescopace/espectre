@@ -184,8 +184,8 @@ void EspIdfRuntime::load_persisted_overrides_() {
   uint8_t saved_motion_on_hits = config_.motion_on_hits;
   uint8_t saved_motion_off_hits = config_.motion_off_hits;
   bool has_saved_motion_hits = false;
-  const esp_err_t motion_hits_err =
-      load_runtime_motion_hits(&saved_motion_on_hits, &saved_motion_off_hits, &has_saved_motion_hits);
+  const esp_err_t motion_hits_err = load_runtime_motion_hits(
+      &saved_motion_on_hits, &saved_motion_off_hits, &has_saved_motion_hits, config_.motion_hits_max);
   if (motion_hits_err != ESP_OK) {
     ESPECTRE_LOGW(RUNTIME_TAG, "Failed to load persisted motion hits: %s", esp_err_to_name(motion_hits_err));
   } else if (has_saved_motion_hits) {
@@ -487,18 +487,18 @@ bool EspIdfRuntime::set_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_h
   if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
     return false;
   }
-  if (!motion_hits_valid(motion_on_hits, motion_off_hits)) {
+  if (!motion_hits_valid(motion_on_hits, motion_off_hits, config_.motion_hits_max)) {
     ESPECTRE_LOGW(RUNTIME_TAG,
              "Rejected invalid motion hits on=%u off=%u (range=%u-%u)",
              static_cast<unsigned>(motion_on_hits),
              static_cast<unsigned>(motion_off_hits),
              static_cast<unsigned>(RUNTIME_MOTION_HITS_MIN),
-             static_cast<unsigned>(RUNTIME_MOTION_HITS_MAX));
+             static_cast<unsigned>(config_.motion_hits_max));
     return false;
   }
 
   const esp_err_t persist_err = config_.persist_runtime_overrides
-                                    ? save_runtime_motion_hits(motion_on_hits, motion_off_hits)
+                                    ? save_runtime_motion_hits(motion_on_hits, motion_off_hits, config_.motion_hits_max)
                                     : ESP_OK;
   if (persist_err != ESP_OK) {
     ESPECTRE_LOGW(RUNTIME_TAG, "Failed to persist motion hits: %s", esp_err_to_name(persist_err));

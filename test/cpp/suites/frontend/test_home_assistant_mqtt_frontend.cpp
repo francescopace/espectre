@@ -576,6 +576,11 @@ void test_native_frontend_ha_motion_hits_commands_update_runtime(void) {
   mqtt.emit_connection(true);
   mqtt_transport_mock::state.publishes.clear();
 
+  mqtt.emit_message("espectre/v1/devices/0000abcdeffedcba/ha/motion_on_hits/set", "21");
+  mqtt.emit_message("espectre/v1/devices/0000abcdeffedcba/ha/motion_off_hits/set", "0");
+  TEST_ASSERT_EQUAL(0, frontend_runtime_shim::state.set_motion_hits_calls);
+  TEST_ASSERT_FALSE(has_mqtt_publish("espectre/v1/devices/0000abcdeffedcba/sensing"));
+
   mqtt.emit_message("espectre/v1/devices/0000abcdeffedcba/ha/motion_on_hits/set", "6");
   mqtt.emit_message("espectre/v1/devices/0000abcdeffedcba/ha/motion_off_hits/set", "4");
 
@@ -588,6 +593,41 @@ void test_native_frontend_ha_motion_hits_commands_update_runtime(void) {
                                                "\"motion_on_hits\":6"));
   TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
                                                "\"motion_off_hits\":4"));
+}
+
+void test_native_frontend_ha_discovery_and_commands_use_extended_motion_hits_limit(void) {
+  MockMqttTransport mqtt;
+  NativeFrontend frontend(&mqtt);
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000abcdeffedcbaULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  frontend.set_device_config(config);
+  RuntimeConfig runtime_config;
+  runtime_config.motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+  frontend.set_runtime_config(runtime_config);
+  TEST_ASSERT_TRUE(frontend.setup());
+  // Staging a lower limit for the next setup must not affect live controls or state.
+  frontend.runtime_.config().motion_hits_max = RUNTIME_MOTION_HITS_MAX;
+  mqtt.emit_connection(true);
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/capabilities",
+                                               R"("motion_hits":{"min":1,"max":255})"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("homeassistant/number/native_0000abcdeffedcba_motion_on_hits/config",
+                                               R"("max":255,)"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("homeassistant/number/native_0000abcdeffedcba_motion_off_hits/config",
+                                               R"("max":255,)"));
+
+  mqtt.emit_message("espectre/v1/devices/0000abcdeffedcba/ha/motion_on_hits/set", "255");
+  mqtt.emit_message("espectre/v1/devices/0000abcdeffedcba/ha/motion_off_hits/set", "21");
+  mqtt.emit_message("espectre/v1/devices/0000abcdeffedcba/ha/motion_off_hits/set", "257");
+  TEST_ASSERT_EQUAL(2, frontend_runtime_shim::state.set_motion_hits_calls);
+  TEST_ASSERT_EQUAL_UINT8(255U, frontend_runtime_shim::state.last_motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(21U, frontend_runtime_shim::state.last_motion_off_hits);
+  TEST_ASSERT_TRUE(has_mqtt_publish("espectre/v1/devices/0000abcdeffedcba/ha/motion_on_hits/state", "255"));
+  TEST_ASSERT_TRUE(has_mqtt_publish("espectre/v1/devices/0000abcdeffedcba/ha/motion_off_hits/state", "21"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
+                                               R"("motion_on_hits":255,"motion_off_hits":21)"));
 }
 
 void test_native_frontend_ha_calibrate_command_triggers_runtime(void) {
@@ -921,6 +961,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_ha_entities_follow_esphome_cadences);
   RUN_TEST(test_native_frontend_ha_threshold_command_updates_runtime);
   RUN_TEST(test_native_frontend_ha_motion_hits_commands_update_runtime);
+  RUN_TEST(test_native_frontend_ha_discovery_and_commands_use_extended_motion_hits_limit);
   RUN_TEST(test_native_frontend_ha_calibrate_command_triggers_runtime);
   RUN_TEST(test_native_frontend_ha_calibrate_command_respects_manual_recalibration_capability);
   RUN_TEST(test_native_frontend_ha_traffic_control_commands_update_runtime);

@@ -99,6 +99,14 @@ bool direct_http_request_to_command(const DirectRequest &request,
       request.command_id, request.command, request.params, command, error, ESPECTRE_PROTOCOL_VERSION, extension);
 }
 
+bool direct_http_request_to_command_with_profile(const DirectRequest &request,
+                                                 EspectreCommand *command,
+                                                 std::string *error,
+                                                 const EspectreCommandProfile &profile) {
+  return parse_espectre_command_request_with_profile(
+      request.command_id, request.command, request.params, command, error, profile);
+}
+
 std::string espectre_transport_mapping_payload() {
   std::string out{"{"};
   out += "\"direct\":{\"request\":{\"framing\":\"http_resource\"";

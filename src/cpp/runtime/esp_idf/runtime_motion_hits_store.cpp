@@ -19,11 +19,15 @@ constexpr const char *kMotionOffHitsKey = "motion_off";
 
 }  // namespace
 
-esp_err_t load_runtime_motion_hits(uint8_t *motion_on_hits, uint8_t *motion_off_hits, bool *has_saved_value) {
+esp_err_t load_runtime_motion_hits(uint8_t *motion_on_hits, uint8_t *motion_off_hits, bool *has_saved_value,
+                                   uint8_t maximum) {
   if (motion_on_hits == nullptr || motion_off_hits == nullptr || has_saved_value == nullptr) {
     return ESP_ERR_INVALID_ARG;
   }
   *has_saved_value = false;
+  if (maximum < RUNTIME_MOTION_HITS_MIN) {
+    return ESP_ERR_INVALID_ARG;
+  }
 
   nvs_handle_t handle = 0;
   esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);
@@ -52,7 +56,7 @@ esp_err_t load_runtime_motion_hits(uint8_t *motion_on_hits, uint8_t *motion_off_
   if (off_err != ESP_OK) {
     return off_err;
   }
-  if (!motion_hits_valid(loaded_motion_on_hits, loaded_motion_off_hits)) {
+  if (!motion_hits_valid(loaded_motion_on_hits, loaded_motion_off_hits, maximum)) {
     return ESP_ERR_INVALID_ARG;
   }
 
@@ -62,8 +66,8 @@ esp_err_t load_runtime_motion_hits(uint8_t *motion_on_hits, uint8_t *motion_off_
   return ESP_OK;
 }
 
-esp_err_t save_runtime_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_hits) {
-  if (!motion_hits_valid(motion_on_hits, motion_off_hits)) {
+esp_err_t save_runtime_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_hits, uint8_t maximum) {
+  if (!motion_hits_valid(motion_on_hits, motion_off_hits, maximum)) {
     return ESP_ERR_INVALID_ARG;
   }
 

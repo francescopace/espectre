@@ -574,6 +574,11 @@ void test_runtime_frontend_controller_motion_hits_runtime_updates_config(void) {
   DummyRuntimeListener listener;
 
   TEST_ASSERT_FALSE(controller.set_motion_hits(0U, 3U));
+  TEST_ASSERT_TRUE(controller.set_motion_hits(20U, 20U));
+  TEST_ASSERT_FALSE(controller.set_motion_hits(21U, 3U));
+  TEST_ASSERT_FALSE(controller.set_motion_hits(4U, 21U));
+  TEST_ASSERT_EQUAL_UINT8(20U, controller.config().motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(20U, controller.config().motion_off_hits);
   TEST_ASSERT_TRUE(controller.set_motion_hits(6U, 4U));
   TEST_ASSERT_EQUAL_UINT8(6U, controller.config().motion_on_hits);
   TEST_ASSERT_EQUAL_UINT8(4U, controller.config().motion_off_hits);
@@ -583,6 +588,47 @@ void test_runtime_frontend_controller_motion_hits_runtime_updates_config(void) {
   TEST_ASSERT_EQUAL(1, frontend_runtime_shim::state.set_motion_hits_calls);
   TEST_ASSERT_EQUAL_UINT8(5U, frontend_runtime_shim::state.last_motion_on_hits);
   TEST_ASSERT_EQUAL_UINT8(2U, frontend_runtime_shim::state.last_motion_off_hits);
+}
+
+void test_runtime_frontend_controller_uses_the_active_motion_hits_limit(void) {
+  RuntimeFrontendController controller;
+  RuntimeControlUpdate update;
+  update.has_motion_hits = true;
+  update.motion_on_hits = 21U;
+  update.motion_off_hits = 255U;
+
+  // An existing setup error must not mask an invalid control update.
+  controller.config().motion_hits_max = 0U;
+  TEST_ASSERT_FALSE(controller.validate_control_update(update));
+  TEST_ASSERT_FALSE(controller.set_motion_hits(1U, 1U));
+  TEST_ASSERT_FALSE(controller.setup(nullptr));
+
+  controller.config().motion_hits_max = RUNTIME_MOTION_HITS_MAX;
+  TEST_ASSERT_TRUE(controller.setup(nullptr));
+  controller.config().motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+  std::string message;
+  TEST_ASSERT_FALSE(controller.validate_control_update(update, &message));
+  TEST_ASSERT_EQUAL_STRING(runtime_config_error_message(RuntimeConfigError::MOTION_HITS), message.c_str());
+  TEST_ASSERT_FALSE(controller.set_motion_hits(21U, 255U));
+  TEST_ASSERT_EQUAL(0, frontend_runtime_shim::state.set_motion_hits_calls);
+  controller.shutdown();
+
+  TEST_ASSERT_TRUE(controller.validate_control_update(update));
+  TEST_ASSERT_TRUE(controller.set_motion_hits(21U, 255U));
+  TEST_ASSERT_TRUE(controller.set_motion_hits(6U, 4U));
+  TEST_ASSERT_TRUE(controller.setup(nullptr));
+  controller.config().motion_hits_max = RUNTIME_MOTION_HITS_MAX;
+  TEST_ASSERT_TRUE(controller.validate_control_update(update));
+  TEST_ASSERT_TRUE(controller.set_motion_hits(21U, 255U));
+  TEST_ASSERT_EQUAL(1, frontend_runtime_shim::state.set_motion_hits_calls);
+  TEST_ASSERT_EQUAL_UINT8(21U, controller.effective_config().motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(255U, controller.effective_config().motion_off_hits);
+  controller.shutdown();
+
+  TEST_ASSERT_TRUE(controller.setup(nullptr));
+  TEST_ASSERT_EQUAL_UINT8(6U, controller.effective_config().motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(4U, controller.effective_config().motion_off_hits);
+  TEST_ASSERT_FALSE(controller.validate_control_update(update));
 }
 
 void test_runtime_frontend_controller_traffic_runtime_updates_config(void) {
@@ -1016,6 +1062,7 @@ int process(void) {
   RUN_TEST(test_runtime_frontend_controller_threshold_runtime_updates_config_and_snapshot);
   RUN_TEST(test_runtime_frontend_controller_threshold_requires_capability);
   RUN_TEST(test_runtime_frontend_controller_motion_hits_runtime_updates_config);
+  RUN_TEST(test_runtime_frontend_controller_uses_the_active_motion_hits_limit);
   RUN_TEST(test_runtime_frontend_controller_traffic_runtime_updates_config);
   RUN_TEST(test_runtime_frontend_controller_rejects_incompatible_capture_profile_source);
   RUN_TEST(test_runtime_frontend_controller_recalibration_requires_capability_and_runtime);

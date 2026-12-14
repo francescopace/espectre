@@ -572,7 +572,7 @@ async def to_code(config):
         cg.add_define("USE_LOGGER_USB_CDC")
         cg.add_define("USE_LOGGER_UART_SELECTION_USB_CDC")
 
-    var = cg.new_Pvariable(config[CONF_ID])
+    var = cg.new_Pvariable(config[CONF_ID], MOTION_HITS_MAX)
     await cg.register_component(var, config)
     wifi_var = await cg.get_variable(CORE.config[CONF_WIFI][CONF_ID])
     cg.add(wifi_var.add_ip_state_listener(var))

@@ -163,8 +163,10 @@ void HomeAssistantMqttFrontend::schedule_discovery() {
     settings_.command_request_topic = espectre_topic(owner_.device_config_, "commands/request");
     settings_.supports_traffic_target_mac = profile.supports(EspectreDirectMethod::SET_TRAFFIC_GENERATOR_TARGET_MAC);
   }
-  settings_.profile_allows_wifi_raw = runtime_capture_profile_supports_traffic(
-      owner_.runtime_.config().csi_capture_policy, TrafficGeneratorMode::WIFI_RAW);
+  const auto &config = owner_.runtime_.effective_config();
+  settings_.motion_hits_max = config.motion_hits_max;
+  settings_.profile_allows_wifi_raw =
+      runtime_capture_profile_supports_traffic(config.csi_capture_policy, TrafficGeneratorMode::WIFI_RAW);
   pending_discovery_ = true;
   pending_discovery_message_ = {};
   pending_discovery_index_ = 0U;
@@ -214,11 +216,12 @@ void HomeAssistantMqttFrontend::drain_pending_snapshot() {
   publish_motion(snapshot.motion_state);
   publish_movement(snapshot.movement_metric);
   publish_threshold(snapshot.threshold);
-  publish_motion_hits(owner_.runtime_.config().motion_on_hits, owner_.runtime_.config().motion_off_hits);
+  const auto &config = owner_.runtime_.effective_config();
+  publish_motion_hits(config.motion_on_hits, config.motion_off_hits);
   publish_calibrate(owner_.runtime_.is_calibrating() || snapshot.calibrating);
   publish_detector(snapshot.detector_name);
-  publish_traffic_control(owner_.runtime_.config().traffic_generator_mode);
-  publish_csi_sample_spacing(owner_.runtime_.config().csi_sample_spacing);
+  publish_traffic_control(config.traffic_generator_mode);
+  publish_csi_sample_spacing(config.csi_sample_spacing);
 }
 
 bool HomeAssistantMqttFrontend::ready_() {
@@ -333,13 +336,15 @@ void HomeAssistantMqttFrontend::handle_motion_hits_command_(bool motion_on, cons
   char *end_ptr = nullptr;
   errno = 0;
   const unsigned long parsed = std::strtoul(token.c_str(), &end_ptr, 10);
-  if (end_ptr == token.c_str() || end_ptr == nullptr || *end_ptr != '\0' || errno == ERANGE || parsed > UINT8_MAX) {
+  const auto &config = owner_.runtime_.effective_config();
+  if (end_ptr == token.c_str() || end_ptr == nullptr || *end_ptr != '\0' || errno == ERANGE ||
+      parsed < RUNTIME_MOTION_HITS_MIN || parsed > config.motion_hits_max) {
     ESP_LOGW(TAG, "Invalid HA motion hits command: %s", payload.c_str());
     return;
   }
   const uint8_t value = static_cast<uint8_t>(parsed);
-  const uint8_t motion_on_hits = motion_on ? value : owner_.runtime_.config().motion_on_hits;
-  const uint8_t motion_off_hits = motion_on ? owner_.runtime_.config().motion_off_hits : value;
+  const uint8_t motion_on_hits = motion_on ? value : config.motion_on_hits;
+  const uint8_t motion_off_hits = motion_on ? config.motion_off_hits : value;
   if (owner_.handle_motion_hits_write_(motion_on_hits, motion_off_hits)) {
     owner_.publish_runtime_config_state_();
   }

@@ -241,6 +241,7 @@ Set these `RuntimeConfig` fields before setup. The defaults are those of a plain
 | `evaluation_interval_ms` | `uint32_t` | `250` | `10-10000` ms between detector evaluations |
 | `motion_on_hits` | `uint8_t` | `4` | Consecutive motion readings required to report motion. See the [accepted range for both counts](API.md#sensing-update-and-calibration). |
 | `motion_off_hits` | `uint8_t` | `3` | Consecutive idle readings required to clear motion |
+| `motion_hits_max` | `uint8_t` | `20` | Inclusive upper limit for both counts, from 1 through 255 |
 | `lowpass_enabled` | `bool` | `false` | Low-pass filter |
 | `lowpass_cutoff` | `float` | `11.0` | `5.0-20.0` Hz, tuned for 100 pps |
 | `hampel_enabled` | `bool` | `true` | Hampel outlier filter |
@@ -252,11 +253,17 @@ Set these `RuntimeConfig` fields before setup. The defaults are those of a plain
 
 Defaults and range checks are in [runtime_sensing_schema.h](../src/cpp/runtime/runtime_sensing_schema.h) and [runtime_config_utils.cpp](../src/cpp/runtime/runtime_config_utils.cpp). Motion hits are explained in [motion-hit filtering](ALGORITHMS.md#motion-hit-filtering).
 
+The SDK accepts 1 through 20 motion hits by default. To support up to 255, set `config.motion_hits_max = espectre::RUNTIME_MOTION_HITS_EXTENDED_MAX` before setup. If you read the counts from Kconfig, use `make_runtime_sensing_config_from_kconfig_with_hit_limit(RUNTIME_MOTION_HITS_EXTENDED_MAX)` so the builder accepts the full range. Native, Matter, and the external ESPHome component already opt in. The defaults remain 4 readings to report motion and 3 to clear it.
+
+With `RuntimeDirectHttpBridge::setup_guest()`, set `RuntimeControlSink::motion_hits_max` to the largest count the callbacks accept. It defaults to 20. The bridge advertises the smaller of the callback and runtime limits and checks both counts before applying any field.
+
+For custom transports, set `EspectreCommandProfile::motion_hits_max` from `controller.effective_config().motion_hits_max` and pass the same profile to `espectre_capabilities_payload()` and command parsing. Use `parse_espectre_command_with_profile()` for MQTT, `direct_http_request_to_command_with_profile()` for Direct, or `parse_espectre_command_request_with_profile()` for separated fields. The original five-field `EspectreCapabilityProfile` and parser functions keep the limit of 20.
+
 The transmit rate is a build option, not a field: `CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS` is `"0"` (automatic), `"6"`, or `"6.5"`, with the quotes. It defaults to `"6.5"` on ESP32 and `"0"` on other chips. See [transmit rate](CSI.md#transmit-rate).
 
 Some settings can also change at runtime through the controller setters or the [sensing operations](API.md#sensing-update-and-calibration). Check `capabilities()` first. [Tuning essentials](TROUBLESHOOTING.md#tuning-essentials) explains when a change helps.
 
-By default nothing is saved, and your `RuntimeConfig` is applied on every boot. With `persist_runtime_overrides`, setter changes to the traffic mode, raw destination MAC, sample spacing, motion hits, and selectable detector are saved in the `espectre` NVS namespace. Saved values win over your configuration until `clear_persisted_overrides()` erases them. The threshold is never saved.
+By default nothing is saved, and your `RuntimeConfig` is applied on every boot. With `persist_runtime_overrides`, setter changes to the traffic mode, raw destination MAC, sample spacing, motion hits, and selectable detector are saved in the `espectre` NVS namespace. Saved values win over your configuration until `clear_persisted_overrides()` erases them. If either saved motion count exceeds the configured limit, setup uses both configured counts. The threshold is never saved.
 
 ### Choosing a detection profile
 

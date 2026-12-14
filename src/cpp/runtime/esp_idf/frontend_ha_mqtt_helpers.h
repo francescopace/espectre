@@ -106,6 +106,8 @@ struct FrontendHaMqttSettings {
   bool supports_traffic_target_mac{false};
   /** Whether the configured CSI capture policy permits Wi-Fi Raw traffic. */
   bool profile_allows_wifi_raw{true};
+  /** Maximum count for both motion hit controls, from RuntimeConfig::motion_hits_max. */
+  uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
 };
 
 /** One retained discovery message. */

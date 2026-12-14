@@ -71,6 +71,11 @@ bool direct_http_request_to_command(const DirectRequest &request,
                                     EspectreCommand *command,
                                     std::string *error = nullptr,
                                     const EspectreProtocolExtension *extension = nullptr);
+/** Validate a Direct request against the same extension routes and motion hit limit as MQTT. */
+bool direct_http_request_to_command_with_profile(const DirectRequest &request,
+                                                 EspectreCommand *command,
+                                                 std::string *error,
+                                                 const EspectreCommandProfile &profile);
 
 /** How each canonical message maps onto Direct HTTP routes and MQTT topics. */
 std::string espectre_transport_mapping_payload();

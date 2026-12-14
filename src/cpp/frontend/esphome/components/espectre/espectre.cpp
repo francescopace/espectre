@@ -637,10 +637,10 @@ void ESpectreComponent::sync_direct_config_() {
     this->detector_select_->publish_state(detection_algorithm_name(this->runtime_.config().detection_algorithm));
   }
   if (this->motion_on_hits_number_ != nullptr) {
-    this->motion_on_hits_number_->publish_state(this->runtime_.config().motion_on_hits);
+    this->motion_on_hits_number_->publish_state(this->get_motion_on_hits());
   }
   if (this->motion_off_hits_number_ != nullptr) {
-    this->motion_off_hits_number_->publish_state(this->runtime_.config().motion_off_hits);
+    this->motion_off_hits_number_->publish_state(this->get_motion_off_hits());
   }
   this->publish_traffic_path_();
   if (this->csi_sample_spacing_select_ != nullptr) {
@@ -712,18 +712,9 @@ void ESpectreComponent::publish_diagnostics_on_demand() {
 
 FrontendCommandResult ESpectreComponent::execute_entity_command_(const std::string &name,
                                                                 const std::string &parameters) {
-  EspectreCommand command;
-  std::string error;
-  if (!parse_espectre_command_request("", name, parameters, &command, &error)) {
-    FrontendCommandResult rejected;
-    rejected.handled = true;
-    rejected.command = command;
-    rejected.code = frontend_command_parse_error_code(error);
-    rejected.message = error;
-    return rejected;
-  }
   const RuntimeCapabilities &runtime_capabilities = this->runtime_.capabilities();
-  FrontendCommandCapabilities capabilities;
+  EspectreCommandProfile capabilities;
+  capabilities.motion_hits_max = this->get_motion_hits_max();
   using Method = EspectreDirectMethod;
   capabilities.set(Method::CAPABILITIES);
   capabilities.set(Method::INFO);
@@ -739,6 +730,16 @@ FrontendCommandResult ESpectreComponent::execute_entity_command_(const std::stri
   capabilities.set(Method::SET_TRAFFIC_GENERATOR_TARGET_MAC, runtime_capabilities.supports_traffic_target_mac);
   capabilities.set(Method::SET_CSI_SAMPLE_SPACING, runtime_capabilities.supports_csi_sample_spacing);
   capabilities.set(EspectreConfigSection::RUNTIME);
+  EspectreCommand command;
+  std::string error;
+  if (!parse_espectre_command_request_with_profile("", name, parameters, &command, &error, capabilities)) {
+    FrontendCommandResult rejected;
+    rejected.handled = true;
+    rejected.command = command;
+    rejected.code = frontend_command_parse_error_code(error);
+    rejected.message = error;
+    return rejected;
+  }
   FrontendCommandResult result = this->command_engine_.execute(
       command,
       FrontendCommandContext{FrontendCommandOrigin::ESPHOME},

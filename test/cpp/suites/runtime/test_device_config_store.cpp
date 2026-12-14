@@ -68,6 +68,28 @@ void test_runtime_motion_hits_store_round_trips_and_validates_values(void) {
   TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, load_runtime_motion_hits(&motion_on_hits, &motion_off_hits, &has_saved_value));
 }
 
+void test_runtime_motion_hits_store_respects_the_configured_limit(void) {
+  uint8_t on = 6U;
+  uint8_t off = 4U;
+  bool saved = true;
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, load_runtime_motion_hits(&on, &off, &saved, 0U));
+  TEST_ASSERT_FALSE(saved);
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, save_runtime_motion_hits(1U, 1U, 0U));
+
+  TEST_ASSERT_EQUAL(ESP_OK, save_runtime_motion_hits(21U, 255U, RUNTIME_MOTION_HITS_EXTENDED_MAX));
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, save_runtime_motion_hits(21U, 3U));
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, save_runtime_motion_hits(3U, 7U, 6U));
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, load_runtime_motion_hits(&on, &off, &saved));
+  TEST_ASSERT_FALSE(saved);
+  TEST_ASSERT_EQUAL_UINT8(6U, on);
+  TEST_ASSERT_EQUAL_UINT8(4U, off);
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, load_runtime_motion_hits(&on, &off, &saved, 254U));
+  TEST_ASSERT_EQUAL(ESP_OK, load_runtime_motion_hits(&on, &off, &saved, RUNTIME_MOTION_HITS_EXTENDED_MAX));
+  TEST_ASSERT_TRUE(saved);
+  TEST_ASSERT_EQUAL_UINT8(21U, on);
+  TEST_ASSERT_EQUAL_UINT8(255U, off);
+}
+
 void test_runtime_traffic_mode_store_round_trips_and_validates_values(void) {
   TrafficGeneratorMode generator_mode = TrafficGeneratorMode::PING;
   bool has_saved_value = true;
@@ -354,6 +376,7 @@ int process(void) {
   RUN_TEST(test_device_config_store_clear_removes_all_current_keys);
   RUN_TEST(test_runtime_detector_store_round_trips_and_validates_values);
   RUN_TEST(test_runtime_motion_hits_store_round_trips_and_validates_values);
+  RUN_TEST(test_runtime_motion_hits_store_respects_the_configured_limit);
   RUN_TEST(test_runtime_traffic_mode_store_round_trips_and_validates_values);
   RUN_TEST(test_normalize_ht20_csi_payload_handles_supported_lengths);
   RUN_TEST(test_normalize_ht20_csi_payload_rejects_invalid_inputs_and_renders_tags);

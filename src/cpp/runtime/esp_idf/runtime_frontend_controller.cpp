@@ -274,13 +274,14 @@ bool RuntimeFrontendController::set_threshold(float threshold) {
 }
 
 bool RuntimeFrontendController::set_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_hits) {
-  if (!motion_hits_valid(motion_on_hits, motion_off_hits)) {
+  if (!motion_hits_valid(motion_on_hits, motion_off_hits, effective_config().motion_hits_max)) {
     return false;
   }
-  const bool staged_motion_on_hits =
-      runtime_ && config_.motion_on_hits != active_config_.motion_on_hits;
-  const bool staged_motion_off_hits =
-      runtime_ && config_.motion_off_hits != active_config_.motion_off_hits;
+  // Keep the next setup valid if it has a narrower limit than the active runtime.
+  const bool staged_motion_on_hits = runtime_ &&
+      (config_.motion_on_hits != active_config_.motion_on_hits || motion_on_hits > config_.motion_hits_max);
+  const bool staged_motion_off_hits = runtime_ &&
+      (config_.motion_off_hits != active_config_.motion_off_hits || motion_off_hits > config_.motion_hits_max);
   if (runtime_) {
     if (!capabilities_.supports_runtime_motion_hits_updates ||
         !runtime_->set_motion_hits(motion_on_hits, motion_off_hits)) {
@@ -407,6 +408,10 @@ bool RuntimeFrontendController::validate_control_update(const RuntimeControlUpda
   if (update.has_threshold &&
       !validate_runtime_threshold_for_algorithm(update.threshold, updated_config.detection_algorithm)) {
     return reject(runtime_config_error_message(RuntimeConfigError::SEGMENTATION_THRESHOLD));
+  }
+  if (update.has_motion_hits &&
+      !motion_hits_valid(update.motion_on_hits, update.motion_off_hits, effective_config.motion_hits_max)) {
+    return reject(runtime_config_error_message(RuntimeConfigError::MOTION_HITS));
   }
   const RuntimeConfigError error = validate_runtime_config(updated_config);
   // A staged configuration can already be invalid before setup; report only

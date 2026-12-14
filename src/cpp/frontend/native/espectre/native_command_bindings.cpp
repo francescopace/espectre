@@ -45,7 +45,7 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
     rejected.message = "diagnostic field is not available on this frontend";
     return rejected;
   }
-  const FrontendCommandCapabilities capabilities = capability_profile(allow_local_config);
+  const auto capabilities = capability_profile(allow_local_config);
   if (find_extension_route(capabilities.extension, command.command) != nullptr) {
     return execute_frontend_ota_command(command, origin, owner_.ota_service_, owner_.device_info_.firmware_version,
         [this](const EspectreCommand &) { return owner_.direct_frontend_->ota_payload(); });
@@ -240,9 +240,10 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
   return result;
 }
 
-EspectreCapabilityProfile NativeCommandBindings::capability_profile(bool allow_local_config) const {
-  EspectreCapabilityProfile profile;
+EspectreCommandProfile NativeCommandBindings::capability_profile(bool allow_local_config) const {
+  EspectreCommandProfile profile;
   profile.extension = owner_.ota_service_ != nullptr ? &frontend_ota_protocol() : nullptr;
+  profile.motion_hits_max = owner_.runtime_.effective_config().motion_hits_max;
   using Method = EspectreDirectMethod;
   profile.set(Method::CAPABILITIES);
   profile.set(Method::INFO);

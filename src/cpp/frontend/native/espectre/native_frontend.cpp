@@ -248,7 +248,7 @@ FrontendCommandResult NativeFrontend::dispatch_command_(const EspectreCommand &c
   return command_bindings_->execute(command, origin, allow_local_config, connection_token);
 }
 
-EspectreCapabilityProfile NativeFrontend::command_capability_profile_(bool allow_local_config) const {
+EspectreCommandProfile NativeFrontend::command_capability_profile_(bool allow_local_config) const {
   return command_bindings_->capability_profile(allow_local_config);
 }
 

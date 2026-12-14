@@ -182,7 +182,7 @@ RuntimeConfigError validate_runtime_config(const RuntimeConfig &config) {
                                  RUNTIME_EVALUATION_INTERVAL_MS_MAX)) {
       return RuntimeConfigError::EVALUATION_INTERVAL_MS;
     }
-    if (!motion_hits_valid(config.motion_on_hits, config.motion_off_hits)) {
+    if (!motion_hits_valid(config.motion_on_hits, config.motion_off_hits, config.motion_hits_max)) {
       return RuntimeConfigError::MOTION_HITS;
     }
     if (config.lowpass_enabled &&

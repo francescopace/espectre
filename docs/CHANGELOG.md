@@ -20,14 +20,14 @@ All notable changes to this project will be documented in this file.
 
 ### SDK additions
 
-Existing integrations can rebuild against SDK 3.2.3 without code changes.
+Rebuild the SDK and your firmware together. The default motion hit range remains 1 through 20 for existing SDK integrations.
 
 - **Traffic replies.** `CsiTrafficService` adds `track_replies()` and `reply_count()`. Custom generators can implement `ICsiTrafficGenerator::track_csi_traffic_replies()` and `csi_traffic_reply_count()`. Existing generators keep the callback-based startup check and can still define their own `reply_count()`.
 - **Home Assistant MQTT discovery.** Custom frontends opt in to the Sensing switch and Wi-Fi Raw destination discovery by setting both `sensing_state_topic` and `command_request_topic`. The SDK leaves both discovery records untouched by default. Native opts in.
 - **Raw CSI over USB.** Enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` on supported targets. Direct clients can select USB when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both use V1 framing and V8 records.
 - **Raw CSI buffers.** `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of 4 records per batch and 16 queued records.
 - **Native diagnostics.** Native joins Bridge in reporting `csi_accepted_total`, the cumulative count of accepted CSI samples.
-- **Motion hit limits.** `RUNTIME_MOTION_HITS_MAX` rises from 20 to 255. If your callbacks accept fewer hits, set `RuntimeControlSink::motion_hits_max`. `RuntimeDirectHttpBridge` publishes the limit in `capabilities.limits.motion_hits` and rejects larger counts before applying any changes. Without that limit, a callback may reject the count after other fields take effect. Custom transports advertise their limit with `EspectreCapabilityProfile::motion_hits_max`.
+- **Motion hit limits.** Set `RuntimeConfig::motion_hits_max` to accept up to 255 readings. Use the same [`EspectreCommandProfile`](SDK.md) for discovery and parsing. The original five-field `EspectreCapabilityProfile` and parsers keep the limit of 20. Direct uses the lower of the runtime limit and `RuntimeControlSink::motion_hits_max` (default 20). It validates both counts before applying any field.
 
 ### Fixes
 

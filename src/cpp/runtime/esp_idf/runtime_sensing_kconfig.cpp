@@ -9,6 +9,7 @@
  */
 #include "runtime_sensing_kconfig.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 
@@ -165,7 +166,12 @@ std::string multicast_group_or_default_(const char *value, const char *key) {
 }  // namespace
 
 RuntimeConfig make_runtime_sensing_config_from_kconfig() {
+  return make_runtime_sensing_config_from_kconfig_with_hit_limit(RUNTIME_MOTION_HITS_MAX);
+}
+
+RuntimeConfig make_runtime_sensing_config_from_kconfig_with_hit_limit(uint8_t motion_hits_max) {
   RuntimeConfig config = RuntimeConfig{};
+  if (motion_hits_max != 0) config.motion_hits_max = motion_hits_max;
 
 #if CONFIG_ESPECTRE_WIFI_BAND_5G
   config.wifi_band_policy = WifiBandPolicy::BAND_5G;
@@ -231,12 +237,12 @@ RuntimeConfig make_runtime_sensing_config_from_kconfig() {
                                "CONFIG_ESPECTRE_EVALUATION_INTERVAL_MS");
   config.motion_on_hits =
       clamp_uint8_or_default_(static_cast<uint32_t>(CONFIG_ESPECTRE_MOTION_ON_HITS),
-                              RUNTIME_MOTION_ON_HITS_DEFAULT, RUNTIME_MOTION_HITS_MIN,
-                              RUNTIME_MOTION_HITS_MAX, "CONFIG_ESPECTRE_MOTION_ON_HITS");
+                              std::min(config.motion_hits_max, RUNTIME_MOTION_ON_HITS_DEFAULT),
+                              RUNTIME_MOTION_HITS_MIN, config.motion_hits_max, "CONFIG_ESPECTRE_MOTION_ON_HITS");
   config.motion_off_hits =
       clamp_uint8_or_default_(static_cast<uint32_t>(CONFIG_ESPECTRE_MOTION_OFF_HITS),
-                              RUNTIME_MOTION_OFF_HITS_DEFAULT, RUNTIME_MOTION_HITS_MIN,
-                              RUNTIME_MOTION_HITS_MAX, "CONFIG_ESPECTRE_MOTION_OFF_HITS");
+                              std::min(config.motion_hits_max, RUNTIME_MOTION_OFF_HITS_DEFAULT),
+                              RUNTIME_MOTION_HITS_MIN, config.motion_hits_max, "CONFIG_ESPECTRE_MOTION_OFF_HITS");
   config.lowpass_enabled = CONFIG_ESPECTRE_LOWPASS_ENABLED;
   config.lowpass_cutoff = parse_float_or_default_(CONFIG_ESPECTRE_LOWPASS_CUTOFF,
                                                   RUNTIME_LOWPASS_CUTOFF_DEFAULT,

@@ -153,7 +153,8 @@ bool apply_matter_wifi_bssid_pin(const std::string &bssid,
 }
 
 espectre::RuntimeConfig build_runtime_config() {
-  espectre::RuntimeConfig config = espectre::make_runtime_sensing_config_from_kconfig();
+  espectre::RuntimeConfig config =
+      espectre::make_runtime_sensing_config_from_kconfig_with_hit_limit(espectre::RUNTIME_MOTION_HITS_EXTENDED_MAX);
   config.device_id = espectre::derive_runtime_device_id();
   config.runtime_detector_selection_enabled = true;
   config.persist_runtime_overrides = true;

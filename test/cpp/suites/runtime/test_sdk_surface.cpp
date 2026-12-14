@@ -214,8 +214,18 @@ void test_runtime_device_identity_is_reachable_from_the_facade(void) {
 void test_kconfig_runtime_config_is_valid_and_ready_for_setup(void) {
   const RuntimeConfig config = make_runtime_sensing_config_from_kconfig();
 
+  TEST_ASSERT_EQUAL_UINT8(20U, config.motion_hits_max);
   TEST_ASSERT_EQUAL(static_cast<int>(RuntimeConfigError::NONE),
                     static_cast<int>(validate_runtime_config(config)));
+  const RuntimeConfig extended = make_runtime_sensing_config_from_kconfig_with_hit_limit(RUNTIME_MOTION_HITS_EXTENDED_MAX);
+  TEST_ASSERT_EQUAL_UINT8(255U, extended.motion_hits_max);
+  TEST_ASSERT_EQUAL_UINT8(4U, extended.motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(3U, extended.motion_off_hits);
+  const RuntimeConfig narrow = make_runtime_sensing_config_from_kconfig_with_hit_limit(2U);
+  TEST_ASSERT_EQUAL_UINT8(2U, narrow.motion_on_hits);
+  TEST_ASSERT_EQUAL_UINT8(2U, narrow.motion_off_hits);
+  TEST_ASSERT_EQUAL(static_cast<int>(RuntimeConfigError::NONE),
+                    static_cast<int>(validate_runtime_config(narrow)));
 }
 
 void test_documented_defaults_sit_inside_documented_ranges(void) {

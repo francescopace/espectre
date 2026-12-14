@@ -109,7 +109,10 @@ constexpr uint32_t RUNTIME_EVALUATION_INTERVAL_MS_MAX = 10000;
 constexpr uint32_t RUNTIME_EVALUATION_INTERVAL_MS_DEFAULT = 250;
 
 constexpr uint8_t RUNTIME_MOTION_HITS_MIN = 1;
-constexpr uint8_t RUNTIME_MOTION_HITS_MAX = 255;
+/** Default maximum for SDK integrations, including the original parser entry points. */
+constexpr uint8_t RUNTIME_MOTION_HITS_MAX = 20;
+/** Maximum supported by integrations that opt in through RuntimeConfig. */
+constexpr uint8_t RUNTIME_MOTION_HITS_EXTENDED_MAX = 255;
 constexpr uint8_t RUNTIME_MOTION_ON_HITS_DEFAULT = 4;
 constexpr uint8_t RUNTIME_MOTION_OFF_HITS_DEFAULT = 3;
 

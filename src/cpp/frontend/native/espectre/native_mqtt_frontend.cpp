@@ -81,7 +81,7 @@ bool NativeMqttFrontend::publish_message(const char *suffix, const std::string &
 void NativeMqttFrontend::handle_command_(const std::string &payload) {
   EspectreCommand command;
   std::string parse_error;
-  if (!parse_espectre_command(payload, &command, &parse_error, owner_.command_capability_profile_(false).extension)) {
+  if (!parse_espectre_command_with_profile(payload, &command, &parse_error, owner_.command_capability_profile_(false))) {
     if (command.command.empty()) {
       command.command = "unknown";
     }

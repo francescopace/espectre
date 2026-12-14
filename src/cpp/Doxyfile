@@ -54,10 +54,10 @@ INPUT                  = src/cpp/espectre_sdk.h \
                          src/cpp/runtime/runtime_sensing_schema.h \
                          src/cpp/runtime/runtime_config_utils.h \
                          src/cpp/runtime/runtime_diagnostics.h \
+                         src/cpp/runtime/espectre_protocol.h \
                          src/cpp/runtime/runtime_diagnostics_protocol.h \
                          src/cpp/runtime/esp_idf/network_traffic.h \
                          src/cpp/runtime/diagnostic_fields.h \
-                         src/cpp/runtime/espectre_protocol.h \
                          src/cpp/runtime/protocol_json.h \
                          src/cpp/runtime/mqtt_transport.h \
                          src/cpp/runtime/direct_http_protocol.h \

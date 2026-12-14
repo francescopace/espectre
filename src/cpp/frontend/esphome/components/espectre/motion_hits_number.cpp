@@ -31,7 +31,7 @@ void ESpectreMotionHitsNumber::control(float value) {
   if (this->parent_ == nullptr) {
     return;
   }
-  if (!std::isfinite(value) || value < ::espectre::RUNTIME_MOTION_HITS_MIN || value > ::espectre::RUNTIME_MOTION_HITS_MAX) {
+  if (!std::isfinite(value) || value < ::espectre::RUNTIME_MOTION_HITS_MIN || value > this->parent_->get_motion_hits_max()) {
     this->republish_state();
     return;
   }

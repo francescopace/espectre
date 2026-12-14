@@ -181,6 +181,13 @@ struct RuntimeConfig {
    * returns false.
    */
   bool persist_runtime_overrides{false};
+  /**
+   * Inclusive limit for both motion hit counts at setup, on restore, and during live updates.
+   *
+   * Defaults to 20 for compatibility. Set to `RUNTIME_MOTION_HITS_EXTENDED_MAX`
+   * to allow the full 1..255 range, or choose any limit in that range.
+   */
+  uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
 };
 
 }  // namespace espectre

@@ -41,4 +41,12 @@ namespace espectre {
  */
 RuntimeConfig make_runtime_sensing_config_from_kconfig();
 
+/**
+ * Read Kconfig with an explicit motion hit limit. Pass
+ * `RUNTIME_MOTION_HITS_EXTENDED_MAX` to accept up to 255 readings.
+ * Zero selects the SDK default of 20. For a smaller limit, the fallback
+ * counts are capped at that limit.
+ */
+RuntimeConfig make_runtime_sensing_config_from_kconfig_with_hit_limit(uint8_t motion_hits_max);
+
 }  // namespace espectre

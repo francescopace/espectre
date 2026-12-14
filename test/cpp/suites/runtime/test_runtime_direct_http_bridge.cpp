@@ -536,8 +536,31 @@ void test_bridge_reports_and_confirms_only_effective_sensing_settings(void) {
   TEST_ASSERT_EQUAL(8, owner.config().motion_on_hits);
 }
 
+void test_guest_keeps_legacy_hit_limit_without_an_explicit_maximum(void) {
+  RuntimeFrontendController owner;
+  owner.config().motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  service_mock::MockDirectHttpService service;
+  RuntimeDirectHttpBridge bridge;
+  RuntimeControlSink sink;
+  int threshold_calls = 0;
+  sink.threshold = [&](float, std::string *) {
+    ++threshold_calls;
+    return true;
+  };
+  sink.motion_hits = [](uint8_t on, uint8_t off, std::string *) { return on <= 20U && off <= 20U; };
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, bridge_config(), sink));
+  const DirectRequest capabilities{"", "capabilities", "{}", "", "GET"};
+  TEST_ASSERT_TRUE(contains(service.emit_request(capabilities), R"("limits":{"motion_hits":{"min":1,"max":20}})"));
+
+  const DirectRequest request{"", "update_sensing", R"({"threshold":0.4,"motion_on_hits":4,"motion_off_hits":21})"};
+  TEST_ASSERT_TRUE(contains(service.emit_request(request), R"("code":"invalid_params")"));
+  TEST_ASSERT_EQUAL(0, threshold_calls);
+}
+
 void test_guest_motion_hit_limit_is_listed_and_enforced_before_applying(void) {
   RuntimeFrontendController owner;
+  owner.config().motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
   TEST_ASSERT_TRUE(owner.setup(nullptr));
   service_mock::MockDirectHttpService service;
   RuntimeDirectHttpBridge bridge;
@@ -569,6 +592,44 @@ void test_guest_motion_hit_limit_is_listed_and_enforced_before_applying(void) {
   TEST_ASSERT_EQUAL(2U, applied.size());
   TEST_ASSERT_EQUAL(20U, applied[0]);
   TEST_ASSERT_EQUAL(1U, applied[1]);
+  bridge.shutdown();
+  owner.shutdown();
+  owner.config().motion_hits_max = 20U;
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  sink.motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, bridge_config(), sink));
+  TEST_ASSERT_TRUE(contains(service.emit_request(capabilities), R"("limits":{"motion_hits":{"min":1,"max":20}})"));
+  TEST_ASSERT_TRUE(contains(service.emit_request(too_many), R"("code":"invalid_params")"));
+  TEST_ASSERT_EQUAL(0, threshold_calls);
+  TEST_ASSERT_EQUAL(2U, applied.size());
+}
+
+void test_guest_and_owned_bridges_can_accept_the_extended_runtime_limit(void) {
+  RuntimeFrontendController owner;
+  owner.config().motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  owner.config().motion_hits_max = 20U;  // A staged change applies only after restart.
+  service_mock::MockDirectHttpService service;
+  RuntimeDirectHttpBridge bridge;
+  const DirectRequest capabilities{"", "capabilities", "{}", "", "GET"};
+  const DirectRequest request{"", "update_sensing", R"({"motion_on_hits":255,"motion_off_hits":254})"};
+  TEST_ASSERT_TRUE(bridge.setup(&service, &owner, bridge_config()));
+  TEST_ASSERT_TRUE(contains(service.emit_request(capabilities), R"("limits":{"motion_hits":{"min":1,"max":255}})"));
+  TEST_ASSERT_TRUE(contains(service.emit_request(request), R"("accepted":true)"));
+  TEST_ASSERT_EQUAL_UINT8(255U, owner.effective_config().motion_on_hits);
+  bridge.shutdown();
+
+  RuntimeControlSink sink;
+  int calls = 0;
+  sink.motion_hits_max = 255U;
+  sink.motion_hits = [&](uint8_t on, uint8_t off, std::string *) {
+    ++calls;
+    return on == 255U && off == 254U;
+  };
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, bridge_config(), sink));
+  TEST_ASSERT_TRUE(contains(service.emit_request(capabilities), R"("limits":{"motion_hits":{"min":1,"max":255}})"));
+  TEST_ASSERT_TRUE(contains(service.emit_request(request), R"("accepted":true)"));
+  TEST_ASSERT_EQUAL(1, calls);
 }
 
 void test_owned_bridge_lists_the_sdk_motion_hit_limit(void) {
@@ -650,7 +711,9 @@ int process(void) {
   RUN_TEST(test_raw_controller_detaches_capture_and_pending_notifications);
   RUN_TEST(test_raw_detach_refuses_a_queued_open_from_its_stop_callback);
   RUN_TEST(test_bridge_reports_and_confirms_only_effective_sensing_settings);
+  RUN_TEST(test_guest_keeps_legacy_hit_limit_without_an_explicit_maximum);
   RUN_TEST(test_guest_motion_hit_limit_is_listed_and_enforced_before_applying);
+  RUN_TEST(test_guest_and_owned_bridges_can_accept_the_extended_runtime_limit);
   RUN_TEST(test_owned_bridge_lists_the_sdk_motion_hit_limit);
   RUN_TEST(test_reused_bridge_releases_previous_peer_discovery);
   RUN_TEST(test_destroyed_bridge_leaves_no_callback_in_the_service);

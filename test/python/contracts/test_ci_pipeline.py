@@ -1307,6 +1307,30 @@ def test_esphome_direct_accepts_sdk_directory_overrides(tmp_path: Path) -> None:
     assert Path(selected["path"]).samefile(local)
 
 
+def test_esphome_external_motion_hit_limit_reaches_runtime(tmp_path: Path) -> None:
+    config = {
+        "esphome": {"name": "hit-test", "build_path": "build"},
+        "esp32": {"variant": "ESP32C6", "framework": {"type": "esp-idf"}, "toolchain": "platformio"},
+        "logger": {},
+        "wifi": {"ap": {"ssid": "Hit test"}},
+        "external_components": [{
+            "source": {"type": "local", "path": str(ESPHOME_COMPONENTS)},
+            "components": ["espectre"],
+        }],
+        "espectre": {"motion_on_hits": 4, "motion_off_hits": 255},
+    }
+    result = _generate_esphome(tmp_path, config)
+    assert result.returncode == 0, result.stdout + result.stderr
+    main = (tmp_path / "build/src/main.cpp").read_text(encoding="utf-8")
+    assert "ESpectreComponent(255)" in main
+    assert "set_motion_off_hits(255)" in main
+
+    config["espectre"]["motion_off_hits"] = 256
+    result = _generate_esphome(tmp_path, config)
+    assert result.returncode != 0
+    assert "motion_off_hits" in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("uart", ["USB_CDC", "UART0"])
 def test_esphome_external_s2_console(tmp_path: Path, uart: str) -> None:
     config = {

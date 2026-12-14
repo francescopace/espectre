@@ -111,7 +111,6 @@ bool RuntimeDirectHttpBridge::setup_(IDirectHttpService *service,
   if (sink_.motion_hits_max < RUNTIME_MOTION_HITS_MIN) {
     sink_.motion_hits_max = RUNTIME_MOTION_HITS_MAX;
   }
-  sink_.motion_hits_max = std::min(sink_.motion_hits_max, RUNTIME_MOTION_HITS_MAX);
   if (guest_ && sink_.recalibrate) {
     // The runtime refuses a second calibration, and the owner could not report that.
     FrontendRecalibrateCallback owner_recalibrate = std::move(sink_.recalibrate);
@@ -208,6 +207,7 @@ void RuntimeDirectHttpBridge::shutdown() {
 // Without an owner, the bridge is the writer of the runtime it was given.
 RuntimeControlSink RuntimeDirectHttpBridge::runtime_sink_() {
   RuntimeControlSink sink;
+  sink.motion_hits_max = RUNTIME_MOTION_HITS_EXTENDED_MAX;
   sink.threshold = [this](float value, std::string *) { return runtime_->set_threshold(value); };
   sink.motion_hits = [this](uint8_t on, uint8_t off, std::string *) { return runtime_->set_motion_hits(on, off); };
   sink.traffic_generator_mode = [this](TrafficGeneratorMode mode, std::string *) {
@@ -336,7 +336,8 @@ std::string RuntimeDirectHttpBridge::handle_request_(const DirectRequest &reques
   device.device_id = config_.device_id;
   EspectreCommand command;
   std::string parse_error;
-  if (!direct_http_request_to_command(request, &command, &parse_error)) {
+  const auto capabilities = capability_profile_();
+  if (!direct_http_request_to_command_with_profile(request, &command, &parse_error, capabilities)) {
     command.command_id = request.command_id;
     command.command = request.command;
     return espectre_command_result_payload(
@@ -361,7 +362,6 @@ std::string RuntimeDirectHttpBridge::handle_request_(const DirectRequest &reques
                                            "busy_raw_collection",
                                            "mutation is unavailable during raw CSI collection");
   }
-  const FrontendCommandCapabilities capabilities = capability_profile_();
   FrontendCommandResult result = command_engine_.execute(
       command,
       FrontendCommandContext{FrontendCommandOrigin::DIRECT, 0U},
@@ -388,14 +388,6 @@ std::string RuntimeDirectHttpBridge::handle_request_(const DirectRequest &reques
       {},
       sink_.sensing_enabled,
       [this](const RuntimeControlUpdate &update, std::string *message) {
-        if (update.has_motion_hits &&
-            (update.motion_on_hits > sink_.motion_hits_max || update.motion_off_hits > sink_.motion_hits_max)) {
-          if (message != nullptr) {
-            *message = "motion hit counts must be in " + std::to_string(RUNTIME_MOTION_HITS_MIN) + "-" +
-                       std::to_string(sink_.motion_hits_max);
-          }
-          return false;
-        }
         return runtime_->validate_control_update(update, message);
       },
       sink_.traffic_generator_target_mac,
@@ -441,7 +433,7 @@ IDirectHttpService::DeferredRequestResult RuntimeDirectHttpBridge::handle_deferr
     device.device_id = config_.device_id;
     EspectreCommand command;
     std::string parse_error;
-    if (!direct_http_request_to_command(request, &command, &parse_error)) {
+    if (!direct_http_request_to_command_with_profile(request, &command, &parse_error, capability_profile_())) {
       command.command_id = request.command_id;
       command.command = request.command;
       return {false,
@@ -552,8 +544,8 @@ RuntimeCapabilities RuntimeDirectHttpBridge::control_capabilities_() const {
   return capabilities;
 }
 
-EspectreCapabilityProfile RuntimeDirectHttpBridge::capability_profile_() const {
-  EspectreCapabilityProfile profile;
+EspectreCommandProfile RuntimeDirectHttpBridge::capability_profile_() const {
+  EspectreCommandProfile profile;
   if (runtime_ == nullptr) return profile;
   const RuntimeCapabilities runtime_capabilities = control_capabilities_();
   const bool wifi_control = !guest_ || config_.wifi_bssid_pin_setter;
@@ -567,7 +559,7 @@ EspectreCapabilityProfile RuntimeDirectHttpBridge::capability_profile_() const {
   profile.set(Method::SET_DEVICE_LABEL, static_cast<bool>(config_.device_label_setter));
   profile.set(Method::SET_THRESHOLD, runtime_capabilities.supports_runtime_threshold_updates);
   profile.set(Method::SET_MOTION_HITS, runtime_capabilities.supports_runtime_motion_hits_updates);
-  profile.motion_hits_max = sink_.motion_hits_max;
+  profile.motion_hits_max = std::min(sink_.motion_hits_max, runtime_->effective_config().motion_hits_max);
   profile.set(Method::SET_DETECTOR, runtime_capabilities.supports_runtime_detector_selection);
   profile.set(Method::RECALIBRATE, runtime_capabilities.supports_manual_recalibration);
   profile.set(Method::SET_TRAFFIC_GENERATOR_MODE, runtime_capabilities.supports_traffic_control);

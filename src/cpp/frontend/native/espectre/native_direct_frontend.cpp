@@ -188,7 +188,8 @@ void NativeDirectFrontend::publish_event(const char *event_name, const std::stri
 std::string NativeDirectFrontend::handle_request_(const DirectRequest &request, uint64_t connection_token) {
   EspectreCommand command;
   std::string parse_error;
-  if (!direct_http_request_to_command(request, &command, &parse_error, owner_.command_capability_profile_(true).extension)) {
+  if (!direct_http_request_to_command_with_profile(request, &command, &parse_error,
+                                                   owner_.command_capability_profile_(true))) {
     command.command_id = request.command_id;
     command.command = request.command;
     return espectre_command_result_payload(owner_.device_config_, command, false,
@@ -212,7 +213,8 @@ IDirectHttpService::DeferredRequestResult NativeDirectFrontend::handle_deferred_
     }
     EspectreCommand command;
     std::string parse_error;
-    if (!direct_http_request_to_command(request, &command, &parse_error, owner_.command_capability_profile_(true).extension)) {
+    if (!direct_http_request_to_command_with_profile(request, &command, &parse_error,
+                                                     owner_.command_capability_profile_(true))) {
       command.command_id = request.command_id;
       command.command = request.command;
       return {false,
@@ -320,7 +322,7 @@ std::string NativeDirectFrontend::health_payload(bool online) const {
 }
 
 std::string NativeDirectFrontend::sensing_payload() const {
-  const RuntimeConfig &runtime_config = owner_.runtime_.config();
+  const RuntimeConfig &runtime_config = owner_.runtime_.effective_config();
   std::string out{"{"};
   const bool collecting = owner_.runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION;
   out += "\"enabled\":";

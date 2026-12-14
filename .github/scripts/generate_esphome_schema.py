@@ -47,6 +47,8 @@ def generated_files(cpp_root: Path = CPP_ROOT) -> dict[Path, str]:
             constants[match[1]] = parse_literal(match[2], constants)
     fingerprint = hashlib.sha256("".join(digests).encode("ascii")).hexdigest()
     schema = {name: value for name, value in constants.items() if name.startswith("RUNTIME_")}
+    # Native, Matter, and the external ESPHome component opt into the full range.
+    schema["RUNTIME_MOTION_HITS_MAX"] = schema.pop("RUNTIME_MOTION_HITS_EXTENDED_MAX")
     header = (
         "# SPDX-License-Identifier: GPL-3.0-only\n"
         "# Commercial licensing available under separate agreement; see LICENSING.md.\n"

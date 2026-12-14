@@ -65,6 +65,10 @@ class ESpectreComponent : public Component, public IRuntimeListener
     this->runtime_.config().wifi_scan_results_managed_externally = true;
   }
 
+  explicit ESpectreComponent(uint8_t motion_hits_max) : ESpectreComponent() {
+    this->runtime_.config().motion_hits_max = motion_hits_max;
+  }
+
   void setup() override;
   void loop() override;
   ~ESpectreComponent();
@@ -150,8 +154,9 @@ class ESpectreComponent : public Component, public IRuntimeListener
   bool set_sensing_runtime(bool enabled);
   bool is_sensing_enabled() const { return this->runtime_.services_armed(); }
   float get_threshold() const { return this->runtime_.snapshot().threshold; }
-  uint8_t get_motion_on_hits() const { return this->runtime_.config().motion_on_hits; }
-  uint8_t get_motion_off_hits() const { return this->runtime_.config().motion_off_hits; }
+  uint8_t get_motion_on_hits() const { return this->runtime_.effective_config().motion_on_hits; }
+  uint8_t get_motion_off_hits() const { return this->runtime_.effective_config().motion_off_hits; }
+  uint8_t get_motion_hits_max() const { return this->runtime_.effective_config().motion_hits_max; }
   
   // Runtime calibration trigger (called from HA via button component)
   void trigger_recalibration();

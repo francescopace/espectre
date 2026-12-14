@@ -248,8 +248,12 @@ void sync_frontend_wifi_info() {
   }
 }
 
+espectre::RuntimeConfig sensing_defaults() {
+  return espectre::make_runtime_sensing_config_from_kconfig_with_hit_limit(espectre::RUNTIME_MOTION_HITS_EXTENDED_MAX);
+}
+
 espectre::RuntimeConfig make_runtime_config() {
-  espectre::RuntimeConfig config = espectre::make_runtime_sensing_config_from_kconfig();
+  espectre::RuntimeConfig config = sensing_defaults();
   config.wifi_band_policy = g_wifi_provisioning.config().band_policy;
   return config;
 }
@@ -309,7 +313,7 @@ bool init_wifi_station() {
                                                     sync_frontend_wifi_info,
                                                     sync_frontend_wifi_info,
                                                     sync_frontend_wifi_info,
-                                                    espectre::make_runtime_sensing_config_from_kconfig().wifi_band_policy},
+                                                    sensing_defaults().wifi_band_policy},
       TAG,
       "Using stored Wi-Fi credentials");
   if (setup_err != ESP_OK) {

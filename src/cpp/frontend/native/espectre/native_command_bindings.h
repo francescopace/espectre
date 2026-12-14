@@ -22,7 +22,7 @@ class NativeCommandBindings {
 
   FrontendCommandResult execute(const EspectreCommand &command, FrontendCommandOrigin origin, bool allow_local_config,
                                 uint64_t connection_token = 0U);
-  EspectreCapabilityProfile capability_profile(bool allow_local_config) const;
+  EspectreCommandProfile capability_profile(bool allow_local_config) const;
 
  private:
   NativeFrontend &owner_;

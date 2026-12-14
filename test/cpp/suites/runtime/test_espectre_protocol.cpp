@@ -106,6 +106,8 @@ static std::string motion_hit_parameters(unsigned on, unsigned off) {
 }
 
 void test_sdk_validators_reject_out_of_range_parameters_before_dispatch(void) {
+  TEST_ASSERT_EQUAL_UINT8(20U, RUNTIME_MOTION_HITS_MAX);
+  TEST_ASSERT_EQUAL_UINT8(255U, RUNTIME_MOTION_HITS_EXTENDED_MAX);
   size_t route_count = 0U;
   const auto *routes = espectre_api_routes(&route_count);
   for (size_t i = 0U; i < route_count; ++i) {
@@ -1599,17 +1601,59 @@ static std::string motion_hit_limits(unsigned max) {
          ",\"max\":" + std::to_string(max) + "}}";
 }
 
-void test_capabilities_list_motion_hit_limits_with_the_motion_hits_capability(void) {
+void test_capability_profile_preserves_five_member_bindings(void) {
   EspectreCapabilityProfile profile;
+  auto &[methods, sections, events, extension, writable] = profile;
+  methods[static_cast<size_t>(EspectreDirectMethod::SET_MOTION_HITS)] = true;
+  TEST_ASSERT_TRUE(profile.supports(EspectreDirectMethod::SET_MOTION_HITS));
+  TEST_ASSERT_FALSE(sections.front());
+  TEST_ASSERT_TRUE(events.front());
+  TEST_ASSERT_NULL(extension);
+  TEST_ASSERT_TRUE(writable);
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(20U)) != std::string::npos);
+}
+
+void test_capabilities_list_motion_hit_limits_with_the_motion_hits_capability(void) {
+  EspectreCommandProfile profile;
   TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find("\"limits\"") == std::string::npos);
   profile.set(EspectreDirectMethod::SET_MOTION_HITS);
   TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(RUNTIME_MOTION_HITS_MAX)) !=
                    std::string::npos);
-  profile.motion_hits_max = 20U;
-  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(20U)) != std::string::npos);
+  profile.motion_hits_max = 255U;
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(255U)) != std::string::npos);
   profile.motion_hits_max = 0U;
   TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(RUNTIME_MOTION_HITS_MAX)) !=
                    std::string::npos);
+}
+
+void test_motion_hit_profile_matches_discovery_and_both_transport_parsers(void) {
+  for (const unsigned maximum : {0U, 7U, 20U, 255U}) {
+    EspectreCommandProfile profile;
+    profile.set(EspectreDirectMethod::SET_MOTION_HITS);
+    profile.motion_hits_max = static_cast<uint8_t>(maximum);
+    const unsigned limit = maximum == 0U ? 20U : maximum;
+    TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find(motion_hit_limits(limit)) != std::string::npos);
+    for (const auto &params : {motion_hit_parameters(limit, limit), motion_hit_parameters(limit + 1U, 1U),
+                               motion_hit_parameters(1U, limit + 1U), motion_hit_parameters(0U, limit)}) {
+      const bool valid = params == motion_hit_parameters(limit, limit);
+      EspectreCommand direct, mqtt;
+      std::string direct_error, mqtt_error;
+      const DirectRequest request{"bounds", "update_sensing", params};
+      TEST_ASSERT_EQUAL(valid, direct_http_request_to_command_with_profile(request, &direct, &direct_error, profile));
+      TEST_ASSERT_EQUAL(valid, parse_espectre_command_with_profile(
+                                   espectre_command_request_payload("bounds", "update_sensing", params),
+                                   &mqtt, &mqtt_error, profile));
+      TEST_ASSERT_EQUAL_STRING(direct_error.c_str(), mqtt_error.c_str());
+      if (valid) {
+        TEST_ASSERT_EQUAL_UINT8(limit, direct.motion_on_hits);
+        TEST_ASSERT_EQUAL_UINT8(limit, mqtt.motion_off_hits);
+      } else {
+        const std::string expected = "invalid motion hits (accepted: motion_on_hits and motion_off_hits in 1-" +
+                                     std::to_string(limit) + ")";
+        TEST_ASSERT_EQUAL_STRING(expected.c_str(), direct_error.c_str());
+      }
+    }
+  }
 }
 
 void test_sample_spacing_is_shared_by_direct_and_mqtt_and_gated_by_capability(void) {
@@ -1661,7 +1705,9 @@ void test_sample_spacing_is_shared_by_direct_and_mqtt_and_gated_by_capability(vo
 int process(void) {
   UNITY_BEGIN();
   RUN_TEST(test_raw_target_validation_is_shared_by_direct_and_mqtt);
+  RUN_TEST(test_capability_profile_preserves_five_member_bindings);
   RUN_TEST(test_capabilities_list_motion_hit_limits_with_the_motion_hits_capability);
+  RUN_TEST(test_motion_hit_profile_matches_discovery_and_both_transport_parsers);
   RUN_TEST(test_sample_spacing_is_shared_by_direct_and_mqtt_and_gated_by_capability);
   RUN_TEST(test_engine_read_commands_require_the_matching_capability_and_a_payload);
   RUN_TEST(test_engine_wifi_commands_flag_wifi_changes_except_a_scan);
