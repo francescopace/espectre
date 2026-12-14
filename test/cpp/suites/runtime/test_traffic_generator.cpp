@@ -343,14 +343,14 @@ void test_generator_tracks_replies_only_during_enabled_intervals(void) {
     TrafficGeneratorService manager;
 #if CONFIG_IDF_TARGET_ESP32C5
     g_lwip_socket_mock_factory = connected_pair_socket;
-    TEST_ASSERT_TRUE(manager.track_replies(true));
+    TEST_ASSERT_TRUE(manager.track_csi_traffic_replies(true));
     // Reply to four requests. Disable after the second send and re-enable
     // after the third, so only the first and fourth responses count.
     run_socket_generator(manager, TrafficGeneratorMode::DNS_TCP, htonl(INADDR_LOOPBACK), 5U, []() {
         stop_after_paced_waits();
         if (notify_calls >= notify_limit) return;
-        if (notify_calls == 2U) active_generator->track_replies(false);
-        if (notify_calls == 3U) active_generator->track_replies(true);
+        if (notify_calls == 2U) active_generator->track_csi_traffic_replies(false);
+        if (notify_calls == 3U) active_generator->track_csi_traffic_replies(true);
         uint8_t response[TRAFFIC_DNS_TCP_FRAME_SIZE];
         const int peer = factory_peers.front();
         constexpr ssize_t expected = sizeof(response);
@@ -364,12 +364,12 @@ void test_generator_tracks_replies_only_during_enabled_intervals(void) {
         }
     });
     TEST_ASSERT_EQUAL(5U, manager.send_success_count());
-    TEST_ASSERT_EQUAL(2U, manager.reply_count());
+    TEST_ASSERT_EQUAL(2U, manager.csi_traffic_reply_count());
     manager.init(1U, TrafficGeneratorMode::DNS_TCP);
 #else
-    TEST_ASSERT_FALSE(manager.track_replies(true));
+    TEST_ASSERT_FALSE(manager.track_csi_traffic_replies(true));
 #endif
-    TEST_ASSERT_EQUAL(0U, manager.reply_count());
+    TEST_ASSERT_EQUAL(0U, manager.csi_traffic_reply_count());
 }
 
 void test_internal_generators_preserve_station_rate_through_start_pause_and_stop(void) {

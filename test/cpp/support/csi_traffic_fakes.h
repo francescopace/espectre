@@ -49,11 +49,11 @@ class FakeCsiTrafficGenerator : public ICsiTrafficGenerator {
   void loop() override { loop_calls++; }
   bool is_running() const override { return running; }
   uint32_t send_success_count() const override { return send_successes; }
-  bool track_replies(bool enabled) override {
+  bool track_csi_traffic_replies(bool enabled) override {
     tracking = enabled;
     return true;
   }
-  uint32_t reply_count() const override { return replies; }
+  uint32_t csi_traffic_reply_count() const override { return replies; }
   uint16_t icmp_identifier() const override { return identifier; }
 
   uint32_t rate_pps{0U};

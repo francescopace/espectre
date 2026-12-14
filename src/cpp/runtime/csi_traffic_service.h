@@ -88,9 +88,9 @@ class ICsiTrafficGenerator {
   /** ICMP identifier used by ping traffic, so its replies can be recognized. */
   virtual uint16_t icmp_identifier() const = 0;
   /** Enable or disable matching replies to sent requests. Return false if unsupported. */
-  virtual bool track_replies(bool enabled) { (void)enabled; return false; }
+  virtual bool track_csi_traffic_replies(bool enabled) { (void)enabled; return false; }
   /** Matched replies counted in this sender session, or zero without tracking support. */
-  virtual uint32_t reply_count() const { return 0U; }
+  virtual uint32_t csi_traffic_reply_count() const { return 0U; }
 };
 
 /**

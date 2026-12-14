@@ -22,7 +22,7 @@ All notable changes to this project will be documented in this file.
 
 Existing integrations can rebuild against SDK 3.2.3 without code changes.
 
-- **Traffic replies.** `ICsiTrafficGenerator` and `CsiTrafficService` add optional `track_replies()` and `reply_count()` methods. Existing custom generators keep the callback-based startup check.
+- **Traffic replies.** `CsiTrafficService` adds `track_replies()` and `reply_count()`. Custom generators can implement `ICsiTrafficGenerator::track_csi_traffic_replies()` and `csi_traffic_reply_count()`. Existing generators keep the callback-based startup check and can still define their own `reply_count()`.
 - **Raw CSI over USB.** Enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` on supported targets. Direct clients can select USB when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both use V1 framing and V8 records.
 - **Raw CSI buffers.** `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of 4 records per batch and 16 queued records.
 - **Native diagnostics.** Native joins Bridge in reporting `csi_accepted_total`, the cumulative count of accepted CSI samples.

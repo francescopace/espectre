@@ -402,7 +402,7 @@ TrafficGeneratorService::~TrafficGeneratorService() {
 }
 
 #if CONFIG_IDF_TARGET_ESP32C5
-bool TrafficGeneratorService::track_replies(bool enabled) {
+bool TrafficGeneratorService::track_csi_traffic_replies(bool enabled) {
   // The owner is the only writer. Changing the epoch invalidates outstanding
   // requests even if tracking is disabled and re-enabled between two sends.
   const uint32_t epoch = reply_tracking_epoch_.load(std::memory_order_relaxed);
@@ -412,7 +412,7 @@ bool TrafficGeneratorService::track_replies(bool enabled) {
   return true;
 }
 
-uint32_t TrafficGeneratorService::reply_count() const {
+uint32_t TrafficGeneratorService::csi_traffic_reply_count() const {
   return reply_count_.load(std::memory_order_relaxed);
 }
 #endif

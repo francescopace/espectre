@@ -110,11 +110,12 @@ uint32_t CsiTrafficService::get_generator_packets_total() const {
 }
 
 bool CsiTrafficService::track_replies(bool enabled) {
-  return mode_ == TrafficGeneratorMode::EXTERNAL_HOST || traffic_generator_.track_replies(enabled);
+  return mode_ == TrafficGeneratorMode::EXTERNAL_HOST || traffic_generator_.track_csi_traffic_replies(enabled);
 }
 
 uint64_t CsiTrafficService::reply_count() const {
-  return mode_ == TrafficGeneratorMode::EXTERNAL_HOST ? get_packets_received() : traffic_generator_.reply_count();
+  return mode_ == TrafficGeneratorMode::EXTERNAL_HOST ? get_packets_received()
+                                                      : traffic_generator_.csi_traffic_reply_count();
 }
 
 uint16_t CsiTrafficService::internal_icmp_identifier() const {

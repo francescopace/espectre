@@ -96,6 +96,36 @@ void test_csi_traffic_service_selects_internal_generator(void) {
   TEST_ASSERT_EQUAL(1U, generator.loop_calls);
 }
 
+void test_csi_traffic_service_keeps_custom_generator_reply_methods_independent(void) {
+  // An SDK 3.2.2 generator can already use these names with different return types.
+  class CustomGenerator final : public ICsiTrafficGenerator {
+   public:
+    void init(uint32_t, TrafficGeneratorMode) override {}
+    bool start(uint32_t) override { return true; }
+    void stop() override {}
+    void loop() override {}
+    bool is_running() const override { return false; }
+    uint32_t send_success_count() const override { return 0U; }
+    uint16_t icmp_identifier() const override { return 0U; }
+
+    void track_replies(bool enabled) { tracking_ = enabled; }
+    uint64_t reply_count() const { return tracking_ ? 7U : 0U; }
+
+   private:
+    bool tracking_{false};
+  };
+
+  CustomGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  CsiTrafficService service(generator, ingress);
+  service.init(CsiTrafficServiceConfig{});
+  TEST_ASSERT_FALSE(service.track_replies(true));
+  TEST_ASSERT_EQUAL(0U, generator.reply_count());
+  generator.track_replies(true);
+  TEST_ASSERT_EQUAL(7U, generator.reply_count());
+  TEST_ASSERT_EQUAL(0U, service.reply_count());
+}
+
 void test_csi_traffic_projection_keeps_mode_separate_from_positive_target(void) {
   RuntimeConfig runtime_config;
   runtime_config.csi_target_pps = 94U;
@@ -123,6 +153,7 @@ int process(void) {
   UNITY_BEGIN();
   RUN_TEST(test_csi_traffic_service_selects_external_ingress_and_reports_diagnostics);
   RUN_TEST(test_csi_traffic_service_selects_internal_generator);
+  RUN_TEST(test_csi_traffic_service_keeps_custom_generator_reply_methods_independent);
   RUN_TEST(test_csi_traffic_projection_keeps_mode_separate_from_positive_target);
   return UNITY_END();
 }

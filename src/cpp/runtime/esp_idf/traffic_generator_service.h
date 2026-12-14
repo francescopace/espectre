@@ -190,9 +190,9 @@ class TrafficGeneratorService final : public ICsiTrafficGenerator {
   }
 #if CONFIG_IDF_TARGET_ESP32C5
   /** Enable or pause reply tracking on ESP32-C5. */
-  bool track_replies(bool enabled) override;
+  bool track_csi_traffic_replies(bool enabled) override;
   /** Validated replies since the worker started. Pausing tracking preserves the count. */
-  uint32_t reply_count() const override;
+  uint32_t csi_traffic_reply_count() const override;
 #endif
   /** Number of failed sends in the current session. */
   uint32_t send_error_count() const { return send_error_count_.load(std::memory_order_relaxed); }
