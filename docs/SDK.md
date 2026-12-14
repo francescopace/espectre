@@ -212,9 +212,9 @@ The mDNS version is pinned because discovery uses private mDNS functions. Compon
 
 The registry page lists every optional dependency, even those a minimal build does not use.
 
-A few things the groups do not do:
+Keep these integration details in mind.
 
-- The SDK does not set up a console or USB.
+- Your application owns the console. With `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` enabled, Direct installs the USB Serial/JTAG driver only when a client requests a USB stream. It rejects the stream if the driver is already in use.
 - Provisioning stores the credentials you give it, but the onboarding flow is yours; Improv Serial is not included.
 - `DirectHttpServiceConfig` allows no browser origins by default. `for_first_party_portals()` allows the official ESPectre web tools.
 - `IMqttTransport` and `IDirectHttpService` are header-only, so you can implement your own without enabling a group.

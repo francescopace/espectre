@@ -15,6 +15,7 @@
 ## v3.2.3 - ESP32-C5 reception and ESPHome compatibility
 
 - [x] Restore ESP32-C5 sensing on 5 GHz when traffic starts but the sensor receives too few usable CSI samples.
+- [x] Keep the external component compatible with ESPHome 2026.12 beta on ESP32-S2 by letting ESPHome select the USB logger.
 - [x] Publish the initial motion state in Home Assistant as soon as the external ESPHome component is ready, even in an empty room ([#237](https://github.com/francescopace/espectre/issues/237)).
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager so users can configure sensing paths and traffic sources on a map.
 - [x] Keep the SDK’s default limit of 20 motion hits and support up to 255 in Native, Matter, and the external ESPHome component.
@@ -38,7 +39,8 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
 - [ ] Enable the `traffic_generator_target_mac` text entity and its Direct control by default in ESPHome images and examples that support `wifi_raw`
 - [ ] Build the official ESPHome images with a stable ESPHome release whose built-in component supports 255 motion hits and SDK 3.2.3 or later. Verify that the browser tools and CLI support the same sensing controls as the 3.2.x images.
-- [ ] Once ESPHome merges the Improv Serial fix for partial USB CDC writes, pin the first stable release that includes it. Verify complete device information and provisioning URLs across the 64-byte boundary on an ESP32-S2 using the built-in component.
+- [x] Fix truncated Improv Serial responses over USB CDC on ESP32-S2. [ESPHome PR #24287](https://github.com/esphome/esphome/pull/24287) merged into `dev`.
+- [ ] Pin the first stable ESPHome release that includes the fix. On an ESP32-S2 using the built-in component, verify that device information and provisioning URLs arrive intact when responses exceed 64 bytes.
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
 - [ ] Replace the development MicroPython pin with the first stable upstream release whose tag contains commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six Micro-ESPectre targets with ESP-IDF 6.1.1 before releasing ESPectre v3.3.0
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release

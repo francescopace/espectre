@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - **Auto-tuning.** **Auto-tune** under **Motion settings** tests traffic sources and packet spacing in High Accuracy mode. It restores your settings before offering to apply its recommendation.
 - **Diagnostic report.** **Generate report** in Motion detection samples CSI rates and Wi-Fi signal for 30 seconds. It includes recent motion and faults. Preview, copy, or download the redacted report.
 - **CSI collection.** `collect` shows CSI packets received per second. Use `--no-udp` for an external sender or `--transport usb --usb-port PORT` for native USB Serial/JTAG. You can combine both options.
+- **Offline CSI analysis.** [analyze_presence_phase.py](../tools/analyze_presence_phase.py) compares phase measurements from HT20 recordings of empty rooms and stationary occupants. Add `--motion-features` to compare motion features on the same recordings. The device detector is unchanged.
 
 ### SDK additions
 
@@ -31,6 +32,7 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 
 ### Fixes
 
+- **SDK registry package.** The ESP-IDF component archive now includes its own `idf_component.yml` manifest.
 - **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields too few accepted CSI samples. Unrelated frames and isolated samples no longer prevent recovery. Capture stays on VHT20.
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
 - **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
@@ -38,7 +40,7 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 - **CYD-C5 display.** The header follows the active detection profile, including changes made at runtime.
 - **ESPHome firmware versions.** CI checks the version in signed OTA images. The web flasher checks the OTA slot selection before reporting an installed version from flash.
 - **Traffic management.** ESPectre Manager checks known recipients through their Home Assistant controls and pauses discovery when the map is idle. The standalone traffic generator keeps manually saved addresses visible when the device list fills up.
-- **Device selection.** Web tools, the CLI, and the standalone traffic generator verify device identity before making changes. Select the device again if another device takes its IP address. Disconnecting clears unsaved MQTT credentials in **Device settings**.
+- **Device selection.** Web tools and the standalone traffic generator verify device identity before making changes. The CLI checks the ID of devices selected through discovery. Select the device again if another device takes its IP address. Disconnecting clears unsaved MQTT credentials in **Device settings**.
 - **CSI collection.** `collect` handles hostnames, preserves explicit HTTP ports, and catalogs concurrent recordings. The SDK blocks new sessions during shutdown and checks that reception resumes after collection.
 - **Sensing recovery.** Matter refreshes occupancy when sensing resumes. Arduino reports ongoing motion after interruptions. Micro-ESPectre marks sensing unavailable during recalibration or after a full detector window without admitted samples.
 - **Native events.** MQTT and Direct HTTP publish Lightweight threshold updates without triggering an extra MQTT motion event.
