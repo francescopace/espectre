@@ -55,9 +55,9 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 - **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports require a connected device.
 - **Website performance.** Loading browser tools on demand cuts initial homepage JavaScript by 47% before compression.
 - **Browser accessibility.** Improved keyboard navigation, confirmation dialogs for destructive actions, progress indicators, and text input. You can simulate motion with the keyboard in Monitor and Theremin.
-- **Firmware builds.** Native, Matter, and all six Micro-ESPectre targets now use ESP-IDF 6.1.1. Micro-ESPectre's automatic backend skips incompatible local installations before trying Docker. CI also tests Arduino-ESP32 4.0.0. Development builds use ESPHome 2026.12.0b2.
+- **Firmware builds.** Native, Matter, and all six Micro-ESPectre targets now use ESP-IDF 6.1.1. Micro-ESPectre's automatic backend skips incompatible local installations before trying Docker. CI also tests Arduino-ESP32 4.0.0. Development builds use ESPHome 2026.12.0b3.
 - **Micro-ESPectre.** Development builds pin [upstream MicroPython commit `d7af18cf8077`](https://github.com/micropython/micropython/commit/d7af18cf8077fff38365961bd4d5ac8d17cd0212).
-- **Dependencies.** Updated the web flasher to Improv Serial SDK 3.0.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in JavaScript quality checks.
+- **Dependencies.** Updated the web flasher to Improv Serial SDK 3.1.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in JavaScript quality checks.
 
 ---
 

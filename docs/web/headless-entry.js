@@ -49,7 +49,7 @@ export class Transport extends BaseTransport {
 
 export class ImprovSerial extends BaseImprovSerial {
     async initialize(timeout = 1000) {
-        // SDK 3.0.0 still uses an async Promise executor here, which loses RPC errors.
+        // A timed-out probe must settle the pending RPC before releasing the serial reader.
         const input = this._processInput();
         await Promise.resolve();
         if (this._reader === undefined) {
