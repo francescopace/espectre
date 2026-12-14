@@ -5,14 +5,14 @@ This reference defines the ESPectre messages and operations used over Direct HTT
 ## Contract principles
 
 - The protocol version is `1.0`, and the Direct base path is `/espectre/v1`.
-- HTTP and MQTT use the same payloads, operation names, validation, and result codes. Only framing and delivery differ.
+- HTTP and MQTT share the same message definitions, operation names, validation, and result codes. Each transport exposes a subset of operations and has its own framing and delivery rules.
 - `protocol_version` appears only in `capabilities` and discovery data.
 - `device_id` appears only in `device`, in discovery results, and in binary CSI records.
 - There are no legacy routes, commands, topics, or aliases.
 
 ## Direct HTTP
 
-Direct HTTP listens on TCP port `62587`. Clients start with `GET /espectre/v1/capabilities` and use the `resources` and `operations` it returns, rather than guessing from the frontend name.
+Direct HTTP uses TCP port `62587` by default. The ESPHome Direct add-on can use a different port. Use the host and port from the [DNS-SD service record](DISCOVERY.md#dns-sd-and-mdns), then read `GET /espectre/v1/capabilities` to find the available `resources` and `operations`.
 
 ### Support matrix
 
@@ -365,10 +365,10 @@ The base topic is `espectre/v1/devices/{device_id}` unless Native is configured 
 | `health` | yes | Health, availability, and Last Will |
 | `device` | yes | Device identity and build |
 | `capabilities` | yes | Protocol negotiation and supported features |
-| `sensing` | yes | Sensing state and tuning |
-| `wifi` | yes | Redacted radio state |
+| `sensing` | yes | Sensing state and tuning, including the configured Wi-Fi Raw destination (`auto` or a MAC address) |
+| `wifi` | yes | Radio state, including the associated access point's BSSID when known |
 | `ota` | yes | OTA state |
-| `motion` | no | Per-evaluation motion event |
+| `motion` | no | Latest motion evaluation. A newer event can replace a pending one before publication. |
 | `fault` | no | Runtime fault |
 | `commands/result` | no | Correlated command result |
 
@@ -391,7 +391,7 @@ Send commands to `commands/request`. `command_id`, `command`, and the parameters
 | `check_ota` | optional `channel` | `POST /ota/checks` |
 | `start_ota` | optional `channel` | `POST /ota/updates` |
 
-MQTT settings, discovery, and CSI are not available over MQTT; diagnostics only through `read_diagnostics`. Home Assistant Discovery is a separate layer on top.
+Use Direct HTTP for Wi-Fi scans, access point selection, clearing Wi-Fi credentials, broker settings, peer discovery, and raw CSI collection. To request diagnostics over MQTT, send `read_diagnostics`. Home Assistant Discovery is a separate layer on top.
 
 ## Errors
 

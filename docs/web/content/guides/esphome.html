@@ -128,7 +128,7 @@ button:
   <p>If your built-in component supports 255 readings, Direct needs SDK 3.2.3 or later, even with the default counts. Use an exact release or point <code>sdk.path</code> to a compatible checkout. An older component that accepts up to 20 readings keeps that limit after an SDK upgrade.</p>
   <ul class="checklist">
     <li><strong>Recalibration</strong> is always available. The traffic source needs the <code>select</code> platform. From ESPHome 2026.11, <code>select</code> also controls the detection profile and packet spacing, <code>number</code> controls the threshold and motion hits, and <code>switch</code> turns sensing on or off. Threshold changes are temporary.</li>
-    <li>With SDK 3.2.2 or later, open <a href="/tools/device-settings/">Device settings</a> to scan for <strong>access points</strong> on your network, pin one by BSSID, or restore automatic selection. SDK 3.2.0 and 3.2.1 provide read-only Wi-Fi status. Manage the device name, Wi-Fi credentials, and MQTT in YAML.</li>
+    <li>To scan for <strong>access points</strong>, pin one by BSSID, or restore automatic selection in <a href="/tools/device-settings/">Device settings</a>, use <code>espectre_direct</code> from ESPectre 3.2.3 or later with SDK 3.2.2 or later. Older add-ons and SDKs offer read-only Wi-Fi status. Manage the device name, Wi-Fi credentials, and MQTT in YAML.</li>
     <li>Opening a <strong>raw CSI stream</strong> while the device verifies a new connection or restores the previous pin returns HTTP <code>409</code>. Retry after the change finishes.</li>
   </ul>
   <p>For every option and platform, see the <a href="https://esphome.io/components/espectre/" target="_blank" rel="noopener">ESPHome documentation</a>.</p>

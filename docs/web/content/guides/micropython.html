@@ -39,7 +39,7 @@
       <tr><td>Board</td><td>ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, or ESP32-C6.</td></tr>
       <tr><td>Radio</td><td>Steady Wi-Fi traffic on 2.4&nbsp;GHz. ESP32-C5 also captures a 5&nbsp;GHz link as <code>vht20</code>. Detection quality on 5&nbsp;GHz is not measured yet.</td></tr>
       <tr><td>Firmware</td><td>The Micro-ESPectre firmware built with the repository CLI</td></tr>
-      <tr><td>Host setup</td><td>The ESPectre repository and its <code>./espectre</code> command</td></tr>
+      <tr><td>Host setup</td><td>The ESPectre repository, Python 3.14, and either ESP-IDF 6.1.1 or a running Docker installation. See the <a href="https://github.com/francescopace/espectre/blob/main/docs/CLI.md#local-build-prerequisites" target="_blank" rel="noopener">build prerequisites</a>.</td></tr>
       <tr><td>Monitoring</td><td>A browser or client on the same local network</td></tr>
     </tbody>
   </table></div>
@@ -47,22 +47,23 @@
   <h2 id="micropython-cli">CLI workflow</h2>
   <p>The <code>./espectre</code> command builds and flashes MicroPython, then copies Micro-ESPectre to the board and checks it.</p>
   <ol class="steps-list">
-    <li><h3>Prepare the repository</h3><p>Create a Python virtual environment and install the requirements.</p></li>
-    <li><h3>Build and flash MicroPython</h3><p>Choose your chip. The command builds the MicroPython image and installs it over USB.</p></li>
-    <li><h3>Copy and run Micro-ESPectre</h3><p>Create your local configuration from the example, then copy Micro-ESPectre to the device and start it.</p></li>
+    <li><h3>Prepare the repository</h3><p>Create a Python virtual environment, install the requirements, and copy the example configuration if you are setting up for the first time.</p></li>
+    <li><h3>Build and flash MicroPython</h3><p>Replace <code>c3</code> with your chip. The command builds the MicroPython image and installs it over USB.</p></li>
+    <li><h3>Copy and run Micro-ESPectre</h3><p>Deploy the application, verify the installation, and start a foreground session over serial.</p></li>
   </ol>
   <pre class="code"><code>python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 
-cp src/python/micro_espectre/config_local.py.example \
-  src/python/micro_espectre/config_local.py
-
-./espectre micro flash --chip c3 --erase
-./espectre micro deploy
+test -f src/python/micro_espectre/config_local.py || \
+  cp src/python/micro_espectre/config_local.py.example src/python/micro_espectre/config_local.py</code></pre>
+  <p>Set your Wi-Fi credentials in <code>src/python/micro_espectre/config_local.py</code> before deploying. Never commit that file.</p>
+  <div class="note"><strong>Back up the board before the first installation.</strong> The <code>--erase</code> option clears the entire flash, including files and settings. Skip this step when updating only the application or its configuration.</div>
+  <pre class="code"><code>./espectre micro flash --chip c3 --erase</code></pre>
+  <p>Deploy and check the application. The last command starts it in the foreground over serial.</p>
+  <pre class="code"><code>./espectre micro deploy
 ./espectre micro verify
 ./espectre micro run</code></pre>
-  <div class="note">Keep Wi-Fi credentials in <code>config_local.py</code>. Never commit that local file.</div>
 
   <h2 id="micropython-profiles">Lightweight sensing</h2>
   <p>Micro-ESPectre runs only the Lightweight detector, which calibrates its threshold at startup while the room is quiet. The High Accuracy code stays in the repository for research and testing, but is not copied to the device.</p>

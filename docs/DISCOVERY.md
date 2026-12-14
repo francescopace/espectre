@@ -1,23 +1,23 @@
 # ESPectre discovery
 
-ESPectre devices announce themselves on the local network with mDNS and DNS-SD over IPv4. Use **Find devices** in the browser tools or `./espectre devices` to list them. If discovery fails, enter the device IP instead.
+ESPectre devices announce themselves on the local network with mDNS and DNS-SD over IPv4. Use **Find devices** in the browser tools or `./espectre devices` to list them. If discovery fails, enter the device’s IPv4 address and include the port if you changed it.
 
 This reference describes the discovery contract for client and firmware developers. For command options, see the [`devices` command](CLI.md#devices); for the device API, see the [API reference](API.md).
 
 ## DNS-SD and mDNS
 
-Every frontend publishes the service `_espectre._tcp.local.` for its Direct HTTP endpoint on TCP port `62587`. The host name is always `espectre-{device_id}.local`. The service name can show the user's label, but clients identify a device by `device_id`.
+Devices with Direct HTTP enabled advertise `_espectre._tcp.local.`. The default port is `62587`. The service name can show the user’s label. Identify a device by the `device_id` in its TXT record.
 
-Clients browse the PTR record, then resolve SRV, TXT, and address records. Only IPv4 (A) addresses are used; a device that resolves only to IPv6 is skipped.
+Browse the PTR records, then resolve each service’s SRV and TXT records. Use the host name and port from the SRV record. Resolve the host name to an IPv4 address (A record) and skip devices that resolve only to IPv6.
 
 | Frontend | Service type | Direct SRV port | Other frontend service |
 | --- | --- | --- | --- |
 | Native | `_espectre._tcp.local.` | `62587` | Optional MQTT |
-| ESPHome | `_espectre._tcp.local.` | `62587` | ESPHome native API |
+| ESPHome | `_espectre._tcp.local.` | `62587` by default, configurable with `espectre_direct.port` in the Direct add-on | ESPHome native API |
 | Matter | `_espectre._tcp.local.` | `62587` | Matter operational and commissioning services |
 | Micro | `_espectre._tcp.local.` | `62587` | none |
 
-A manually entered address can use another port; clients never try old ports. ESPHome and Matter also publish their own services, but `./espectre devices` looks only for `_espectre._tcp.local.`.
+For a custom port, enter an address such as `192.168.1.42:62800`. ESPHome and Matter also publish their own services, but `./espectre devices` looks only for `_espectre._tcp.local.`.
 
 `./espectre devices` browses in two ways at once and lists each service once. A legacy-unicast query from an ephemeral port still works when a host firewall drops inbound UDP 5353. A standard query from port 5353 reaches devices behind an mDNS proxy between VLANs, which usually relays only multicast replies. Each service is resolved the way it was found. If port 5353 cannot be opened, for example on Windows, the command uses legacy unicast only.
 
@@ -52,8 +52,8 @@ Devices send lowercase keys, with `txtvers` first.
 
 The service is published only while the device has an IPv4 address. It is withdrawn on a clean disconnect and announced again after reconnecting or changing address. On ESPHome and Matter, the platform runs the mDNS responder and ESPectre only adds or removes its own service.
 
-- **Native** updates the TXT `name` when the label changes.
-- **ESPHome** uses the same `espectre-{device_id}.local` host name without changing its YAML name or entity IDs.
+- **Native** uses `espectre-{device_id}.local` and updates the TXT `name` when the label changes.
+- **ESPHome** uses the node’s existing mDNS host name. Enabling Direct HTTP leaves its YAML name and entity IDs unchanged.
 - **Matter** publishes the service only after commissioning. Removing the last fabric removes it and stops Direct HTTP.
 
 ## Browser bootstrap
@@ -77,7 +77,7 @@ Native, ESPHome, and commissioned Matter devices answer the bootstrap name. Micr
 
 ### `/devices` scan
 
-Once one device answers, the portal calls `GET /espectre/v1/devices` on it (Native, ESPHome, and Matter). The request takes no parameters and follows the same origin rules as any Direct request.
+The portal calls `GET /espectre/v1/devices` on the responding device at the default port `62587`. A device on a custom port can appear in another device’s scan, but cannot serve this initial request. The request takes no parameters and follows the same origin rules as any Direct request.
 
 On the device:
 

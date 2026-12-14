@@ -97,13 +97,13 @@ The **WaveshareTouchLCD147** example uses the display of the [Waveshare ESP32-S3
 
 The configuration starts from the SDK defaults. Settings changed at runtime are not saved, so the values in your sketch always apply after a reboot. Set `config().persist_runtime_overrides` to true to save them.
 
-See the [SDK guide](https://espectre.dev/sdk/) for the full runtime contract.
+See the [SDK runtime contract](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#runtime-contract) for lifecycle and threading rules.
 
 ## Wi-Fi
 
 ESPectre turns Wi-Fi power save off at every connection, because it reduces the CSI rate. Do not call `WiFi.setSleep(true)` while sensing.
 
-ESPectre sends a small stream of ping packets to the gateway to keep CSI flowing. See [traffic destination](https://espectre.dev/sdk/#traffic-destination) to choose another target.
+ESPectre sends a small stream of ping packets to the gateway to keep CSI flowing. See [traffic destination](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#traffic-destination) to choose another target.
 
 On a mesh network, pass the BSSID and channel of the nearest access point to `WiFi.begin()`. A board joined to a distant node gets weak CSI, and detection becomes unreliable.
 
@@ -111,7 +111,7 @@ Arduino-ESP32 retries the first connection once, and later does not reconnect af
 
 ## Logging
 
-ESPectre logs follow the **Core Debug Level** setting, like the core's own messages. They are off by default. To send them elsewhere, register a [log sink](https://espectre.dev/sdk/#logging) before `begin()`.
+ESPectre logs follow the **Core Debug Level** setting, like the core's own messages. They are off by default. To send them elsewhere, register a [log sink](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#logging) before `begin()`.
 
 On ESP32-S2 with **USB CDC On Boot** enabled, these logs go to the UART0 pins, not to the USB port.
 
@@ -158,7 +158,7 @@ ESP-IDF projects that use Arduino as a component do not need this library. Add t
 idf.py add-dependency "francescopace/espectre"
 ```
 
-The component includes the same class and the full SDK, with menuconfig, optional services, and the traffic diagnostics. Register a [log sink](https://espectre.dev/sdk/#logging) to see ESPectre logs. See the [SDK guide](https://espectre.dev/sdk/#arduino-style-sensor) for the details.
+The component includes the same class and the full SDK, with menuconfig, optional services, and traffic diagnostics. Register a [log sink](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#logging) to see ESPectre logs. See the [Arduino-style sensor guide](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#arduino-style-sensor) for details.
 
 ## Licensing
 

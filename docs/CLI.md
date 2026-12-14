@@ -127,7 +127,9 @@ ESP32-S2 boards using USB CDC must already be in download mode to flash.
 | `config` | Validate and show the configuration |
 | `monitor` | Show logs |
 
-Common flags are `--chip`, `--config`, and `--device`. Each chip has one example configuration; the CLI uses it with the external component from your local checkout.
+Common flags are `--chip`, `--config`, and `--device`. By default, the CLI selects the example for your chip and passes `-s component_source local` to ESPHome. The repository examples use this substitution to load the external component from your checkout.
+
+With `--config`, the CLI passes the same substitution to your YAML. It only affects files that use it. Check the component source and Wi-Fi settings before sharing the firmware. Credentials supplied through YAML or `!secret` can be embedded in the image.
 
 - `build --clean` runs `esphome clean` first; `--clean-all` runs `esphome clean-all`.
 - `flash --erase` erases all flash before a serial upload. It does not work over the network.

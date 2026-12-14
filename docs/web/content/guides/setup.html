@@ -61,7 +61,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt</code></pre>
     <p>The examples target ESP32-C3. For another board, replace <code>c3</code> with <code>c5</code>, <code>c6</code>, <code>s2</code>, <code>s3</code>, or <code>esp32</code>. ESP32-S2 works with ESPHome, Native, and Micro-ESPectre, but not Matter.</p>
-    <p><code>--clean</code> is only needed after a configuration or toolchain change. Flashing restarts the board, so there is no separate run step. You don't need to name the port: the CLI uses the only connected device, or shows a menu if there are several.</p>
+    <p><code>--clean</code> is only needed after a configuration or toolchain change. Flashing restarts the board. The CLI selects the only compatible port or shows a menu if several match.</p>
+    <div class="note"><strong>ESP32-S2 over USB CDC.</strong> Put the board in download mode before flashing. Hold <strong>BOOT</strong>, press and release <strong>RESET</strong>, then release <strong>BOOT</strong>. The monitor cannot reset this console automatically. For Native, run <code>./espectre monitor --chip s2 --frontend native</code> without <code>--reset</code>.</div>
     <div class="code-tabs" data-code-tabs>
       <div class="code-tabs-list" role="tablist" aria-label="Firmware frontend">
         <button type="button" role="tab" id="setup-native-tab" aria-controls="setup-native-panel" aria-selected="true">Native</button>
@@ -79,7 +80,7 @@ python -m pip install -r requirements.txt</code></pre>
         <pre class="code"><code>./espectre esphome build --chip c3 --clean
 ./espectre esphome flash --chip c3
 ./espectre esphome monitor --chip c3</code></pre>
-        <p>To use your own YAML, add <code>--config path/to/espectre.yaml</code> to all three commands. The CLI keeps your device settings and uses the external component from your checkout:</p>
+        <p>To use your own YAML, add <code>--config path/to/espectre.yaml</code> to all three commands. The CLI sets <code>component_source</code> to <code>local</code>. The repository examples use this substitution to load the component from your checkout. If your YAML ignores it, ESPHome uses the component your file selects.</p>
         <pre class="code"><code>./espectre esphome build --chip c3 --config path/to/espectre.yaml --clean
 ./espectre esphome flash --chip c3 --config path/to/espectre.yaml
 ./espectre esphome monitor --chip c3 --config path/to/espectre.yaml</code></pre>
@@ -125,7 +126,7 @@ espectre&gt; recalibrate</code></pre>
           <li><h3>Set up Wi-Fi in the installer</h3><p>Right after installation, enter your network name and password. Use a 2.4&nbsp;GHz network. Published ESP32-C5 images can also join 5&nbsp;GHz, but detection quality on 5&nbsp;GHz has not been measured yet. If USB setup does not work, connect to the <code>ESPectre Fallback</code> hotspot and finish in the browser.</p></li>
           <li><h3>Add it in Home Assistant</h3><p>Within a minute, Home Assistant shows a notification for a new ESPHome device. Accept it to get the motion sensor, movement score, threshold control, recalibrate button, and calibration status. The <a href="/guides/home-assistant/">Home Assistant dashboard guide</a> turns these into a sensing dashboard.</p></li>
         </ol>
-        <p><strong>CLI builds</strong> contain no Wi-Fi credentials. Set up Wi-Fi over USB or through the fallback hotspot.</p>
+        <p>The repository examples leave Wi-Fi credentials out of the firmware. Set up Wi-Fi over USB or through the fallback hotspot. Custom YAML can embed credentials in the image, including values read from <code>secrets.yaml</code>. Check your configuration before sharing a build.</p>
       </div>
       <div class="code-tab-panel" id="setup-network-matter-panel" role="tabpanel" aria-labelledby="setup-network-matter-tab" data-network-frontend="matter" hidden>
         <ol class="steps-list">

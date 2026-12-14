@@ -10,7 +10,7 @@
     <div class="docs-section-head">
       <span class="guide-tag">SECURITY MODEL</span>
       <h2 id="security-model-title" data-toc-label="Security model">Built to sense on a network you control.</h2>
-      <p>ESPectre only senses while connected to a Wi-Fi network, and normally shares only motion information.</p>
+      <p>ESPectre senses only while connected to Wi-Fi. Protect access to motion data, device settings, and network identifiers.</p>
     </div>
     <div class="docs-paths">
       <article class="docs-path docs-path-recommended">
@@ -22,13 +22,13 @@
       <article class="docs-path">
         <span class="docs-path-label">ON-DEVICE</span>
         <h3>Derive motion locally</h3>
-        <p>The firmware processes CSI on the ESP32 and shares only movement, motion state, and a few diagnostics. Raw CSI is available only on request, for research, in one local session (<code>GET /espectre/v1/csi</code>). The requester can receive records over HTTP or, on compatible builds, a connected native USB port.</p>
+        <p>The ESP32 processes CSI locally to detect motion. Raw CSI is available on request in one local session at a time (<code>GET /espectre/v1/csi</code>). The requester can receive records over HTTP or, on compatible builds, a connected native USB port.</p>
         <span class="docs-path-meta">Sensing stays local</span>
       </article>
       <article class="docs-path">
         <span class="docs-path-label">MINIMIZATION</span>
         <h3>Limit what leaves the device</h3>
-        <p>MQTT messages contain no raw CSI, Wi-Fi names, access point addresses, IP or MAC addresses, packet captures, or serial logs. The device ID is derived from the MAC with SHA-256, so it hides the MAC but never changes. Messages still include that ID, the labels you set, movement data, and diagnostics.</p>
+        <p>MQTT carries labels, motion data, diagnostics, and a stable device ID derived from the station MAC address with SHA-256. It excludes raw CSI. The broker retains the connected access point’s MAC address (BSSID) in <code>wifi</code> when known. It can also retain a configured unicast destination MAC address in <code>sensing</code>. See <a href="/sdk/mqtt-api/#protect-the-broker">MQTT privacy and security</a>.</p>
         <span class="docs-path-meta">Minimized does not mean anonymous</span>
       </article>
     </div>
@@ -46,10 +46,10 @@
         <li><strong>Browser support:</strong> tested with Chrome 151 or later on macOS. Chrome 151 or later on Windows and Linux should work but is not tested on real hardware yet, and automatic discovery depends on the system's mDNS setup. Firefox, Safari, Edge, mobile Chrome, and WSL may not work. The <a href="/guides/setup/#setup-native-discovery">setup guide</a> has the current compatibility table.</li>
         <li><strong>Origin check:</strong> published Native firmware accepts requests only from the ESPectre website. A development build can also allow <code>localhost</code>, <code>127.0.0.1</code>, or <code>[::1]</code> on any port, and nothing else.</li>
         <li><strong>Embedding:</strong> if another site embeds this website in a frame, the tools stay hidden and do not start. The documentation works without JavaScript, but device controls work only on the ESPectre website itself.</li>
-        <li><strong>Addressing:</strong> you can connect with an IP address, device name, full device ID, or the last 6 characters of the ID. If several devices match, the website shows them all.</li>
+        <li><strong>Addressing:</strong> you can connect with an IP address, device name, full device ID, or the last 6 characters of the ID. If several devices match, the website shows them all. If you changed the ESPHome Direct port, enter the address with the port, for example <code>192.168.1.42:62800</code>.</li>
         <li><strong>Auto-discovery:</strong> each attempt looks up a new random name, <code>espectre-devices-&lt;24 hex&gt;.local</code>. An ESPectre device answers without storing the name, searches the network once for other ESPectre devices, and sends back their addresses. The <a href="/guides/setup/#setup-native-discovery">setup guide</a> explains how it works.</li>
         <li><strong>Capability checks:</strong> after you pick a device, the website asks what it supports and hides everything else.</li>
-        <li><strong>Discovery data:</strong> the website does not scan your network, keep a list of devices, or send device IDs, addresses, names, discovery data, or raw CSI to analytics.</li>
+        <li><strong>Discovery data:</strong> local discovery can reveal each device’s Wi-Fi station MAC address. The website does not scan your network, keep a list of devices, or send device IDs, addresses, names, discovery data, or raw CSI to analytics.</li>
         <li><strong>Host discovery:</strong> from a repository checkout, <code>./espectre devices</code> lists devices from your computer instead of the browser.</li>
         <li><strong>Connection failures:</strong> allow Local network access in the site settings, check the device's IP, and close other ESPectre tabs (a device accepts two browser connections at a time), then retry. If mDNS does not work on your network, use the IPv4 address from USB setup or your router; names and IDs need mDNS. A protocol error means the website and firmware versions do not match. If nothing works, use a supported desktop browser.</li>
         <li><strong>No Internet exposure:</strong> never forward the device's port on your router or open it with UPnP. Direct HTTP has no login meant for remote access.</li>

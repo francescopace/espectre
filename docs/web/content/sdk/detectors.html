@@ -13,12 +13,12 @@
       <tr><td>Choose it when</td><td>CPU and memory are tight</td><td>Detection quality and fewer false alarms in a quiet room come first</td></tr>
       <tr><td>Decision input</td><td>2 features</td><td>8 features</td></tr>
       <tr><td>Classifier</td><td>Fixed logistic combination of the two features</td><td>MLP: <code>8 → 24 → 12 → 1</code></td></tr>
-      <tr><td>Persistent detector state</td><td>2,016 B</td><td>5,068 B</td></tr>
+      <tr><td>Persistent detector state on the benchmark host</td><td>2,008 B</td><td>5,060 B</td></tr>
       <tr><td>Startup</td><td>About 10 seconds of clean data, or up to about 30 seconds when that window holds a burst</td><td>No calibration; uses a threshold of 0.5</td></tr>
       <tr><td>Learned parameters</td><td>Two logistic weights, an intercept, and fitted normalization</td><td>529 neural-network parameters</td></tr>
     </tbody>
   </table></div>
-  <p class="article-footnote">Detector state is the detector object's <code>sizeof</code> plus the heap it allocates, not counting allocator overhead or the rest of the firmware. A build that can switch profiles at runtime still stores both detectors and the model weights in flash.</p>
+  <p class="article-footnote">The host benchmark uses a 100-sample window and counts the detector’s <code>sizeof</code> plus the heap it allocates at construction. Memory use on an ESP32 can differ. Firmware that supports live switching stores both detectors and the model weights in flash.</p>
   <p>Lightweight's weights are fitted in advance on training recordings and built into the firmware. Calibration at startup only adapts the threshold to the room.</p>
 
   <h2 id="sdk-detectors-performance" data-toc-label="Measured performance">Current measured comparison</h2>
@@ -44,9 +44,9 @@
     <div><strong>Features</strong><span>one-second window</span></div>
     <div><strong>Motion state</strong><span>runtime event</span></div>
   </div>
-  <p>The detector wants 100 samples per second. Time is split into 10 ms slots, and each slot keeps only the packet closest to its center. Empty slots stay empty, and a burst of packets in one slot still counts once. So bursts cannot make the detector's clock run faster than real time.</p>
-  <p>The detector becomes ready after one second with at least 70% of its slots filled. Once it is ready, coverage below 70% for less than one window still produces decisions. The runtime decides every 250 ms. A gap as long as the window clears detector history.</p>
-  <div class="note"><strong>More packets fill more slots; they are not extra evidence.</strong> Several packets in the same slot still count as one.</div>
+  <p>At the default rate of 100 samples per second, each 10 ms slot holds at most one sample. When two packets compete for a slot, the packet closest to its center wins. The other can fill an adjacent empty slot if it meets the minimum spacing and arrives within 7.5 ms of that slot’s center.</p>
+  <p>By default, selected packets must be at least half a slot apart. With <code>csi_sample_spacing</code> set to <code>distinct</code>, they only need different timestamps.</p>
+  <p>With the default timing, the detector needs a full second with at least 70% of slots filled to become ready. The runtime evaluates motion every 250 ms. Brief dips below 70% still allow decisions. A gap as long as the window clears detector history.</p>
 
   <h2 id="sdk-detectors-frequency" data-toc-label="Frequency inputs">Which frequencies each feature uses</h2>
   <p>Both profiles follow twelve fixed subcarriers spread across the HT20 band: <code>±4, ±9, ±14, ±19, ±24, ±28</code>, counted from the center. Because they are fixed, every session can be compared and nothing depends on choosing subcarriers per room.</p>

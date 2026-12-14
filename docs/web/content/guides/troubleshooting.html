@@ -16,13 +16,14 @@
     </details>
 
     <h2 id="trouble-diagnostics">Start with the diagnostics</h2>
-    <p>Most problems come from missing Wi-Fi input, not from the detector. Open <a href="/tools/monitor/">Motion detection</a>, connect to the device, and open <em>Diagnostics</em>. Read the tiles in order: the first one that looks wrong points to the cause.</p>
+    <p>Open <a href="/tools/monitor/">Motion detection</a>, connect to the device, and open <em>Diagnostics</em>. Check which traffic source is active before comparing the counters.</p>
+    <p>With ping or DNS, look for a reply to each request. With external UDP, the sensor receives packets without replying, so low TX is normal. Wi-Fi raw frames bypass the network counters, so both TX and RX can stay low. In that case, check <em>CSI occupancy</em>.</p>
     <div class="table-wrap"><table>
       <caption class="sr-only">How to read the Motion detection diagnostics</caption>
       <thead><tr><th scope="col">Tile</th><th scope="col">Healthy value</th><th scope="col">If not</th></tr></thead>
       <tbody>
-        <tr><td>Traffic TX</td><td>About 100 per second</td><td>Check the Wi-Fi connection. With Wi-Fi raw, TX and RX stay low; that is expected.</td></tr>
-        <tr><td>Traffic RX</td><td>Close to Traffic TX</td><td>The router blocks or limits the traffic. See <a href="#trouble-calibration">calibration never finishes</a>.</td></tr>
+        <tr><td>Traffic TX</td><td>About 100 per second with the default ping settings</td><td>If the sensor sends ping requests, check its Wi-Fi connection and traffic settings.</td></tr>
+        <tr><td>Traffic RX</td><td>Close to TX for ping, or to the sender's rate for external UDP</td><td>For ping, check whether the router <a href="#trouble-calibration">limits replies</a>. For external UDP, check the sender, destination, and port.</td></tr>
         <tr><td>CSI callbacks</td><td>About 100 per second or more</td><td>The radio is not measuring. Restart the device.</td></tr>
         <tr><td>CSI accepted</td><td>About 100 per second</td><td>Interference or a busy device. Move the sensor and check the device log.</td></tr>
         <tr><td>CSI occupancy</td><td>70% or more</td><td>See <a href="#trouble-occupancy">low CSI occupancy</a>.</td></tr>

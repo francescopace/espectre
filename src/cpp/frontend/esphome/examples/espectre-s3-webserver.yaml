@@ -8,6 +8,9 @@
 #
 # Contributed by: @Techsociology (https://github.com/Techsociology)
 
+substitutions:
+  example_config: espectre-s3-webserver.yaml
+
 packages:
   base: !include espectre-s3.yaml
 

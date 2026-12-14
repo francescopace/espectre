@@ -10,6 +10,9 @@
 #
 # Contributed by: @Techsociology (https://github.com/Techsociology)
 
+substitutions:
+  example_config: espectre-s3-led.yaml
+
 packages:
   base: !include espectre-s3.yaml
 
@@ -28,6 +31,7 @@ espectre:
   id: espectre_csi
   motion_sensor:
     name: "Motion Detected"
+    trigger_on_initial_state: true
     on_press:
       then:
         - light.turn_on:

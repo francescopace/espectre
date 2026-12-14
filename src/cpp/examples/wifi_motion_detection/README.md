@@ -15,7 +15,7 @@ cd wifi_motion_detection
 
 The example's `main/idf_component.yml` pins the SDK version and registry. If an older staging example lists only a version, add `registry_url: https://components-staging.espressif.com` under `francescopace/espectre`.
 
-The example needs neither MQTT nor an HTTP server. For those optional services, see the [SDK guide](https://espectre.dev/sdk/#optional-capability-groups). Console setup is up to you: pick the right ESP-IDF console for your board, or add TinyUSB yourself.
+The example runs without MQTT or an HTTP server. To add either service, see the [optional SDK capabilities](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#optional-capability-groups). Choose the ESP-IDF console for your board or add TinyUSB yourself.
 
 ## Build and run
 
@@ -33,10 +33,11 @@ In menuconfig, set your SSID and password under **ESPectre example** (a BSSID is
 How it works:
 
 - It registers a log sink, starts NVS and Wi-Fi, sets up the sensing controller, and connects. One task handles both Wi-Fi and sensing events.
-- Wi-Fi waits for `traffic_allows_radio_work()` before it changes the station or scans, and holds traffic restarts while that work is pending.
+- The Wi-Fi service waits for `runtime.traffic_allows_radio_work()` before changing the station or scanning. The example holds traffic restarts while this work is pending.
+- The service rejects scan requests during SDK recovery scans. If you start scans yourself, wait for `runtime.wifi_scan_allowed()`.
 - If the connection drops, it retries eight times in a row, then waits 30 seconds and tries again, so it recovers even after a long outage. Keep calling both `loop()` methods meanwhile.
-- To stop, shut down the sensing controller first, then Wi-Fi. The Wi-Fi strings must stay valid until then (the example uses static strings).
-- Motion is reported only when `ready_to_publish` is true, which needs a calibration after startup and after Wi-Fi recovers.
+- To stop, call `runtime.shutdown()`. Keep calling `runtime.loop()` until `runtime.traffic_allows_radio_work()` returns `true`, then call `wifi.shutdown()`. Keep the Wi-Fi strings valid until then (the example uses static strings).
+- Motion is reported only when `ready_to_publish` is true. After startup or Wi-Fi recovery, Lightweight calibrates and High Accuracy waits for a full feature window.
 - Without credentials, it logs what to set and stops.
 
 ## Validate on hardware

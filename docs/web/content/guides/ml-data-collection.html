@@ -13,7 +13,8 @@
 
   <h2 id="collection-requirements">What you need</h2>
   <ul class="checklist">
-    <li>An ESPectre device running Native, ESPHome, or Matter firmware, with Direct enabled. Follow the <a href="/guides/setup/">setup guide</a> if you need to install one.</li>
+    <li>An ESPectre device running Native, ESPHome, or Matter firmware with Direct HTTP and raw CSI streaming enabled. The collector requires CSI protocol v1. Follow the <a href="/guides/setup/">setup guide</a> if you need to install one.</li>
+    <li>For model training, use a 2.4&nbsp;GHz link with the <code>ht20</code> capture profile. Training requires HT-LTF records with 64 subcarriers. The validator rejects recordings containing only <code>lltf20</code> or <code>vht20</code> records, including ESP32-C5 captures on 5&nbsp;GHz.</li>
     <li>A computer that can reach the device on the local network, with Python 3.14 and a copy of the <a href="https://github.com/francescopace/espectre">ESPectre repository on GitHub</a>.</li>
     <li>A room where you can record quiet periods, a person sitting still, and movement without mixing those activities in one recording.</li>
   </ul>
@@ -25,7 +26,8 @@
 source .venv/bin/activate
 python -m pip install -r requirements.txt</code></pre>
   <p>In Windows PowerShell, activate with <code>.venv\Scripts\Activate.ps1</code> and use <code>.\espectre.cmd</code> instead of <code>./espectre</code>.</p>
-  <p>Find the device’s address in <a href="/tools/device-settings/">Device settings</a>, then try a live preview. Replace the example IP with your device’s address:</p>
+  <div class="note"><strong>Before the first preview, note the current traffic source.</strong> Even a live preview switches the sensor to <em>External device</em> and saves that choice. Once the collector stops, the sensor needs another sender or a switch back to its own traffic.</div>
+  <p>Find the device’s address in <a href="/tools/device-settings/">Device settings</a>, then try a live preview. Replace the example IP with your device’s address.</p>
   <pre class="code"><code>./espectre collect --target 192.168.1.50</code></pre>
   <p>Without a label, this shows the stream without saving a dataset. Press <kbd>Ctrl+C</kbd> to stop. You can also inspect the signal in the browser with the <a href="/tools/csi-visualizer/">CSI visualizer</a>.</p>
 
@@ -49,7 +51,7 @@ python -m pip install -r requirements.txt</code></pre>
   <p>The collector waits for the detector to be ready and below threshold before saving. Lightweight needs to finish calibration; High Accuracy needs a full feature window. Leave the readiness check enabled for normal collection.</p>
   <p>Aim for 30–60 seconds per recording and at least 10 recordings per label if you can. Keep each <code>static_presence</code> and <code>motion</code> pair in comparable conditions: the same room, device placement, and radio setup. Vary the person’s position and distance across pairs.</p>
   <div class="note">With <code>--duration</code>, pressing <kbd>Ctrl+C</kbd> discards an unfinished recording. In a labelled capture without <code>--duration</code>, it saves the packets received so far.</div>
-  <p>Collection switches the device to external traffic mode and leaves it there afterwards. When finished, open <a href="/tools/monitor/">Motion detection</a>, expand <em>Advanced sensing settings</em>, and set <em>Wi-Fi traffic source</em> back to your previous choice if the sensor normally generates its own traffic.</p>
+  <p>After previewing or recording, open <a href="/tools/monitor/">Motion detection</a>, expand <em>Advanced sensing settings</em>, and restore the previous <em>Wi-Fi traffic source</em>.</p>
 
   <h2 id="collection-validate">Describe and check the recordings</h2>
   <p>The collector creates entries in <code>data/dataset_info.json</code> with the technical metadata. Add an <code>environment</code> name for the room and start with <code>dataset_role</code> set to <code>exclude</code> while you review the data. Use the same room name across its recordings, and describe anything unusual in <code>description</code>.</p>

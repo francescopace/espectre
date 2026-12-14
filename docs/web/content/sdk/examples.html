@@ -94,10 +94,10 @@ class ProductFrontend : public espectre::IRuntimeListener {
   <h2 id="handle-startup-steady-state-and-shutdown" data-toc-label="Lifecycle">Handle startup, steady state, and shutdown</h2>
   <ol class="steps-list compact-steps">
     <li><h3>Create the station before setup</h3><p>Call setup after creating the Wi-Fi station and default event loop, ideally before connecting, so the radio is configured for CSI from the start. If Wi-Fi is already connected, the runtime picks up the current connection.</p></li>
-    <li><h3>Check the setup result</h3><p>If <code>set_config()</code> or <code>setup()</code> fails, nothing is configured. Fix the configuration or the Wi-Fi connection, then retry.</p></li>
-    <li><h3>Let traffic leave the radio first</h3><p>Before changing the station or scanning, wait until <code>traffic_allows_radio_work()</code> returns true, and call <code>hold_pending_traffic_restart()</code> while that work waits. The example connects its Wi-Fi service this way.</p></li>
+    <li><h3>Check the setup result</h3><p><code>set_config()</code> returns <code>false</code> if the runtime is already running. Shut it down before replacing the configuration. If <code>setup()</code> fails, the controller keeps your settings. Fix the cause and retry <code>setup()</code>.</p></li>
+    <li><h3>Coordinate Wi-Fi changes</h3><p>Before changing the station configuration, wait for <code>traffic_allows_radio_work()</code>. Before starting your own scan, wait for <code>wifi_scan_allowed()</code> so the SDK can finish any recovery scan. The example uses <code>StandaloneWifiService</code>, which checks for recovery scans itself.</p><p>Call <code>hold_pending_traffic_restart(true)</code> while waiting. Pass <code>false</code> once the driver receives the request.</p></li>
     <li><h3>Call loop continuously</h3><p><code>loop()</code> processes the CSI queue and delivers listener events. Slow callbacks can fill the queue, and new packets are then dropped.</p></li>
-    <li><h3>Shut down from the owner task</h3><p>Call <code>shutdown()</code> before stopping Wi-Fi or the services your code uses.</p></li>
+    <li><h3>Shut down from the same task</h3><p>Call <code>shutdown()</code> on the controller. A send may still be in progress. Keep calling <code>loop()</code> until <code>traffic_allows_radio_work()</code> returns <code>true</code>, then stop Wi-Fi.</p></li>
   </ol>
 
   <h2 id="choose-a-reference-frontend" data-toc-label="Reference frontends">Choose a reference frontend</h2>

@@ -6,15 +6,14 @@
   <h1>Direct HTTP API</h1>
   <p class="article-lead">Use Direct HTTP to read a device's state, change its configuration, stream motion events, or collect raw CSI on the local network.</p>
 
-  <div class="note"><strong>One protocol, two transports.</strong> MQTT uses the same resources, operations, validation rules, and result codes; only how messages travel differs. Read <code>capabilities</code> to see what the connected firmware supports.</div>
+  <div class="note"><strong>One protocol, two transports.</strong> Direct HTTP and <a href="/sdk/mqtt-api/">MQTT</a> share a JSON format, validation rules, and result codes. Each transport advertises its own supported resources and operations in <code>capabilities</code>.</div>
 
   <h2 id="connect-to-a-device" data-toc-label="Connect">Connect to a device</h2>
-  <p>Devices announce themselves on the local network with mDNS and DNS-SD (IPv4). Browse <code>_espectre._tcp.local.</code> to find them.</p>
-  <p>Direct HTTP listens on TCP port <code>62587</code> under <code>/espectre/v1</code>. The hostname is <code>espectre-&lt;device-id&gt;.local</code>, or you can use the device's IP address.</p>
-  <p>Every request, even from command-line tools, needs an allowed <code>Origin</code> header. Published firmware accepts <code>https://espectre.dev</code>.</p>
+  <p>Browse <code>_espectre._tcp.local.</code> with DNS-SD over mDNS. Use the advertised hostname or its IPv4 address and the port in the SRV record. Native uses <code>espectre-&lt;device-id&gt;.local</code> and TCP port <code>62587</code>. ESPHome uses the node’s hostname, and its Direct add-on lets you change the port.</p>
+  <p>Replace <code>192.168.1.42:62587</code> in these examples with your device’s address and port. Every request needs an allowed <code>Origin</code> header, even from command-line tools. Published firmware accepts <code>https://espectre.dev</code>.</p>
   <pre class="code"><code>curl -H 'Origin: https://espectre.dev' \
-  http://espectre-&lt;device-id&gt;.local:62587/espectre/v1/capabilities</code></pre>
-  <p>First read <code>capabilities</code>: <code>protocol_version</code>, <code>resources</code>, <code>operations</code>, and <code>events</code> tell you what the device supports. From 3.2.0, the <code>update_sensing</code> operation also lists the sensing <code>fields</code> the device accepts. Newer <code>v1</code> firmware may add fields, so ignore the ones you don't know.</p>
+  http://192.168.1.42:62587/espectre/v1/capabilities</code></pre>
+  <p>Read <code>protocol_version</code>, <code>resources</code>, <code>operations</code>, and <code>events</code> to see what the device supports. Since 3.2.0, the <code>update_sensing</code> operation also lists the sensing <code>fields</code> the device accepts. Newer <code>v1</code> firmware may add fields, so ignore the ones you don't know.</p>
 
   <h2 id="read-resources" data-toc-label="Resources">Read resources</h2>
   <p>A successful <code>GET</code> returns the resource itself. Not every firmware has every resource, so check <code>capabilities</code> first.</p>
@@ -35,15 +34,21 @@
   </table></div>
   <p>Add <code>/espectre/v1</code> before each path. The <a href="https://github.com/francescopace/espectre/blob/main/docs/API.md#resources" target="_blank" rel="noopener">API reference</a> defines every field and which firmware supports each resource.</p>
 
-  <p>Without <code>fields</code>, diagnostics lists the available values with their types and units. Select values with <code>{"fields":["traffic_tx_pps","csi_hw_error_total"]}</code>, or <code>["*"]</code> for all. In a GET request, pass the array URL-encoded in the <code>fields</code> query parameter. The answer includes <code>timestamp_ms</code> and <code>uptime</code>; missing values are <code>null</code>.</p>
+  <p>Without <code>fields</code>, diagnostics lists the available values with their types and units. Pass a URL-encoded JSON array in the <code>fields</code> query parameter to select values, or use <code>["*"]</code> for all. The response includes <code>timestamp_ms</code> and <code>uptime</code>. Missing values are <code>null</code>.</p>
+  <pre class="code"><code>curl -G -H 'Origin: https://espectre.dev' \
+  --data-urlencode 'fields=["traffic_tx_pps","csi_hw_error_total"]' \
+  http://192.168.1.42:62587/espectre/v1/diagnostics</code></pre>
 
   <h2 id="run-operations" data-toc-label="Operations">Run operations</h2>
-  <p>Send request bodies as JSON with <code>Content-Type: application/json</code>. Unknown fields are rejected. A completed change returns HTTP <code>200</code>; work that is queued, or that disconnects the device, returns <code>202</code> once started.</p>
+  <p>Send request bodies as JSON with <code>Content-Type: application/json</code>. The device rejects unknown fields. This example changes the threshold on a device that lists <code>threshold</code> under <code>update_sensing</code>.</p>
   <pre class="code"><code>curl -X PATCH \
   -H 'Origin: https://espectre.dev' \
   -H 'Content-Type: application/json' \
-  -d '{"detector":"high_accuracy","threshold":0.5}' \
-  http://espectre-&lt;device-id&gt;.local:62587/espectre/v1/sensing</code></pre>
+  -d '{"threshold":0.5}' \
+  http://192.168.1.42:62587/espectre/v1/sensing</code></pre>
+  <p>Check <code>accepted</code> and <code>code</code> in the JSON result. A successful change returns HTTP <code>200</code> for immediate work or <code>202</code> for background work or a disconnect. Either status can also carry <code>accepted: false</code> with <code>unavailable</code> or <code>internal_error</code>. Some operations return extra output in <code>data</code>.</p>
+  <pre class="code"><code>{"accepted":true,"code":"ok","message":"threshold updated"}</code></pre>
+  <p>To change motion hit counts, send <code>motion_on_hits</code> and <code>motion_off_hits</code> together. Use the inclusive range in <code>capabilities.limits.motion_hits</code>. If the device supports both fields and omits the range, use 1 through 20.</p>
   <div class="table-wrap"><table>
     <thead><tr><th>Method and path</th><th>Operation</th></tr></thead>
     <tbody>
@@ -58,19 +63,18 @@
       <tr><td><code>POST /ota/updates</code></td><td>Start an update from a firmware channel</td></tr>
     </tbody>
   </table></div>
-  <p>Every change returns a result object, sometimes with extra output in <code>data</code>.</p>
-  <pre class="code"><code>{"accepted":true,"code":"ok","message":"operation accepted","data":{}}</code></pre>
 
   <h2 id="follow-live-events" data-toc-label="Live events">Follow live events</h2>
-  <p><code>GET /espectre/v1/events</code> opens a Server-Sent Events stream in JSON. It sends the resource updates and events listed in <code>capabilities</code>, such as <code>health</code>, <code>device</code>, <code>sensing</code>, <code>wifi</code>, <code>ota</code>, <code>motion</code>, and <code>fault</code>. Missed events are not resent: after reconnecting, read the resources again.</p>
+  <p><code>GET /espectre/v1/events</code> opens a Server-Sent Events stream with JSON data. It sends the resource updates and events listed in <code>capabilities</code>, such as <code>health</code>, <code>device</code>, <code>sensing</code>, <code>wifi</code>, <code>ota</code>, <code>motion</code>, and <code>fault</code>. Slow clients can miss motion events. The device does not replay missed events, so read the resources again after reconnecting.</p>
   <pre class="code"><code>curl -N -H 'Origin: https://espectre.dev' \
-  http://espectre-&lt;device-id&gt;.local:62587/espectre/v1/events</code></pre>
-  <p>A motion event has the time of the decision, the state, and the score:</p>
+  http://192.168.1.42:62587/espectre/v1/events</code></pre>
+  <p>The JSON data for a motion event includes the time of the decision, the state, and the score.</p>
   <pre class="code"><code>{"timestamp_ms":42000,"state":"motion","score":0.7312}</code></pre>
 
   <h2 id="collect-raw-csi" data-toc-label="Raw CSI">Collect raw CSI</h2>
-  <p><code>GET /espectre/v1/csi</code> opens a binary CSI stream if <code>capabilities.features.csi</code> is true. Only one stream can be open at a time, and closing it ends the capture. While it is open, motion and other derived events stop. Capture and traffic keep running, and resource events stay published. Changes that conflict with it return HTTP <code>409</code>.</p>
-  <p>If opening the stream returns <code>409</code> during an access point change, retry after the change finishes. Native, Matter, and SDK frontends that report pin status reject new streams while verifying the new access point or restoring the previous one.</p>
+  <p>Check <code>capabilities.features.csi</code> for stream support. Enable sensing and make sure it is running before opening <code>GET /espectre/v1/csi</code>. With external traffic, start the sender first.</p>
+  <p>Only one stream can be open at a time. Motion and other derived events pause on every transport. Capture, traffic, and resource updates continue. Sensing, Wi-Fi, or OTA changes return HTTP <code>409</code> while the stream is open.</p>
+  <p>If opening the stream returns <code>409</code>, check for paused sensing, an active or closing stream, or a pending Wi-Fi change. Wait for any access point verification or rollback to finish. After closing a stream, wait for sensing to resume before trying again.</p>
   <div class="note"><strong>The CSI stream is binary.</strong> Each frame starts with a 60-byte stream prefix, followed by a 64-byte CSI V8 record header and the CSI payload. Multi-byte fields are little-endian. If <code>capabilities.csi.usb_serial_jtag</code> is true, a client can receive the same frames over native USB while keeping the HTTP request open. See the <a href="https://github.com/francescopace/espectre/blob/main/docs/API.md#csi-collection" target="_blank" rel="noopener">CSI collection reference</a> for USB negotiation.</div>
 
   <h2 id="handle-errors-and-security" data-toc-label="Errors and security">Handle errors and security</h2>

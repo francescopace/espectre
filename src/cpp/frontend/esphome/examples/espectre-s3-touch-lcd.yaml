@@ -12,6 +12,9 @@
 # - LCD_RST: GPIO40
 # - LCD_BL:  GPIO46
 
+substitutions:
+  example_config: espectre-s3-touch-lcd.yaml
+
 packages:
   base: !include espectre-s3.yaml
 

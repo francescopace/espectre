@@ -281,7 +281,7 @@ On ESPHome 2026.12 or later, Wi-Fi Raw senders using the built-in component can 
 
 With SDK 3.2.3 or later, Direct reports the smaller of the built-in component’s `MOTION_HITS_MAX` and the active runtime limit in `capabilities.limits.motion_hits`. Upgrading the SDK alone leaves older components at 1 through 20. SDK 3.2.0 through 3.2.2 omit the range from [capabilities](../../../../docs/API.md#capabilities) and work only with components that require at most 20 hits.
 
-With SDK 3.2.2 or later, Device settings can scan for access points and set or clear a BSSID pin. SDK 3.2.0 and 3.2.1 provide read-only Wi-Fi status. The add-on saves the pin once the device connects to the selected access point and obtains an IPv4 address. A timeout restores the previous pin. Opening a raw CSI stream during verification or rollback returns HTTP `409`. Retry once the change finishes.
+Scanning for access points and setting or clearing a BSSID pin in Device settings requires `espectre_direct` from ESPectre 3.2.3 or later and SDK 3.2.2 or later. Upgrading the SDK alone leaves older add-ons with read-only Wi-Fi status. The add-on saves the pin once the device connects to the selected access point and obtains an IPv4 address. A timeout restores the previous pin. Opening a raw CSI stream during verification or rollback returns HTTP `409`. Retry once the change finishes.
 
 The device name, Wi-Fi credentials, and MQTT are not available through the add-on. Manage them in the YAML.
 

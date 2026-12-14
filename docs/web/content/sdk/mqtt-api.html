@@ -6,11 +6,12 @@
   <h1>MQTT API</h1>
   <p class="article-lead">Native firmware publishes device state and motion events through an MQTT broker. Clients can also see whether the device is online and send commands.</p>
 
-  <div class="note"><strong>One protocol, two transports.</strong> Messages, operations, validation rules, and result codes are the same as in Direct HTTP. Only the delivery changes: topics instead of paths, and a broker instead of HTTP responses.</div>
+  <div class="note"><strong>One protocol, two transports.</strong> MQTT and <a href="/sdk/http-api/">Direct HTTP</a> share a JSON format, validation rules, and result codes. Check the MQTT <code>capabilities</code> topic for the operations available through the broker.</div>
 
   <h2 id="find-the-device-topic" data-toc-label="Topic root">Find the device topic</h2>
-  <p>By default, each device publishes under <code>espectre/v1/devices/&lt;device-id&gt;</code>. A custom topic prefix replaces the first part; the device ID always comes last. Subscribe to the retained <code>capabilities</code> topic first to see what the device supports.</p>
-  <pre class="code"><code>mosquitto_sub -h &lt;broker&gt; \
+  <p>By default, each device publishes under <code>espectre/v1/devices/&lt;device-id&gt;</code>. A custom topic prefix replaces <code>espectre/v1/devices</code>. Subscribe to the retained <code>capabilities</code> messages to find the device ID in each topic.</p>
+  <p>Replace <code>broker.local</code> and <code>0123456789abcdef</code> in these examples with your broker and device ID. Add the authentication and TLS options your broker requires.</p>
+  <pre class="code"><code>mosquitto_sub -h broker.local \
   -t 'espectre/v1/devices/+/capabilities' -v</code></pre>
   <p>Native firmware includes the MQTT API, and SDK products can add it with the MQTT adapter. ESPHome and Matter use their own protocols.</p>
 
@@ -22,29 +23,31 @@
       <tr><td><code>device</code></td><td>yes</td><td>Device identity and build</td></tr>
       <tr><td><code>capabilities</code></td><td>yes</td><td>Protocol version and supported features</td></tr>
       <tr><td><code>sensing</code></td><td>yes</td><td>Sensing state, readiness, detector, and controls</td></tr>
-      <tr><td><code>wifi</code></td><td>yes</td><td>Radio state, without network names or addresses</td></tr>
+      <tr><td><code>wifi</code></td><td>yes</td><td>Radio state and the connected access point’s BSSID</td></tr>
       <tr><td><code>ota</code></td><td>yes</td><td>Firmware update state</td></tr>
-      <tr><td><code>motion</code></td><td>no</td><td>Motion event, one per decision</td></tr>
+      <tr><td><code>motion</code></td><td>no</td><td>Latest detector decision, timestamp, and score</td></tr>
       <tr><td><code>fault</code></td><td>no</td><td>Error event</td></tr>
       <tr><td><code>commands/result</code></td><td>no</td><td>Result of a command</td></tr>
     </tbody>
   </table></div>
-  <p>Home Assistant also uses <code>health</code> to know if the device is online. If the device drops off without saying goodbye, the broker publishes its offline message (MQTT Last Will). There is no separate heartbeat besides MQTT keepalive.</p>
-  <pre class="code"><code>mosquitto_sub -h &lt;broker&gt; \
-  -t 'espectre/v1/devices/&lt;device-id&gt;/#' -v</code></pre>
+  <p>Each detector evaluation produces a motion event. If delivery falls behind, the device can replace a pending event with a newer one. Use the timestamps to track decisions over time.</p>
+  <p>Home Assistant uses <code>health</code> to check availability. If the device disconnects unexpectedly, the broker publishes its offline message (MQTT Last Will). There is no separate heartbeat besides MQTT keepalive.</p>
+  <pre class="code"><code>mosquitto_sub -h broker.local \
+  -t 'espectre/v1/devices/0123456789abcdef/#' -v</code></pre>
 
   <h2 id="send-a-command" data-toc-label="Commands">Send a command</h2>
-  <p>Publish JSON commands to <code>commands/request</code>. Each one needs a unique <code>command_id</code> and a <code>command</code>; parameters go at the top level too.</p>
-  <pre class="code"><code>mosquitto_pub -h &lt;broker&gt; \
-  -t 'espectre/v1/devices/&lt;device-id&gt;/commands/request' \
+  <p>Subscribe to <code>commands/result</code> before publishing to <code>commands/request</code> so you don’t miss the reply. The subscription above includes the result topic. Leave it running and send the command from a second terminal.</p>
+  <p>Put <code>command_id</code>, <code>command</code>, and the parameters at the top level of the JSON object. Use a unique ID of 1 to 64 characters. Allowed characters are ASCII letters, digits, <code>_</code>, <code>-</code>, <code>.</code>, and <code>:</code>.</p>
+  <pre class="code"><code>mosquitto_pub -h broker.local \
+  -t 'espectre/v1/devices/0123456789abcdef/commands/request' \
   -m '{"command_id":"cmd-42","command":"update_sensing","threshold":0.5}'</code></pre>
-  <p>Subscribe to <code>commands/result</code> before publishing, so you don't miss the reply. It repeats <code>command_id</code> and <code>command</code>, and says whether the device accepted the request:</p>
+  <p>Match the reply by <code>command_id</code> and <code>command</code>. Check <code>accepted</code> and <code>code</code> to determine the outcome. The message text can vary by firmware.</p>
   <pre class="code"><code>{
   "command_id":"cmd-42",
   "command":"update_sensing",
   "accepted":true,
   "code":"ok",
-  "message":"sensing updated"
+  "message":"threshold updated"
 }</code></pre>
   <div class="table-wrap"><table>
     <thead><tr><th>Command</th><th>Parameters</th><th>Purpose</th></tr></thead>
@@ -57,14 +60,16 @@
       <tr><td><code>start_ota</code></td><td>optional <code>channel</code></td><td>Start an update from a firmware channel</td></tr>
     </tbody>
   </table></div>
+  <p>For <code>update_sensing</code>, check the advertised <code>fields</code>. Send <code>motion_on_hits</code> and <code>motion_off_hits</code> together, within <code>capabilities.limits.motion_hits</code>. If the device accepts both fields and omits the range, use 1 through 20.</p>
   <p>A command can be at most 2,048 bytes. A command outside the MQTT list returns <code>accepted: false</code> with code <code>forbidden</code>. An operation this firmware leaves out of its capabilities returns <code>unsupported</code>. Other errors use the same codes as HTTP.</p>
 
   <h2 id="what-needs-direct-http" data-toc-label="HTTP only">What needs Direct HTTP</h2>
-  <p>MQTT cannot change the broker settings, list nearby devices, or stream raw CSI. Use Direct HTTP or Device settings for those. For diagnostics, send <code>read_diagnostics</code> with the <code>fields</code> you want.</p>
+  <p>Use Direct HTTP to discover nearby devices, scan or select Wi-Fi access points, clear Wi-Fi credentials, configure the broker, or stream raw CSI. In the browser, use <a href="/tools/device-settings/">Device settings</a> for Wi-Fi and MQTT and the <a href="/tools/csi-visualizer/">CSI visualizer</a> for live CSI.</p>
   <p>The Home Assistant discovery messages under <code>homeassistant/</code> are separate from the ESPectre topics above.</p>
 
   <h2 id="protect-the-broker" data-toc-label="Privacy and security">Protect the broker</h2>
-  <p>The MQTT <code>wifi</code> message leaves out the network name, access point, and IP address. Other messages still include the device ID, your device label, movement data, and diagnostics. Limit who can use the broker, and give each device its own credentials.</p>
+  <p>The retained <code>wifi</code> message reports the connected access point’s MAC address in <code>bssid</code> when known. It omits the SSID, pinned BSSID, and IP address. The retained <code>sensing</code> message can expose a configured unicast MAC address in <code>traffic_generator_target_mac</code>.</p>
+  <p>Subscribers can also see device IDs, labels, movement data, and diagnostics. Restrict who can read and publish to each topic, and give each device its own credentials.</p>
   <p>Use <code>mqtt</code> (unencrypted) only with a trusted local broker, and <code>mqtts</code> for TLS with hostname checking. MQTT over WebSockets is not supported.</p>
 
   <h2 id="protocol-reference" data-toc-label="Protocol reference">Protocol reference</h2>

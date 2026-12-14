@@ -34,7 +34,7 @@
     <div><strong><code>shutdown()</code></strong><span>release runtime</span></div>
   </div>
   <p>Create the default Wi-Fi station and event loop first. If you can, call <code>setup()</code> before connecting to Wi-Fi, so the runtime can configure the radio for CSI when the station starts. Call <code>setup()</code>, <code>loop()</code>, the controls, and <code>shutdown()</code> from one task. Listener callbacks run on that same task and must return quickly; hand network publishing, flash writes, and other blocking work to another task.</p>
-  <p>If <code>setup()</code> fails, nothing is configured, so you can fix the configuration and retry. Controls return <code>false</code> when a value is invalid, a feature is unavailable, or the change is refused. Errors that happen later arrive through <code>on_runtime_fault()</code>.</p>
+  <p>If <code>setup()</code> fails, the controller keeps your settings. Fix the cause and retry <code>setup()</code>. Controls return <code>false</code> when a value is invalid, a feature is unavailable, or the change is refused. Errors that happen later arrive through <code>on_runtime_fault()</code>.</p>
 
   <h2 id="three-layer-architecture">Three-layer architecture</h2>
   <p>Dependencies go one way: frontend → runtime → core. A product usually replaces the frontend and reuses the other two layers.</p>

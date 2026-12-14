@@ -133,7 +133,7 @@ If you have no Wi-Fi code yet, use `StandaloneWifiService` from `espectre_servic
 - Set `StandaloneWifiConfig::band_policy` from `RuntimeConfig::wifi_band_policy`: the service defaults to 2.4 GHz.
 - The `ssid`, `password`, and `bssid` strings must stay valid until shutdown.
 - After `max_retry` quick reconnects (default 8), it waits 30 seconds and tries again, until it connects or shuts down.
-- Shut down the runtime first, then the service.
+- Call `shutdown()` on the controller first. A send may still be in progress. Keep calling the controller's `loop()` until `traffic_allows_radio_work()` returns `true`, then shut down the Wi-Fi service.
 
 ### Recommended project configuration
 
@@ -281,7 +281,7 @@ These are the rules every integration needs. The [integration reference](../src/
 
 ### Lifecycle
 
-Call `set_config()`, `setup(listener)`, `loop()` repeatedly, and `shutdown()`. Check every `bool` result. `set_config()` fails while the runtime is running, so shut down first. A failed setup can be retried, and the configuration survives `shutdown()`.
+Call `set_config()`, `setup(listener)`, `loop()` repeatedly, and `shutdown()`. Check every `bool` result. `set_config()` fails while the runtime is running, so shut down first. If `setup()` fails, the controller keeps your settings. Fix the cause and retry `setup()`. The configuration also survives `shutdown()`.
 
 While the runtime is running, read `effective_config()` for the settings in use, including the resolved threshold. Use the setters for live changes. Edits through `config()` take effect at the next setup. Before setup and after shutdown, `effective_config()` returns those staged settings.
 
