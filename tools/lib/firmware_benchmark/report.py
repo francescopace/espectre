@@ -19,6 +19,7 @@ from tools.lib.firmware_benchmark.analysis import LOG_TIMESTAMP_RE
 from tools.lib.firmware_benchmark.models import (
     BenchmarkCase,
     BenchmarkResult,
+    BuildMetrics,
     CASES,
     CHIP_LABELS,
     CommandResult,
@@ -352,6 +353,22 @@ def write_benchmark_artifacts(
         },
     )
 
+def report_passed(results: Sequence[BenchmarkResult], expected_cases: Sequence[BenchmarkCase]) -> bool:
+    """Require a passing result for every expected case, including pending updates."""
+    return (
+        len(results) == len(expected_cases)
+        and {result.case for result in results} == set(expected_cases)
+        and all(result.status == "PASS" for result in results)
+    )
+
+
+def _partition_free_percent(build: BuildMetrics) -> float | None:
+    # ESP-IDF logs a rounded percentage. Use the same byte counts before and after a resume.
+    if build.partition_free_bytes is not None and build.partition_total_bytes:
+        return build.partition_free_bytes * 100.0 / build.partition_total_bytes
+    return build.partition_free_percent
+
+
 def render_report(
     chip: str,
     port: str,
@@ -364,11 +381,13 @@ def render_report(
     source_changed_during_run: bool = False,
 ) -> str:
     chip_label = CHIP_LABELS[chip]
-    overall = (
-        "PASS"
-        if len(results) == len(expected_cases) and all(result.status == "PASS" for result in results)
-        else "FAIL"
-    )
+    overall = "PASS" if report_passed(results, expected_cases) else "FAIL"
+    # Persist the outstanding selection across filtered updates and resumes.
+    # Only the report needs placeholders. Raw artifacts contain measured cases.
+    reported = {result.case for result in results}
+    pending = [BenchmarkResult(case=case, status="PENDING") for case in expected_cases if case not in reported]
+    if pending:
+        results = merge_report_results(results, pending)
 
     def format_summary_bytes(value: int | None) -> str:
         if value is None:
@@ -446,7 +465,7 @@ def render_report(
                     f"**{result.status}**",
                     format_number(runtime.occupancy_mean, "%"),
                     format_summary_bytes(build.firmware_size_bytes),
-                    format_summary_partition_free(build.partition_free_bytes, build.partition_free_percent),
+                    format_summary_partition_free(build.partition_free_bytes, _partition_free_percent(build)),
                     format_number(runtime.runtime_load_mean, "%"),
                     format_summary_bytes(runtime.heap_min),
                 ]
@@ -852,10 +871,7 @@ def parse_report_results(text: str) -> list[BenchmarkResult]:
         build.ram_used_bytes = parse_report_bytes(metric("Build RAM used", "N/A"))
         if build.partition_used_bytes is not None and build.partition_free_bytes is not None:
             build.partition_total_bytes = build.partition_used_bytes + build.partition_free_bytes
-            if build.partition_total_bytes > 0:
-                build.partition_free_percent = (
-                    build.partition_free_bytes * 100.0
-                ) / build.partition_total_bytes
+            build.partition_free_percent = _partition_free_percent(build)
 
         if "Startup state" in metric_rows:
             runtime.startup_state = metric("Startup state")

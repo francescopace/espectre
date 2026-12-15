@@ -38,6 +38,7 @@ from tools.lib.firmware_benchmark.report import (
     benchmark_source_change_warning,
     load_report_results,
     merge_report_results,
+    report_passed,
     report_path_for_chip,
     repository_state,
     write_benchmark_artifacts,
@@ -131,12 +132,12 @@ def main() -> int:
     report_mode.add_argument(
         "--update",
         action="store_true",
-        help="Preserve existing report cases and replace only rerun results",
+        help="Rerun selected cases and preserve existing results outside the selection",
     )
     report_mode.add_argument(
         "--resume",
         action="store_true",
-        help="Preserve passing report cases and rerun only failed or missing cases",
+        help="Preserve passing report cases and rerun failed, pending, or missing cases",
     )
     parser.add_argument(
         "--artifacts-dir",
@@ -161,28 +162,22 @@ def main() -> int:
         parser.error("the selected frontend and detector do not define a benchmark case")
 
     report_path = report_path_for_chip(args.chip)
-    preserve_existing = args.update or args.resume
     supported_cases = set(select_cases(chip=args.chip))
-    existing_results = (
-        [
-            result
-            for result in load_report_results(report_path)
-            if result.case in supported_cases
+    existing_results = []
+    if args.update or args.resume:
+        # A previous PASS must not stand in for a pending case after an interrupted update.
+        existing_results = [
+            result for result in load_report_results(report_path)
+            if result.case in supported_cases and not (args.update and result.case in requested_cases)
         ]
-        if preserve_existing
-        else []
-    )
+    expected_cases = expected_preserved_cases(existing_results, requested_cases)
     selected_cases = (
         select_resume_cases(requested_cases, existing_results)
         if args.resume
         else requested_cases
     )
     if args.resume and not selected_cases:
-        expected_cases = expected_preserved_cases(existing_results, requested_cases)
-        passed = (
-            len(existing_results) == len(expected_cases)
-            and all(result.status == "PASS" for result in existing_results)
-        )
+        passed = report_passed(existing_results, expected_cases)
         print(f"Chip:     {CHIP_LABELS[args.chip]}")
         print(f"Report:   {report_path.relative_to(REPO_ROOT)}")
         print("Matrix:   no failed or missing selected cases")
@@ -214,7 +209,7 @@ def main() -> int:
     print(f"Artifacts:{' ' * 2}{artifact_dir}")
     print(f"Matrix:   {', '.join(case.label for case in selected_cases)}")
 
-    def write_current_report() -> Path:
+    def write_current_report() -> tuple[Path, bool]:
         nonlocal revision_provenance_reason
         nonlocal source_changed_during_run, source_change_warning_printed
         state_now = repository_state()
@@ -231,34 +226,17 @@ def main() -> int:
                 if revision_provenance_reason not in result.reasons:
                     result.reasons.append(revision_provenance_reason)
                     result.status = "FAIL"
-        if preserve_existing:
-            report_results = merge_report_results(existing_results, results)
-            expected_cases = (
-                expected_preserved_cases(existing_results, requested_cases)
-                if args.resume
-                else tuple(result.case for result in report_results)
-            )
-            destination = write_report(
-                args.chip,
-                args.port,
-                started_at,
-                report_results,
-                expected_cases,
-                repository_state_start=repository_state_start,
-                repository_state_end=state_now,
-                source_changed_during_run=source_changed_during_run,
-            )
-        else:
-            destination = write_report(
-                args.chip,
-                args.port,
-                started_at,
-                results,
-                selected_cases,
-                repository_state_start=repository_state_start,
-                repository_state_end=state_now,
-                source_changed_during_run=source_changed_during_run,
-            )
+        report_results = merge_report_results(existing_results, results)
+        destination = write_report(
+            args.chip,
+            args.port,
+            started_at,
+            report_results,
+            expected_cases,
+            repository_state_start=repository_state_start,
+            repository_state_end=state_now,
+            source_changed_during_run=source_changed_during_run,
+        )
         write_benchmark_artifacts(
             artifact_dir,
             chip=args.chip,
@@ -269,7 +247,7 @@ def main() -> int:
             repository_state_end=state_now,
             source_changed_during_run=source_changed_during_run,
         )
-        return destination
+        return destination, report_passed(report_results, expected_cases)
 
     try:
         def record_direct_result(result: BenchmarkResult) -> None:
@@ -311,7 +289,7 @@ def main() -> int:
             if micro_result.status != "PASS":
                 raise BenchmarkCaseFailed(micro_result)
     except BenchmarkCaseFailed as failure:
-        destination = write_current_report()
+        destination, _ = write_current_report()
         print(
             f"\n{failure.result.case.label} failed; stopping the benchmark at the "
             "first failed case.",
@@ -325,15 +303,7 @@ def main() -> int:
         write_current_report()
         return 130
 
-    destination = write_current_report()
-    final_results = merge_report_results(existing_results, results) if preserve_existing else list(results)
-    if args.resume:
-        final_expected_cases = expected_preserved_cases(existing_results, requested_cases)
-    elif args.update:
-        final_expected_cases = tuple(result.case for result in final_results)
-    else:
-        final_expected_cases = selected_cases
-    passed = all(result.status == "PASS" for result in final_results) and len(final_results) == len(final_expected_cases)
+    destination, passed = write_current_report()
     print(f"\nWrote {destination}")
     print(f"Overall result: {'PASS' if passed else 'FAIL'}")
     return 0 if passed else 1

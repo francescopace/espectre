@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 
 import pytest
 
@@ -363,3 +364,88 @@ def test_main_requires_explicit_port(monkeypatch, port_args) -> None:
         bench.main()
 
     assert exc_info.value.code == 2
+
+
+@pytest.mark.parametrize("with_history", [False, True])
+@pytest.mark.parametrize("completed", [0, 1])
+def test_interrupted_update_resumes_only_pending_cases(tmp_path, monkeypatch, with_history, completed):
+    state = RepositoryState("revision", False, "fingerprint")
+    monkeypatch.setattr(bench, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(benchmark_report, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(bench, "repository_state", lambda: state)
+    monkeypatch.setattr(bench, "require_benchmark_prerequisites", lambda _cases: None)
+    recorded = []
+    monkeypatch.setattr(
+        bench, "write_benchmark_artifacts",
+        lambda *_args, results, **_kwargs: recorded.append([row.case for row in results]),
+    )
+    requested = bench.select_cases("native", chip="c5")
+    retained = bench.select_cases("micro", chip="c5") if with_history else ()
+    report_path = bench.report_path_for_chip("c5")
+    if with_history:
+        previous = requested + retained
+        bench.write_report(
+            "c5", "/dev/cu.test", datetime.now(), [BenchmarkResult(case=case, status="PASS") for case in previous],
+            previous, repository_state_start=state,
+        )
+
+    def interrupt(cases, _chip, _port, *, on_result):
+        assert cases == requested
+        for case in cases[:completed]:
+            on_result(BenchmarkResult(case=case, status="PASS"))
+            assert "Overall result: **FAIL**" in report_path.read_text(encoding="utf-8")
+        raise KeyboardInterrupt
+
+    argv = ["benchmark_firmware.py", "--chip", "c5", "--port", "/dev/cu.test", "--frontend", "native"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--update"])
+    monkeypatch.setattr(bench, "run_direct_frontend_cases_safely", interrupt)
+    assert bench.main() == 130
+    assert "Overall result: **FAIL**" in report_path.read_text(encoding="utf-8")
+    assert recorded[-1] == list(requested[:completed])
+    interrupted = bench.load_report_results(report_path)
+    assert tuple(row.case for row in interrupted) == requested + retained
+    assert tuple(row.case for row in interrupted if row.status == "PENDING") == requested[completed:]
+    assert tuple(row.case for row in interrupted if row.status == "PASS") == requested[:completed] + retained
+
+    def resume(cases, _chip, _port, *, on_result):
+        assert cases == requested[completed:]
+        results = [BenchmarkResult(case=case, status="PASS") for case in cases]
+        for result in results:
+            on_result(result)
+        return results
+
+    monkeypatch.setattr(sys, "argv", [*argv, "--resume"])
+    monkeypatch.setattr(bench, "run_direct_frontend_cases_safely", resume)
+    assert bench.main() == 0
+    assert "Overall result: **PASS**" in report_path.read_text(encoding="utf-8")
+    assert tuple(row.case for row in bench.load_report_results(report_path)) == requested + retained
+
+
+@pytest.mark.parametrize("operation", ["--update", "--resume"])
+def test_filtered_run_cannot_hide_a_pending_profile(tmp_path, monkeypatch, operation):
+    state = RepositoryState("revision", False, "fingerprint")
+    monkeypatch.setattr(bench, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(benchmark_report, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(bench, "repository_state", lambda: state)
+    monkeypatch.setattr(bench, "require_benchmark_prerequisites", lambda _cases: None)
+    monkeypatch.setattr(bench, "write_benchmark_artifacts", lambda *_args, **_kwargs: None)
+    requested = bench.select_cases("native", chip="c5")
+    completed = BenchmarkResult(case=requested[0], status="PASS")
+    path = bench.write_report(
+        "c5", "/dev/cu.test", datetime.now(), [completed], requested, repository_state_start=state,
+    )
+
+    def rerun(cases, _chip, _port, *, on_result):
+        assert operation == "--update"
+        assert cases == requested[:1]
+        on_result(completed)
+        return [completed]
+
+    monkeypatch.setattr(bench, "run_direct_frontend_cases_safely", rerun)
+    monkeypatch.setattr(sys, "argv", [
+        "benchmark_firmware.py", "--chip", "c5", "--port", "/dev/cu.test",
+        "--frontend", "native", "--detector", "lightweight", operation,
+    ])
+    assert bench.main() == 1
+    assert "Overall result: **FAIL**" in path.read_text(encoding="utf-8")
+    assert bench.select_resume_cases(requested, bench.load_report_results(path)) == requested[1:]

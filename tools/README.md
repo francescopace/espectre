@@ -163,7 +163,8 @@ python tools/benchmark_firmware.py --chip c3 --port /dev/cu.usbmodem01
 
 - `--port` must name a serial port. The benchmark rejects empty or whitespace-only values and passes the supplied port unchanged to the CLI.
 - `--duration SECONDS` sets the scored window. The default is 60 seconds. Allow at least 31 seconds for C++ frontends or 37 seconds if Micro-ESPectre will run. These minima leave room for two heap windows on the sampling schedule. Delayed responses can still make a short run inconclusive. Use `--frontend micro --duration 300 --update` for a five-minute heap test.
-- `--resume` keeps passing results and reruns only failed or missing cases. Frontend and detector filters limit what is rerun.
+- `--update` reruns every selected case and preserves results outside the selection. An interrupted run marks outstanding cases as `PENDING` in the report, even if they passed in an earlier run. Raw artifacts contain only measured cases.
+- `--resume` keeps passing results and reruns failed, pending, or missing cases. Frontend and detector filters limit what is rerun. Duration and controller checks apply only to the remaining cases. The overall result stays `FAIL` while any case in the report is pending or failed.
 - On ESP32-S2 (USB CDC), the benchmark pauses before each flash so you can put the board in download mode. In non-interactive runs, prepare it beforehand.
 
 Optional settings:
@@ -190,7 +191,7 @@ Optional settings:
 - The run stops at the first failed case, writes a partial report, and succeeds only if every case passes. It never retries a flash or power-cycles the board.
 - Detailed, anonymized data (Direct samples and events, firmware hashes, analysis, and a manifest) goes to `data/untracked/firmware_benchmarks/<run-id>/`. No serial logs, credentials, onboarding data, device IDs, or local addresses are stored.
 - The report records the Git revision and source fingerprint at start and end. A revision change during the run invalidates it; a fingerprint change alone is a warning.
-- With `--update` or `--resume`, the report header shows the latest run; check each run's artifact folder for the exact source of kept cases.
+- With `--update` or `--resume`, the report header shows the latest run. Check each run's artifact folder for the exact source of kept cases. The report calculates free partition space from the byte counts on both initial and resumed runs.
 - Artifact schema 5 records `scored_performance_windows` and `initial_loop_max_us`. When Micro's first poll repeats the baseline timestamp, the first fresh sample carries that poll's timing snapshot in `initial_performance` so the analyzer can identify the first complete window. Preserved cases from older reports keep their original timing and are marked as legacy results.
 - Never edit a chip report by hand.
 

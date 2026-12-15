@@ -9,6 +9,7 @@ import json
 
 import pytest
 from tools.lib.firmware_benchmark import report as bench
+from tools.lib.firmware_benchmark.build import parse_build_metrics
 from tools.lib.firmware_benchmark.models import (
     BenchmarkCase,
     BenchmarkResult,
@@ -158,6 +159,19 @@ def test_report_round_trip_preserves_performance_scope(count, initial, scored):
     assert parsed.scored_performance_windows == count
     assert parsed.initial_loop_max_us == initial
     assert parsed.loop_max_us_max == scored
+
+
+def test_report_round_trip_uses_exact_partition_bytes_for_idf_builds():
+    case = BenchmarkCase("native", "lightweight")
+    result = BenchmarkResult(case=case, status="PASS")
+    result.build_metrics = parse_build_metrics(
+        "Smallest app partition is 0x1e0000 bytes. 0x85640 bytes (27%) free."
+    )
+    started = datetime.fromisoformat("2026-12-14T06:47:28+01:00")
+    original = bench.render_report("c5", "/dev/cu.test", started, [result], [case])
+    resumed = bench.render_report("c5", "/dev/cu.test", started, bench.parse_report_results(original), [case])
+    for report in (original, resumed):
+        assert "533.6 KiB (27.8%)" in report
 
 
 def test_report_round_trip_preserves_reboot_and_settled_heap_diagnostics():
