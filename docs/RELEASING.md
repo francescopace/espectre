@@ -87,6 +87,12 @@ Use an empty destination outside the checkout. The verifier appends the selected
 
 The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.16.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions. The range includes the mDNS versions that ESPHome pins: 1.14.0 in 2026.10 and 1.15.0 in 2026.11. Before raising the upper bound, build Direct with the new version and confirm that `mdns_priv_receive_action` is still called from another source file, so `--wrap` intercepts it.
 
+### SDK source compatibility
+
+For patch and minor releases, verify the [SDK versioning policy](SDK.md#versioning) against the last stable release. The C++ Unit Tests job runs [released consumer tests](../test/cpp/README.md#sdk-backward-compatibility) against the candidate SDK before packaging. Review any failure against the published API contract.
+
+After a final release, update `sdk_compat_commit` in the [CMake test configuration](../test/cpp/suites/CMakeLists.txt) to the full commit ID of the new release tag and update the version comment. Keep the previous baseline until the release passes. For a major release, document any incompatible changes in the [changelog](CHANGELOG.md) and review which consumer tests still apply.
+
 ### ESP-IDF compatibility checks
 
 Before a release, build the example with every optional service group on all six targets. Use the Docker images in the [SDK compatibility table](SDK.md#esp-idf-compatibility-validation) and any newer image in the [SDK build matrix](../.github/workflows/sdk-component.yml), then record the results in the table.

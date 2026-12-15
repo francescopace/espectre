@@ -455,6 +455,40 @@ add_espectre_test(test_matter_frontend
     LIBRARIES espectre_frontend_matter_testlib
 )
 
+option(ESPECTRE_TEST_SDK_COMPATIBILITY "Run released SDK consumer tests against the current SDK" OFF)
+if(ESPECTRE_TEST_SDK_COMPATIBILITY)
+    find_package(Git REQUIRED)
+    set(sdk_compat_commit d6f731b6d39a089c99de08377315da217aaef336) # 3.2.2
+    set(sdk_compat_dir "${CMAKE_CURRENT_BINARY_DIR}/sdk_compat")
+    file(MAKE_DIRECTORY "${sdk_compat_dir}")
+    add_custom_target(sdk_compatibility)
+
+    # Import only consumer code. SDK headers, libraries, and host shims must all match the checkout.
+    function(extract_sdk_consumer path)
+        get_filename_component(filename "${path}" NAME)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" show "${sdk_compat_commit}:test/cpp/${path}"
+            WORKING_DIRECTORY "${ESPECTRE_REPO_ROOT}"
+            OUTPUT_FILE "${sdk_compat_dir}/${filename}"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+    endfunction()
+
+    function(add_sdk_compat_test name library)
+        extract_sdk_consumer("suites/runtime/test_${name}.cpp")
+        add_espectre_test("sdk_compat_${name}" "${sdk_compat_dir}/test_${name}.cpp" LIBRARIES "${library}")
+        set_tests_properties("sdk_compat_${name}" PROPERTIES LABELS "sdk-compatibility")
+        add_dependencies(sdk_compatibility "sdk_compat_${name}")
+    endfunction()
+
+    # The released generator must compile without implementing any new callbacks.
+    extract_sdk_consumer("support/csi_traffic_fakes.h")
+    add_sdk_compat_test(sdk_surface espectre_runtime_testlib)
+    add_sdk_compat_test(csi_traffic_service espectre_runtime_testlib)
+    add_sdk_compat_test(espectre_protocol espectre_frontend_ota_protocol_testlib)
+    add_sdk_compat_test(runtime_direct_http_bridge espectre_frontend_matter_testlib)
+endif()
+
 # This is intentionally a probe rather than a CTest case: the Python owner
 # suite executes it and compares its JSON with the independent MicroPython
 # registry.

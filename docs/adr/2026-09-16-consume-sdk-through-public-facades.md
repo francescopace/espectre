@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-09-16
-- Updated: 2026-09-23
+- Updated: 2026-12-15
 
 ## Context
 
@@ -23,12 +23,15 @@ Only `ImprovSerialService` moves to shared frontend code, and Native and Matter 
 
 ESPHome's Python validation constants are generated from the public SDK headers. The contract checks validate the generated file, and CMake compares its fingerprint with the selected SDK at configure time.
 
+The [SDK versioning policy](../SDK.md#versioning) allows opt-in additions to stable APIs in patch releases. This lets a frontend use a new capability without requiring changes in other integrations. Existing signatures, defaults, validation limits, and documented behavior must stay compatible. CI compiles and runs consumer tests from a pinned release against the candidate SDK so that changes to the current tests cannot hide regressions in older calls.
+
 ## Decision history
 
 | Date | Direction | Resolution |
 | --- | --- | --- |
 | 2026-09-16 | Public services and MQTT facades; frontends limited to public headers | Accepted |
 | 2026-09-23 | Protocol surface in its own facade | Accepted |
+| 2026-12-15 | Reserve all public API additions for minor releases | Allow opt-in additions in patches and check compatibility with released consumers in CI |
 
 ## Alternatives considered
 

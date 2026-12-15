@@ -218,13 +218,13 @@ Your application owns firmware updates. You can use protocol extensions to expos
 
 Supply your application version explicitly through `EspectreDeviceInfo::firmware_version` and discovery or provisioning configuration. The SDK does not read the ESP-IDF application descriptor to determine it.
 
-`ESPECTRE_SDK_VERSION_STRING` identifies the SDK sources you compiled against. Use the component-wise `ESPECTRE_SDK_VERSION_AT_LEAST(major, minor, patch)` to guard code that needs a given release. Compare the components, not a packed number, because Semantic Versioning components are not limited to two digits.
+`ESPECTRE_SDK_VERSION_STRING` identifies the SDK sources you compiled against. Use `ESPECTRE_SDK_VERSION_AT_LEAST(major, minor, patch)` to guard code that needs a given release. Compare version components individually because each can exceed two digits.
 
-ESPectre uses Semantic Versioning for the published C++ source API:
+ESPectre guarantees source compatibility for the stable C++ API within a major version. Existing integrations must compile unchanged. New callbacks must have default implementations.
 
-- Patch releases preserve source compatibility and documented lifecycle, validation, ownership, threading, capability, and error semantics. Detector coefficients and generated model weights may change when validation gates demonstrate a compatible quality fix; exact floating-point telemetry is not a compatibility guarantee.
-- Minor releases may append fields, add callbacks with default implementations, and add types, functions, or overloads. Existing calls keep their meaning, and removals require a prior deprecation in a released minor version. Enums do not gain values unless their documentation marks them open: `CsiCaptureProfile` and `CsiCapturePolicy` are open so that wider or newer capture formats can arrive in a minor release, so handle values you do not know. `MotionState` is closed.
-- Major releases may remove deprecated APIs or otherwise break source compatibility, with migration notes in `CHANGELOG.md`.
+- Patch releases may include fixes, optimizations, and opt-in additions such as new types, functions, overloads, and appended fields. They preserve existing signatures, overload resolution, defaults, validation limits, and documented lifecycle, ownership, threading, capability, and error semantics. Detector coefficients and generated model weights may change when validation gates demonstrate a compatible quality fix. Exact floating-point telemetry can vary.
+- Minor releases may introduce larger features, deprecate APIs, and add values to enums documented as open. Handle unknown values of `CsiCaptureProfile` and `CsiCapturePolicy`. `MotionState` is closed.
+- Major releases may break source compatibility, with migration notes in `CHANGELOG.md`. Removing a stable API requires prior deprecation in a released minor version.
 - Prerelease and rolling `preview` or `develop` bundles may change before the corresponding final release. The compatibility promise begins at the final numeric release.
 
 The SDK is distributed and consumed as source. It does not promise a stable binary ABI: rebuild the SDK and integration together with the same C++ standard library and ESP-IDF toolchain. Construct public configuration and snapshot structs with their defaults, then assign named fields as shown in this guide; positional aggregate initialization is outside the compatibility contract so new fields can be appended safely.

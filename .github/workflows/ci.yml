@@ -178,6 +178,12 @@ jobs:
           sudo apt-get install -y libssl-dev
           ./test/cpp/run_coverage.sh --ci
 
+      - name: Check SDK backward compatibility
+        run: |
+          cmake -S test/cpp -B test/cpp/build-coverage -DESPECTRE_TEST_SDK_COMPATIBILITY=ON
+          cmake --build test/cpp/build-coverage --target sdk_compatibility --parallel 2
+          ctest --test-dir test/cpp/build-coverage -L '^sdk-compatibility$' --no-tests=error --output-on-failure
+
       - name: Build C++ coverage badge
         if: always() && hashFiles('.cache/reports/coverage/cpp/coverage-summary.json') != ''
         run: |

@@ -21,6 +21,7 @@
 - [x] Publish the initial motion state in Home Assistant as soon as the external ESPHome component is ready, even in an empty room ([#237](https://github.com/francescopace/espectre/issues/237)).
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager so users can configure sensing paths and traffic sources on a map.
 - [x] Keep the SDK’s default limit of 20 motion hits and support up to 255 in Native, Matter, and the external ESPHome component.
+- [x] Check [SDK source compatibility](SDK.md#versioning) in CI by compiling and running selected 3.2.2 tests against the candidate SDK.
 - [x] Check the ESPectre version in signed ESPHome images and show it in the web flasher.
 - [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
 - [ ] Pin a stable ESPHome 2026.12.x release in [requirements.txt](../requirements.txt). Run the [mDNS alignment test](../test/python/contracts/test_ci_pipeline.py) and verify all six examples with the external component.

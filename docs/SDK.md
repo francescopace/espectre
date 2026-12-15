@@ -301,12 +301,15 @@ Check `capabilities()` after setup before you offer a control. A control method 
 
 ### Versioning
 
-The public headers follow Semantic Versioning for source compatibility: patch releases keep documented behavior, minor releases add compatible APIs, and major releases can break them. There is no binary ABI promise, so rebuild the SDK with your firmware.
+ESPectre guarantees source compatibility for the stable C++ API within a major version, starting with final releases. Rebuild the SDK with your firmware on every upgrade. There is no binary ABI guarantee.
 
-- Create configuration and snapshot structs with their defaults and set fields by name, because minor releases can add fields.
-- `CsiCaptureProfile` and `CsiCapturePolicy` can gain values, so handle unknown ones.
-- The core-only interface in `espectre_core_sdk.h` can change in a minor release until the stationary presence detector ships.
-- Detector coefficients can change in fixes, so telemetry values are not bit-exact across releases.
+- **Patch releases** may include fixes, optimizations, and opt-in API additions. Existing integrations must compile unchanged and keep their documented behavior, signatures, defaults, and validation limits. New callbacks must provide a default implementation.
+- **Minor releases** may introduce larger features, deprecate APIs, and extend open enums. Handle unknown values of `CsiCaptureProfile` and `CsiCapturePolicy`.
+- **Major releases** may break stable APIs. See the [changelog](CHANGELOG.md) for migration notes.
+
+Initialize configuration and snapshot structs with their defaults and set fields by name. Compatible releases may append fields. For example, SDK 3.2.3 keeps the limit of 20 motion hits unless the integration opts in to a higher limit.
+
+The core-only detector interface in `espectre_core_sdk.h` may change in a minor release until the stationary presence detector ships. Detector coefficients can change in fixes, so telemetry values are not bit-exact across releases.
 
 Use `ESPECTRE_SDK_VERSION_STRING` to identify the SDK and `ESPECTRE_SDK_VERSION_AT_LEAST(major, minor, patch)` for compile-time checks. Your firmware version (`EspectreDeviceInfo::firmware_version`) and `ESPECTRE_PROTOCOL_VERSION` are separate. To override the packaged version, define all four `ESPECTRE_SDK_VERSION_*` macros.
 
