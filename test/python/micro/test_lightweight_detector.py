@@ -7,6 +7,7 @@ from array import array
 
 import pytest
 
+from config import EXPECTED_CSI_LEN
 from lightweight_detector import LightweightDetector
 import micro_espectre.lightweight_detector as micro_lightweight_module
 from micro_espectre.lightweight_detector import (
@@ -199,6 +200,24 @@ def test_unsigned_lookup_matches_signed_csi_packet_path() -> None:
     )
 
 
+@pytest.mark.parametrize("stream", ("direct", "aggregate"))
+def test_missing_sample_in_either_stream_clears_motion(stream: str) -> None:
+    detector = LightweightDetector(window_size=4, threshold=0.0)
+    packet = bytes([20]) * EXPECTED_CSI_LEN
+    for _ in range(detector.get_window_size()):
+        detector.process_packet(packet)
+    assert detector.is_ready()
+    assert detector.update_state()["state"] == MotionState.MOTION
+
+    # Normal packet gaps affect both streams. Inject a loss in just one feature ring.
+    context = detector._context if stream == "direct" else detector._aggregated_context
+    context.add_missing_slot()
+    assert not detector.is_ready()
+    result = detector.update_state()
+    assert result["state"] == detector.get_state() == MotionState.IDLE
+    assert result["motion_metric"] == detector.get_motion_metric() == 0.0
+
+
 def test_direct_window_features_match_chronological_reference_with_missing_slots() -> None:
     detector = LightweightDetector(window_size=8, enable_hampel=False)
     direct_values = [0.12, 0.31, None, 0.27, 0.49, 0.18, None, 0.42, 0.36]
@@ -294,6 +313,26 @@ def test_startup_evidence_is_bounded() -> None:
     assert _logit(_adapted_from_constant_evidence(40, -20.0)) == pytest.approx(
         detector.TRAIN_IDLE_Q95_LOGIT
     )
+
+
+def test_startup_evidence_stops_at_capacity_and_reopens_for_recalibration() -> None:
+    detector = LightweightDetector(window_size=10)
+    packet = bytes([1]) * EXPECTED_CSI_LEN
+    for _ in range(detector.get_window_size()):
+        detector.process_packet(packet)
+    assert detector.is_ready()
+
+    for _ in range(detector.STARTUP_SAMPLE_LIMIT + 1):
+        detector.update_state()
+    assert len(detector._startup_logits) == detector.STARTUP_SAMPLE_LIMIT
+
+    detector.set_adaptive_threshold(0.5)
+    detector.on_startup_calibration_begin()
+    detector.update_state()
+    assert len(detector._startup_logits) == 1
+    detector.on_startup_calibration_abandoned()
+    detector.update_state()
+    assert not detector._startup_logits
 
 
 def test_uncalibrated_abandon_lets_the_default_settle() -> None:

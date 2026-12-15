@@ -19,6 +19,7 @@
 #include "emulator_csi_replay.h"
 #include "esp_mac.h"
 #include "esp_wifi.h"
+#include "freertos/task.h"
 #include "lwip/inet.h"
 
 using namespace espectre;
@@ -249,8 +250,47 @@ void test_silicon_passes_every_csi_call_to_esp_idf(void) {
   TEST_ASSERT_EQUAL(0, g_uart_mock.driver_install_count);
 }
 
-int main() {
+void test_emulator_starts_one_replay_task_and_keeps_csi_off_the_radio(void) {
+  std::memcpy(g_esp_mac_mock.mac, kEmulatorReplayMacPrefix, sizeof(kEmulatorReplayMacPrefix));
+  // The host scheduler would otherwise enter the UART reader's infinite loop.
+  g_freertos_task_mock.defer_execution = true;
+  TEST_ASSERT_TRUE(emulator_csi_replay_active());
+  wifi_csi_config_t config{};
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, __wrap_esp_wifi_set_csi_config(nullptr));
+  TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_set_csi_config(&config));
+  int context = 0;
+  TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_set_csi_rx_cb(&record_csi, &context));
+  TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_set_csi(false));
+  TEST_ASSERT_EQUAL(0, g_uart_mock.driver_install_count);
+
+  g_freertos_task_mock.create_result = pdFAIL;
+  TEST_ASSERT_EQUAL(ESP_ERR_NO_MEM, __wrap_esp_wifi_set_csi(true));
+  TEST_ASSERT_TRUE(g_freertos_task_mock.pending_function == nullptr);
+  g_freertos_task_mock.create_result = pdPASS;
+  TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_set_csi(true));
+  TEST_ASSERT_TRUE(g_freertos_task_mock.pending_function != nullptr);
+  TEST_ASSERT_TRUE(g_uart_mock.driver_install_count > 0);
+
+  const int installs = g_uart_mock.driver_install_count;
+  const unsigned starts = g_freertos_task_mock.create_calls;
+  TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_set_csi(false));
+  TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_set_csi(true));
+  TEST_ASSERT_EQUAL(installs, g_uart_mock.driver_install_count);
+  TEST_ASSERT_EQUAL(starts, g_freertos_task_mock.create_calls);
+  TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_set_csi_rx_cb(nullptr, nullptr));
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_csi_rx_cb_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_csi_call_count);
+}
+
+int main(int argc, char **argv) {
   using namespace espectre::test;
+  // The factory MAC decision is cached for the lifetime of the process.
+  if (argc == 2 && std::strcmp(argv[1], "--active") == 0) {
+    begin_suite();
+    RUN_TEST(test_emulator_starts_one_replay_task_and_keeps_csi_off_the_radio);
+    return end_suite();
+  }
+  if (argc != 1) return 2;
   begin_suite();
   RUN_TEST(test_parser_decodes_a_complete_frame);
   RUN_TEST(test_parser_drops_a_bad_checksum_and_recovers_on_the_next_frame);

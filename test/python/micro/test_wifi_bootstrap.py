@@ -4,6 +4,7 @@
 
 import importlib
 import importlib.util
+import runpy
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -367,11 +368,16 @@ def test_main_releases_wifi_when_the_application_fails(bootstrap, monkeypatch):
 
 def test_main_hands_the_connected_station_to_the_application(bootstrap, monkeypatch):
     wlan = wlan_with(bootstrap, connected=True)
-    monkeypatch.setattr(bootstrap, "connect_wifi", lambda: wlan)
+    connect = Mock(return_value=wlan)
+    monkeypatch.setattr(bootstrap, "connect_wifi", connect)
+    monkeypatch.setitem(sys.modules, "src.wifi_bootstrap", bootstrap)
     runtime = SimpleNamespace(main=Mock())
     monkeypatch.setitem(sys.modules, "src.runtime_main", runtime)
 
-    bootstrap.main()
+    runpy.run_path(str(ROOT / "main.py"))
+    connect.assert_not_called()
+    runpy.run_path(str(ROOT / "main.py"), run_name="__main__")
 
+    connect.assert_called_once_with()
     runtime.main.assert_called_once_with(wlan)
     assert wlan.active() is True

@@ -138,31 +138,39 @@ def test_firmware_audits_aggregate_target_sboms_by_frontend() -> None:
     assert "verify-sdk-component" in jobs["dispatch-publication"]["needs"]
 
 
+def _python_coverage_report(metrics: dict, packages: dict) -> dict:
+    def counts(values: dict) -> dict:
+        return {
+            "covered_branches": values["branches"],
+            "covered_lines": values["lines"],
+            "num_branches": 100,
+            "num_statements": 100,
+        }
+
+    return {
+        "totals": counts(metrics),
+        "files": {
+            f"{package}/module.py": {"summary": counts(minimums)}
+            for package, minimums in packages.items()
+        },
+    }
+
+
 @pytest.mark.parametrize("failing_metric", [None, "lines", "branches"])
 def test_python_coverage_gate_enforces_each_metric(
     tmp_path: Path,
     failing_metric: str | None,
 ) -> None:
-    minimums = json.loads(PYTHON_COVERAGE_THRESHOLDS.read_text(encoding="utf-8"))["minimums"]
-    measured = dict(minimums)
+    policy = json.loads(PYTHON_COVERAGE_THRESHOLDS.read_text(encoding="utf-8"))
+    minimums = policy["minimums"]
+    data = _python_coverage_report(minimums, policy["packages"])
     failure = None
     if failing_metric:
-        measured[failing_metric] -= 1
-        failure = f"{failing_metric}: {measured[failing_metric]:.2f}% < {minimums[failing_metric]:.2f}%"
+        measured = minimums[failing_metric] - 1
+        data["totals"][f"covered_{failing_metric}"] = measured
+        failure = f"{failing_metric}: {measured:.2f}% < {minimums[failing_metric]:.2f}%"
     report = tmp_path / "coverage.json"
-    report.write_text(
-        json.dumps(
-            {
-                "totals": {
-                    "covered_branches": measured["branches"],
-                    "covered_lines": measured["lines"],
-                    "num_branches": 100,
-                    "num_statements": 100,
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+    report.write_text(json.dumps(data), encoding="utf-8")
 
     result = subprocess.run(
         [sys.executable, "test/python/check_coverage.py", str(report)],
@@ -177,6 +185,26 @@ def test_python_coverage_gate_enforces_each_metric(
         assert failure in result.stdout
     else:
         assert "Python coverage thresholds satisfied." in result.stdout
+
+
+@pytest.mark.parametrize("metric", ["covered_lines", "covered_branches", "missing"])
+def test_python_coverage_gate_rejects_an_undercovered_package(tmp_path: Path, metric: str) -> None:
+    policy = json.loads(PYTHON_COVERAGE_THRESHOLDS.read_text(encoding="utf-8"))
+    for package in policy["packages"]:
+        data = _python_coverage_report(policy["minimums"], policy["packages"])
+        key = f"{package}/module.py"
+        if metric == "missing":
+            del data["files"][key]
+        else:
+            data["files"][key]["summary"][metric] -= 1
+        report = tmp_path / "coverage.json"
+        report.write_text(json.dumps(data), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "test/python/check_coverage.py", str(report)],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 1
+        assert f"{Path(package).name}." in result.stdout
 
 
 def test_web_coverage_gate_uses_canonical_thresholds() -> None:
@@ -267,33 +295,20 @@ def test_coverage_badge_builder_reads_each_report_format(
     cpp_report = tmp_path / "cpp.json"
     web_report = tmp_path / "web.log"
     cpp_thresholds = REPO_ROOT / "test" / "cpp" / "coverage-thresholds.json"
-    python_minimums = json.loads(PYTHON_COVERAGE_THRESHOLDS.read_text(encoding="utf-8"))["minimums"]
-    cpp_minimums = json.loads(cpp_thresholds.read_text(encoding="utf-8"))["segments"]["runtime"]
+    python_policy = json.loads(PYTHON_COVERAGE_THRESHOLDS.read_text(encoding="utf-8"))
+    python_minimums = python_policy["minimums"]
+    cpp_segments = json.loads(cpp_thresholds.read_text(encoding="utf-8"))["segments"]
+    cpp_minimums = cpp_segments["runtime"]
     web_minimums = json.loads(WEB_COVERAGE_THRESHOLDS.read_text(encoding="utf-8"))["minimums"]
     python_metrics = {metric: value + 1 for metric, value in python_minimums.items()}
     cpp_metrics = {metric: value + 1 for metric, value in cpp_minimums.items()}
     web_metrics = {metric: value + 1.25 for metric, value in web_minimums.items()}
     python_report.write_text(
-        json.dumps(
-            {
-                "totals": {
-                    "covered_branches": python_metrics["branches"],
-                    "covered_lines": python_metrics["lines"],
-                    "num_branches": 100,
-                    "num_statements": 100,
-                }
-            }
-        ),
+        json.dumps(_python_coverage_report(python_metrics, python_policy["packages"])),
         encoding="utf-8",
     )
     cpp_report.write_text(
-        json.dumps(
-            {
-                "segments": {
-                    "runtime": cpp_metrics
-                }
-            }
-        ),
+        json.dumps({"segments": {**cpp_segments, "runtime": cpp_metrics}}),
         encoding="utf-8",
     )
     web_report.write_text(
@@ -319,6 +334,10 @@ def test_coverage_badge_builder_reads_each_report_format(
         cpp_report,
         cpp_thresholds,
     ) == expected_cpp_badge
+    failing_cpp = json.loads(cpp_report.read_text(encoding="utf-8"))
+    failing_cpp["segments"]["frontend"]["branches"] -= 1
+    cpp_report.write_text(json.dumps(failing_cpp), encoding="utf-8")
+    assert builder.build_badge("cpp-runtime", cpp_report, cpp_thresholds)["color"] == "e05d44"
     expected_web_badge = {
         "subject": "web coverage",
         "status": f"{web_metrics['lines']:.2f}%",
@@ -357,7 +376,15 @@ def test_coverage_badge_builder_reads_each_report_format(
     assert json.loads(output.read_text(encoding="utf-8")) == expected_python_badge
     assert not summary_path.exists()
 
-    failing_report = json.loads(python_report.read_text(encoding="utf-8"))
+    for package in python_policy["packages"]:
+        failing_report = _python_coverage_report(python_metrics, python_policy["packages"])
+        failing_report["files"][f"{package}/module.py"]["summary"]["covered_branches"] -= 1
+        python_report.write_text(json.dumps(failing_report), encoding="utf-8")
+        assert builder.build_badge(
+            "python", python_report, PYTHON_COVERAGE_THRESHOLDS
+        )["color"] == "e05d44"
+
+    failing_report = _python_coverage_report(python_metrics, python_policy["packages"])
     failing_report["totals"]["covered_lines"] = python_minimums["lines"] - 1
     python_report.write_text(json.dumps(failing_report), encoding="utf-8")
     assert builder.build_badge(

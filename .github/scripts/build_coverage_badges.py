@@ -9,7 +9,11 @@ import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "test"))
+from python.check_coverage import coverage_checks as python_coverage_checks
 
 
 METRIC_ORDER = ("lines", "branches", "functions")
@@ -25,42 +29,28 @@ WEB_SUMMARY_PATTERN = re.compile(
 )
 
 
-def _percentage(covered: int, total: int) -> float:
-    return 100.0 if total == 0 else covered * 100.0 / total
+def _coverage_checks(
+    kind: str, report_path: Path, thresholds_path: Path
+) -> dict[str, tuple[dict[str, float], dict[str, float]]]:
+    policy = json.loads(thresholds_path.read_text(encoding="utf-8"))
+    if policy.get("version") != 1:
+        raise ValueError("unsupported coverage threshold schema")
 
-
-def _load_metrics(kind: str, report_path: Path) -> dict[str, float]:
     if kind == "web":
         match = WEB_SUMMARY_PATTERN.search(report_path.read_text(encoding="utf-8"))
         if match is None:
             raise ValueError("web coverage summary was not found")
-        return {metric: float(match.group(metric)) for metric in METRIC_ORDER}
+        metrics = {metric: float(match.group(metric)) for metric in METRIC_ORDER}
+        return {"overall": (metrics, policy["minimums"])}
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
     if kind == "cpp-runtime":
         return {
-            metric: float(value)
-            for metric, value in report["segments"]["runtime"].items()
+            segment: (report["segments"][segment], minimums)
+            for segment, minimums in policy["segments"].items()
         }
 
-    totals = report["totals"]
-    return {
-        "lines": _percentage(totals["covered_lines"], totals["num_statements"]),
-        "branches": _percentage(
-            totals["covered_branches"], totals["num_branches"]
-        ),
-    }
-
-
-def _load_minimums(kind: str, thresholds_path: Path) -> dict[str, float]:
-    policy = json.loads(thresholds_path.read_text(encoding="utf-8"))
-    if policy.get("version") != 1:
-        raise ValueError("unsupported coverage threshold schema")
-    if kind == "cpp-runtime":
-        minimums = policy["segments"]["runtime"]
-    else:
-        minimums = policy["minimums"]
-    return {metric: float(value) for metric, value in minimums.items()}
+    return python_coverage_checks(report, policy)
 
 
 def _web_checks_failed(report_path: Path) -> bool:
@@ -69,18 +59,19 @@ def _web_checks_failed(report_path: Path) -> bool:
 
 def build_badge(kind: str, report_path: Path, thresholds_path: Path) -> dict:
     """Return one Badgen HTTPS endpoint document."""
-    metrics = _load_metrics(kind, report_path)
-    minimums = _load_minimums(kind, thresholds_path)
-    if set(metrics) != set(minimums):
-        raise ValueError("coverage metrics do not match configured thresholds")
-    passed = all(
-        metrics[metric] + 1e-9 >= minimum for metric, minimum in minimums.items()
-    )
+    checks = _coverage_checks(kind, report_path, thresholds_path)
+    passed = True
+    for metrics, minimums in checks.values():
+        if set(metrics) != set(minimums):
+            raise ValueError("coverage metrics do not match configured thresholds")
+        passed &= all(metrics[metric] + 1e-9 >= minimum for metric, minimum in minimums.items())
     if kind == "web" and _web_checks_failed(report_path):
         passed = False
+    # Keep the published percentage comparable across releases.
+    displayed, _ = checks["runtime" if kind == "cpp-runtime" else "overall"]
     return {
         "subject": BADGE_LABELS[kind],
-        "status": f"{metrics['lines']:.2f}%",
+        "status": f"{displayed['lines']:.2f}%",
         "color": "4c1" if passed else "e05d44",
     }
 
@@ -106,23 +97,21 @@ def main() -> int:
         encoding="utf-8",
     )
     if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
-        metrics = _load_metrics(args.kind, args.report)
-        minimums = _load_minimums(args.kind, args.thresholds)
+        checks = _coverage_checks(args.kind, args.report, args.thresholds)
         with Path(summary_path).open("a", encoding="utf-8") as summary:
             summary.write(f"### {BADGE_LABELS[args.kind]}\n\n")
-            summary.write("| Metric | Coverage | Minimum | Result |\n| --- | ---: | ---: | --- |\n")
-            for metric in METRIC_ORDER:
-                if metric in metrics:
-                    passed = metrics[metric] + 1e-9 >= minimums[metric]
-                    summary.write(f"| {metric} | {metrics[metric]:.2f}% | {minimums[metric]:.2f}% | "
-                                  f"{'Pass' if passed else 'Below threshold'} |\n")
+            summary.write("| Scope | Metric | Coverage | Minimum | Result |\n| --- | --- | ---: | ---: | --- |\n")
+            for scope, (metrics, minimums) in checks.items():
+                for metric in METRIC_ORDER:
+                    if metric in metrics:
+                        passed = metrics[metric] + 1e-9 >= minimums[metric]
+                        summary.write(f"| {scope} | {metric} | {metrics[metric]:.2f}% | {minimums[metric]:.2f}% | "
+                                      f"{'Pass' if passed else 'Below threshold'} |\n")
             if args.kind == "web":
                 summary.write("\nThese totals cover all first-party browser scripts. "
                               "CI also checks individual protected scripts and changed lines.\n")
                 if _web_checks_failed(args.report):
                     summary.write("\n**Web checks failed.** See the web test log for details.\n")
-            else:
-                summary.write("\nUses the existing coverage scope and thresholds; no branch comparison.\n")
     print(args.output)
     return 0
 

@@ -1,7 +1,17 @@
 {
   "minimums": {
     "branches": 70.0,
-    "lines": 80.0
+    "lines": 85.0
+  },
+  "packages": {
+    "src/python/espectre_cli": {
+      "branches": 70.0,
+      "lines": 80.0
+    },
+    "src/python/micro_espectre": {
+      "branches": 80.0,
+      "lines": 90.0
+    }
   },
   "version": 1
 }

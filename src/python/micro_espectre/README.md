@@ -162,8 +162,18 @@ The `Micro-ESPectre > Advanced task scheduling` Kconfig menu controls native HTT
 Run the focused host tests from the repository environment:
 
 ```bash
-.venv/bin/pytest test/python/host/cli/test_traffic_generator.py test/python/micro/test_espectre_cli_micro.py test/python/micro/test_micro_protocol.py -q --tb=short
+.venv/bin/pytest test/python/host/cli/test_traffic_generator.py test/python/micro/test_espectre_cli_micro.py test/python/micro/test_micro_protocol.py test/python/micro/test_runtime_main.py test/python/performance/test_runtime_policy.py -q --tb=short
 ```
+
+Run `./test/python/run_coverage.sh` from the repository root for the full suite. CI checks the [coverage minimums](../../../test/python/coverage-thresholds.json) independently. The Python badge shows overall line coverage and turns red if any check fails.
+
+| Scope | Lines | Branches |
+|---|---:|---:|
+| All Python packages | 85% | 70% |
+| `micro_espectre` | 90% | 80% |
+| `espectre_cli` | 80% | 70% |
+
+The host tests run the device entry point, drive the sensing loop with finite CSI traces, and exercise the sampler adapter with a simulated native module. The [Python coverage configuration](../../../.coveragerc) excludes private settings in `config_local.py`. The native firmware bindings require separate device validation.
 
 Firmware builds use the project wrapper:
 

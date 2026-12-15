@@ -1,5 +1,15 @@
 {
   "segments": {
+    "core": {
+      "branches": 70.0,
+      "functions": 95.0,
+      "lines": 90.0
+    },
+    "frontend": {
+      "branches": 50.0,
+      "functions": 90.0,
+      "lines": 85.0
+    },
     "runtime": {
       "branches": 60.0,
       "functions": 90.0,

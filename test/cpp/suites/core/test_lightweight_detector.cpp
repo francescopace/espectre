@@ -229,10 +229,17 @@ void test_abandoned_calibration_keeps_the_threshold_and_its_adaptation(void) {
   LightweightDetector detector;
   const unsigned packets = detector.get_window_size() +
       LIGHTWEIGHT_SETTLE_BLOCKS * LIGHTWEIGHT_SETTLE_BLOCK_EVALUATIONS;
-  auto run_quiet = [&]() {
+  auto run_quiet = [&](bool collecting = false) {
+    unsigned stored = 0U;
     for (unsigned i = 0U; i < packets; ++i) {
       detector.process_packet(packet, sizeof(packet), nullptr, 0U);
+      // Only ready evaluations consume storage, up to the fixed startup budget.
+      if (collecting && i + 1U >= detector.get_window_size() &&
+          stored < LIGHTWEIGHT_STARTUP_SAMPLE_LIMIT) {
+        ++stored;
+      }
       detector.update_state();
+      TEST_ASSERT_EQUAL(stored, detector.startup_logit_count_);
     }
   };
   detector.on_startup_calibration_complete();
@@ -241,7 +248,7 @@ void test_abandoned_calibration_keeps_the_threshold_and_its_adaptation(void) {
 
   // Settling waits while a calibration collects evidence...
   detector.on_startup_calibration_begin();
-  run_quiet();
+  run_quiet(true);
   TEST_ASSERT_FLOAT_WITHIN(1e-6f, calibrated, detector.get_threshold());
   // ...and resumes once that calibration ends without a result.
   detector.on_startup_calibration_abandoned();
@@ -309,6 +316,7 @@ void test_lightweight_detector_honours_shared_state_contract(void) {
   LightweightDetector idle_target;
   test_support::assert_not_ready_evaluation_stays_idle(idle_target);
   test_support::assert_threshold_equality_is_idle(idle_target);
+  test_support::assert_window_readiness(idle_target);
 }
 
 int process(void) {

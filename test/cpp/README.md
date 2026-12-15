@@ -27,7 +27,7 @@ The registered targets are grouped by the layer they exercise:
 - Core: `test_utils`, `test_core_helpers`, `test_hampel_filter`, `test_lightweight_detector`, and `test_high_accuracy_detector`
 - Runtime: `test_traffic_generator`, `test_traffic_generator_s2`, `test_traffic_generator_ampdu`, `test_traffic_generator_auto`, `test_traffic_generator_s2_auto`, the `test_traffic_generator_c5_*` variants (ESP-IDF 5.5.3–5.5.7 and 6.1.0–6.1.2, including simulated patch versions), `test_runtime_helpers`, `test_frontend_sysinfo_helpers`, `test_periodic_sensing_status_logger`, `test_device_identity`, `test_device_identity_psa`, `test_ota_service_https`, `test_runtime_frontend_controller`, `test_sdk_surface`, `test_runtime_detector_switch`, `test_wifi_lifecycle`, `test_wifi_lifecycle_s2`, `test_wifi_lifecycle_auto`, `test_wifi_lifecycle_ampdu`, `test_wifi_lifecycle_6m`, `test_wifi_lifecycle_dual_band`, `test_pending_event`, `test_wifi_provisioning_service`, `test_device_config_store`, `test_espectre_protocol`, `test_csi_pipeline`, `test_csi_frame_identity`, `test_csi_frame_identity_c5`, `test_csi_traffic_service`, and `test_udp_listener`
 - Integration with real CSI: `test_motion_detection`, `test_long_recordings`, `test_low_rssi`, `test_empty_rooms`, and `test_packet_rate_adaptation`
-- Frontend: `test_sensor_publisher`, `test_frontend_controls`, `test_native_frontend_lifecycle`, `test_native_direct_frontend`, `test_native_mqtt_frontend`, `test_home_assistant_mqtt_frontend`, `test_native_frontend_ota`, `test_recovery_button_service`, and `test_matter_frontend`
+- Frontend: `test_sensor_publisher`, `test_frontend_controls`, `test_emulator_csi_replay`, `test_native_frontend_lifecycle`, `test_native_direct_frontend`, `test_native_mqtt_frontend`, `test_home_assistant_mqtt_frontend`, `test_native_frontend_ota`, `test_recovery_button_service`, and `test_matter_frontend`
 
 The authoritative list is `test/cpp/suites/CMakeLists.txt`; the list above is for reading.
 
@@ -53,6 +53,8 @@ Each source file has one main test suite, listed in `coverage_ownership.json`; a
 | `src/cpp/core/high_accuracy_detector.*` and generated weights | `test_high_accuracy_detector` | `test_motion_detection`, `test_long_recordings`, and `test_empty_rooms` |
 | Shared runtime contracts, policies, configuration, CSI pipeline, and protocol | The matching `test_runtime_*`, `test_device_config_store`, `test_espectre_protocol`, `test_csi_*`, or service suite | `test_packet_rate_adaptation` for quantified cadence behavior |
 | Published SDK facade | `test_sdk_surface` | Python `test_sdk_surface_invariants.py` checks facade and documentation registration |
+| Arduino sensor adapter | `test_arduino_adapter` | The host shim supplies runtime events |
+| Emulator CSI replay | `test_emulator_csi_replay` | The `.active` case runs in a separate process because the firmware caches the emulator check |
 | ESPHome, Native, and Matter adapters | The matching frontend suite; shared controls stay in `test_frontend_controls` | Full firmware builds validate SDK-specific integration |
 
 Add new regression tests to the owning suite. Create a new suite only for a new subsystem, or an integration with its own setup and failure modes.
@@ -117,7 +119,17 @@ To get the same numbers as CI (GCC 13 on Linux/amd64, in Docker):
 ./test/cpp/run_gcc13_coverage.sh --ci
 ```
 
-CI requires at least 85% line, 85% function, and 50% branch coverage (`coverage-thresholds.json`). These are fixed targets, not taken from the last run. The Docker image is built locally and cached, and always uses `linux/amd64`, so Apple Silicon matches CI.
+CI checks the [minimum coverage](coverage-thresholds.json) for each layer independently. The C++ badge displays runtime line coverage. Its color reflects all three layers.
+
+| Layer | Lines | Functions | Branches |
+|---|---:|---:|---:|
+| Core | 90% | 95% | 70% |
+| Runtime | 90% | 90% | 60% |
+| Frontend | 85% | 90% | 50% |
+
+Every source marked `host_test` in [the test ownership list](coverage_ownership.json) must have line data in the report. The host suite instruments the Arduino sensor, both replay sources, and the USB console with a simulated Serial/JTAG driver. Sources marked `firmware_build` and code compiled only for the device are outside this check.
+
+The Docker image uses `linux/amd64` even on Apple Silicon. GCC can give the same name to different lambdas in the USB CDC and host builds. The runner uses `gcovr --merge-mode-functions=separate` to count each source location independently. With `--ci`, the runner keeps `coverage.lcov` and `coverage-summary.json` in `.cache/reports/coverage/cpp/`.
 
 ## Project structure
 
@@ -132,7 +144,8 @@ test/cpp/
 │   └── frontend/
 ├── support/            # Harness, datasets, runtime shims, and in-memory traffic fakes
 ├── CMakeLists.txt      # Host-side test entrypoint
-├── coverage-thresholds.json  # Fixed canonical runtime coverage gates
+├── coverage-thresholds.json  # Minimum coverage for each C++ layer
+├── coverage_ownership.json   # Host tests and firmware builds for each source
 ├── gcc13-coverage.Dockerfile  # Canonical Linux/GCC coverage environment
 ├── run_all_tests.sh    # Parallel build and test launcher
 ├── run_gcc13_coverage.sh      # Docker-backed canonical GCC 13 coverage runner

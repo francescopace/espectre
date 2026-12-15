@@ -186,6 +186,14 @@ if ci_mode:
     if thresholds.get("version") != 1:
         raise SystemExit("Unsupported C++ coverage threshold version")
     failures = []
+    with open(os.path.join(workspace_root, "test/cpp/coverage_ownership.json"), encoding="utf-8") as handle:
+        ownership = json.load(handle)
+    measured = {os.path.relpath(path, workspace_root) for path, stats in files.items() if stats["lines"]}
+    for group in ownership["owners"]:
+        if group["kind"] == "host_test":
+            for source in group["sources"]:
+                if source not in measured:
+                    failures.append(f"No coverage data for {source}")
     for segment, metrics in thresholds["segments"].items():
         for metric, minimum in metrics.items():
             actual = summary.get(segment, {}).get(metric, 0.0)

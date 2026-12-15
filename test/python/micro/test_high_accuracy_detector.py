@@ -16,7 +16,7 @@ from tools.lib.host_feature_trackers import (
     ChannelShapeTrajectoryTracker as HostChannelShapeTrajectoryTracker,
 )
 
-from config import DEFAULT_SUBCARRIERS
+from config import DEFAULT_SUBCARRIERS, EXPECTED_CSI_LEN
 import high_accuracy_detector as high_accuracy_detector_module
 from high_accuracy_detector import (
     relu, sigmoid, predict, is_motion,
@@ -576,23 +576,25 @@ class TestHighAccuracyDetectorMotionTracking:
     """Test motion tracking with data that triggers MOTION state."""
     
     def test_motion_count_increments_on_motion(self):
-        """Motion count increments when MOTION is detected."""
-        detector = HighAccuracyDetector(window_size=10, threshold=0.0)  # Very low threshold
+        """Only motion evaluations increment the count, including repeated ones."""
+        detector = HighAccuracyDetector(window_size=10, threshold=0.0)
         detector.track_data = True
-        
-        # Create varying CSI data to trigger motion
-        subcarriers = DEFAULT_SUBCARRIERS
-        for i in range(10):
-            # Vary data to create turbulence
-            csi_data = [(20 + i * 5) % 127] * 128
-            detector.process_packet(csi_data, subcarriers)
-        
-        # Update state - with threshold=0, should detect motion
-        detector.update_state()
-        
-        # Should have recorded in history
-        assert len(detector.probability_history) == 1
-        assert len(detector.state_history) == 1
+        # A uniform amplitude change alone can leave the normalized score at zero.
+        for i in range(detector.get_window_size()):
+            packet = bytearray([1] * EXPECTED_CSI_LEN)
+            packet[2 * DEFAULT_SUBCARRIERS[i % len(DEFAULT_SUBCARRIERS)]] = 9 * i
+            detector.process_packet(packet, timestamp_us=(i + 1) * 10_000)
+
+        for threshold, state, count in (
+            (0.0, MotionState.MOTION, 1),
+            (0.0, MotionState.MOTION, 2),
+            (1.0, MotionState.IDLE, 2),
+        ):
+            assert detector.set_threshold(threshold)
+            assert detector.update_state()["state"] == state
+            assert detector.get_motion_count() == count
+        assert detector.state_history == ["MOTION", "MOTION", "IDLE"]
+        assert len(detector.probability_history) == 3
     
     def test_get_motion_count(self):
         """Test get_motion_count method."""

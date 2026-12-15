@@ -302,19 +302,12 @@ target_include_directories(espectre_frontend_native_testlib
         "${ESPECTRE_FRONTEND_ROOT}/native/espectre"
 )
 
-foreach(target_name
-        espectre_test_framework
-        espectre_test_support
-        espectre_core_testlib
-        espectre_runtime_testlib
-        espectre_runtime_invalid_kconfig_testlib
-        espectre_runtime_dual_band_testlib
-        espectre_direct_service_testlib
-        espectre_native_mdns_bootstrap_testlib
-        espectre_frontend_ota_protocol_testlib
-        espectre_ota_https_testlib
-        espectre_frontend_esphome_testlib
-        espectre_frontend_native_testlib
-        espectre_frontend_matter_testlib)
-    espectre_apply_coverage("${target_name}")
+# Instrument every first-party static library, including adapters linked by a
+# single test. Coverage flags on an executable do not instrument its libraries.
+get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(target_name IN LISTS test_targets)
+    get_target_property(target_type "${target_name}" TYPE)
+    if(target_name MATCHES "^espectre_" AND target_type STREQUAL "STATIC_LIBRARY")
+        espectre_apply_coverage("${target_name}")
+    endif()
 endforeach()

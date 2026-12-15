@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Micro-ESPectre runtime startup contracts: helpers and fail-closed boot paths."""
+"""Micro-ESPectre startup, live sensing, recalibration, and recovery contracts."""
 
 import importlib
 import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
+
+from config import EXPECTED_CSI_LEN
+from detector_interface import MotionState
 
 ROOT = Path(__file__).resolve().parents[3] / "src/python/micro_espectre"
 
@@ -201,7 +204,7 @@ def boot(runtime, monkeypatch):
     """Drive main() with a stubbed network, traffic generator, and CSI source."""
     runtime.g_state.__init__()
     monkeypatch.setattr(runtime, "get_chip_type", lambda: "S3")
-    monkeypatch.setattr(runtime, "refresh_csi_capture_context", lambda _wlan: False)
+    wlan = SimpleNamespace(config=lambda key: 6, isconnected=lambda: True)
     traffic_gen = Mock()
     traffic_gen.start.return_value = True
     traffic_gen.get_mode.return_value = "ping"
@@ -210,7 +213,7 @@ def boot(runtime, monkeypatch):
     machine = SimpleNamespace(reset=Mock(side_effect=StopBoot))
     monkeypatch.setitem(sys.modules, "machine", machine)
     monkeypatch.setattr(runtime.config, "TRAFFIC_GENERATOR_ENABLED", True, raising=False)
-    return SimpleNamespace(runtime=runtime, traffic_gen=traffic_gen, machine=machine, wlan=object())
+    return SimpleNamespace(runtime=runtime, traffic_gen=traffic_gen, machine=machine, wlan=wlan)
 
 
 def test_boot_reboots_when_the_traffic_generator_cannot_start(boot):
@@ -284,3 +287,159 @@ def test_boot_stops_when_startup_calibration_fails(boot, monkeypatch, running):
 
     cleanup.assert_called_once_with(boot.wlan)
     assert boot.traffic_gen.stop.call_count == (2 if running else 1)
+
+
+def _frame(timestamp_us, channel=6, payload=bytes(range(EXPECTED_CSI_LEN))):
+    return (0, channel, 0, 0, timestamp_us, payload, 0, 1, 0, 0)
+
+
+@pytest.fixture
+def sensing(boot, monkeypatch):
+    """Run finite CSI traces through the live loop, including its normal cleanup."""
+    runtime = boot.runtime
+    boot.traffic_gen.is_running.return_value = True
+    boot.traffic_gen.get_packet_count.return_value = 0
+    boot.detector = Mock()
+    boot.detector.get_threshold.return_value = 0.42
+    boot.direct = Mock()
+    boot.direct.take_recalibration_request.return_value = False
+    runtime.recover_wifi.return_value = True
+    monkeypatch.setattr(runtime.config, "CSI_TARGET_PPS", 100)
+    monkeypatch.setattr(runtime, "create_detector", lambda *_args: boot.detector)
+    monkeypatch.setattr(runtime, "run_startup_calibration", Mock(return_value=True))
+    runtime.g_state.calibrated_setup = (6, "ht20")
+    monkeypatch.setitem(sys.modules, "src.branding", SimpleNamespace(ASCII_BANNER=""))
+    monkeypatch.setitem(sys.modules, "src.runtime_diagnostics", importlib.import_module("runtime_diagnostics"))
+    monkeypatch.setitem(sys.modules, "src.direct_api", SimpleNamespace(DirectApi=lambda *_args: boot.direct))
+
+    boot.now_ms = 0
+    runtime.time.ticks_ms = lambda: boot.now_ms if boot.direct.start.called else 0
+
+    def run(*frames, idle_ms=0):
+        # Feed the flow probe independently of how many frames startup needs.
+        trace = Mock(side_effect=[*frames, KeyboardInterrupt])
+
+        def read_frame(*_):
+            return trace() if boot.direct.start.called else _frame(1)
+
+        def idle(_):
+            boot.now_ms += idle_ms
+
+        runtime.time.sleep_us = idle
+        monkeypatch.setattr(runtime, "csi_read_frame", read_frame)
+        runtime.main(boot.wlan)
+
+    boot.run = run
+    return boot
+
+
+def test_sensing_only_publishes_ready_evaluations(sensing, monkeypatch):
+    config = sensing.runtime.config
+    monkeypatch.setattr(config, "EVALUATION_INTERVAL_MS", 10)
+    monkeypatch.setattr(config, "MOTION_ON_HITS", 1)
+    sensing.detector.update_state.side_effect = [
+        {"state": MotionState.IDLE, "motion_metric": 0.0, "threshold": 0.42},
+        {"state": MotionState.MOTION, "motion_metric": 0.8, "threshold": 0.42},
+    ]
+    sensing.detector.is_ready.side_effect = [False, True]
+
+    sensing.run(_frame(10_000), _frame(20_000), _frame(30_000), _frame(40_000))
+
+    # Each new slot emits the preceding candidate with its own RX timestamp.
+    packets = sensing.detector.process_packet.call_args_list
+    assert [packet.kwargs["timestamp_us"] for packet in packets] == [10_000, 20_000, 30_000]
+    assert sensing.detector.update_state.call_count == 2
+    sensing.direct.publish_motion.assert_called_once_with(0.8, MotionState.MOTION, 0.42, sensing.now_ms)
+    sensing.detector.close.assert_called_once()
+    sensing.runtime.cleanup_wifi.assert_called_once_with(sensing.wlan)
+
+
+def test_channel_change_discards_the_pending_sample_and_resets_the_detector(sensing):
+    sensing.run(_frame(10_000), _frame(20_000), _frame(30_000, 11), _frame(40_000, 11))
+
+    sensing.detector.reset.assert_called_once()
+    assert sensing.runtime.g_state.current_channel == 11
+    packets = sensing.detector.process_packet.call_args_list
+    assert [packet.kwargs["timestamp_us"] for packet in packets] == [10_000, 30_000]
+
+
+def test_rejected_frames_do_not_extend_detector_freshness(sensing, monkeypatch):
+    runtime = sensing.runtime
+    monkeypatch.setattr(runtime, "DIAGNOSTIC_INTERVAL_MS", 1000)
+    monkeypatch.setattr(runtime.config, "SEGMENTATION_WINDOW_SIZE_MS", 1000)
+
+    # One admitted sample, then a duplicate and a malformed frame half a window later.
+    sensing.run(
+        _frame(10_000), _frame(20_000), None,
+        _frame(20_000), _frame(30_000, payload=b""), None, None,
+        idle_ms=500,
+    )
+
+    sensing.detector.process_packet.assert_called_once()
+    assert runtime.g_state.last_detector_input_ms is None
+    sensing.direct.refresh_diagnostics.assert_called_once()
+    timestamp, diagnostics = sensing.direct.refresh_diagnostics.call_args.args
+    assert timestamp == 1000
+    assert diagnostics["csi_filtered_pps"] == 2
+    assert diagnostics["csi_admitted_pps"] == 1
+    assert diagnostics["csi_occupancy"] == 0
+
+
+def test_manual_recalibration_reports_progress_and_reuses_the_live_threshold(sensing):
+    runtime = sensing.runtime
+    sensing.now_ms = runtime.HEARTBEAT_INTERVAL_MS
+    sensing.direct.take_recalibration_request.side_effect = [True]
+    calibration_states = []
+    sensing.direct.refresh_status.side_effect = lambda _: calibration_states.append(runtime.g_state.calibration_mode)
+
+    sensing.run()
+
+    runtime.run_startup_calibration.assert_called_with(
+        sensing.wlan, sensing.detector, sensing.traffic_gen, reference_threshold=0.42,
+    )
+    assert calibration_states == [True, False]
+    sensing.detector.reset.assert_called_once()
+    sensing.direct.refresh_config.assert_called_once()
+    sensing.direct.complete_recalibration.assert_called_once()
+
+
+def test_persistent_stall_rearms_then_reconnects_before_restarting_direct(sensing):
+    runtime = sensing.runtime
+    timeout = runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
+    sensing.now_ms = timeout
+
+    lifecycle = Mock()
+    lifecycle.attach_mock(sensing.direct.start, "start")
+    lifecycle.attach_mock(sensing.direct.stop, "stop")
+    lifecycle.attach_mock(runtime.recover_wifi, "recover")
+    lifecycle.attach_mock(runtime.run_startup_calibration, "calibrate")
+
+    sensing.run(None, None, idle_ms=timeout)
+
+    lifecycle.assert_has_calls([
+        call.start(),
+        call.recover(sensing.wlan, force_reconnect=False),
+        call.stop(),
+        call.recover(sensing.wlan, force_reconnect=True),
+        call.calibrate(sensing.wlan, sensing.detector, sensing.traffic_gen, reference_threshold=0.42),
+        call.start(),
+        call.stop(),
+    ])
+
+
+def test_failed_recalibration_after_channel_change_keeps_direct_offline(sensing):
+    runtime = sensing.runtime
+    sensing.now_ms = runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
+    sensing.wlan.isconnected = lambda: False
+    sensing.wlan.config = Mock(side_effect=[6, 11])
+    runtime.run_startup_calibration.side_effect = [True, False]
+
+    with pytest.raises(RuntimeError, match="recovery calibration failed"):
+        sensing.run(None)
+
+    runtime.run_startup_calibration.assert_called_with(
+        sensing.wlan, sensing.detector, sensing.traffic_gen, reference_threshold=None,
+    )
+    sensing.direct.start.assert_called_once()
+    sensing.detector.close.assert_called_once()
+    runtime.cleanup_wifi.assert_called_once_with(sensing.wlan)

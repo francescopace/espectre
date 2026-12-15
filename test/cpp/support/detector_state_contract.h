@@ -31,6 +31,10 @@ namespace test_support {
  */
 template <typename Detector>
 inline void assert_clear_buffer_drops_evaluation_state(Detector &detector) {
+    std::array<int8_t, HT20_CSI_LEN> packet;
+    packet.fill(20);
+    detector.process_packet(packet.data(), packet.size());
+    TEST_ASSERT_EQUAL(1, detector.get_buffer_count());
     detector.current_metric_ = 0.91f;
     detector.state_ = MotionState::MOTION;
 
@@ -89,6 +93,30 @@ inline void assert_threshold_equality_is_idle(Detector &detector) {
     detector.update_state();
     TEST_ASSERT_TRUE(detector.get_motion_metric() == detector.get_threshold());
     TEST_ASSERT_TRUE(detector.get_state() == MotionState::IDLE);
+}
+
+template <typename Detector>
+inline void assert_window_readiness(Detector &detector) {
+    detector.clear_buffer();
+    const uint16_t floor = detector.get_window_size() - 1U;
+    detector.set_minimum_valid_samples(floor);
+    std::array<int8_t, HT20_CSI_LEN> packet;
+    packet.fill(20);
+    for (uint16_t i = 0; i < floor; ++i) {
+        detector.process_packet(packet.data(), packet.size());
+    }
+
+    // Enough measurements, but the window has not elapsed yet.
+    TEST_ASSERT_FALSE(detector.BaseDetector::is_ready());
+    TEST_ASSERT_FALSE(detector.is_ready());
+    detector.advance_missing_slots(1U);
+    TEST_ASSERT_EQUAL(floor, detector.get_valid_buffer_count());
+    TEST_ASSERT_TRUE(detector.is_ready());
+
+    // Isolate a missing aggregate sample while the base stream remains usable.
+    detector.aggregated_turbulence_.advance_missing_slots(1U);
+    TEST_ASSERT_TRUE(detector.BaseDetector::is_ready());
+    TEST_ASSERT_FALSE(detector.is_ready());
 }
 
 }  // namespace test_support
