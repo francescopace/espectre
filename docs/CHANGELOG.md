@@ -23,6 +23,7 @@ All notable changes to this project will be documented in this file.
 
 Rebuild the SDK and your firmware together. The default motion hit range remains 1 through 20 for existing SDK integrations.
 
+- **MQTT on ESP-IDF 6.** The SDK and Native accept `espressif/mqtt` 1.x again. Versions 1.1.0 and 1.2.0 build on ESP32-C5 with ESP-IDF 6.1.1. Applications can still select 1.0.0.
 - **Traffic replies.** `CsiTrafficService` adds `track_replies()` and `reply_count()`. Custom generators can implement `ICsiTrafficGenerator::track_csi_traffic_replies()` and `csi_traffic_reply_count()`. Existing generators keep the callback-based startup check and can still define their own `reply_count()`.
 - **Raw Wi-Fi lifecycle.** Custom generators can override `ICsiTrafficGenerator::on_raw_link_state_changed(RawLinkState)` to pause raw transmissions on Wi-Fi events. Existing generators can keep their own `set_raw_link_ready(bool)` methods. Integrations that manage Wi-Fi directly can forward `WiFiLifecycleManager::set_raw_link_callback()` notifications to `CsiTrafficService::set_raw_link_ready(bool)`.
 - **Home Assistant MQTT discovery.** Custom frontends opt in to the Sensing switch and Wi-Fi Raw destination discovery by setting both `sensing_state_topic` and `command_request_topic`. The SDK leaves both discovery records untouched by default. Native opts in.

@@ -1141,7 +1141,6 @@ def test_sdk_idf_and_mqtt_compatibility(idf_version, supported, external_mqtt, m
     dependencies = manifest["dependencies"]
     assert SimpleSpec(dependencies["idf"]["version"]).match(Version(idf_version)) is supported
     mqtt = dependencies["espressif/mqtt"]
-    assert mqtt["version"] == "1.0.0"
     assert mqtt["registry_url"] == "https://components.espressif.com"
     monkeypatch.setattr(if_parser, "get_idf_version", lambda: idf_version)
     monkeypatch.setitem(if_parser.KCONFIG_CONTEXT.get().sdkconfig, "ESPECTRE_SDK_ENABLE_MQTT", mqtt_enabled)
@@ -1268,12 +1267,28 @@ def test_sdk_snapshot_stamps_git_describe_identity(
     ).exists()
 
 
-def test_frontend_mdns_pins_match_installed_esphome(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("release", "supported"), [
+    ("0.9.9", False),
+    ("1.0.0", True),
+    ("1.1.0", True),
+    ("1.9.9", True),
+    ("2.0.0", False),
+])
+def test_sdk_and_native_mqtt_compatibility(release: str, supported: bool) -> None:
+    sdk = yaml.safe_load((REPO_ROOT / "src/cpp/idf_component.yml").read_text(encoding="utf-8"))
+    native_manifest = REPO_ROOT / "src/cpp/frontend/native/espectre/idf_component.yml"
+    native = yaml.safe_load(native_manifest.read_text(encoding="utf-8"))
+    sdk_range = sdk["dependencies"]["espressif/mqtt"]["version"]
+    assert native["dependencies"]["espressif/mqtt"]["version"] == sdk_range
+    assert SimpleSpec(sdk_range).match(Version(release)) is supported
+
+
+def test_frontend_mdns_and_mqtt_compatibility_with_installed_esphome(tmp_path: Path) -> None:
     config = tmp_path / "mdns.yaml"
     config.write_text(
         "esphome:\n  name: mdns-test\n  build_path: build\n"
         "esp32:\n  variant: ESP32\n  framework:\n    type: esp-idf\n"
-        "network: {}\nmdns: {}\n",
+        "network: {}\nmdns: {}\nmqtt:\n  broker: 192.0.2.1\n",
         encoding="utf-8",
     )
     result = subprocess.run(
@@ -1291,9 +1306,12 @@ def test_frontend_mdns_pins_match_installed_esphome(tmp_path: Path) -> None:
         "Native": frontend_root / "native/espectre/idf_component.yml",
         "Matter": frontend_root / "matter/espectre/idf_component.yml",
     }
+    dependencies_by_frontend = {
+        frontend: yaml.safe_load(path.read_text(encoding="utf-8"))["dependencies"]
+        for frontend, path in manifests.items()
+    }
     pins = {}
-    for frontend, manifest in manifests.items():
-        dependencies = yaml.safe_load(manifest.read_text(encoding="utf-8"))["dependencies"]
+    for frontend, dependencies in dependencies_by_frontend.items():
         assert "espressif/mdns" in dependencies, f"{frontend} is missing espressif/mdns"
         dependency = dependencies["espressif/mdns"]
         pin = dependency.get("version") if isinstance(dependency, dict) else dependency
@@ -1303,6 +1321,10 @@ def test_frontend_mdns_pins_match_installed_esphome(tmp_path: Path) -> None:
             pytest.fail(f"{frontend} must pin an exact espressif/mdns version, got {pin!r}")
 
     assert len(set(pins.values())) == 1, f"espressif/mdns version mismatch: {pins}"
+
+    sdk = yaml.safe_load((REPO_ROOT / "src/cpp/idf_component.yml").read_text(encoding="utf-8"))
+    mqtt_version = dependencies_by_frontend["ESPHome"]["espressif/mqtt"]["version"].removeprefix("==").strip()
+    assert SimpleSpec(sdk["dependencies"]["espressif/mqtt"]["version"]).match(Version(mqtt_version))
 
 
 def _generate_esphome(

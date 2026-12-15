@@ -10,6 +10,7 @@ ESPectre firmware can be built with the following frameworks and components. The
 | --- | --- | --- | --- |
 | ESP-IDF | ESP32 framework, Wi-Fi, networking, TLS, MQTT, OTA, RTOS integration, and the BLE/NimBLE stack used by Matter | Apache-2.0 with bundled permissive third-party components | Compatible; preserve the build-specific notices |
 | ESP-IDF mDNS component | Direct DNS-SD advertisement and peer-assisted discovery in the C++ frontends and SDK Direct group | Apache-2.0 | Compatible; preserve the build-specific notices |
+| ESP-MQTT | MQTT transport for Native and the optional SDK MQTT group, bundled with ESP-IDF 5.5 and resolved separately as `espressif/mqtt` on ESP-IDF 6 | Apache-2.0 | Compatible with both licensing tracks. Preserve the build-specific notices. |
 | TinyUSB | MicroPython USB CDC console on ESP32-S2 | MIT | Compatible; preserve the license text |
 | Improv Wi-Fi SDK for C++ | Shared Improv Serial framing for Native and Matter | Apache-2.0 | Compatible; the Native and Matter frontend manifests pin `improv/improv` from the ESP Component Registry |
 | esp-matter and Matter SDK | Matter frontend | Apache-2.0 | Compatible; preserve `NOTICE`, and do not imply Matter certification or trademark rights |
