@@ -210,8 +210,11 @@ describe('website navigation contracts', () => {
         const scenarios = [
             [{ release_tag: '3.1.0', version: '3.1.0-1-gabcdef0' }, 'v3.1.0'],
             [{ release_tag: 'v3.1.0-rc2', version: '3.1.0-rc2' }, 'v3.1.0-rc2'],
+            [{ release_tag: 'v3.2.3-7-g123abcd' }, 'v3.2.3'],
+            [{ version: '3.0.0-rc1-12-gabcdef0' }, 'v3.0.0-rc1'],
             [{ version: '3.1.0' }, 'v3.1.0'],
             [{ version: 'v3.1.0' }, 'v3.1.0'],
+            [{ version: 'v3.12.4' }, 'v3.12.4'],
             [{}, null],
             [null, null],
             [new Error('Network unavailable'), null],
@@ -257,7 +260,7 @@ describe('website navigation contracts', () => {
             assert.equal(badges[1].hidden, false);
             for (const label of labels) {
                 if (expectedTag) {
-                    assert.ok(label.textContent.startsWith(expectedTag));
+                    assert.equal(label.textContent.split(' ')[0], expectedTag);
                     assert.equal(label.title, label.textContent);
                 }
                 else assert.equal(label.textContent, '');

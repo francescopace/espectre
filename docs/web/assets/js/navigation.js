@@ -275,7 +275,8 @@
         root.querySelectorAll('[data-published-release-tag]:not([data-published-release-tag-initialized])').forEach((label) => {
             label.dataset.publishedReleaseTagInitialized = 'true';
             publishedReleaseTag().then((tag) => {
-                label.textContent = `${tag} available`;
+                const version = tag.replace(/-\d+-g[0-9a-f]{7,40}$/i, '');
+                label.textContent = `${version} available`;
                 label.title = label.textContent;
                 const badge = label.closest('.release-badge');
                 if (badge) badge.hidden = false;

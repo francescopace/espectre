@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | **v3.2.3** | In progress | Restore ESP32-C5 sensing on 5 GHz, retain the external ESPHome component, and manage sensing paths in Home Assistant |
 | **v3.3.0** | In progress | Add stationary presence as a distinct sensing output, and move official ESPHome images to the built-in component |
-| **v3.4.0** | Research-gated | Release a supported gesture or non-medical micro-motion capability |
+| **v3.4.0** | Planned | Let ESP-IDF applications use the ESPectre SDK from C |
 | **v4.0.0** | Planned | Coordinate sensing nodes on the local network |
 | **v4.1.0** | Planned | Add an optional, self-hostable relay for remote access |
 | **v4.2.0** | Demand-gated | Add optional fleet, history, update, and alert workflows |
@@ -45,21 +45,33 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] On ESP32-S2 with the built-in component, verify that Improv Serial over USB CDC returns complete device information and provisioning URLs in responses longer than 64 bytes.
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
 - [ ] Replace the development MicroPython pin with the first stable upstream release whose tag contains commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six Micro-ESPectre targets with ESP-IDF 6.1.1 before releasing ESPectre v3.3.0
+- [ ] Apply boundary value analysis to shared detector, calibration, sampler, and configuration limits. Test the value at each limit and the nearest values on both sides in C++ and Python.
+- [ ] Add host-side fuzzing for operations shared by MQTT and Direct HTTP. Verify that both transports accept or reject the same generated inputs and return matching application result codes.
+- [ ] Run full C++ and Python parity checks on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
+- [ ] Run an end-to-end test in a real browser against the firmware emulator over Direct HTTP. Verify that a settings change persists and that live detector state reaches the browser.
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
 
 **Exit criteria**: the detector passes its data and performance gates, C++ and Python agree, all frontends report presence the same way, and the documentation says clearly what presence cannot tell. If a candidate misses a gate, record why in the [feature analysis](FEATURES.md) and move to the next one; the release waits until one passes. Official ESPHome images use the built-in component, and the browser tools and the CLI work with them as they do with 3.2 images.
 
-## v3.4.0 - Gesture and micro-motion research
+## v3.4.0 - C API for the ESPectre SDK
 
-**Product outcome**: ship short gestures or non-medical breathing detection only if research supports it; otherwise record the negative result and ship nothing.
+The [ESPectre SDK](SDK.md) will support ESP-IDF applications written entirely in C. A thin C wrapper will call the shared sensing engine, which still requires C++17 or later to build.
 
-**Scope**:
+- [ ] Support both Lightweight and High Accuracy, including detector configuration and recalibration where available.
+- [ ] Expose motion, readiness, and fault callbacks, diagnostics, and raw CSI access.
+- [ ] Publish a C example that uses the application's existing Wi-Fi connection.
 
-- Evaluate brief gestures only after the high-rate capture path preserves the required short-timescale information
-- Evaluate breathing-related micro-motion only after stationary presence is measurable and paired recordings support longer analysis windows
-- Keep candidates in host-side research until their evidence justifies production runtime work and C++/Python parity
+The initial C API excludes MQTT, Direct HTTP, discovery, and provisioning.
 
-**Exit criteria**: each candidate has a measured decision (promote, reject, or defer) in the [feature analysis](FEATURES.md). `3.4.0` ships a feature only if at least one candidate passes its sensing, resource, privacy, and parity gates.
+**Release criteria** — CI compiles and links the C example against the packaged SDK for every supported target. Given identical inputs, the C and C++ APIs report the same results, events, and errors. Neither research project blocks the release.
+
+### Optional gesture and micro-motion research
+
+- Evaluate non-medical breathing detection (R5) only after stationary presence is measurable and paired recordings support longer analysis windows.
+- Evaluate brief gestures (R6) only after the high-rate capture path preserves the required short-timescale information.
+- Keep each candidate in host-side research until the evidence justifies production runtime work. Record the decision to promote, reject, or defer it and the supporting evidence in the [feature analysis](FEATURES.md).
+
+Include a candidate in v3.4.0 only if it passes its sensing, resource, privacy, and C++/Python parity checks.
 
 ## v4.0.0 - Local cooperative sensing
 

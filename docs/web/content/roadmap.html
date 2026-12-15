@@ -3,13 +3,7 @@
   Commercial licensing available under separate agreement; see LICENSING.md.
 -->
 <div class="roadmap-page" data-page-toc>
-  <div class="roadmap-heading">
-    <h1 class="page-title">Roadmap</h1>
-    <a href="/tools/flash/" class="release-badge page-release-badge roadmap-published-version">
-      <span class="dot dot-ok" aria-hidden="true"></span>
-      <span data-published-release-tag>Release unavailable</span>
-    </a>
-  </div>
+  <h1 class="page-title">Roadmap</h1>
   <p class="page-sub">Where ESPectre is going: from a single sensor to several sensors working together.</p>
 
   <section class="roadmap-vision">
@@ -34,16 +28,16 @@
     <section class="roadmap-foundation" aria-labelledby="roadmap-foundation-title">
       <div class="roadmap-foundation-head">
         <div>
-          <span class="release-badge page-release-badge">
+          <a href="/tools/flash/" class="release-badge page-release-badge roadmap-published-version">
             <span class="dot dot-ok" aria-hidden="true"></span>
-            <span>Released</span>
-          </span>
-          <span class="roadmap-release-version">v3.0.0</span>
+            <span data-published-release-tag>Release unavailable</span>
+          </a>
+          <span class="roadmap-release-version">v3.2</span>
         </div>
         <div>
           <span class="roadmap-eyebrow">A shared foundation for product integration</span>
-          <h2 id="roadmap-foundation-title" data-toc-label="v3.0.0">Make sensing reliable and easy to build into products.</h2>
-          <p>Version 3.0.0 is the stable base for ESPectre as a reusable platform. One sensing core serves every firmware type, so product teams can add local motion sensing without maintaining a separate version for each integration.</p>
+          <h2 id="roadmap-foundation-title" data-toc-label="v3.0">Make sensing reliable and easy to build into products.</h2>
+          <p>Version 3.0 is the stable base for ESPectre as a reusable platform. One sensing core serves every firmware type, so product teams can add local motion sensing without maintaining a separate version for each integration.</p>
         </div>
       </div>
       <dl class="roadmap-foundation-grid">
@@ -58,10 +52,8 @@
           <p>The v3 line brings ESPectre closer to real products, with more integrations, SDK support, and new sensing features.</p>
         </div>
         <ol class="roadmap-release-sequence" aria-label="Version 3 minor release sequence">
-          <li id="roadmap-v3-1"><strong>v3.1.0</strong><span><strong>Released:</strong> Matter works with Google Home, Apple Home, and Home Assistant, and sensors can take traffic from another ESP32 or a Docker service.</span></li>
-          <li><strong>v3.2.0</strong><span><strong>Released:</strong> a new Arduino library adds motion sensing to sketches, and an add-on brings the Direct API, which the website tools and the CLI use, to the component built into ESPHome.</span></li>
-          <li id="roadmap-v3-3"><strong>v3.3.0</strong><span><strong>In progress:</strong> recognize stationary presence, even when no movement is visible, and move the official ESPHome firmware to the component built into ESPHome.</span></li>
-          <li><strong>v3.4.0</strong><span>Research gesture control and breathing-related micro-motion.</span></li>
+          <li id="roadmap-v3-3"><strong>v3.3</strong><span><strong>In progress:</strong> recognize stationary presence, even when no movement is visible, and move the official ESPHome firmware to the component built into ESPHome.</span></li>
+          <li><strong>v3.4</strong><span>Add a C API to the ESPectre SDK for ESP-IDF applications. Research on gestures and breathing-related motion can continue beyond this release.</span></li>
         </ol>
       </div>
     </section>
@@ -81,9 +73,9 @@
                 <span class="dot" aria-hidden="true"></span>
                 <span>Planned · 2027</span>
               </span>
-              <span class="roadmap-release-version">v4.0.0</span>
+              <span class="roadmap-release-version">v4.0</span>
             </div>
-            <h2 id="roadmap-v4-title" data-toc-label="v4.0.0">Faster sensing, and nearby sensors that work as one.</h2>
+            <h2 id="roadmap-v4-title" data-toc-label="v4.0">Faster sensing, and nearby sensors that work as one.</h2>
             <p>v4 lets nearby sensors work together, speeds up sensing with hardware acceleration, and adds an optional relay you can host yourself, for access from outside your home. Devices and browsers connect to the relay over secure WebSockets; local Direct HTTP stays the default and keeps working without it.</p>
             <ul class="roadmap-chapter-points">
               <li>Sensors find each other, share the traffic, and keep working when one goes offline.</li>
@@ -108,9 +100,9 @@
                 <span class="dot" aria-hidden="true"></span>
                 <span>Subject to hardware availability</span>
               </span>
-              <span class="roadmap-release-version">v5.0.0</span>
+              <span class="roadmap-release-version">v5.0</span>
             </div>
-            <h2 id="roadmap-v5-title" data-toc-label="v5.0.0">Build on Wi-Fi hardware designed for sensing.</h2>
+            <h2 id="roadmap-v5-title" data-toc-label="v5.0">Build on Wi-Fi hardware designed for sensing.</h2>
             <p>v5 starts when affordable chips support IEEE 802.11bf or similar sensing measurements. Measurements made on purpose could be more repeatable, help sensors work together, and enable better presence and motion detection. Read more in <a href="/guides/future-wifi-sensing/">the future of Wi-Fi sensing</a>.</p>
             <ul class="roadmap-chapter-points">
               <li>Select and test the first supported chip, driver, and measurement API.</li>
@@ -127,14 +119,28 @@
   <section class="roadmap-research" aria-labelledby="roadmap-research-title">
     <div class="roadmap-section-head">
       <span class="guide-tag">RESEARCH TRACKS</span>
-      <h2 id="roadmap-research-title" data-toc-label="Research">Research areas under evaluation.</h2>
-      <p>The tracks are listed in the order they depend on each other; each may become a feature, stay an experiment, or be dropped if tests show it doesn't work.</p>
+      <h2 id="roadmap-research-title" data-toc-label="Research">What we’ve built and what we’re testing.</h2>
+      <p>We check detection accuracy, response time, and resource use on ESP32 hardware before adding new sensing features to the firmware.</p>
     </div>
     <div class="roadmap-research-list">
-      <article><span>01</span><div><h3>HE20 and HT40 sensing profiles</h3><p>Adapt both CSI formats to the detectors, compare their benefits and costs, and adopt one if it proves better.</p></div></article>
-      <article><span>02</span><div><h3>Higher CSI rate</h3><p>Find the highest packet rate that stays stable without too much loss, delay, CPU, memory, or network load.</p></div></article>
+      <article>
+        <span>01</span>
+        <div>
+          <h3>High-rate CSI capture
+            <span class="roadmap-implemented">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="m7.5 12 3 3 6-6"></path>
+              </svg>
+              Implemented
+            </span>
+          </h3>
+          <p>ESP32 reached 498 CSI records/s over HTTP. Over USB, C3 reached 992, C6 1,242, C5 1,736, and S3 3,219. All five dropped under 1% of records.</p>
+        </div>
+      </article>
+      <article><span>02</span><div><h3>HE20 and HT40 sensing profiles</h3><p>Adapt both CSI formats to the detectors, compare their benefits and costs, and adopt one if it proves better.</p></div></article>
       <article><span>03</span><div><h3>Longer and multi-scale windows</h3><p>Look at longer stretches of time to catch very small, slow movements, without slowing down normal detection.</p></div></article>
-      <article><span>04</span><div><h3>Stationary presence</h3><p>Tell a room with a still person apart from an empty room. Planned for v3.3.0, once the detector passes its tests.</p></div></article>
+      <article><span>04</span><div><h3>Stationary presence</h3><p>Tell a room with a still person apart from an empty room. Planned for v3.3, once the detector passes its tests.</p></div></article>
       <article><span>05</span><div><h3>Breathing-related motion</h3><p>Study the tiny movements of breathing (not for medical use), once presence and longer windows work.</p></div></article>
       <article><span>06</span><div><h3>Brief gestures</h3><p>Record gesture data once the higher packet rate captures fast enough movements.</p></div></article>
     </div>

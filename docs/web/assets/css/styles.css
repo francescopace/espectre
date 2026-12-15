@@ -3242,22 +3242,13 @@ body.modal-open { overflow: hidden; }
   text-transform: uppercase;
 }
 .roadmap-principles span:not(:last-child)::after { content: '·'; margin-left: 22px; color: color-mix(in srgb, var(--media-text) 32%, transparent); }
-.roadmap-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 8px; }
-.roadmap-heading .page-title { margin: 0; }
 .roadmap-published-version {
-  margin-left: auto;
-  width: 26ch;
   max-width: 100%;
   box-sizing: border-box;
-  justify-content: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .roadmap-published-version .dot { flex: none; }
-.roadmap-published-version [data-published-release-tag] {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .roadmap-status { width: fit-content; }
 .roadmap-status .dot { background: var(--accent); }
 .roadmap-release-horizons { display: grid; gap: 28px; margin-bottom: 100px; }
@@ -3343,7 +3334,8 @@ body.modal-open { overflow: hidden; }
 .roadmap-research-list article:nth-child(odd) { border-right: 1px solid var(--media-line); }
 .roadmap-research-list article:nth-child(even) { padding-left: 22px; }
 .roadmap-research-list article > span { color: color-mix(in srgb, var(--media-text) 35%, transparent); font-family: var(--font-mono); font-size: 10px; }
-.roadmap-research-list h3 { margin: 0 0 7px; font-size: 17px; }
+.roadmap-research-list h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 7px; font-size: 17px; }
+.roadmap-implemented { display: inline-flex; align-items: center; gap: 5px; color: var(--scene-motion); font-size: 12px; font-weight: 600; }
 .roadmap-research-list p { margin: 0; color: color-mix(in srgb, var(--media-text) 58%, transparent); font-size: 12.5px; line-height: 1.55; }
 .roadmap-changelog { display: flex; align-items: center; justify-content: space-between; gap: 32px; padding: 40px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); }
 .roadmap-changelog .roadmap-section-head { max-width: 700px; margin: 0; }

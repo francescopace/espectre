@@ -85,7 +85,7 @@
       "path": "/documentation/micro-espectre/",
       "doc": "MICRO_ESPECTRE",
       "href": "/guides/micropython/",
-      "title": "Run ESPectre on MicroPython"
+      "title": "MicroPython guide"
     },
     {
       "path": "/documentation/ml-data-collection/",
@@ -120,7 +120,7 @@
   "routes": [
     {
       "name": "home",
-      "title": "Wi-Fi sensing with ESP32: local motion detection | ESPectre",
+      "title": "ESPectre | Wi-Fi sensing with ESP32",
       "description": "Turn a supported ESP32 into a local Wi-Fi motion sensor without cameras, microphones, or dedicated sensing hardware. Flash from the browser, or embed the C++ SDK into your firmware.",
       "staticPath": "/"
     },
@@ -219,7 +219,7 @@
       "name": "guide-placement",
       "group": "guides",
       "pathLabel": "Placement",
-      "title": "Place your ESPectre sensor | ESPectre",
+      "title": "Sensor placement | ESPectre",
       "description": "Place an ESPectre sensor relative to your AP, or use two devices to choose both ends of the sensing link. Includes pair setup and a room coverage test.",
       "staticPath": "/guides/placement/"
     },
@@ -235,7 +235,7 @@
       "name": "guide-esphome",
       "group": "guides",
       "pathLabel": "ESPHome",
-      "title": "Use the ESPectre component built into ESPHome | ESPectre",
+      "title": "Use the ESPectre component built into ESPHome",
       "description": "Add ESPectre motion sensing to an ESPHome YAML with the component built into ESPHome: options, entities, and current limits.",
       "staticPath": "/guides/esphome/"
     },
@@ -243,7 +243,7 @@
       "name": "guide-home-assistant",
       "group": "guides",
       "pathLabel": "Home Assistant",
-      "title": "ESPectre Manager for Home Assistant | ESPectre",
+      "title": "ESPectre Manager for Home Assistant",
       "description": "Use ESPectre Manager in Home Assistant to map Wi-Fi sensing paths, choose traffic sources, and check reception. An optional dashboard shows motion history directly from Home Assistant entities.",
       "staticPath": "/guides/home-assistant/"
     },
@@ -251,7 +251,7 @@
       "name": "guide-micropython",
       "group": "guides",
       "pathLabel": "MicroPython",
-      "title": "Run ESPectre on MicroPython | ESPectre",
+      "title": "Run ESPectre on MicroPython",
       "description": "Detect motion on an ESP32 in MicroPython, using the Wi-Fi CSI support ESPectre added to MicroPython.",
       "staticPath": "/guides/micropython/"
     },
@@ -259,7 +259,7 @@
       "name": "guide-arduino",
       "group": "guides",
       "pathLabel": "Arduino",
-      "title": "Add ESPectre to an Arduino sketch | ESPectre",
+      "title": "Add ESPectre to an Arduino sketch",
       "description": "Detect motion from Wi-Fi CSI in an Arduino-ESP32 sketch with the ESPectre library, while the sketch keeps control of Wi-Fi.",
       "staticPath": "/guides/arduino/"
     },
