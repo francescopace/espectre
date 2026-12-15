@@ -263,23 +263,67 @@ describe('tool reliability analytics', () => {
 });
 
 describe('Demo game controls', () => {
-    function loadGame({ monitorFirst = false } = {}) {
-        const canvas = new EventTarget();
-        const element = () => Object.assign(new EventTarget(), { setAttribute() {} });
+    function loadGame({ monitorFirst = false, random = () => 0.1 } = {}) {
+        const element = () => Object.assign(new EventTarget(), {
+            dataset: {}, style: {}, classList: { toggle() {} },
+            setAttribute(name, value) { this[name] = value; },
+            focus() { context.document.activeElement = this; },
+            setPointerCapture(id) { this.capture = id; },
+            hasPointerCapture(id) { return this.capture === id; },
+        });
+        const nodes = new Map();
+        const $ = selector => {
+            if (!nodes.has(selector)) nodes.set(selector, element());
+            return nodes.get(selector);
+        };
+        const canvas = $('.js-game-canvas');
+        const bounds = { width: 800, height: 320 };
+        const images = [];
+        const crops = [];
+        const gradient = () => ({ addColorStop() {} });
+        const drawing = {
+            setTransform() {}, clearRect() {}, fillRect() {}, createLinearGradient: gradient,
+            createRadialGradient: gradient, save() {}, restore() {}, rotate() {}, translate() {},
+            moveTo() {}, lineTo() {}, arc() {}, arcTo() {}, ellipse() {}, beginPath() {},
+            closePath() {}, stroke() {}, fill() {}, fillText() {},
+            drawImage(image, ...args) {
+                assert.ok(args.every(Number.isFinite));
+                if (args.length === 8) crops.push(args);
+            },
+        };
+        canvas.getBoundingClientRect = () => bounds;
+        canvas.getContext = () => drawing;
         const slider = element();
-        const fullscreen = element();
+        const fullscreen = $('.js-game-fullscreen-threshold');
+        fullscreen.getBoundingClientRect = () => ({ bottom: 200, height: 100 });
+        const frames = new Map();
+        const timers = new Map();
+        const events = [];
+        let now = 0, id = 0;
+        function advance(ms) {
+            now += ms;
+            for (const [key, { callback, due }] of [...timers]) {
+                if (due <= now && timers.delete(key)) callback();
+            }
+            for (const [key, frame] of [...frames]) if (frames.delete(key)) frame(now);
+        }
         const context = vm.createContext({
-            window: new EventTarget(), document: new EventTarget(), Image: EventTarget,
+            window: new EventTarget(), document: new EventTarget(),
+            Image: class extends EventTarget { constructor() { super(); images.push(this); } },
             HTMLElement: class {}, customElements: { get: () => true },
-            $: selector => selector === '.js-game-canvas' ? canvas : element(),
-            $$: () => []
+            $, $$: () => [], Math: Object.assign(Object.create(Math), { random }),
+            performance: { now: () => now },
+            setTimeout(callback, ms) { timers.set(++id, { callback, due: now + ms }); return id; },
+            clearTimeout: key => timers.delete(key),
+            requestAnimationFrame(callback) { frames.set(++id, callback); return id; },
+            cancelAnimationFrame: key => frames.delete(key),
+            track: (event, data) => events.push({ event, ...data }),
         });
         runSiteScript('docs/web/assets/js/device-session.js', context);
         context.document.getElementById = id => id === 'sense-threshold' ? element() : null;
         if (monitorFirst) context.bindThresholdControls();
         context.document.getElementById = id => id === 'game-threshold' ? slider : null;
         context.$$ = selector => selector === '.js-game-fullscreen-threshold' ? [fullscreen] : [];
-        context.renderGameMotionGauge = () => {};
         vm.runInContext("route = 'tool-game'; conn.mode = 'demo'; conn.movement = 0.6", context);
         runSiteScript('docs/web/assets/js/game-tool.js', context);
         Object.assign(context.window, {
@@ -287,14 +331,15 @@ describe('Demo game controls', () => {
             gameStartPreview: context.gameStartPreview
         });
         context.gameInit();
-        const game = vm.runInContext('game', context);
-        game.phase = 'running';
-        return { canvas, context, game, slider, fullscreen };
+        const state = vm.runInContext(
+            '({ game, conn, delay: GAME_START_DELAY_MS, orbPoints: GAME_ORB_POINTS })', context);
+        return { ...state, canvas, context, slider, fullscreen, $, events, images, bounds, crops, advance, frames, timers };
     }
 
     for (const monitorFirst of [false, true]) {
         it(`applies both flight sliders when opened ${monitorFirst ? 'after Monitor' : 'directly'}`, () => {
             const { game, slider, fullscreen } = loadGame({ monitorFirst });
+            game.phase = 'running';
             slider.value = '0.8';
             slider.dispatchEvent(new Event('input'));
             assert.equal(game.flightActive, false);
@@ -308,6 +353,7 @@ describe('Demo game controls', () => {
 
     it('releases manual flight when the canvas or window loses focus before keyup', () => {
         const { canvas, context, game } = loadGame();
+        game.phase = 'running';
         const keydown = key => canvas.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key }));
 
         for (const [key, target] of [['ArrowUp', canvas], [' ', context.window]]) {
@@ -325,6 +371,61 @@ describe('Demo game controls', () => {
         canvas.dispatchEvent(new Event('pointercancel'));
         assert.equal(game.flightActive, false);
     });
+
+    function installGameAudio(context) {
+        const voices = [];
+        class Parameter {
+            setTargetAtTime(value) { this.value = value; }
+            setValueAtTime(value) { this.value = value; }
+            exponentialRampToValueAtTime(value) { this.value = value; }
+            cancelScheduledValues() {}
+        }
+        context.window.AudioContext = class {
+            get currentTime() { return context.performance.now() / 1000; }
+            async resume() {
+                if (!voices.length) throw new Error('Audio playback temporarily blocked');
+            }
+            createGain() { return { gain: new Parameter(), connect() {} }; }
+            createOscillator() {
+                const voice = {
+                    frequency: new Parameter(),
+                    connect(output) { this.output = output; },
+                    start(time) { this.startAt = time; }, stop(time) { this.stopAt = time; },
+                };
+                voices.push(voice);
+                return voice;
+            }
+        };
+        return voices;
+    }
+
+    for (const phase of ['ready', 'running']) {
+        it(`keeps flight audio muted across ${phase} frames until sound is enabled again`, () => {
+            const { context, advance, delay, game, $, conn } = loadGame();
+            const voices = installGameAudio(context);
+            const sound = $('.js-game-sound');
+            context.gameStart();
+            if (phase === 'running') advance(delay);
+            advance(50);
+            assert.equal(game.phase, phase);
+            assert.ok(game.flightActive);
+            const motion = voices.find(voice => voice.stopAt === undefined);
+            const gain = motion.output.gain;
+            const active = gain.value;
+            sound.dispatchEvent(new Event('click'));
+            const muted = gain.value;
+            assert.ok(muted < active);
+            conn.movement = 1;
+            context.gameOnTelemetry();
+            for (let frame = 0; frame < 3; frame++) {
+                advance(50);
+                assert.equal(gain.value, muted);
+            }
+            sound.dispatchEvent(new Event('click'));
+            advance(50);
+            assert.ok(gain.value > muted);
+        });
+    }
 });
 
 describe('Monitor traffic source availability', () => {

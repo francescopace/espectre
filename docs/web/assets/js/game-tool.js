@@ -219,7 +219,7 @@
         const context = gameAudio.context;
         const now = context.currentTime;
         const frequency = 96 * Math.pow(2, gameAudio.motionSmoothed * 1.8);
-        const audible = (game.phase === 'ready' || game.phase === 'running') && game.flightActive;
+        const audible = gameAudio.enabled && game.flightActive && (game.phase === 'ready' || game.phase === 'running');
         gameAudio.motionOscillator.frequency.setTargetAtTime(frequency, now, 0.06);
         gameAudio.motionGain.gain.setTargetAtTime(
             audible ? 0.014 + gameAudio.motionSmoothed * 0.05 : 0.0001,

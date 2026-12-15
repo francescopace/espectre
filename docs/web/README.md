@@ -79,7 +79,7 @@ If you save new settings while a confirmed removal is pending, Device settings w
 
 After you change the OTA channel or reconnect to the device, Device settings checks the selected channel again before allowing installation. If an installation fails, the firmware dialog keeps the device’s error visible. If another channel replaces the installation check or the check times out before download, the dialog reports that it could not confirm the update. Verify the installed version, then select **Check again** to check the same channel, or choose another channel.
 
-In Demo mode, select **Simulate motion** in the Monitor or Theremin to generate a short burst of movement. You can also move the pointer or drag on the chart or pitch display. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight.
+In Demo mode, select **Simulate motion** in the Monitor or Theremin to generate a short burst of movement. You can also move the pointer or drag on the chart or pitch display. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight. The sound control mutes both music and movement sounds, including during the countdown and flight.
 
 The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.
 
