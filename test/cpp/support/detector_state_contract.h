@@ -1,16 +1,12 @@
 /*
  * ESPectre - Shared Detector State Contract
  *
- * One contract every BaseDetector subclass owes the runtime: anything that
- * invalidates the window must also invalidate the evaluation derived from it.
- * Kept here rather than in one detector's suite so a new detector inherits the
- * check instead of repeating the divergence it was written for.
+ * Every detector must invalidate stale evaluations and report motion only
+ * when its score strictly exceeds the threshold.
  *
  * Include after the `#define private public` / `#define protected public`
- * block, because the contract sets `current_metric_` directly. Driving the
- * metric through real traffic is not an option: synthetic packets land far
- * outside the distribution the MLP was fitted on and saturate it to exactly
- * 0.0, which would make every assertion below vacuous for ML.
+ * block. The reset checks seed `current_metric_` directly because synthetic
+ * packets can saturate the MLP at zero and mask a stale evaluation.
  *
  * Author: Francesco Pace <francesco.pace@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-only
@@ -18,6 +14,9 @@
  */
 #pragma once
 
+#include <array>
+
+#include "csi_types.h"
 #include "test_harness.h"
 
 namespace espectre {
@@ -72,6 +71,23 @@ inline void assert_not_ready_evaluation_stays_idle(Detector &detector) {
     detector.update_state();
 
     TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.get_motion_metric());
+    TEST_ASSERT_TRUE(detector.get_state() == MotionState::IDLE);
+}
+
+template <typename Detector>
+inline void assert_threshold_equality_is_idle(Detector &detector) {
+    std::array<int8_t, HT20_CSI_LEN> packet;
+    packet.fill(20);
+    for (uint16_t i = 0; i < detector.get_window_size(); ++i) {
+        detector.process_packet(packet.data(), packet.size());
+    }
+    TEST_ASSERT_TRUE(detector.is_ready());
+    detector.update_state();
+
+    // Re-evaluate the same window at its exact score, including a saturated 0 or 1.
+    TEST_ASSERT_TRUE(detector.set_threshold(detector.get_motion_metric()));
+    detector.update_state();
+    TEST_ASSERT_TRUE(detector.get_motion_metric() == detector.get_threshold());
     TEST_ASSERT_TRUE(detector.get_state() == MotionState::IDLE);
 }
 

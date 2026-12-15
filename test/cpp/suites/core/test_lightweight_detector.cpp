@@ -299,8 +299,6 @@ void test_lightweight_detector_clear_buffer_resets_feature_state(void) {
   TEST_ASSERT_FALSE(detector.adapted_threshold_ready_);
 }
 
-// Shared across every detector; see detector_state_contract.h for why the
-// metric is set directly rather than driven through synthetic traffic.
 void test_lightweight_detector_honours_shared_state_contract(void) {
   LightweightDetector clear_target;
   test_support::assert_clear_buffer_drops_evaluation_state(clear_target);
@@ -310,6 +308,7 @@ void test_lightweight_detector_honours_shared_state_contract(void) {
 
   LightweightDetector idle_target;
   test_support::assert_not_ready_evaluation_stays_idle(idle_target);
+  test_support::assert_threshold_equality_is_idle(idle_target);
 }
 
 int process(void) {

@@ -458,9 +458,6 @@ void test_ml_subcarriers_sorted(void) {
 // MAIN
 // ============================================================================
 
-// Shared across every detector; see detector_state_contract.h for why the
-// metric is set directly rather than driven through synthetic traffic. This is
-// the regression guard for ML publishing a stale probability after a clear.
 void test_high_accuracy_detector_honours_shared_state_contract(void) {
     HighAccuracyDetector clear_target;
     test_support::assert_clear_buffer_drops_evaluation_state(clear_target);
@@ -470,6 +467,7 @@ void test_high_accuracy_detector_honours_shared_state_contract(void) {
 
     HighAccuracyDetector idle_target;
     test_support::assert_not_ready_evaluation_stays_idle(idle_target);
+    test_support::assert_threshold_equality_is_idle(idle_target);
 }
 
 int main(int argc, char **argv) {
