@@ -81,6 +81,7 @@ ESPectre publishes the research assets and validation evidence behind its detect
 | **Model weights** | Trained weights in [C++](src/cpp/core/ml_weights.h) and [Python](tools/lib/ml_weights.py), plus the training, export, and validation workflow | [ML training guide](docs/ML_TRAINING.md) |
 | **Feature analysis** | Features that were tested, promoted, or rejected, including unsuccessful experiments | [Feature analysis](docs/FEATURES.md) |
 | **Reports** | Generated detector metrics and dataset quality checks | [Performance report](docs/performance/README.md), [Dataset quality report](data/auto_generated/DATASET_QUALITY_CHECK.md) |
+| **Testing** | Coverage thresholds, property-based tests, and mutation testing | [C++ tests](test/cpp/README.md#code-coverage), [Python tests](src/python/micro_espectre/README.md#validation), [Web tests](docs/web/README.md#tests), [Sensing tests](CONTRIBUTING.md#sensing-properties-and-mutation-testing) |
 | **Literature** | External Wi-Fi sensing research and what transfers to ESPectre | [Literature review](docs/LITERATURE.md) |
 
 ## Security, privacy, and transparency

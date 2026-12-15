@@ -20,6 +20,41 @@ source .venv/bin/activate
 CTEST_PARALLEL_LEVEL=2 ./test/cpp/run_all_tests.sh
 ```
 
+## Mutation testing
+
+Run the sensing campaign from the root of a Git checkout. In addition to the host dependencies, install Clang with AddressSanitizer and UndefinedBehaviorSanitizer. Ninja speeds up incremental builds. On Ubuntu, install `clang`, `libclang-rt-dev`, and `ninja-build`.
+
+```bash
+.venv/bin/python test/cpp/run_mutations.py --min-score 95 --min-critical-score 100
+```
+
+The [site discovery code](mutation_sites.py) reads Clang's syntax tree for selected detector, calibration, and sampler functions. The current 133 mutations include 51 comparison changes, 39 logical changes, 27 arithmetic changes, 14 increment or decrement changes, and two substitutions of a warm reset for a cold reset. New matching operators enter the campaign automatically.
+
+Discovery checks each file separately. The minimums are 12 changes in Lightweight, 11 in High Accuracy, 3 in the base detector, 32 in calibration, and 75 in the sampler. A missing function, a count below any minimum, or a missing critical change invalidates the run. When refactoring a decision, follow it into any new helper and review which operators disappeared before updating the minimums.
+
+The [runner](run_mutations.py) uses two isolated CMake builds by default. Use `--jobs 1` to reduce memory use. Each worker checks the original code before and after its batch. For each change, it rebuilds and runs `test_lightweight_detector`, `test_high_accuracy_detector`, and `test_core_helpers`. A failed assertion or an explicit sanitizer report of an out-of-bounds access detects a mutation. Build failures, timeouts, unexplained crashes, and invalid test summaries fail the run without awarding credit.
+
+CI checks both percentages before rounding.
+
+| Check | Minimum | What counts |
+|---|---:|---|
+| Full campaign | 95% | At least 127 of the current 133 changes, including all survivors in the denominator |
+| Critical subset | 100% | All 12 changes to detector thresholds, sample counts, resets, calibration limits, sampler occupancy, packet age, and gap handling |
+
+Each critical mutation also counts once in the full campaign. Missing one critical change fails CI even if every other change is detected.
+
+### Cross-language regression tests
+
+The [C++ readiness test](support/detector_state_contract.h) and the [Python Lightweight test](../python/micro/test_lightweight_detector.py) simulate a missing sample in a single feature stream. The detector must wait for both streams to meet their occupancy requirements before evaluating motion.
+
+The sampler tests advance a 100-slot window by 99 slots, then by exactly 100. The first advance expires individual slots. The second must clear the whole window without inspecting the old cells individually. The [C++ test](suites/core/test_core_helpers.cpp) counts loop visits under `ESPECTRE_TEST_TEMPORAL_EXPIRY`, and the [Python test](../python/performance/test_runtime_policy.py) counts indexed reads. This check is independent of machine speed. Firmware builds contain no counter.
+
+### Interpreting survivors
+
+For each survivor, look for a reachable input that changes an observable result. The [Python campaign](../../CONTRIBUTING.md#sensing-properties-and-mutation-testing) uses the same rule.
+
+Both campaigns still count the change from `>` to `>=` when tracking the maximum startup metric. On a tie the original keeps the first maximum and the mutant keeps the last. With `+0.0` and `-0.0` the stored sign can differ, but the numerical threshold and motion decision remain the same.
+
 ## Test suites
 
 The registered targets are grouped by the layer they exercise:

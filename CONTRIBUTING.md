@@ -36,6 +36,25 @@ Run the checks closest to your change first, then the integration and parity che
 
 Python tests run on at most four workers, because the replay tests get slower with more. Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to change that. For firmware builds and device checks, follow the frontend's guide.
 
+### Sensing properties and mutation testing
+
+CI runs the Hypothesis properties with the full Python coverage suite and in a dedicated step that reports example counts. They cover probability thresholds, readiness, and reset for both host detectors, weighted calibration budgets and restarts in Micro-ESPectre, and sampler occupancy, jitter, gaps, and clock wraparound.
+
+CI requires **95% for Python**, **95% for the full C++ campaign**, and **100% for its 12 critical mutations**. Each critical change counts once in the full score and also has to be detected for the critical check to pass. The local runners use the same defaults. Run these checks from the repository root.
+
+```bash
+.venv/bin/python -m pytest test/python -n 0 -q --tb=short -m hypothesis --hypothesis-show-statistics
+.venv/bin/python test/python/run_mutations.py --min-score 95
+.venv/bin/python test/cpp/run_mutations.py --min-score 95 --min-critical-score 100
+```
+
+Both campaigns check the original code first, then introduce one change at a time and report how the tests detected it or whether it survived.
+
+- The [Python runner](test/python/run_mutations.py) changes comparisons, arithmetic, and Boolean operators in selected functions in memory. It runs conventional tests before properties to measure how many extra mutations Hypothesis detects. Use `--target lightweight`, `--target high_accuracy`, `--target calibration`, or `--target sampler` to narrow the run and `--jobs 2` to limit parallelism.
+- The [C++ runner](test/cpp/run_mutations.py) uses Clang to discover operator changes in the detectors, calibration, and temporal sampler. It also checks two detector resets. See the [host setup, scoring rules, and survivor analysis](test/cpp/README.md#mutation-testing).
+
+The runners check each minimum before rounding. With Python's `--target`, the minimum applies to that target alone. All survivors count, including changes that appear equivalent. Exit code 0 means all applicable checks passed, 1 means a score fell below its minimum, and 2 signals an incomplete run, configuration error, or timeout. Review each survivor against the public behavior. Add a test if a supported input can distinguish the change.
+
 ### SDK validation
 
 - `test/cpp/suites/runtime/test_sdk_surface.cpp` checks that everything documented is reachable through `espectre_sdk.h` and that the defaults match.

@@ -152,7 +152,7 @@ jobs:
   test-cpp:
     name: C++ Unit Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -175,8 +175,11 @@ jobs:
       - name: Run Host-side Tests with Coverage
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev
+          sudo apt-get install -y clang libclang-rt-dev libssl-dev ninja-build
           ./test/cpp/run_coverage.sh --ci
+
+      - name: Check full and critical C++ mutation scores
+        run: python test/cpp/run_mutations.py --min-score 95 --min-critical-score 100
 
       - name: Check SDK backward compatibility
         run: |
@@ -243,6 +246,9 @@ jobs:
 
       - name: Run property-based tests with Hypothesis
         run: python -m pytest test/python -n 0 -q --tb=short -m hypothesis --hypothesis-show-statistics
+
+      - name: Run Python mutation tests
+        run: python test/python/run_mutations.py --min-score 95
 
       - name: Build Python coverage badge
         if: always() && hashFiles('.cache/reports/coverage/python-coverage.json') != ''
