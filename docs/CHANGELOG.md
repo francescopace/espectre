@@ -34,6 +34,7 @@ The [SDK versioning policy](SDK.md#versioning) now allows opt-in API additions i
 
 ### Fixes
 
+- **Calibration and replay.** Exhausted calibration budgets stay exhausted even when packet weights exceed the range of a 32-bit counter. Python replay now uses one byte per time slot to track occupancy, matching the C++ sampler.
 - **Native MQTT credentials.** Changing the scheme, host, or port clears any username or password omitted from the update. For the same broker, omitted credentials keep their saved values.
 - **SDK registry package.** The ESP-IDF component archive now includes its own `idf_component.yml` manifest.
 - **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields too few accepted CSI samples. Unrelated frames and isolated samples no longer prevent recovery. Capture stays on VHT20.

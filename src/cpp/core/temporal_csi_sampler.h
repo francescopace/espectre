@@ -194,7 +194,7 @@ class TemporalCsiSampler {
   bool drop_();
   uint64_t center_error_(uint64_t slot, uint64_t elapsed_us) const;
   bool within_neighbor_tolerance_(uint64_t slot, uint64_t elapsed_us) const;
-  void set_pending_(uint64_t slot, uint64_t elapsed_us);
+  void set_pending_(uint64_t slot, uint64_t elapsed_us, bool reset_required = false);
   bool contest_pending_slot_(uint64_t slot, uint64_t elapsed_us);
   bool select_candidate_(uint64_t slot, uint64_t elapsed_us,
                          bool reset_required);

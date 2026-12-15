@@ -62,6 +62,8 @@ esbuild is build-time tooling and is not deployed. The npm lockfile also records
 - transitive MPL and LGPL packages installed by ESPHome and analysis tooling; and
 - `paho-mqtt`, available under EPL-2.0 or the permissive Eclipse Distribution License 1.0. ESPectre relies on the EDL option where GPL compatibility is required.
 
+Host-side property tests use `hypothesis` under MPL-2.0.
+
 Redistributors that package the Python environment must reproduce its installed distributions' license files and satisfy their source, relinking, and notice obligations. ESPectre firmware and SDK releases do not redistribute that Python environment.
 
 On macOS, the CSI collector uses PyUSB (BSD-3-Clause) and the Apache-2.0 `libusb-package` wrapper. Its bundled libusb library is licensed under the LGPL v2.1.

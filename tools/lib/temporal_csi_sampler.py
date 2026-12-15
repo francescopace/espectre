@@ -87,7 +87,6 @@ class TemporalCsiSampler:
         self.spacing = SPACING_HALF_SLOT
         self.set_spacing(spacing)
         self._timestamp_order = WrappingTimestampOrder(self.window_size_us)
-        self._slot_ids = [-1] * self.window_slots
         self.reset()
 
     def set_spacing(self, spacing):
@@ -99,24 +98,7 @@ class TemporalCsiSampler:
 
     def reset(self):
         """Clear temporal history and diagnostic counters."""
-        self._clear_window()
-        self._timestamp_order.reset()
-        self._elapsed_us = 0
-        self._last_admitted_slot = None
-        self._last_admitted_elapsed_us = None
-        self._window_origin_slot = None
-        self._reported_slot = None
-        self._active_slot = None
-        self._pending_slot = None
-        self._pending_elapsed_us = None
-        self._pending_center_error = None
-        self._pending_reset_required = False
-        self.accepted = False
-        self.selected_current = False
-        self.reset_required = False
-        self.gap_reset_required = False
-        self.slots_advanced = 0
-        self.missing_slots_before = 0
+        self.clear_history()
         self.accepted_packets = 0
         self.excess_packets = 0
         self.out_of_order_packets = 0
@@ -125,24 +107,13 @@ class TemporalCsiSampler:
 
     def clear_history(self):
         """Start a new temporal epoch while preserving lifetime counters."""
-        self._clear_window()
         self._timestamp_order.reset()
         self._elapsed_us = 0
         self._last_admitted_slot = None
         self._last_admitted_elapsed_us = None
-        self._window_origin_slot = None
         self._reported_slot = None
         self._active_slot = None
-        self._pending_slot = None
-        self._pending_elapsed_us = None
-        self._pending_center_error = None
-        self._pending_reset_required = False
-        self.accepted = False
-        self.selected_current = False
-        self.reset_required = False
-        self.gap_reset_required = False
-        self.slots_advanced = 0
-        self.missing_slots_before = 0
+        self.clear_window_preserving_phase()
 
     def clear_window_preserving_phase(self):
         """Clear window data without changing the temporal grid phase."""
@@ -152,16 +123,10 @@ class TemporalCsiSampler:
         self._pending_elapsed_us = None
         self._pending_center_error = None
         self._pending_reset_required = False
-        self.accepted = False
-        self.selected_current = False
-        self.reset_required = False
-        self.gap_reset_required = False
-        self.slots_advanced = 0
-        self.missing_slots_before = 0
+        self._drop()
 
     def _clear_window(self):
-        for index in range(len(self._slot_ids)):
-            self._slot_ids[index] = -1
+        self._slot_occupied = bytearray(self.window_slots)
         self._occupancy = 0
 
     @staticmethod
@@ -194,11 +159,11 @@ class TemporalCsiSampler:
             <= MICROSECONDS_PER_SECOND * NEIGHBOR_SLOT_TOLERANCE_NUMERATOR
         )
 
-    def _set_pending(self, slot, elapsed_us):
+    def _set_pending(self, slot, elapsed_us, reset_required=False):
         self._pending_slot = int(slot)
         self._pending_elapsed_us = int(elapsed_us)
         self._pending_center_error = self._center_error(slot, elapsed_us)
-        self._pending_reset_required = False
+        self._pending_reset_required = bool(reset_required)
         self.selected_current = True
 
     def _contest_pending_slot(self, slot, elapsed_us):
@@ -217,22 +182,17 @@ class TemporalCsiSampler:
             ):
                 self.excess_packets += 1
                 return False
-            previous_slot = slot - 1
             emitted = False
             if (
-                slot > 0
+                slot > self._window_origin_slot
                 and (
                     self._last_admitted_slot is None
-                    or previous_slot > self._last_admitted_slot
-                )
-                and (
-                    self._window_origin_slot is None
-                    or previous_slot >= self._window_origin_slot
+                    or slot - 1 > self._last_admitted_slot
                 )
                 and elapsed_us - pending_elapsed_us >= self.minimum_sample_spacing_us
-                and self._within_neighbor_tolerance(previous_slot, pending_elapsed_us)
+                and self._within_neighbor_tolerance(slot - 1, pending_elapsed_us)
             ):
-                self._pending_slot = previous_slot
+                self._pending_slot = slot - 1
                 emitted = self._commit_candidate()
             else:
                 self.excess_packets += 1
@@ -251,7 +211,7 @@ class TemporalCsiSampler:
         return False
 
     def _select_candidate(self, slot, elapsed_us, reset_required=False):
-        center_error = self._center_error(slot, elapsed_us)
+        # admit() resolves same-slot competition before selecting a new candidate.
         if (
             self._last_admitted_slot is not None
             and slot <= self._last_admitted_slot
@@ -265,19 +225,7 @@ class TemporalCsiSampler:
         ):
             self.excess_packets += 1
             return False
-        if (
-            self._pending_slot is not None
-            and center_error >= self._pending_center_error
-        ):
-            self.excess_packets += 1
-            return False
-        if self._pending_slot is not None:
-            self.excess_packets += 1
-        self._pending_slot = int(slot)
-        self._pending_elapsed_us = int(elapsed_us)
-        self._pending_center_error = int(center_error)
-        self._pending_reset_required = bool(reset_required)
-        self.selected_current = True
+        self._set_pending(slot, elapsed_us, reset_required)
         return True
 
     def _commit_candidate(self):
@@ -289,11 +237,7 @@ class TemporalCsiSampler:
             if self._last_admitted_slot is not None
             else 0
         )
-        missing_before = (
-            max(0, slots_advanced - 1)
-            if self._last_admitted_slot is not None
-            else 0
-        )
+        missing_before = max(0, slots_advanced - 1)
         if self._last_admitted_slot is not None:
             if slots_advanced >= self.window_slots:
                 self._clear_window()
@@ -301,14 +245,14 @@ class TemporalCsiSampler:
                 first = self._last_admitted_slot + 1
                 for expired_slot in range(first, slot + 1):
                     index = expired_slot % self.window_slots
-                    if self._slot_ids[index] >= 0:
-                        self._slot_ids[index] = -1
+                    if self._slot_occupied[index]:
+                        self._slot_occupied[index] = 0
                         self._occupancy -= 1
 
         index = slot % self.window_slots
-        if self._slot_ids[index] < 0:
-            self._occupancy += 1
-        self._slot_ids[index] = slot
+        # The ring starts empty and every advance expires the destination slot.
+        self._occupancy += 1
+        self._slot_occupied[index] = 1
         self._last_admitted_slot = slot
         self._reported_slot = slot
         self._last_admitted_elapsed_us = self._pending_elapsed_us
@@ -381,12 +325,12 @@ class TemporalCsiSampler:
         if self._active_slot is not None and slot < self._active_slot:
             self.excess_packets += 1
             return False
-        if self._pending_slot is not None and slot == self._pending_slot:
-            return self._contest_pending_slot(slot, self._elapsed_us)
         emitted = False
-        if self._active_slot is None or slot > self._active_slot:
+        if self._pending_slot is not None:
+            if slot == self._pending_slot:
+                return self._contest_pending_slot(slot, self._elapsed_us)
             emitted = self._commit_candidate()
-            self._active_slot = slot
+        self._active_slot = slot
         self._select_candidate(slot, self._elapsed_us)
         return emitted
 

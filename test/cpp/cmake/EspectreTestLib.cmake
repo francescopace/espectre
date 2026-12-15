@@ -76,6 +76,7 @@ target_link_libraries(espectre_test_support
 add_library(espectre_core_testlib STATIC
     ${ESPECTRE_CORE_SOURCES}
 )
+target_compile_definitions(espectre_core_testlib PRIVATE ESPECTRE_TEST_TEMPORAL_EXPIRY=1)
 target_link_libraries(espectre_core_testlib
     PUBLIC
         espectre_test_framework

@@ -141,7 +141,6 @@ class StartupThresholdCalibrator:
         weight = min(max(1, int(packet_weight)), remaining_budget)
         if weight <= 0:
             return None
-        initial_remaining = remaining_budget
         self.packet_count += weight
         if not detector.is_ready():
             return None
@@ -152,12 +151,8 @@ class StartupThresholdCalibrator:
             self.max_motion_metric = current_metric
         if self.gate_enabled:
             if not self.gate_accepted:
-                self._observe_gate_metric(
-                    current_metric,
-                    weight,
-                    initial_remaining,
-                )
-            if not self._motion_accepted and self.packet_count <= self.target_packets:
+                self._observe_gate_metric(current_metric, weight, remaining_budget)
+            if not self._motion_accepted:
                 self._observe_motion_chunk(current_metric, weight)
             if (not self.gate_accepted
                     and self.packet_count >= self.target_packets
@@ -170,15 +165,10 @@ class StartupThresholdCalibrator:
             self.extend_if_inconclusive(conclusive() if callable(conclusive) else True)
         return current_metric
 
-    def _observe_gate_metric(self, metric, weight=1, initial_remaining=None):
+    def _observe_gate_metric(self, metric, weight, initial_remaining):
         """Fold one weighted metric into the fallback quiet-first chunk ring."""
         if self._chunk_size is None:
-            remaining = (
-                initial_remaining
-                if initial_remaining is not None
-                else self.target_packets - self.packet_count + 1
-            )
-            self._chunk_size = max(1, remaining // self.gate_chunks)
+            self._chunk_size = max(1, initial_remaining // self.gate_chunks)
 
         remaining_weight = weight
         while remaining_weight > 0 and not self.gate_accepted:

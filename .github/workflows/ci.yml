@@ -241,6 +241,9 @@ jobs:
         env:
           PYTEST_XDIST_AUTO_NUM_WORKERS: '4'
 
+      - name: Run property-based tests with Hypothesis
+        run: python -m pytest test/python -n 0 -q --tb=short -m hypothesis --hypothesis-show-statistics
+
       - name: Build Python coverage badge
         if: always() && hashFiles('.cache/reports/coverage/python-coverage.json') != ''
         run: |

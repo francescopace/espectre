@@ -129,8 +129,7 @@ class CalibrationMotionGuard {
     active_ = true;
     reference_threshold_ = reference_threshold;
     window_packets_ = window_packets > 0U ? window_packets : 1U;
-    budget_packets_ = std::max(budget_packets, window_packets_);
-    used_packets_ = 0U;
+    remaining_packets_ = std::max(budget_packets, window_packets_);
     restarts_ = 0U;
     rejected_ = false;
   }
@@ -138,7 +137,7 @@ class CalibrationMotionGuard {
   /** Consume one evaluation the detector could not score, as budget only. */
   void skip(uint32_t packet_weight) {
     if (active_) {
-      used_packets_ += std::max<uint32_t>(packet_weight, 1U);
+      consume_packets_(packet_weight);
     }
   }
 
@@ -147,11 +146,11 @@ class CalibrationMotionGuard {
     if (!active_) {
       return Verdict::CONTINUE;
     }
-    used_packets_ += std::max<uint32_t>(packet_weight, 1U);
+    consume_packets_(packet_weight);
     if (!(motion_metric > reference_threshold_)) {
       return Verdict::CONTINUE;
     }
-    if (used_packets_ >= budget_packets_ || budget_packets_ - used_packets_ < window_packets_) {
+    if (remaining_packets_ < window_packets_) {
       rejected_ = true;
       return Verdict::REJECT;
     }
@@ -167,12 +166,16 @@ class CalibrationMotionGuard {
   bool rejected() const { return rejected_; }
 
  private:
+  void consume_packets_(uint32_t packet_weight) {
+    const uint32_t weight = std::max<uint32_t>(packet_weight, 1U);
+    remaining_packets_ -= std::min(weight, remaining_packets_);
+  }
+
   bool active_{false};
   bool rejected_{false};
   float reference_threshold_{0.0f};
   uint32_t window_packets_{1U};
-  uint32_t budget_packets_{1U};
-  uint32_t used_packets_{0U};
+  uint32_t remaining_packets_{0U};
   uint16_t restarts_{0U};
 };
 
@@ -228,12 +231,11 @@ class StartupThresholdCalibrator {
     // chunk boundary landing inside one evaluation split differently here than
     // in the Python calibrator and the two produced different thresholds. See
     // threshold.py, which this mirrors.
-    const uint32_t remaining = target_packets_ > packet_count_ ? target_packets_ - packet_count_ : 0U;
+    const uint32_t remaining = target_packets_ - packet_count_;
     const uint32_t weight = std::min<uint32_t>(std::max<uint16_t>(packet_weight, 1U), remaining);
     if (weight == 0U) {
       return;
     }
-    const uint32_t initial_remaining = remaining;
     packet_count_ += weight;
     if (!detector_ready) {
       return;
@@ -244,9 +246,9 @@ class StartupThresholdCalibrator {
     }
     has_value_ = true;
     if (gate_enabled_ && !gate_accepted_) {
-      observe_gate_metric_(motion_metric, weight, initial_remaining);
+      observe_gate_metric_(motion_metric, weight, remaining);
     }
-    if (gate_enabled_ && !motion_accepted_ && packet_count_ <= target_packets_) {
+    if (gate_enabled_ && !motion_accepted_) {
       observe_motion_chunk_(motion_metric, weight);
     }
     if (gate_enabled_ && !gate_accepted_ && packet_count_ >= target_packets_ &&

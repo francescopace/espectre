@@ -22,6 +22,10 @@
 #include "csi_format.h"
 #include "utils.h"
 
+namespace espectre::test {
+extern thread_local uint32_t temporal_expiry_visits;
+}
+
 using namespace espectre;
 
 namespace {
@@ -270,6 +274,12 @@ void test_temporal_csi_sampler_matches_fixed_slot_contract(void) {
     TEST_ASSERT_EQUAL(3U, sampler.missing_slots());
     TEST_ASSERT_EQUAL(7U, sampler.minimum_valid_slots());
     TEST_ASSERT_TRUE(sampler.is_ready());
+
+    TemporalCsiSampler single(1U, 1000U);
+    TEST_ASSERT_FALSE(single.admit(0U));
+    TEST_ASSERT_FALSE(single.is_ready());
+    TEST_ASSERT_TRUE(single.flush());
+    TEST_ASSERT_TRUE(single.is_ready());
 }
 
 void test_temporal_csi_sampler_rejects_bursts_bad_order_and_stale_packets(void) {
@@ -292,6 +302,18 @@ void test_temporal_csi_sampler_rejects_bursts_bad_order_and_stale_packets(void) 
     TEST_ASSERT_FALSE(sampler.admit(1020000U, true, 2020000U, true));
     TEST_ASSERT_EQUAL(1U, sampler.out_of_order_packets());
     TEST_ASSERT_EQUAL(1U, sampler.stale_packets());
+}
+
+void test_temporal_csi_sampler_checks_packet_age_across_wrap(void) {
+    constexpr uint32_t timestamp = UINT32_MAX - 99U;
+    for (uint32_t age : {999999U, 1000000U, WRAPPING_TIMESTAMP_HALF_RANGE - 1U,
+                         WRAPPING_TIMESTAMP_HALF_RANGE}) {
+        TemporalCsiSampler sampler(100U, 1000U);
+        const bool stale = age == 1000000U || age == WRAPPING_TIMESTAMP_HALF_RANGE - 1U;
+        sampler.admit(timestamp, true, timestamp + age, true);
+        TEST_ASSERT_EQUAL(stale ? 1U : 0U, sampler.stale_packets());
+        TEST_ASSERT_EQUAL(!stale, sampler.flush());
+    }
 }
 
 void test_temporal_csi_sampler_tolerates_alternating_scheduler_jitter(void) {
@@ -345,6 +367,47 @@ void test_temporal_csi_sampler_fills_free_neighbour_slots(void) {
     TEST_ASSERT_TRUE(spaced.flush());
     TEST_ASSERT_EQUAL(2U, spaced.accepted_packets());
     TEST_ASSERT_EQUAL(2U, spaced.excess_packets());
+}
+
+void test_temporal_csi_sampler_resolves_exact_slot_boundaries(void) {
+    // Track retained payloads as the runtime does, so ties test which packet won.
+    const auto check = [](const std::vector<uint32_t> &arrivals, const std::vector<uint32_t> &expected,
+                          TemporalCsiSpacing spacing = TemporalCsiSpacing::HALF_SLOT) {
+        TemporalCsiSampler sampler(100U, 1000U, spacing);
+        std::vector<uint32_t> admitted;
+        uint32_t pending = 0U;
+        for (uint32_t timestamp : arrivals) {
+            if (sampler.admit(timestamp)) admitted.push_back(pending);
+            if (sampler.selected_current()) pending = timestamp;
+        }
+        if (sampler.flush()) admitted.push_back(pending);
+        TEST_ASSERT_EQUAL(expected.size(), admitted.size());
+        for (size_t i = 0; i < expected.size(); ++i) TEST_ASSERT_EQUAL(expected[i], admitted[i]);
+        TEST_ASSERT_EQUAL(arrivals.size() - expected.size(), sampler.excess_packets());
+    };
+    check({0U, 5000U}, {0U, 5000U});
+    check({0U, 9000U, 11000U}, {0U, 9000U});
+    check({0U, 14000U, 16000U}, {0U, 14000U});
+    check({0U, 8000U, 13000U}, {0U, 8000U, 13000U});
+    // 13 ms spills into slot 2. A later packet in slot 1 cannot close it early.
+    check({0U, 8000U, 13000U, 14000U, 20000U}, {0U, 8000U, 20000U});
+    check({0U, 17500U, 20000U}, {0U, 17500U, 20000U}, TemporalCsiSpacing::DISTINCT);
+    check({0U, 10000U, 15000U, 20000U}, {0U, 10000U, 20000U});
+}
+
+void test_temporal_csi_sampler_rechecks_spacing_on_candidate_replacement(void) {
+    TemporalCsiSampler sampler(100U, 1000U, TemporalCsiSpacing::DISTINCT);
+    for (uint32_t timestamp : {0U, 14000U, 16000U}) sampler.admit(timestamp);
+    sampler.set_spacing(TemporalCsiSpacing::HALF_SLOT);
+    // Both improve on 16 ms, but only 19 ms clears the new minimum from 14 ms.
+    sampler.admit(17000U);
+    TEST_ASSERT_FALSE(sampler.selected_current());
+    TEST_ASSERT_EQUAL(1U, sampler.excess_packets());
+    sampler.admit(19000U);
+    TEST_ASSERT_TRUE(sampler.selected_current());
+    TEST_ASSERT_TRUE(sampler.flush());
+    TEST_ASSERT_EQUAL(2U, sampler.excess_packets());
+    TEST_ASSERT_EQUAL(3U, sampler.accepted_packets());
 }
 
 void test_temporal_csi_sampler_distinct_spacing_is_opt_in(void) {
@@ -503,10 +566,117 @@ void test_temporal_csi_sampler_clears_window_without_rephasing(void) {
     TEST_ASSERT_EQUAL(70U, sampler.occupancy_slots());
     TEST_ASSERT_FALSE(sampler.is_ready());
 
-    for (uint32_t slot = 73U; slot <= 101U; ++slot) {
+    for (uint32_t slot = 73U; slot <= 100U; ++slot) {
         TEST_ASSERT_TRUE(sampler.admit(1000000U + slot * 10000U));
+        TEST_ASSERT_FALSE(sampler.is_ready());
     }
+    TEST_ASSERT_TRUE(sampler.admit(2010000U));  // Commits slot 100, a full window from origin 1.
     TEST_ASSERT_TRUE(sampler.is_ready());
+}
+
+void test_temporal_csi_sampler_expires_skipped_slots_across_ring_wrap(void) {
+    TemporalCsiSampler sampler(4U, 1000U);
+    // At slot 6 the window still holds 3, 4, and 6. At 9 only 6 and 9 remain.
+    const std::pair<uint32_t, uint32_t> trace[] = {
+        {0U, 1U}, {1U, 2U}, {2U, 3U}, {3U, 4U}, {4U, 4U},
+        {6U, 3U}, {9U, 2U}, {10U, 2U}, {11U, 3U},
+    };
+    for (const auto &[slot, occupied] : trace) {
+        sampler.admit(slot * 250000U);
+        TEST_ASSERT_TRUE(sampler.flush());
+        TEST_ASSERT_EQUAL(slot, sampler.current_slot());
+        TEST_ASSERT_EQUAL(occupied, sampler.occupancy_slots());
+        TEST_ASSERT_EQUAL_FLOAT(occupied / 4.0f, sampler.occupancy_ratio());
+    }
+
+    // Rounding advances exactly one window before the gap timeout.
+    sampler.admit(3749999U);
+    TEST_ASSERT_FALSE(sampler.gap_reset_required());
+    TEST_ASSERT_TRUE(sampler.flush());
+    TEST_ASSERT_EQUAL(4U, sampler.slots_advanced());
+    TEST_ASSERT_EQUAL(3U, sampler.missing_slots_before());
+    TEST_ASSERT_EQUAL(1U, sampler.occupancy_slots());
+}
+
+void test_temporal_csi_sampler_full_window_avoids_per_slot_expiration(void) {
+    // Both intervals precede the gap deadline. Rounding advances 99 slots, then 100.
+    TemporalCsiSampler sampler(100U, 1000U);
+    TEST_ASSERT_FALSE(sampler.admit(0U));
+    TEST_ASSERT_TRUE(sampler.admit(994999U));
+    test::temporal_expiry_visits = 0U;
+    TEST_ASSERT_TRUE(sampler.admit(1989999U));
+    TEST_ASSERT_EQUAL(99U, sampler.slots_advanced());
+    TEST_ASSERT_EQUAL(2U, sampler.occupancy_slots());
+    TEST_ASSERT_TRUE(test::temporal_expiry_visits > 0U);
+
+    test::temporal_expiry_visits = 0U;
+    TEST_ASSERT_TRUE(sampler.flush());
+    TEST_ASSERT_EQUAL(100U, sampler.slots_advanced());
+    TEST_ASSERT_EQUAL(1U, sampler.occupancy_slots());
+    TEST_ASSERT_EQUAL(0U, test::temporal_expiry_visits);
+}
+
+void test_temporal_csi_sampler_only_reset_clears_lifetime_counters(void) {
+    for (bool reset : {false, true}) {
+        TemporalCsiSampler sampler(100U, 1000U);
+        for (auto timestamp : {0U, 1U, 0U, 20000U, 30000U}) sampler.admit(timestamp);
+        sampler.admit(40000U, true, 1040000U, true);
+        TEST_ASSERT_TRUE(sampler.has_pending_candidate());
+        if (reset) {
+            sampler.reset();
+        } else {
+            sampler.clear_history();
+        }
+        TEST_ASSERT_FALSE(sampler.flush());
+        TEST_ASSERT_EQUAL(0U, sampler.occupancy_slots());
+        TEST_ASSERT_EQUAL(reset ? 0U : 2U, sampler.accepted_packets());
+        TEST_ASSERT_EQUAL(reset ? 0U : 1U, sampler.excess_packets());
+        TEST_ASSERT_EQUAL(reset ? 0U : 1U, sampler.out_of_order_packets());
+        TEST_ASSERT_EQUAL(reset ? 0U : 1U, sampler.stale_packets());
+        TEST_ASSERT_EQUAL(reset ? 0U : 1U, sampler.missing_slots());
+        TEST_ASSERT_FALSE(sampler.admit(0U));
+        TEST_ASSERT_TRUE(sampler.flush());
+        TEST_ASSERT_EQUAL(0U, sampler.current_slot());
+        TEST_ASSERT_EQUAL(0U, sampler.missing_slots_before());
+    }
+}
+
+void test_temporal_csi_sampler_backfills_the_new_window_origin(void) {
+    TemporalCsiSampler sampler(100U, 1000U);
+    sampler.admit(0U);
+    sampler.admit(10000U);
+    sampler.clear_window_preserving_phase();
+    // 20 ms wins slot 2. The displaced 15 ms packet can take the cleared slot 1.
+    TEST_ASSERT_FALSE(sampler.admit(15000U));
+    TEST_ASSERT_TRUE(sampler.admit(20000U));
+    TEST_ASSERT_EQUAL(1U, sampler.current_slot());
+    TEST_ASSERT_TRUE(sampler.flush());
+    TEST_ASSERT_EQUAL(2U, sampler.current_slot());
+    TEST_ASSERT_EQUAL(2U, sampler.occupancy_slots());
+
+    // With origin 2 even a distinct timestamp cannot backfill the old slot 1.
+    sampler.reset();
+    sampler.set_spacing(TemporalCsiSpacing::DISTINCT);
+    sampler.admit(0U);
+    sampler.admit(15000U);
+    sampler.clear_window_preserving_phase();
+    sampler.admit(16000U);
+    TEST_ASSERT_FALSE(sampler.admit(20000U));
+    TEST_ASSERT_TRUE(sampler.flush());
+    TEST_ASSERT_EQUAL(2U, sampler.current_slot());
+    TEST_ASSERT_EQUAL(1U, sampler.occupancy_slots());
+}
+
+void test_temporal_csi_sampler_flush_does_not_reopen_a_committed_slot(void) {
+    TemporalCsiSampler sampler(100U, 1000U, TemporalCsiSpacing::DISTINCT);
+    sampler.admit(0U);
+    TEST_ASSERT_TRUE(sampler.flush());
+    sampler.admit(1000U);
+    TEST_ASSERT_FALSE(sampler.selected_current());
+    TEST_ASSERT_EQUAL(1U, sampler.excess_packets());
+    sampler.admit(10000U);
+    TEST_ASSERT_TRUE(sampler.flush());
+    TEST_ASSERT_EQUAL(2U, sampler.occupancy_slots());
 }
 
 void test_temporal_csi_sampler_matches_python_cross_runtime_trace(void) {
@@ -627,6 +797,8 @@ void test_ht20_rotation_maps_classic_onto_centered(void) {
 }
 
 void test_threshold_helpers_cover_ranges(void) {
+    TEST_ASSERT_TRUE(is_valid_threshold(0.1f, 0.1f, 3.0f));
+    TEST_ASSERT_TRUE(is_valid_threshold(3.0f, 0.1f, 3.0f));
     TEST_ASSERT_TRUE(is_valid_threshold(2.0f, 0.1f, 3.0f));
     TEST_ASSERT_FALSE(is_valid_threshold(NAN, 0.1f, 3.0f));
     TEST_ASSERT_FALSE(is_valid_threshold(0.0f, 0.1f, 3.0f));
@@ -650,6 +822,19 @@ void test_startup_threshold_calibrator_gate_disabled_matches_max(void) {
     TEST_ASSERT_TRUE(calibrator.is_successful());
     TEST_ASSERT_EQUAL_FLOAT(0.05f, calibrator.threshold_metric());
     TEST_ASSERT_EQUAL_STRING("max", calibrator.statistic_name());
+
+    // Neither a stable baseline nor a complete motion sequence enables the gate.
+    calibrator.begin(200U, false);
+    calibrator.observe(true, 0.05f, 200U);
+    TEST_ASSERT_FALSE(calibrator.gate_accepted());
+    calibrator.begin(200U, false);
+    calibrator.observe(true, 0.05f, 50U);
+    calibrator.observe(true, 0.12f, 50U);
+    calibrator.observe(true, 0.05f, 50U);
+    TEST_ASSERT_FALSE(calibrator.is_complete());
+    calibrator.observe(true, 0.05f, 50U);
+    TEST_ASSERT_TRUE(calibrator.is_complete());
+    TEST_ASSERT_EQUAL_FLOAT(0.12f, calibrator.threshold_metric());
 }
 
 void test_startup_threshold_calibrator_gate_accepts_clean_startup(void) {
@@ -663,6 +848,31 @@ void test_startup_threshold_calibrator_gate_accepts_clean_startup(void) {
     TEST_ASSERT_TRUE(calibrator.gate_accepted());
     TEST_ASSERT_EQUAL_FLOAT(0.05f, calibrator.threshold_metric());
     TEST_ASSERT_EQUAL_STRING("gated max", calibrator.statistic_name());
+}
+
+void test_startup_gate_counts_only_nonempty_chunks_at_the_budget_boundary(void) {
+    constexpr uint16_t budget = 2U * STARTUP_GATE_CHUNKS;
+    StartupThresholdCalibrator calibrator;
+    for (uint16_t missing : {1U, 2U}) {
+        // A ready zero is quiet evidence. Unready packets only spend budget.
+        calibrator.begin(budget, true);
+        calibrator.observe(true, 0.0f, 2U);
+        calibrator.observe(false, 1.0f, missing);
+        calibrator.observe(true, 0.0f, budget);
+        TEST_ASSERT_TRUE(calibrator.is_complete());
+        TEST_ASSERT_EQUAL(budget, calibrator.packet_count());
+        TEST_ASSERT_EQUAL(budget - missing, calibrator.ready_packet_count());
+        TEST_ASSERT_EQUAL(missing == 1U, calibrator.gate_accepted());
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, calibrator.threshold_metric());
+    }
+
+    // A partial tail must not evict the first full chunk and hide its peak.
+    calibrator.begin(budget + 1U, true);
+    calibrator.observe(true, 0.5f);
+    calibrator.observe(true, 0.1f, budget);
+    TEST_ASSERT_TRUE(calibrator.is_complete());
+    TEST_ASSERT_FALSE(calibrator.gate_accepted());
+    TEST_ASSERT_EQUAL_FLOAT(0.5f * STARTUP_NO_MOTION_FALLBACK_MARGIN, calibrator.threshold_metric());
 }
 
 void test_startup_threshold_calibrator_weighted_observation_matches_repeated(void) {
@@ -691,6 +901,10 @@ void test_calibration_motion_guard_restarts_then_rejects_within_budget(void) {
     CalibrationMotionGuard guard;
     TEST_ASSERT_TRUE(guard.observe(1.0f, 25U) == Verdict::CONTINUE);
 
+    // An exact fit leaves enough budget to restart the complete window.
+    guard.begin(0.3f, 100U, 200U);
+    TEST_ASSERT_TRUE(guard.observe(0.9f, 100U) == Verdict::RESTART);
+
     guard.begin(0.3f, 100U, 300U);
     // Only an evaluation above the reference counts as motion.
     TEST_ASSERT_TRUE(guard.observe(0.3f, 25U) == Verdict::CONTINUE);
@@ -714,6 +928,47 @@ void test_calibration_motion_guard_restarts_then_rejects_within_budget(void) {
     TEST_ASSERT_FALSE(guard.rejected());
     TEST_ASSERT_EQUAL(0, guard.restarts());
     TEST_ASSERT_TRUE(guard.observe(1.0f, 25U) == Verdict::CONTINUE);
+}
+
+void test_motion_guard_never_recovers_spent_budget_after_uint32_wrap(void) {
+    using Verdict = CalibrationMotionGuard::Verdict;
+    CalibrationMotionGuard guard;
+    for (bool gap : {false, true}) {
+        guard.begin(0.3f, 100U, 300U);
+        if (gap) {
+            guard.skip(UINT32_MAX);
+        } else {
+            TEST_ASSERT_TRUE(guard.observe(0.3f, UINT32_MAX) == Verdict::CONTINUE);
+        }
+        TEST_ASSERT_FALSE(guard.rejected());
+        TEST_ASSERT_TRUE(guard.observe(0.9f, 1U) == Verdict::REJECT);
+        TEST_ASSERT_EQUAL(0, guard.restarts());
+    }
+}
+
+void test_motion_guard_counts_zero_weight_as_one_packet(void) {
+    using Verdict = CalibrationMotionGuard::Verdict;
+    CalibrationMotionGuard guard;
+    guard.begin(0.3f, 2U, 5U);
+    guard.skip(0U);
+    TEST_ASSERT_TRUE(guard.observe(0.3f, 0U) == Verdict::CONTINUE);
+    TEST_ASSERT_TRUE(guard.observe(0.9f, 0U) == Verdict::RESTART);
+    TEST_ASSERT_TRUE(guard.observe(0.9f, 0U) == Verdict::REJECT);
+    TEST_ASSERT_EQUAL(1, guard.restarts());
+}
+
+void test_calibration_restart_counter_saturates_without_extending_the_budget(void) {
+    using Verdict = CalibrationMotionGuard::Verdict;
+    CalibrationMotionGuard guard;
+    guard.begin(0.3f, 1U, UINT16_MAX + 2U);
+    for (uint32_t i = 0; i < UINT16_MAX; ++i) {
+        guard.observe(0.9f, 1U);
+    }
+    TEST_ASSERT_EQUAL(UINT16_MAX, guard.restarts());
+    TEST_ASSERT_TRUE(guard.observe(0.9f, 1U) == Verdict::RESTART);
+    TEST_ASSERT_EQUAL(UINT16_MAX, guard.restarts());
+    TEST_ASSERT_TRUE(guard.observe(0.9f, 2U) == Verdict::REJECT);
+    TEST_ASSERT_TRUE(guard.rejected());
 }
 
 void test_motion_first_calibrator_accepts_quiet_motion_quiet_before_budget(void) {
@@ -807,24 +1062,40 @@ void test_startup_calibrator_extends_inconclusive_evidence_in_steps(void) {
     calibrator.begin(100U, false);
     TEST_ASSERT_FALSE(calibrator.extend_if_inconclusive(false));  // budget not spent
     for (int i = 0; i < 100; ++i) {
+        TEST_ASSERT_FALSE(calibrator.is_complete());
         calibrator.observe(true, 0.1f);
     }
     TEST_ASSERT_TRUE(calibrator.is_complete());
     TEST_ASSERT_FALSE(calibrator.extend_if_inconclusive(true));
     // Half a base budget per step, up to three base budgets.
-    uint16_t targets[4] = {};
-    for (int step = 0; step < 4; ++step) {
+    for (uint16_t target : {150U, 200U, 250U, 300U}) {
         TEST_ASSERT_TRUE(calibrator.extend_if_inconclusive(false));
-        TEST_ASSERT_FALSE(calibrator.is_complete());
-        targets[step] = calibrator.target_packets();
-        while (!calibrator.is_complete()) {
+        TEST_ASSERT_EQUAL(target, calibrator.target_packets());
+        for (int i = 0; i < 50; ++i) {
+            TEST_ASSERT_FALSE(calibrator.is_complete());
             calibrator.observe(true, 0.1f);
         }
+        TEST_ASSERT_TRUE(calibrator.is_complete());
+        TEST_ASSERT_EQUAL(target, calibrator.packet_count());
     }
-    TEST_ASSERT_EQUAL(150, targets[0]);
-    TEST_ASSERT_EQUAL(300, targets[3]);
     TEST_ASSERT_FALSE(calibrator.extend_if_inconclusive(false));
     TEST_ASSERT_EQUAL(100, calibrator.base_target_packets());
+}
+
+void test_startup_calibrator_clips_weight_at_each_extension_and_uint16_limit(void) {
+    StartupThresholdCalibrator calibrator;
+    calibrator.begin(30000U, false);
+    for (uint32_t target : {30000U, 45000U, 60000U, 65535U}) {
+        TEST_ASSERT_EQUAL(target, calibrator.target_packets());
+        calibrator.observe(true, 0.125f, UINT16_MAX);
+        TEST_ASSERT_TRUE(calibrator.is_complete());
+        TEST_ASSERT_EQUAL(target, calibrator.packet_count());
+        TEST_ASSERT_EQUAL(target, calibrator.ready_packet_count());
+        TEST_ASSERT_EQUAL(target < UINT16_MAX, calibrator.extend_if_inconclusive(false));
+    }
+    calibrator.observe(true, 1.0f);
+    TEST_ASSERT_EQUAL(UINT16_MAX, calibrator.packet_count());
+    TEST_ASSERT_EQUAL_FLOAT(0.125f, calibrator.threshold_metric());
 }
 
 void test_detector_startup_gate_traits(void) {
@@ -979,13 +1250,21 @@ int process(void) {
     RUN_TEST(test_utils_statistical_helpers_cover_edge_cases);
     RUN_TEST(test_temporal_csi_sampler_matches_fixed_slot_contract);
     RUN_TEST(test_temporal_csi_sampler_rejects_bursts_bad_order_and_stale_packets);
+    RUN_TEST(test_temporal_csi_sampler_checks_packet_age_across_wrap);
     RUN_TEST(test_temporal_csi_sampler_tolerates_alternating_scheduler_jitter);
     RUN_TEST(test_temporal_csi_sampler_fills_free_neighbour_slots);
+    RUN_TEST(test_temporal_csi_sampler_resolves_exact_slot_boundaries);
+    RUN_TEST(test_temporal_csi_sampler_rechecks_spacing_on_candidate_replacement);
     RUN_TEST(test_temporal_csi_sampler_distinct_spacing_is_opt_in);
     RUN_TEST(test_wrapping_timestamp_order_resyncs_only_after_an_advancing_run);
     RUN_TEST(test_temporal_csi_sampler_recovers_after_a_wrap_length_silence);
     RUN_TEST(test_temporal_csi_sampler_handles_wrap_and_window_gap);
     RUN_TEST(test_temporal_csi_sampler_clears_window_without_rephasing);
+    RUN_TEST(test_temporal_csi_sampler_expires_skipped_slots_across_ring_wrap);
+    RUN_TEST(test_temporal_csi_sampler_full_window_avoids_per_slot_expiration);
+    RUN_TEST(test_temporal_csi_sampler_only_reset_clears_lifetime_counters);
+    RUN_TEST(test_temporal_csi_sampler_backfills_the_new_window_origin);
+    RUN_TEST(test_temporal_csi_sampler_flush_does_not_reopen_a_committed_slot);
     RUN_TEST(test_temporal_csi_sampler_matches_python_cross_runtime_trace);
     RUN_TEST(test_utils_spatial_turbulence_handles_invalid_inputs);
     RUN_TEST(test_ht20_bin_layout_detection_requires_positive_evidence);
@@ -993,14 +1272,19 @@ int process(void) {
     RUN_TEST(test_threshold_helpers_cover_ranges);
     RUN_TEST(test_startup_threshold_calibrator_gate_disabled_matches_max);
     RUN_TEST(test_startup_threshold_calibrator_gate_accepts_clean_startup);
+    RUN_TEST(test_startup_gate_counts_only_nonempty_chunks_at_the_budget_boundary);
     RUN_TEST(test_startup_threshold_calibrator_weighted_observation_matches_repeated);
     RUN_TEST(test_motion_first_calibrator_accepts_quiet_motion_quiet_before_budget);
     RUN_TEST(test_calibration_motion_guard_restarts_then_rejects_within_budget);
+    RUN_TEST(test_motion_guard_never_recovers_spent_budget_after_uint32_wrap);
+    RUN_TEST(test_motion_guard_counts_zero_weight_as_one_packet);
+    RUN_TEST(test_calibration_restart_counter_saturates_without_extending_the_budget);
     RUN_TEST(test_motion_first_short_spike_falls_back_to_quiet_first);
     RUN_TEST(test_motion_without_return_uses_fallback_inside_budget);
     RUN_TEST(test_motion_without_return_is_stable_at_budget_boundary);
     RUN_TEST(test_motion_first_accepts_after_a_long_quiet_prefix);
     RUN_TEST(test_startup_calibrator_extends_inconclusive_evidence_in_steps);
+    RUN_TEST(test_startup_calibrator_clips_weight_at_each_extension_and_uint16_limit);
     RUN_TEST(test_detector_startup_gate_traits);
     RUN_TEST(test_ml_feature_helpers_cover_guard_paths);
     RUN_TEST(test_required_amplitudes_preserve_selected_and_aggregated_bands);

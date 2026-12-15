@@ -8,12 +8,19 @@ Tests for startup threshold calibration helpers.
 Author: Francesco Pace <francesco.pace@gmail.com>
 """
 
+from math import nextafter
+
 import pytest
+from hypothesis import example, given, settings, strategies as st
 
 from threshold import (
+    CALIBRATION_EXTENSION_DIVISOR,
+    CALIBRATION_MAX_BUDGETS,
     GUARD_CONTINUE,
     GUARD_REJECT,
     GUARD_RESTART,
+    STARTUP_GATE_CHUNKS,
+    STARTUP_NO_MOTION_FALLBACK_MARGIN,
     CalibrationMotionGuard,
     StartupThresholdCalibrator,
     calculate_adaptive_threshold,
@@ -129,10 +136,12 @@ def test_inconclusive_evidence_extends_the_budget_in_steps() -> None:
     detector.metric = 0.1
     tracker = StartupThresholdCalibrator(target_packets=100)
     targets = []
-    while not tracker.is_complete():
+    for _ in range(300):
+        assert not tracker.is_complete()
         tracker.observe_detector(detector)
         if tracker.target_packets not in targets:
             targets.append(tracker.target_packets)
+    assert tracker.is_complete()
     assert targets == [100, 150, 200, 250, 300]
     assert tracker.packet_count == 300
     assert not tracker.extend_if_inconclusive(False)
@@ -140,9 +149,44 @@ def test_inconclusive_evidence_extends_the_budget_in_steps() -> None:
     # Evidence that concludes stops at the base budget.
     detector.conclusive = True
     tracker = StartupThresholdCalibrator(target_packets=100)
-    while not tracker.is_complete():
+    for _ in range(100):
+        assert not tracker.is_complete()
         tracker.observe_detector(detector)
+    assert tracker.is_complete()
     assert tracker.packet_count == 100
+
+
+@settings(max_examples=64, derandomize=True, deadline=None)
+@example(base=5, excess=4, conclusive_at=8)
+@example(base=30000, excess=17, conclusive_at=65535)
+@given(
+    base=st.integers(1, 65535),
+    excess=st.integers(0, 100),
+    conclusive_at=st.integers(1, 65535),
+)
+def test_weighted_calibration_stops_at_first_conclusive_budget_or_limit(
+    base: int, excess: int, conclusive_at: int
+) -> None:
+    tracker = StartupThresholdCalibrator(base)
+    detector = FakeDetector()
+    detector.startup_calibration_conclusive = lambda: tracker.packet_count >= conclusive_at
+
+    # Overshoot must not carry into the next step or past the firmware's uint16 limit.
+    limit = min(base * CALIBRATION_MAX_BUDGETS, 65535)
+    step = max(1, base // CALIBRATION_EXTENSION_DIVISOR)
+    for target in [*range(base, limit, step), limit]:
+        assert tracker.target_packets == target
+        assert not tracker.is_complete()
+        assert not tracker.extend_if_inconclusive(False)
+        tracker.observe_detector(detector, packet_weight=target - tracker.packet_count + excess)
+        assert tracker.packet_count == tracker.ready_packet_count == target
+        if target >= conclusive_at:
+            break
+
+    assert tracker.is_complete()
+    detector.metric = 1.0
+    assert tracker.observe_detector(detector) is None
+    assert tracker.max_motion_metric == 0.0
 
 
 def test_get_detector_calibration_motion_ceiling_reads_attribute_or_method() -> None:
@@ -184,9 +228,38 @@ def test_startup_gate_accepts_clean_startup_with_max_formula() -> None:
     assert formula == "gated max x 1.1"
 
 
-def test_motion_first_accepts_quiet_motion_quiet_before_budget() -> None:
+@settings(max_examples=24, derandomize=True, deadline=None)
+@given(chunk_size=st.integers(2, 100))
+def test_quiet_gate_counts_a_partial_final_chunk_but_never_an_empty_one(chunk_size: int) -> None:
+    budget = STARTUP_GATE_CHUNKS * chunk_size
+    for missing in (1, chunk_size):
+        tracker = StartupThresholdCalibrator(budget, gate_enabled=True)
+        detector = FakeDetector()
+        # A zero metric is valid quiet evidence. Unready packets carry no evidence.
+        tracker.observe_detector(detector, packet_weight=chunk_size)
+        detector.ready = False
+        assert tracker.observe_detector(detector, packet_weight=missing) is None
+        detector.ready = True
+        tracker.observe_detector(detector, packet_weight=budget - chunk_size - missing)
+        assert tracker.is_complete()
+        assert tracker.ready_packet_count == budget - missing
+        assert tracker.gate_accepted is (missing < chunk_size)
+
+
+def test_partial_tail_cannot_evict_a_full_chunk_from_the_quiet_gate() -> None:
+    budget = STARTUP_GATE_CHUNKS * 2 + 1
+    tracker = StartupThresholdCalibrator(budget, auto_factor=1.0, gate_enabled=True)
+    feed(tracker, FakeDetector(), [0.5] + [0.1] * (budget - 1))
+
+    assert tracker.is_complete()
+    assert not tracker.gate_accepted
+    assert tracker.calculate_threshold()[0] == pytest.approx(0.5 * STARTUP_NO_MOTION_FALLBACK_MARGIN)
+
+
+@pytest.mark.parametrize("target_packets", [150, 200])
+def test_motion_first_accepts_quiet_motion_quiet_by_budget(target_packets: int) -> None:
     tracker = StartupThresholdCalibrator(
-        target_packets=200, auto_factor=1.1, gate_enabled=True
+        target_packets=target_packets, auto_factor=1.1, gate_enabled=True
     )
     detector = FakeDetector()
 
@@ -286,6 +359,50 @@ def test_calibration_motion_guard_restarts_then_rejects_within_budget() -> None:
     # 225 of 300 used: the next window no longer fits, so reject.
     assert guard.observe(0.9, 25) == GUARD_REJECT
     assert guard.rejected
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_motion_guard_never_recovers_spent_budget_after_uint32_wrap(gap: bool) -> None:
+    guard = CalibrationMotionGuard(0.3, 100, 300)
+    if gap:
+        guard.skip(2**32 - 1)
+    else:
+        assert guard.observe(0.3, 2**32 - 1) == GUARD_CONTINUE
+    assert not guard.rejected
+    assert guard.observe(0.9, 1) == GUARD_REJECT
+    assert guard.used_packets == 2**32
+    assert guard.restarts == 0
+
+
+def test_motion_guard_counts_zero_weight_as_one_packet() -> None:
+    guard = CalibrationMotionGuard(0.3, 2, 5)
+    guard.skip(0)
+    assert guard.observe(0.3, 0) == GUARD_CONTINUE
+    assert guard.observe(0.9, 0) == GUARD_RESTART
+    assert guard.observe(0.9, 0) == GUARD_REJECT
+    assert guard.used_packets == 4
+    assert guard.restarts == 1
+
+
+@settings(max_examples=32, derandomize=True, deadline=None)
+@given(
+    reference=st.floats(0.01, 0.99),
+    window=st.integers(2, 2000),
+    refill=st.integers(1, 200),
+    weight=st.integers(1, 100),
+)
+def test_motion_guard_restarts_only_if_a_full_window_still_fits(
+    reference: float, window: int, refill: int, weight: int
+) -> None:
+    spent = refill + 2 * weight
+    for spare, verdict in [(-1, GUARD_REJECT), (0, GUARD_RESTART), (1, GUARD_RESTART)]:
+        guard = CalibrationMotionGuard(reference, window, spent + window + spare)
+        guard.skip(refill)
+        assert guard.observe(reference, weight) == GUARD_CONTINUE
+        assert guard.observe(nextafter(reference, 1.0), weight) == verdict
+        assert guard.used_packets == spent
+        assert guard.rejected is (verdict == GUARD_REJECT)
+        assert guard.restarts == int(verdict == GUARD_RESTART)
 
 
 def test_startup_gate_disabled_completes_at_target_packet_count() -> None:

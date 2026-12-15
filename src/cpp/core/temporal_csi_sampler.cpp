@@ -14,6 +14,14 @@
 
 namespace espectre {
 
+#ifdef ESPECTRE_TEST_TEMPORAL_EXPIRY
+namespace test {
+// Measure individual ring visits independently of host speed.
+thread_local uint32_t temporal_expiry_visits = 0U;
+static void record_temporal_expiry() { ++temporal_expiry_visits; }
+}  // namespace test
+#endif
+
 namespace {
 
 // A candidate that loses its nearest slot may fill a free neighbour slot whose
@@ -117,27 +125,14 @@ void TemporalCsiSampler::reset() {
 }
 
 void TemporalCsiSampler::clear_history() {
-  clear_window_();
   timestamp_order_.reset();
   elapsed_us_ = 0U;
   has_last_admitted_slot_ = false;
   last_admitted_slot_ = 0U;
   last_admitted_elapsed_us_ = 0U;
-  has_window_origin_ = false;
-  window_origin_slot_ = 0U;
   has_active_slot_ = false;
   active_slot_ = 0U;
-  has_pending_candidate_ = false;
-  pending_slot_ = 0U;
-  pending_elapsed_us_ = 0U;
-  pending_center_error_ = 0U;
-  pending_reset_required_ = false;
-  accepted_ = false;
-  selected_current_ = false;
-  reset_required_ = false;
-  gap_reset_required_ = false;
-  slots_advanced_ = 0U;
-  missing_slots_before_ = 0U;
+  clear_window_preserving_phase();
 }
 
 void TemporalCsiSampler::clear_window_preserving_phase() {
@@ -149,12 +144,7 @@ void TemporalCsiSampler::clear_window_preserving_phase() {
   pending_elapsed_us_ = 0U;
   pending_center_error_ = 0U;
   pending_reset_required_ = false;
-  accepted_ = false;
-  selected_current_ = false;
-  reset_required_ = false;
-  gap_reset_required_ = false;
-  slots_advanced_ = 0U;
-  missing_slots_before_ = 0U;
+  drop_();
 }
 
 bool TemporalCsiSampler::drop_() {
@@ -181,12 +171,13 @@ bool TemporalCsiSampler::within_neighbor_tolerance_(uint64_t slot,
          TEMPORAL_CSI_MICROSECONDS_PER_SECOND * kNeighborSlotToleranceNumerator;
 }
 
-void TemporalCsiSampler::set_pending_(uint64_t slot, uint64_t elapsed_us) {
+void TemporalCsiSampler::set_pending_(uint64_t slot, uint64_t elapsed_us,
+                                      bool reset_required) {
   has_pending_candidate_ = true;
   pending_slot_ = slot;
   pending_elapsed_us_ = elapsed_us;
   pending_center_error_ = center_error_(slot, elapsed_us);
-  pending_reset_required_ = false;
+  pending_reset_required_ = reset_required;
   selected_current_ = true;
 }
 
@@ -203,9 +194,9 @@ bool TemporalCsiSampler::contest_pending_slot_(uint64_t slot,
       return false;
     }
     bool emitted = false;
-    if (slot > 0U &&
+    // A pending slot always has an origin. Only backfill inside this window.
+    if (slot > window_origin_slot_ &&
         (!has_last_admitted_slot_ || slot - 1U > last_admitted_slot_) &&
-        (!has_window_origin_ || slot - 1U >= window_origin_slot_) &&
         elapsed_us - pending_elapsed_us >= minimum_sample_spacing_us_ &&
         within_neighbor_tolerance_(slot - 1U, pending_elapsed_us)) {
       pending_slot_ = slot - 1U;
@@ -229,8 +220,7 @@ bool TemporalCsiSampler::contest_pending_slot_(uint64_t slot,
 
 bool TemporalCsiSampler::select_candidate_(uint64_t slot, uint64_t elapsed_us,
                                            bool reset_required) {
-  const uint64_t center_error = center_error_(slot, elapsed_us);
-
+  // admit() resolves same-slot competition before selecting a new candidate.
   if (has_last_admitted_slot_ && slot <= last_admitted_slot_) {
     ++excess_packets_;
     return false;
@@ -240,19 +230,7 @@ bool TemporalCsiSampler::select_candidate_(uint64_t slot, uint64_t elapsed_us,
     ++excess_packets_;
     return false;
   }
-  if (has_pending_candidate_ && center_error >= pending_center_error_) {
-    ++excess_packets_;
-    return false;
-  }
-  if (has_pending_candidate_) {
-    ++excess_packets_;
-  }
-  has_pending_candidate_ = true;
-  pending_slot_ = slot;
-  pending_elapsed_us_ = elapsed_us;
-  pending_center_error_ = center_error;
-  pending_reset_required_ = reset_required;
-  selected_current_ = true;
+  set_pending_(slot, elapsed_us, reset_required);
   return true;
 }
 
@@ -262,9 +240,7 @@ bool TemporalCsiSampler::commit_candidate_() {
   const uint64_t advanced = has_last_admitted_slot_
       ? slot - last_admitted_slot_
       : 0U;
-  const uint64_t missing_before = has_last_admitted_slot_ && advanced > 0U
-      ? advanced - 1U
-      : 0U;
+  const uint64_t missing_before = advanced > 0U ? advanced - 1U : 0U;
 
   const size_t index = static_cast<size_t>(slot % window_slots_);
   if (has_last_admitted_slot_) {
@@ -274,6 +250,9 @@ bool TemporalCsiSampler::commit_candidate_() {
       // Expire the same circular range backwards, with one modulo per admission.
       size_t expired_index = index;
       for (uint32_t expired = 0U; expired < advanced; ++expired) {
+#ifdef ESPECTRE_TEST_TEMPORAL_EXPIRY
+        test::record_temporal_expiry();
+#endif
         if (slot_occupied_[expired_index] != 0U) {
           slot_occupied_[expired_index] = 0U;
           --occupancy_slots_;
@@ -283,7 +262,8 @@ bool TemporalCsiSampler::commit_candidate_() {
     }
   }
 
-  if (slot_occupied_[index] == 0U) ++occupancy_slots_;
+  // The ring starts empty and every advance expires the destination slot.
+  ++occupancy_slots_;
   slot_occupied_[index] = 1U;
   has_last_admitted_slot_ = true;
   last_admitted_slot_ = slot;
@@ -363,15 +343,14 @@ bool TemporalCsiSampler::admit(uint32_t timestamp_us, bool has_timestamp,
     ++excess_packets_;
     return false;
   }
-  if (has_pending_candidate_ && slot == pending_slot_) {
-    return contest_pending_slot_(slot, elapsed_us_);
-  }
   bool emitted = false;
-  if (!has_active_slot_ || slot > active_slot_) {
+  if (has_pending_candidate_) {
+    if (slot == pending_slot_) {
+      return contest_pending_slot_(slot, elapsed_us_);
+    }
     emitted = commit_candidate_();
-    has_active_slot_ = true;
-    active_slot_ = slot;
   }
+  active_slot_ = slot;
   select_candidate_(slot, elapsed_us_, false);
   return emitted;
 }

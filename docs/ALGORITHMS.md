@@ -72,7 +72,7 @@ The detector runs on elapsed time, not on packet counts:
 
 The runtime divides time into fixed slots derived from `csi_target_pps`, not from the measured packet rate:
 
-- At most one packet per slot is admitted: the one closest to the slot center. The choice is final only when a packet arrives in a later slot, so a late but better packet is not lost.
+- Each slot admits at most one packet. Packets in the same slot compete with the pending candidate for the closest timestamp to the center. A packet in a later slot commits the pending candidate before the sampler considers the new packet.
 - When two packets compete for one slot, the loser can take the free slot next to it, on its side, if it is within three quarters of a slot of that slot's center. Jitter then leaves fewer empty slots.
 - By default, two selected packets are at least half a slot apart. With `csi_sample_spacing: distinct`, they only need distinct timestamps, which helps on congested channels where frames arrive in back-to-back pairs. Packets that find no slot count as *excess*.
 - Duplicate, stale, and out-of-order timestamps are rejected. Wall-clock time is used only to reject packets that waited too long in the processing queue.
@@ -80,7 +80,11 @@ The runtime divides time into fixed slots derived from `csi_target_pps`, not fro
 - A gap as long as the window clears detector history at once.
 - Detection is ready after one full window with at least 70% valid slots. Once ready, the runtime keeps reporting it through coverage dips below 70% that last less than one window; stale input or a cleared history ends readiness at once.
 
-Changing the detector or starting calibration clears the window but keeps the slot grid. Only a real break in the CSI session starts a new grid. Changing the target rate or window rebuilds the detector; the measured rate never does.
+Changing the detector or starting calibration clears the window but keeps the slot grid. A displaced packet can fill the first slot of the new window, but it cannot refill a slot before that origin. The first committed packet of a new grid has no missing slots before it. Each later commit counts only the intervening slots as missing.
+
+The C++ sampler and the Python host replay track occupancy with one byte per slot. When the grid advances by at least one window, both clear occupancy in bulk. Rounding to the nearest slot can advance a full window even when the time between packets falls just short of the gap timeout. In that case the grid keeps its phase.
+
+Clearing history discards the pending packet and starts a new grid while preserving the diagnostic counters. A full reset also clears the counters. Changing the target rate or window rebuilds the detector. The measured rate never does.
 
 Live sensing, replay, training, Python validation, and C++ replay all apply the same admission before feature processing. Replay data must carry trustworthy timestamps; packets without advancing timestamps add no evidence. See the [fixed temporal-admission ADR](adr/2026-08-15-use-fixed-temporal-csi-admission.md), [Wi-Fi and CSI lifecycle](ARCHITECTURE.md#shared-wi-fi-and-csi-lifecycle), [CSI collection](API.md#csi-collection), and the [ML training guide](ML_TRAINING.md).
 
@@ -221,6 +225,8 @@ The robust spread is dimensionless and gain-invariant. Lightweight maintains one
 
 ### Weighted fusion
 
+Lightweight evaluates motion only when both the direct and aggregated turbulence windows are full and each holds enough valid samples. If either stream falls short, the detector reports idle with a zero motion metric.
+
 Lightweight standardizes `turb_autocorr` and `turb_iqr_over_mean_aggr` with fixed training statistics, applies a two-term linear model, and converts its logit to a probability:
 
 ```text
@@ -352,7 +358,7 @@ The same production feature set is used by:
 Lightweight calibration uses 10 seconds of valid input after the detector becomes ready, extended in 5-second steps up to 30 seconds when the window holds a burst:
 
 - Stay quiet right after boot. A short movement extends calibration and drops out of the threshold. Strong movement restarts calibration.
-- If movement keeps restarting it for about 30 seconds, calibration gives up and the detector starts from its base threshold.
+- A restart requires enough budget for a full calibration window. Evaluations during detector refill also consume budget. An exact fit allows one more restart. If motion leaves too little budget, calibration stops and the detector keeps its current threshold.
 - The seconds count valid slots, not wall-clock time. Missing or bursty input makes calibration take longer, and a window-long gap restarts it.
 
 Both profiles use the same fixed subcarrier set and temporal-admission contract. Their feature extraction, working state, readiness gates, motion metric, and threshold-calibration behavior differ.

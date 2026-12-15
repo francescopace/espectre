@@ -30,6 +30,7 @@ numpy==2.5.5            # ML environments must update through requirements-ml.tx
 pytest==9.2.0           # test framework
 pytest-cov==7.1.0       # Python coverage
 pytest-xdist==3.8.0     # parallel Python test execution
+hypothesis==6.174.1     # property-based tests for sensing algorithms
 gcovr==8.9              # C++ coverage reports
 
 # Documentation build dependencies

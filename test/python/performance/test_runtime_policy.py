@@ -8,9 +8,14 @@ Tests for runtime evaluation policy helpers.
 Author: Francesco Pace <francesco.pace@gmail.com>
 """
 
+from math import ceil
+from unittest.mock import Mock, call
+
 import pytest
+from hypothesis import example, given, settings, strategies as st
 
 from detector_interface import MotionState
+from micro_espectre import temporal_csi_sampler as micro_sampler
 from motion_hit_limits import MOTION_HITS_MIN, MOTION_HITS_MAX
 import config
 from runtime_policy import PacketTimingTracker, RuntimeMotionPolicy, derive_detector_timing
@@ -40,6 +45,67 @@ class TestTemporalCsiSampler:
         if sampler.flush():
             admitted.append(pending)
         return admitted
+
+    @settings(max_examples=100, derandomize=True, deadline=None)
+    @given(
+        rate=st.integers(16, 120),
+        steps=st.lists(st.tuples(st.integers(1, 3), st.integers(-200, 200)), min_size=6, max_size=48),
+    )
+    @example(rate=40, steps=[(1, 100), (2, -100)] * 3)  # Exactly seven of ten slots.
+    def test_jittered_packets_match_the_occupied_slot_set(self, rate, steps):
+        # Jitter stays within 20% of a slot. Even the closest pair clears
+        # half-slot spacing, and the largest gap is below the 250 ms window.
+        sampler = TemporalCsiSampler(rate, 250)
+        slots = [0]
+        timestamps = [0]
+        for advance, jitter in steps:
+            slots.append(slots[-1] + advance)
+            timestamps.append((slots[-1] * 1_000_000 + jitter * 1000) // rate)
+
+        assert self.replay(sampler, timestamps) == timestamps
+        width = ceil(rate / 4)
+        occupied = sum(slot > slots[-1] - width for slot in slots)
+        assert sampler.current_slot == slots[-1]
+        assert sampler.missing_slots == slots[-1] + 1 - len(slots)
+        assert sampler.occupancy_slots == occupied
+        assert sampler.is_ready == (slots[-1] + 1 >= width and 10 * occupied >= 7 * width)
+
+    @settings(max_examples=100, derandomize=True, deadline=None)
+    @given(
+        rate=st.integers(16, 120),
+        spacing=st.sampled_from((SPACING_HALF_SLOT, SPACING_DISTINCT)),
+        until_wrap=st.integers(1, 250_000),
+        deltas=st.lists(
+            st.one_of(st.integers(0, 40_000), st.sampled_from((0, 1, 249_999, 250_000, 250_001))),
+            min_size=3, max_size=48,
+        ),
+    )
+    @example(rate=100, spacing=SPACING_HALF_SLOT, until_wrap=250_000, deltas=[249_999, 250_000, 250_001])
+    def test_wrapping_the_clock_preserves_admission_and_gap_resets(self, rate, spacing, until_wrap, deltas):
+        linear = TemporalCsiSampler(rate, 250, spacing)
+        wrapped = TemporalCsiSampler(rate, 250, spacing)
+        elapsed = 0
+        reset_pending = False
+        for delta in [0, *deltas]:
+            elapsed += delta
+            emitted = wrapped.admit((elapsed - until_wrap) % 2**32)
+            assert emitted == linear.admit(elapsed)
+            assert wrapped.selected_current == linear.selected_current
+            assert wrapped.current_slot == linear.current_slot
+            assert wrapped.gap_reset_required == linear.gap_reset_required == (delta >= 250_000)
+            # A second gap can commit the first payload of the preceding epoch.
+            assert wrapped.reset_required == (emitted and reset_pending)
+            if emitted:
+                reset_pending = False
+            if delta >= 250_000:
+                assert wrapped.occupancy_slots == 0
+                assert not wrapped.is_ready
+                reset_pending = True
+        assert wrapped.flush() == linear.flush()
+        assert wrapped.reset_required == reset_pending
+        assert wrapped.accepted_packets == linear.accepted_packets
+        assert wrapped.missing_slots == linear.missing_slots
+        assert wrapped.accepted_packets + wrapped.excess_packets == 1 + sum(delta > 0 for delta in deltas)
 
     def test_derives_window_and_coverage_without_hardcoded_packet_floor(self):
         assert temporal_window_slots(100, 1000) == 100
@@ -109,6 +175,40 @@ class TestTemporalCsiSampler:
         assert self.replay(sampler, (0, 17_000, 20_500, 24_500)) == [0, 20_500]
         assert sampler.excess_packets == 2
 
+    @pytest.mark.parametrize("timestamps, spacing, expected", [
+        pytest.param((0, 5_000), SPACING_HALF_SLOT, [0, 5_000], id="half-slot-apart"),
+        pytest.param((0, 9_000, 11_000), SPACING_HALF_SLOT, [0, 9_000], id="earlier-wins-tie"),
+        pytest.param((0, 14_000, 16_000), SPACING_HALF_SLOT, [0, 14_000], id="too-close-across-slots"),
+        pytest.param((0, 8_000, 13_000), SPACING_HALF_SLOT, [0, 8_000, 13_000], id="spill-forward"),
+        pytest.param((0, 17_500, 20_000), SPACING_DISTINCT, [0, 17_500, 20_000], id="three-quarter-limit"),
+        pytest.param((0, 10_000, 15_000, 20_000), SPACING_HALF_SLOT, [0, 10_000, 20_000], id="occupied-neighbour"),
+    ])
+    def test_slot_competition_at_exact_boundaries(self, timestamps, spacing, expected):
+        sampler = TemporalCsiSampler(100, 1000, spacing)
+        assert self.replay(sampler, timestamps) == expected
+        assert sampler.excess_packets == len(timestamps) - len(expected)
+
+    def test_backfill_can_reoccupy_the_origin_after_a_window_clear(self):
+        sampler = TemporalCsiSampler(100, 1000)
+        sampler.admit(0)
+        sampler.admit(10_000)
+        sampler.clear_window_preserving_phase()
+        # 20 ms wins slot 2, leaving 15 ms exactly half a slot back at the new origin.
+        assert not sampler.admit(15_000)
+        assert sampler.admit(20_000)
+        assert sampler.current_slot == 1
+        assert sampler.flush()
+        assert (sampler.current_slot, sampler.occupancy_slots) == (2, 2)
+
+    def test_backfill_cannot_repopulate_a_slot_before_the_cleared_origin(self):
+        sampler = TemporalCsiSampler(100, 1000, SPACING_DISTINCT)
+        sampler.admit(0)
+        sampler.admit(15_000)
+        sampler.clear_window_preserving_phase()
+        # 16 ms would fit slot 1, but the new window starts at slot 2.
+        assert self.replay(sampler, [16_000, 20_000]) == [20_000]
+        assert (sampler.current_slot, sampler.occupancy_slots) == (2, 1)
+
     def test_distinct_spacing_backfills_a_delayed_pair_but_not_a_burst(self):
         # Mirrors test_temporal_csi_sampler_distinct_spacing_is_opt_in in C++.
         # 26 ms and 26.113 ms arrive together after a gap: 26.113 ms keeps
@@ -144,6 +244,21 @@ class TestTemporalCsiSampler:
         assert sampler.spacing == SPACING_DISTINCT
         assert sampler.minimum_sample_spacing_us == 1
         assert sampler.has_pending_candidate
+
+    def test_stricter_spacing_applies_to_replacements_of_a_pending_packet(self):
+        sampler = TemporalCsiSampler(100, 1000, SPACING_DISTINCT)
+        for timestamp in (0, 14_000, 16_000):
+            sampler.admit(timestamp)
+        sampler.set_spacing(SPACING_HALF_SLOT)
+        # Both packets improve on 16 ms, but only 19 ms clears the new
+        # half-slot minimum from the last committed packet at 14 ms.
+        sampler.admit(17_000)
+        assert not sampler.selected_current
+        assert sampler.excess_packets == 1
+        sampler.admit(19_000)
+        assert sampler.selected_current
+        assert sampler.flush()
+        assert (sampler.accepted_packets, sampler.excess_packets) == (3, 2)
 
     def test_recovers_after_a_wrap_length_silence(self):
         # Mirrors test_temporal_csi_sampler_recovers_after_a_wrap_length_silence in C++.
@@ -190,6 +305,67 @@ class TestTemporalCsiSampler:
         assert sampler.minimum_valid_slots == 7
         assert sampler.is_ready
 
+    def test_skipped_slots_expire_across_ring_wrap_and_a_full_window_advance(self):
+        sampler = TemporalCsiSampler(4, 1000)
+        occupied = {0: 1, 1: 2, 2: 3, 3: 4, 4: 4, 6: 3, 9: 2, 10: 2, 11: 3}
+        for slot, count in occupied.items():
+            sampler.admit(slot * 250_000)
+            assert sampler.flush()
+            assert sampler.current_slot == slot
+            assert sampler.occupancy_slots == count
+            assert sampler.occupancy_ratio == count / 4
+
+        # Just under one second later, the nearest slot advances a full ring.
+        sampler.admit(3_749_999)
+        assert not sampler.gap_reset_required
+        assert sampler.flush()
+        assert (sampler.slots_advanced, sampler.missing_slots_before) == (4, 3)
+        assert sampler.occupancy_slots == 1
+
+    def test_full_window_advance_avoids_per_slot_expiration_work(self):
+        class CountedRing(bytearray):
+            reads = 0
+
+            def __getitem__(self, index):
+                self.reads += 1
+                return super().__getitem__(index)
+
+        # Both intervals are below the gap deadline. Rounding advances the
+        # grid by 99 slots, then 100, so only the second can discard all data.
+        sampler = TemporalCsiSampler(100, 1000)
+        sampler.admit(0)
+        assert sampler.admit(994_999)
+        ring = CountedRing(sampler._slot_occupied)
+        sampler._slot_occupied = ring
+        assert sampler.admit(1_989_999)
+        assert (sampler.slots_advanced, sampler.occupancy_slots) == (99, 2)
+        assert ring.reads > 0
+
+        ring.reads = 0
+        assert sampler.flush()
+        assert (sampler.slots_advanced, sampler.occupancy_slots) == (100, 1)
+        assert ring.reads == 0
+
+    @pytest.mark.parametrize("clear, expected", [
+        (TemporalCsiSampler.clear_history, (2, 1, 1, 1, 1)),
+        (TemporalCsiSampler.reset, (0, 0, 0, 0, 0)),
+    ])
+    def test_epoch_clear_discards_pending_data_and_only_reset_zeroes_counters(self, clear, expected):
+        sampler = TemporalCsiSampler(100, 1000)
+        for timestamp in (0, 1, 0, 20_000, 30_000):
+            sampler.admit(timestamp)
+        sampler.admit(40_000, now_us=1_040_000)
+        assert sampler.has_pending_candidate
+        clear(sampler)
+        assert not sampler.flush()
+        assert sampler.occupancy_slots == 0
+        assert (
+            sampler.accepted_packets, sampler.excess_packets, sampler.out_of_order_packets,
+            sampler.stale_packets, sampler.missing_slots,
+        ) == expected
+        assert self.replay(sampler, [0]) == [0]
+        assert sampler.current_slot == 0
+
     def test_rejects_duplicate_backward_and_stale_timestamps(self):
         sampler = TemporalCsiSampler(100, 1000)
 
@@ -206,6 +382,24 @@ class TestTemporalCsiSampler:
         assert sampler.flush()
         assert sampler.accepted_packets == 1
         assert not sampler.flush()
+
+    def test_flushing_a_batch_cannot_reopen_a_committed_slot(self):
+        sampler = TemporalCsiSampler(100, 1000, SPACING_DISTINCT)
+        assert self.replay(sampler, [0]) == [0]
+        # A flush commits the pending packet without starting a new clock epoch.
+        assert self.replay(sampler, [1_000, 10_000]) == [10_000]
+        assert sampler.accepted_packets == sampler.occupancy_slots == 2
+        assert sampler.excess_packets == 1
+
+    @pytest.mark.parametrize("age, stale", [
+        (999_999, False), (1_000_000, True), (2**31 - 1, True), (2**31, False),
+    ])
+    def test_only_unambiguous_forward_ages_can_be_stale_across_wrap(self, age, stale):
+        sampler = TemporalCsiSampler(100, 1000)
+        timestamp = 2**32 - 100
+        sampler.admit(timestamp, now_us=(timestamp + age) % 2**32)
+        assert sampler.stale_packets == int(stale)
+        assert sampler.flush() == (not stale)
 
     def test_accepts_uint32_wrap_without_resetting(self):
         sampler = TemporalCsiSampler(100, 1000)
@@ -232,6 +426,13 @@ class TestTemporalCsiSampler:
         assert sampler.current_slot == 0
         assert sampler.occupancy_slots == 1
 
+    def test_one_slot_window_is_ready_on_its_first_commit(self):
+        sampler = TemporalCsiSampler(1, 1000)
+        sampler.admit(0)
+        assert not sampler.is_ready
+        assert sampler.flush()
+        assert sampler.is_ready
+
     def test_clears_window_without_rephasing_temporal_grid(self):
         sampler = TemporalCsiSampler(100, 1000)
 
@@ -254,8 +455,10 @@ class TestTemporalCsiSampler:
         assert sampler.occupancy_slots == 70
         assert not sampler.is_ready
 
-        for slot in range(73, 102):
+        for slot in range(73, 101):
             assert sampler.admit(1_000_000 + slot * 10_000)
+            assert not sampler.is_ready
+        assert sampler.admit(2_010_000)  # Commits slot 100, a full window from origin 1.
         assert sampler.is_ready
 
     def test_matches_the_cpp_cross_runtime_trace(self):
@@ -286,6 +489,105 @@ class TestTemporalCsiSampler:
             sampler.occupancy_slots,
             sampler.is_ready,
         ) == (6, 2, 1, 3, 1, 2, False)
+
+
+class TestMicroTemporalCsiSampler:
+    """Exercise the device adapter independently of the host replay sampler."""
+
+    @pytest.fixture
+    def native_factory(self, monkeypatch):
+        core = Mock()
+        monkeypatch.setattr(micro_sampler, "_native_core", core)
+        # Field order follows the native_features.cpp sampler bindings.
+        core.TemporalCsiSampler.return_value.get_u32.side_effect = (
+            80, 1500, 120, 84, 6250, 96,
+        ).__getitem__
+        return core.TemporalCsiSampler
+
+    def test_fractional_window_and_spacing_match_host(self):
+        slots = micro_sampler.temporal_window_slots(97, 1500)
+        assert slots == temporal_window_slots(97, 1500)
+        assert micro_sampler.minimum_valid_slots(slots) == minimum_valid_slots(slots)
+        assert micro_sampler.minimum_sample_spacing_us(97) == minimum_sample_spacing_us(97)
+        assert micro_sampler.minimum_sample_spacing_us(97, micro_sampler.SPACING_DISTINCT) == 1
+
+    @pytest.mark.parametrize("rate, duration", [(0, 1000), (100, -1)])
+    def test_rejects_nonpositive_window_inputs(self, rate, duration):
+        with pytest.raises(ValueError):
+            micro_sampler.temporal_window_slots(rate, duration)
+
+    @pytest.mark.parametrize("core", [None, object()])
+    def test_requires_native_sampler(self, monkeypatch, core):
+        monkeypatch.setattr(micro_sampler, "_native_core", core)
+        with pytest.raises(RuntimeError):
+            micro_sampler.TemporalCsiSampler(80, 1500)
+
+    def test_rejects_invalid_spacing_before_allocating(self, native_factory):
+        with pytest.raises(ValueError):
+            micro_sampler.minimum_sample_spacing_us(0)
+        with pytest.raises(ValueError):
+            micro_sampler.minimum_sample_spacing_us(80, spacing=7)
+        with pytest.raises(ValueError):
+            micro_sampler.TemporalCsiSampler(80, 1500, spacing=7)
+        native_factory.assert_not_called()
+
+    def test_default_spacing_supports_legacy_two_argument_constructor(self, native_factory):
+        sampler = micro_sampler.TemporalCsiSampler(80, 1500)
+        native_factory.assert_called_once_with(80, 1500)
+        assert sampler.spacing == SPACING_HALF_SLOT
+        assert (sampler.target_pps, sampler.window_size_ms, sampler.window_size_us) == (80, 1500, 1_500_000)
+        assert (sampler.window_slots, sampler.minimum_valid_slots) == (120, 84)
+        assert sampler.minimum_sample_spacing_us == 6250
+
+    def test_distinct_spacing_and_optional_clock_reach_native_sampler(self, native_factory):
+        native = native_factory.return_value
+        native.get_u32.side_effect = (80, 1500, 120, 84, 1, 0).__getitem__
+        native.admit.side_effect = [False, True]
+        native.flush.return_value = True
+        sampler = micro_sampler.TemporalCsiSampler(80, 1500, spacing=micro_sampler.SPACING_DISTINCT)
+        native_factory.assert_called_once_with(80, 1500, spacing=SPACING_DISTINCT)
+        assert sampler.minimum_sample_spacing_us == 1
+        assert sampler.admit(0) is False
+        assert sampler.admit(12_500, now_us=12_750) is True
+        assert native.admit.call_args_list == [call(0, None), call(12_500, 12_750)]
+        assert sampler.flush() is True
+        native.flush.assert_called_once_with()
+
+    def test_exposes_native_occupancy_and_full_width_counters(self, native_factory):
+        native = native_factory.return_value
+        native.occupancy_ratio.return_value = 0.8
+        # The native counter table leaves slots 5 and 8 unused.
+        native.get_u64.side_effect = (2**32 + 7, 4, 3, 157, 21, None, 12, 6, None, 43).__getitem__
+        sampler = micro_sampler.TemporalCsiSampler(80, 1500)
+        assert (sampler.occupancy_slots, sampler.occupancy_ratio) == (96, 0.8)
+        assert (sampler.current_slot, sampler.slots_advanced, sampler.missing_slots_before) == (2**32 + 7, 4, 3)
+        assert (sampler.accepted_packets, sampler.excess_packets, sampler.missing_slots) == (157, 21, 43)
+        assert (sampler.out_of_order_packets, sampler.stale_packets) == (12, 6)
+
+    def test_reads_live_admission_and_reset_flags(self, native_factory):
+        flags = [False] * 6
+        native_factory.return_value.get_flag.side_effect = flags.__getitem__
+        sampler = micro_sampler.TemporalCsiSampler(80, 1500)
+        for field in range(len(flags)):
+            flags[field] = True
+            assert [
+                sampler.is_ready, sampler.accepted, sampler.selected_current,
+                sampler.has_pending_candidate, sampler.reset_required, sampler.gap_reset_required,
+            ] == flags
+            flags[field] = False
+
+    def test_reset_operations_are_distinct_and_close_is_idempotent(self, native_factory):
+        native = native_factory.return_value
+        sampler = micro_sampler.TemporalCsiSampler(80, 1500)
+        native.reset_mock()
+        sampler.clear_window_preserving_phase()
+        sampler.clear_history()
+        sampler.reset()
+        sampler.close()
+        sampler.close()
+        assert native.method_calls == [
+            call.clear_window_preserving_phase(), call.clear_history(), call.reset(), call.deinit(),
+        ]
 
 
 class TestTemporalReplayCadence:
