@@ -886,6 +886,37 @@ def test_direct_capture_can_leave_event_collection_closed():
     assert client.started is False
     assert client.stopped is False
 
+
+@pytest.mark.parametrize("duration_seconds", [1, 3])
+def test_direct_diagnostic_selections_fit_micro_request_limit(monkeypatch, duration_seconds):
+    """Cover ordinary, first, final, and combined first/final diagnostic requests."""
+    now = 0.0
+    bodies = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def request(method, path, body, headers, *, timeout):
+        bodies.append(body)
+        return 200, b"{}"
+
+    monkeypatch.setattr(bench, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    client = bench.DirectClient("http://example.test/espectre/v1", persistent_requests=True)
+    monkeypatch.setattr(client, "_persistent_request", request)
+    bench.capture_direct_window(client, duration_seconds=duration_seconds, open_event_stream=False)
+
+    assert len(bodies) == duration_seconds
+    for body in bodies:
+        # Micro's 512-byte Direct limit is tighter than the C++ limit.
+        assert len(body) <= 512
+        fields = json.loads(body)["fields"]
+        assert len(fields) == len(set(fields))
+        assert {"performance_window_ms", "loop_samples"} <= set(fields)
+    assert set(bench.BENCHMARK_INITIAL_DIAGNOSTIC_FIELDS) <= set(json.loads(bodies[0])["fields"])
+    assert set(bench.BENCHMARK_FINAL_DIAGNOSTIC_FIELDS) <= set(json.loads(bodies[-1])["fields"])
+
+
 @pytest.mark.parametrize("sample_interval_seconds", [1.0, 4.5])
 @pytest.mark.parametrize("require_fresh_timestamp", [False, True])
 def test_direct_capture_preserves_diagnostics_cadence_and_freshness(
@@ -907,7 +938,8 @@ def test_direct_capture_preserves_diagnostics_cadence_and_freshness(
 
         def __init__(self):
             self.baseline_pending = require_fresh_timestamp
-            self.timestamps = iter([1_000, 2_000, 3_000, 3_000])
+            # Include two distinct performance snapshots before the scored ones.
+            self.timestamps = iter([1_000, 2_000, 3_000, 4_000, 5_000, 5_000])
             self.requests = []
 
         def start_events(self):
@@ -926,7 +958,7 @@ def test_direct_capture_preserves_diagnostics_cadence_and_freshness(
             fields = list(bench.BENCHMARK_DIAGNOSTIC_FIELDS)
             if index == 0:
                 fields.extend(bench.BENCHMARK_INITIAL_DIAGNOSTIC_FIELDS)
-            if index == 3:
+            if index == 5:
                 fields.extend(bench.BENCHMARK_FINAL_DIAGNOSTIC_FIELDS)
             assert data == {"fields": fields}
             self.requests.append(data)
@@ -937,12 +969,14 @@ def test_direct_capture_preserves_diagnostics_cadence_and_freshness(
                 "minimum_free_memory_kb": 110 - index,
                 "largest_free_memory_kb": 100 - index,
                 "performance_window_ready": True,
+                "performance_window_ms": 10_000.125,
                 "runtime_load_percent": 45,
+                "loop_samples": 1_000,
                 "loop_avg_us": 10,
                 "loop_max_us": 20,
                 "detection_timing_supported": True,
                 "detection_samples": 3,
-                "detection_sum_us": 10 + index,
+                "detection_sum_us": 8 + index,
                 "detection_min_us": 2,
                 "detection_max_us": 5,
                 "direct_http.rejected_connections": 7 + index,
@@ -961,39 +995,113 @@ def test_direct_capture_preserves_diagnostics_cadence_and_freshness(
 
     samples, _events, attempts = bench.capture_direct_window(
         FakeClient(),
-        duration_seconds=int(4 * sample_interval_seconds),
+        duration_seconds=int(6 * sample_interval_seconds),
         sample_interval_seconds=sample_interval_seconds,
         require_fresh_timestamp=require_fresh_timestamp,
     )
 
     assert [sample["timestamp_ms"] for sample in samples] == (
-        [2_000, 3_000] if require_fresh_timestamp else [1_000, 2_000, 3_000, 3_000]
+        [2_000, 3_000, 4_000, 5_000] if require_fresh_timestamp else [1_000, 2_000, 3_000, 4_000, 5_000, 5_000]
     )
-    assert [attempt["method"] for attempt in attempts] == ["diagnostics"] * 4
+    assert [attempt["method"] for attempt in attempts] == ["diagnostics"] * 6
     assert [attempt["host_elapsed_seconds"] for attempt in attempts] == pytest.approx(
-        [index * sample_interval_seconds for index in range(4)], abs=0.05,
+        [index * sample_interval_seconds for index in range(6)], abs=0.05,
     )
     assert all(sample["detection_timing_supported"] for sample in samples)
+    assert all(sample["performance_window_ms"] == 10_000.125 for sample in samples)
+    assert all(sample["loop_samples"] == 1_000 for sample in samples)
     assert [sample["detection_avg_us"] for sample in samples] == (
-        [3, 4] if require_fresh_timestamp else [3, 3, 4, 4]
+        [3, 3, 3, 4] if require_fresh_timestamp else [2, 3, 3, 3, 4, 4]
     )
     assert samples[0]["direct_rejected_connections"] == 7
-    assert samples[-1]["direct_rejected_connections"] == 10
-    assert samples[-1]["minimum_free_memory_kb"] == 107
-    assert samples[-1]["largest_free_memory_kb"] == 97
+    assert samples[-1]["direct_rejected_connections"] == 12
+    assert samples[-1]["minimum_free_memory_kb"] == 105
+    assert samples[-1]["largest_free_memory_kb"] == 95
     assert all(sample["minimum_free_memory_kb"] is None for sample in samples[:-1])
     metrics, reasons = bench.analyze_direct_evidence(
-        samples, [], duration_seconds=int(4 * sample_interval_seconds),
+        samples, [], duration_seconds=int(6 * sample_interval_seconds),
         require_motion=False, require_detection_timing=True, attempts=attempts,
         sample_interval_seconds=sample_interval_seconds,
     )
     assert metrics.occupancy_mean == 85
-    assert metrics.detection_avg_us_mean == 3.5
-    assert metrics.detection_samples == (6 if require_fresh_timestamp else 12)
-    assert metrics.heap_min == 107 * 1024
-    assert metrics.heap_largest_last == 97 * 1024
+    assert metrics.detection_avg_us_mean == pytest.approx(10 / 3 if require_fresh_timestamp else 3.5)
+    assert metrics.detection_samples == (9 if require_fresh_timestamp else 12)
+    assert metrics.heap_min == 105 * 1024
+    assert metrics.heap_largest_last == 95 * 1024
     assert "Direct transport recorded a rejected connection during the scored window" in reasons
     assert "Direct diagnostics did not report detector timing" not in reasons
+
+
+@pytest.mark.parametrize(("first_publication", "cached_peak", "changed_field"), [
+    (2, 8_000, None),
+    (2, None, None),
+    (6, 8_000, None),
+    (8, 1_000, "performance_window_ms"),
+    (8, 1_000, "loop_samples"),
+])
+def test_micro_capture_uses_filtered_first_poll_as_performance_baseline(
+    monkeypatch, first_publication, cached_peak, changed_field,
+):
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    clock = Clock()
+    monkeypatch.setattr(bench, "time", clock)
+
+    def request(verb, resource, data):
+        assert (verb, resource) == ("get", "diagnostics")
+        if data["fields"] == ["uptime"]:
+            return {"timestamp_ms": 1_000, "uptime": 1}
+        # The first poll repeats the uptime baseline timestamp. A new performance
+        # window may or may not have been published by the first fresh poll.
+        publication = int((clock.now - first_publication) // 10)
+        peak = cached_peak if publication < 0 else 1_000 + publication
+        if publication == 1:
+            peak = 120_000
+        # A new publication can match every timing aggregate in the cache
+        # except its duration or loop count. The next peak must still be scored.
+        window = {"performance_window_ms": 10_000, "loop_samples": 1_000}
+        if publication == 0 and changed_field:
+            window[changed_field] += 1
+        return {
+            "timestamp_ms": 1_000 + int(clock.now * 1_000),
+            "uptime": 1 + int(clock.now),
+            "csi_admitted_pps": 90,
+            "csi_occupancy": 0.9 if clock.now else 0.0,
+            "free_memory_kb": 42,
+            "performance_window_ready": peak is not None,
+            **window,
+            "loop_max_us": peak,
+            "detection_timing_supported": True,
+            "detection_samples": 40,
+            "detection_sum_us": 8_000,
+        }
+
+    interval = bench.MICRO_DIRECT_DIAGNOSTICS_INTERVAL_SECONDS
+    samples, events, attempts = bench.capture_direct_window(
+        SimpleNamespace(events=[], request=request), duration_seconds=60,
+        sample_interval_seconds=interval, require_fresh_timestamp=True, open_event_stream=False,
+    )
+    metrics, reasons = bench.analyze_direct_evidence(
+        samples, events, duration_seconds=60, require_motion=False, require_detection_timing=True,
+        sample_interval_seconds=interval, attempts=attempts,
+    )
+
+    assert reasons == []
+    assert samples[0]["host_elapsed_seconds"] == pytest.approx(interval)
+    assert metrics.status_samples == len(attempts) - 1
+    assert metrics.occupancy_mean == 90
+    assert metrics.initial_loop_max_us == (cached_peak or 1_000)
+    assert metrics.scored_performance_windows == 5
+    assert metrics.detection_samples == 200
+    assert metrics.loop_max_us_max == 120_000
+
 
 @pytest.mark.parametrize("failed_call", [1, 2, 3])
 def test_direct_capture_records_censored_failure_and_keeps_successful_samples(monkeypatch, failed_call):
@@ -1470,7 +1578,8 @@ def test_cpp_radio_pin_accepts_a_single_target_bssid(monkeypatch, frontend):
         [BenchmarkCase(frontend, "lightweight")]
     )
 
-def test_forced_radio_pin_does_not_enable_readiness_reboot_recovery(monkeypatch):
+@pytest.fixture
+def native_radio_pin_session(monkeypatch):
     case = BenchmarkCase("native", "lightweight")
 
     class FakeContext:
@@ -1493,7 +1602,6 @@ def test_forced_radio_pin_does_not_enable_readiness_reboot_recovery(monkeypatch)
     )
     client = FakeClient()
     monitor_process = SimpleNamespace(poll=lambda: None)
-    readiness_calls = []
     radio_pin_checks = []
     handshakes = iter([
         {"sensing": {"enabled": True}, "diagnostics": {"uptime": 10}},
@@ -1503,11 +1611,6 @@ def test_forced_radio_pin_does_not_enable_readiness_reboot_recovery(monkeypatch)
     def fake_flash(_case, _chip, _port, result, **_kwargs):
         result.flash = CommandResult(["flash"], 0, 1.0, "")
         return True
-
-    def stop_at_readiness(_client, **kwargs):
-        readiness_calls.append(kwargs)
-        kwargs["evidence"].append({"ready_to_publish": False, "csi_occupancy_percent": 66.0})
-        raise RuntimeError("stop after readiness policy capture")
 
     monkeypatch.setattr(bench, "case_context", lambda *_args, **_kwargs: FakeContext())
     monkeypatch.setattr(bench, "_build_case_in_context", lambda *_args, **_kwargs: bootstrap)
@@ -1547,7 +1650,6 @@ def test_forced_radio_pin_does_not_enable_readiness_reboot_recovery(monkeypatch)
     )
     monkeypatch.setattr(bench, "_verify_no_bssid_reboot", lambda *_args: None)
     monkeypatch.setattr(bench, "prepare_direct_runtime", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(bench, "wait_for_direct_runtime_ready", stop_at_readiness)
     monkeypatch.setattr(bench, "_terminate_process", lambda _process: None)
     monkeypatch.setattr(
         bench,
@@ -1560,7 +1662,19 @@ def test_forced_radio_pin_does_not_enable_readiness_reboot_recovery(monkeypatch)
     monkeypatch.setenv("ESPECTRE_BENCHMARK_WIFI_PASSWORD", "secret")
     monkeypatch.setenv("ESPECTRE_BENCHMARK_WIFI_BSSID", "AA:BB:CC:DD:EE:FF")
     monkeypatch.setenv("ESPECTRE_BENCHMARK_DIRECT_SSE_ENABLED", "0")
+    return case, radio_pin_checks
 
+
+def test_forced_radio_pin_does_not_enable_readiness_reboot_recovery(monkeypatch, native_radio_pin_session):
+    case, radio_pin_checks = native_radio_pin_session
+    readiness_calls = []
+
+    def stop_at_readiness(_client, **kwargs):
+        readiness_calls.append(kwargs)
+        kwargs["evidence"].append({"ready_to_publish": False, "csi_occupancy_percent": 66.0})
+        raise RuntimeError("stop after readiness policy capture")
+
+    monkeypatch.setattr(bench, "wait_for_direct_runtime_ready", stop_at_readiness)
     results = bench.run_direct_frontend_cases([case], "s3", "/dev/cu.test")
 
     assert len(readiness_calls) == 1
@@ -1570,6 +1684,25 @@ def test_forced_radio_pin_does_not_enable_readiness_reboot_recovery(monkeypatch)
     assert results[0].transport_evidence["readiness_samples"] == [
         {"ready_to_publish": False, "csi_occupancy_percent": 66.0},
     ]
+
+
+def test_disabled_sse_retains_diagnostics_but_cannot_pass(monkeypatch, native_radio_pin_session):
+    case, _ = native_radio_pin_session
+    samples = [{"timestamp_ms": 1234}]
+
+    def capture(_client, **kwargs):
+        assert not kwargs["open_event_stream"]
+        return samples, [], []
+
+    monkeypatch.setattr(bench, "wait_for_direct_runtime_ready", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(bench, "capture_direct_window", capture)
+    monkeypatch.setattr(bench, "analyze_direct_evidence", lambda *_args, **_kwargs: (RuntimeMetrics(), []))
+    result, = bench.run_direct_frontend_cases([case], "s3", "/dev/cu.test")
+
+    assert result.status == "FAIL"
+    assert result.direct_samples == samples
+    assert result.transport_evidence["events_enabled"] is False
+    assert any("SSE was disabled" in reason for reason in result.reasons)
 
 
 @pytest.mark.parametrize("sensing_enabled", [True, False])

@@ -110,6 +110,8 @@ class RuntimeMetrics:
     heap_free_settled_delta_percent: float | None = None
     heap_min: int | None = None
     heap_largest_last: int | None = None
+    scored_performance_windows: int | None = None
+    initial_loop_max_us: int | None = None
     runtime_load_mean: float | None = None
     loop_avg_us_mean: float | None = None
     loop_max_us_max: int | None = None

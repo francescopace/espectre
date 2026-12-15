@@ -37,7 +37,7 @@ from tools.lib.firmware_benchmark.settings import (
     benchmark_setting,
 )
 
-BENCHMARK_ARTIFACT_SCHEMA_VERSION = 4
+BENCHMARK_ARTIFACT_SCHEMA_VERSION = 5
 
 BENCHMARK_SOURCE_PATHS = (
     "espectre",
@@ -597,6 +597,12 @@ def render_report(
             detail_rows.append(f"| Minimum free heap | {format_bytes(runtime.heap_min)} |")
         if runtime.heap_largest_last is not None:
             detail_rows.append(f"| Last largest heap block | {format_bytes(runtime.heap_largest_last)} |")
+        if runtime.scored_performance_windows is not None:
+            detail_rows.append(f"| Scored performance windows | {runtime.scored_performance_windows} |")
+        elif runtime.loop_max_us_max is not None:
+            detail_rows.append("| Performance scope | Legacy results include initial snapshots |")
+        if runtime.initial_loop_max_us is not None:
+            detail_rows.append(f"| Initial loop maximum (unscored) | {runtime.initial_loop_max_us} us |")
         if runtime.runtime_load_mean is not None:
             detail_rows.append(f"| Runtime load | {format_number(runtime.runtime_load_mean, '%')} mean |")
         if runtime.loop_avg_us_mean is not None:
@@ -710,12 +716,12 @@ def render_report(
         pass_criteria.append("- Native remains MQTT-unconfigured")
     pass_criteria.extend(
         [
-            f"- sensing frontends receive at least {MIN_MOTION_SAMPLES} canonical motion events through Direct SSE",
+            f"- at least {MIN_MOTION_SAMPLES} Direct SSE motion events span the scored window with advancing timestamps and no gaps beyond the diagnostics cadence limit",
+            "- every scored diagnostics sample includes free heap, admitted CSI rate, occupancy, uptime, and an advancing timestamp",
             f"- free heap provides two complete consecutive {HEAP_STABILITY_WINDOW_SECONDS}-second "
             f"windows after startup grace, and the final-window median does not decline by more "
             f"than {HEAP_STABILITY_MAX_DECLINE_PERCENT:.0f}% from the preceding window",
-            "- the device uptime does not restart during a scored runtime window",
-            "- Direct diagnostics cadence stays within the runtime gap tolerance, and production motion events remain live on sensing frontends",
+            "- uptime never decreases and Direct diagnostics stay within the runtime gap tolerance",
         ]
     )
     expected_runtime_labels = runtime_case_labels(expected_cases)
@@ -1031,6 +1037,10 @@ def parse_report_results(text: str) -> list[BenchmarkResult]:
             runtime.heap_min = parse_report_bytes(metric("Minimum free heap"))
         if "Last largest heap block" in metric_rows:
             runtime.heap_largest_last = parse_report_bytes(metric("Last largest heap block"))
+        if "Scored performance windows" in metric_rows:
+            runtime.scored_performance_windows = int(metric("Scored performance windows"))
+        if "Initial loop maximum (unscored)" in metric_rows:
+            runtime.initial_loop_max_us = int(metric("Initial loop maximum (unscored)").removesuffix(" us"))
         if "Runtime load" in metric_rows:
             match = REPORT_TRAILING_MEAN_RE.fullmatch(metric("Runtime load"))
             if match is None:

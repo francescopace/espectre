@@ -31,6 +31,7 @@ from src.python.espectre_cli.device_transport import (
 
 from tools.lib.firmware_benchmark import settings
 from tools.lib.firmware_benchmark.analysis import (
+    PERFORMANCE_WINDOW_FIELDS,
     _counter_rate,
     _integer,
     _numeric,
@@ -125,13 +126,7 @@ BENCHMARK_DIAGNOSTIC_FIELDS = (
     "csi_occupancy",
     "free_memory_kb",
     "performance_window_ready",
-    "runtime_load_percent",
-    "loop_avg_us",
-    "loop_max_us",
-    "detection_samples",
-    "detection_sum_us",
-    "detection_min_us",
-    "detection_max_us",
+    *PERFORMANCE_WINDOW_FIELDS,
 )
 BENCHMARK_INITIAL_DIAGNOSTIC_FIELDS = (
     "detection_timing_supported",
@@ -192,7 +187,9 @@ def normalize_direct_diagnostics(
         "minimum_free_memory_kb": _numeric(payload.get("minimum_free_memory_kb")),
         "largest_free_memory_kb": _numeric(payload.get("largest_free_memory_kb")),
         "performance_window_ready": payload.get("performance_window_ready") is True,
+        "performance_window_ms": _numeric(payload.get("performance_window_ms")),
         "runtime_load_percent": _numeric(payload.get("runtime_load_percent")),
+        "loop_samples": _integer(payload.get("loop_samples")),
         "loop_avg_us": _integer(payload.get("loop_avg_us")),
         "loop_max_us": _integer(payload.get("loop_max_us")),
         "detection_timing_supported": payload.get("detection_timing_supported") is True,
@@ -507,6 +504,7 @@ def capture_direct_window(
     attempts: list[dict[str, object]] = []
     previous_raw: dict[str, object] | None = None
     initial_diagnostics: dict[str, object] | None = None
+    initial_performance: dict[str, object] | None = None
     final_diagnostics: dict[str, object] | None = None
     events_start = len(client.events)
     if open_event_stream:
@@ -597,6 +595,15 @@ def capture_direct_window(
                     sample.update(timing)
                     samples.append(sample)
                     previous_raw = raw
+                elif not samples and initial_performance is None:
+                    # Preserve the first publication for window scoring without
+                    # counting a cached Micro response as a fresh sample.
+                    initial = normalize_direct_diagnostics(raw, host_elapsed_seconds=sampled_at - started)
+                    initial_performance = {
+                        key: initial[key] for key in (
+                            "host_elapsed_seconds", "timestamp_ms", "performance_window_ready", *PERFORMANCE_WINDOW_FIELDS,
+                        )
+                    }
             next_sample += sample_interval_seconds
             if next_sample <= sampled_at:
                 next_sample = sampled_at + sample_interval_seconds
@@ -608,6 +615,8 @@ def capture_direct_window(
     if samples:
         # Boundary values remain useful even when Micro's cached timestamp
         # caused that response to be excluded from the time series.
+        if initial_performance is not None:
+            samples[0]["initial_performance"] = initial_performance
         for boundary, payload, keys in (
             (samples[0], initial_diagnostics, ("direct_rejected_connections", "direct_send_failures")),
             (samples[-1], final_diagnostics, (
@@ -1513,6 +1522,8 @@ def run_direct_frontend_cases(
                     require_detection_timing=True,
                     attempts=result.direct_attempts,
                 )
+                if not sse_enabled:
+                    result.reasons.append("Direct SSE was disabled during scoring")
                 result.runtime_metrics.verified_detector = case.detector if case.benchmark_mode == "runtime" else None
                 result.status = "PASS" if not result.reasons else "FAIL"
             except (OSError, RuntimeError, TimeoutError, ValueError) as exc:

@@ -144,6 +144,22 @@ def test_parse_report_results_rejects_unknown_case():
     with pytest.raises(ValueError, match="unknown benchmark case label"):
         bench.parse_report_results("### Unknown Legacy Case\n")
 
+@pytest.mark.parametrize("count, initial, scored", [(5, 145_561, 9_553), (0, 149_661, None), (None, None, 145_561)])
+def test_report_round_trip_preserves_performance_scope(count, initial, scored):
+    case = BenchmarkCase("matter", "high_accuracy")
+    result = BenchmarkResult(case=case, status="FAIL" if count == 0 else "PASS")
+    result.runtime_metrics = RuntimeMetrics(
+        scored_performance_windows=count, initial_loop_max_us=initial, loop_max_us_max=scored,
+    )
+    rendered = bench.render_report(
+        "c5", "/dev/cu.test", datetime.fromisoformat("2026-12-14T06:47:28+01:00"), [result], [case],
+    )
+    parsed = bench.parse_report_results(rendered)[0].runtime_metrics
+    assert parsed.scored_performance_windows == count
+    assert parsed.initial_loop_max_us == initial
+    assert parsed.loop_max_us_max == scored
+
+
 def test_report_round_trip_preserves_reboot_and_settled_heap_diagnostics():
     case = BenchmarkCase("micro", "lightweight")
     result = BenchmarkResult(case=case, status="FAIL")

@@ -58,7 +58,7 @@ The [SDK versioning policy](SDK.md#versioning) now allows opt-in API additions i
 - **USB after flashing.** With `--chip` set to C3, C5, C6, S2, or S3, the CLI waits for native USB during Improv provisioning and Micro-ESPectre deployment, startup, and verification. It checks each port's USB metadata during the same scan and rejects incompatible consoles. An explicit `--port` takes priority. On POSIX systems, closing `monitor` or `provision` on a Native or ESPHome USB CDC console leaves the modem control lines alone.
 - **Provisioning timeout.** Port selection, password entry, and serial requests share one deadline. ESPHome can switch to an available UART bridge after half the timeout or 10 seconds, whichever comes first.
 - **Raw CSI buffer.** Standard captures use 1,536 fewer bytes of device RAM.
-- **Firmware benchmarks.** The runner checks the serial port, duration, and Matter controller before flashing.
+- **Firmware benchmarks.** The runner checks the serial port, duration, and Matter controller before flashing. Passing requires complete heap and CSI samples, advancing timestamps, nondecreasing uptime, and a continuous Direct SSE motion stream. Runtime load, loop timing, and detector timing use complete performance windows. Reports show the initial loop peak separately.
 - **Micro-ESPectre CORS.** Direct responses now specify a single valid origin. Browsers can display live motion events and generate diagnostic reports.
 - **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports require a connected device.
 - **Website performance.** Loading browser tools on demand cuts initial homepage JavaScript by 47% before compression.
