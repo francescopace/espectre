@@ -15,7 +15,10 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from serial.tools.list_ports_common import ListPortInfo
 
 try:
     import yaml
@@ -49,6 +52,11 @@ CHIP_LABELS = {
     "c6": "ESP32-C6",
 }
 ESPRESSIF_USB_VENDOR_ID = 0x303A
+ESPRESSIF_ROM_CDC_CHIPS = {0x0002: "s2", 0x0009: "s3"}
+ESPRESSIF_USB_SERIAL_JTAG_PID = 0x1001
+ESPRESSIF_USB_BRIDGE_PID = 0x1002
+ESPRESSIF_TINYUSB_CDC_PID = 0x4001  # MicroPython's CDC-only TinyUSB descriptor
+USB_REENUMERATION_WAIT_SECONDS = 10.0
 UART_BRIDGE_VENDOR_IDS = {
     0x0403,  # FTDI
     0x067B,  # Prolific
@@ -63,6 +71,8 @@ NATIVE_CONSOLE_BY_CHIP = {
     "c6": "usb_serial_jtag",
     "s3": "usb_serial_jtag",
 }
+
+
 class SerialCandidate(NamedTuple):
     device: str
     chip: str | None
@@ -83,24 +93,99 @@ def represent_list(dumper: yaml.SafeDumper, data: list[Any]) -> yaml.SequenceNod
 CompactDumper.add_representer(list, represent_list)
 
 
-def detect_serial_ports() -> list[str]:
-    """Auto-detect available serial ports for ESP32 devices."""
+def _serial_ports() -> list[ListPortInfo]:
+    import serial.tools.list_ports
+
+    return serial.tools.list_ports.comports()
+
+
+def _serial_candidate(port: ListPortInfo) -> SerialCandidate:
+    """Classify a port from its observed USB metadata, independently of the requested target."""
+    vendor_id = getattr(port, "vid", None)
+    product_id = getattr(port, "pid", None)
+    description = " ".join(
+        getattr(port, field, None) or ""
+        for field in ("description", "product", "interface", "manufacturer")
+    ).lower()
+    chip = None
+    console = None
+    if vendor_id == ESPRESSIF_USB_VENDOR_ID:
+        # Some systems expose only a generic USB serial description.
+        chip = ESPRESSIF_ROM_CDC_CHIPS.get(product_id)
+        if chip or product_id == ESPRESSIF_TINYUSB_CDC_PID:
+            console = "usb_cdc"
+        elif product_id == ESPRESSIF_USB_BRIDGE_PID:
+            console = "uart"
+        elif product_id == ESPRESSIF_USB_SERIAL_JTAG_PID or "jtag" in description:
+            console = "usb_serial_jtag"
+        elif "cdc" in description:
+            console = "usb_cdc"
+    elif vendor_id is None and "usb jtag/serial" in description:
+        console = "usb_serial_jtag"
+    elif vendor_id in UART_BRIDGE_VENDOR_IDS or any(
+        token in description
+        for token in (
+            "cp210", "ch340", "ch341", "ch343", "ch910", "ftdi",
+            "uart", "usbserial", "usb serial", "single serial", "slab",
+        )
+    ):
+        console = "uart"
+    return SerialCandidate(port.device, chip, console)
+
+
+def _serial_candidates(
+    chip: str | None = None,
+    frontend: str | None = None,
+    purpose: str | None = None,
+) -> list[SerialCandidate]:
+    """Select compatible devices from one enumeration, including their console metadata."""
     try:
-        import serial.tools.list_ports
+        ports = _serial_ports()
     except ImportError:
         print(f"{Fore.RED}❌ pyserial not found. Install it with:{Style.RESET_ALL}")
         print("   pip install pyserial")
         raise SystemExit(1)
 
-    ports: list[str] = []
-    for port in serial.tools.list_ports.comports():
-        desc_lower = port.description.lower()
-        if getattr(port, "vid", None) == ESPRESSIF_USB_VENDOR_ID or any(
-            keyword in desc_lower
-            for keyword in ["usb", "serial", "uart", "cp210", "ch340", "ftdi"]
+    expected_console = serial_console_mode(chip)
+    require_usb = (
+        frontend == "native" and purpose in {"improv", "monitor"}
+        and expected_console in {"usb_cdc", "usb_serial_jtag"}
+    )
+    # S3 has USB-OTG, but the Micro firmware keeps the REPL on Serial/JTAG
+    # and ESPHome rejects S3 CDC as an Improv transport.
+    s3_supports_cdc = not (
+        (frontend == "micro" and purpose in {"deploy", "run", "verify"})
+        or (frontend == "esphome" and purpose == "improv")
+    )
+    candidates = []
+    for port in ports:
+        vendor_id = getattr(port, "vid", None)
+        espressif = vendor_id == ESPRESSIF_USB_VENDOR_ID
+        description = (getattr(port, "description", None) or "").lower()
+        if not espressif and vendor_id not in UART_BRIDGE_VENDOR_IDS and not any(
+            keyword in description
+            for keyword in ("usb", "serial", "uart", "cp210", "ch340", "ftdi")
         ):
-            ports.append(port.device)
-    return ports
+            continue
+        candidate = _serial_candidate(port)
+        if require_usb and (not espressif or candidate.console == "uart"):
+            continue
+        if chip is not None:
+            if candidate.chip and candidate.chip != chip:
+                continue
+            if candidate.console == "usb_serial_jtag" and expected_console != "usb_serial_jtag":
+                continue
+        if candidate.console == "usb_cdc":
+            target = chip or candidate.chip
+            if target not in {None, "s2", "s3"} or (target == "s3" and not s3_supports_cdc):
+                continue
+        candidates.append(candidate)
+    return candidates
+
+
+def detect_serial_ports() -> list[str]:
+    """Auto-detect available serial ports for ESP32 devices."""
+    return [candidate.device for candidate in _serial_candidates()]
 
 
 def compatible_serial_ports(
@@ -110,26 +195,7 @@ def compatible_serial_ports(
     purpose: str,
 ) -> list[str]:
     """Return serial ports compatible with a frontend operation."""
-    if (
-        chip is None
-        or frontend != "native"
-        or purpose not in {"improv", "monitor"}
-    ):
-        return detect_serial_ports()
-    console = NATIVE_CONSOLE_BY_CHIP[chip]
-    if console == "uart":
-        return detect_serial_ports()
-    try:
-        import serial.tools.list_ports
-    except ImportError:
-        print(f"{Fore.RED}❌ pyserial not found. Install it with:{Style.RESET_ALL}")
-        print("   pip install -r requirements.txt")
-        raise SystemExit(1)
-    return [
-        port.device
-        for port in serial.tools.list_ports.comports()
-        if port.vid == ESPRESSIF_USB_VENDOR_ID
-    ]
+    return [candidate.device for candidate in _serial_candidates(chip, frontend, purpose)]
 
 
 def _serial_ports_match(requested: str, candidate: str) -> bool:
@@ -139,56 +205,62 @@ def _serial_ports_match(requested: str, candidate: str) -> bool:
     return os.path.realpath(requested) == os.path.realpath(candidate)
 
 
-def resolve_serial_port(
+def usb_reenumeration_timeout(chip: str | None) -> float:
+    """Use the chip's console type because the port may be absent after reset."""
+    if serial_console_mode(chip) in {"usb_cdc", "usb_serial_jtag"}:
+        return USB_REENUMERATION_WAIT_SECONDS
+    return 0.0
+
+
+def resolve_serial_candidate(
     port_arg: str | None,
     *,
     chip: str | None,
     frontend: str,
     purpose: str,
     wait_timeout_s: float = 0.0,
-) -> str:
-    """Resolve one compatible serial port without opening or resetting devices."""
-    deadline = time.monotonic() + max(wait_timeout_s, 0.0)
+    uart_fallback_after_s: float | None = None,
+) -> SerialCandidate:
+    """Resolve one compatible device and its metadata without opening or resetting it."""
+    start = time.monotonic()
+    deadline = start + max(wait_timeout_s, 0.0)
+    uart_deadline = deadline if uart_fallback_after_s is None else start + max(uart_fallback_after_s, 0.0)
+    expected_console = serial_console_mode(chip)
     while True:
-        ports = compatible_serial_ports(
-            chip=chip,
-            frontend=frontend,
-            purpose=purpose,
-        )
-        if (port_arg is None and ports) or (
-            port_arg is not None
-            and any(_serial_ports_match(port_arg, candidate) for candidate in ports)
-        ):
-            break
-        remaining = deadline - time.monotonic()
+        candidates = _serial_candidates(chip, frontend, purpose)
+        poll_deadline = deadline
+        if port_arg is not None:
+            for candidate in candidates:
+                if _serial_ports_match(port_arg, candidate.device):
+                    return candidate._replace(device=port_arg)
+        else:
+            if expected_console is not None:
+                # S3 supports both native USB transports. Ask if both are present.
+                preferred = [
+                    candidate for candidate in candidates
+                    if candidate.console == expected_console or (chip == "s3" and candidate.console == "usb_cdc")
+                ]
+                if preferred:
+                    candidates = preferred
+                    break
+            if candidates and expected_console not in {"usb_cdc", "usb_serial_jtag"}:
+                break
+            # A UART bridge can return before USB. Shorten this wait only
+            # while a compatible bridge is actually available.
+            if any(candidate.console == "uart" for candidate in candidates):
+                poll_deadline = min(deadline, uart_deadline)
+        remaining = poll_deadline - time.monotonic()
         if remaining <= 0:
             break
         time.sleep(min(0.1, remaining))
     if port_arg is not None:
-        if any(_serial_ports_match(port_arg, candidate) for candidate in ports):
-            return port_arg
         print(
             f"{Fore.RED}❌ Serial port {port_arg} is not compatible with "
             f"{purpose}{Style.RESET_ALL}"
         )
         raise SystemExit(1)
 
-    candidates = [
-        SerialCandidate(
-            device=port,
-            chip=None,
-            console=serial_console_mode(chip, port),
-        )
-        for port in ports
-    ]
-    if chip is not None:
-        expected_console = NATIVE_CONSOLE_BY_CHIP[chip]
-        preferred = [
-            candidate for candidate in candidates if candidate.console == expected_console
-        ]
-        if preferred:
-            candidates = preferred
-    elif frontend in {"native", "esphome", "matter"} and purpose in {
+    if chip is None and frontend in {"native", "esphome", "matter"} and purpose in {
         "improv",
         "monitor",
     }:
@@ -221,7 +293,27 @@ def resolve_serial_port(
 
     label = "Selected" if len(candidates) > 1 else "Auto-detected compatible port"
     print(f"{Fore.GREEN}✅ {label}: {format_serial_candidate(selected)}{Style.RESET_ALL}\n")
-    return selected.device
+    return selected
+
+
+def resolve_serial_port(
+    port_arg: str | None,
+    *,
+    chip: str | None,
+    frontend: str,
+    purpose: str,
+    wait_timeout_s: float = 0.0,
+    uart_fallback_after_s: float | None = None,
+) -> str:
+    """Return the selected device path for callers that do not need USB metadata."""
+    return resolve_serial_candidate(
+        port_arg,
+        chip=chip,
+        frontend=frontend,
+        purpose=purpose,
+        wait_timeout_s=wait_timeout_s,
+        uart_fallback_after_s=uart_fallback_after_s,
+    ).device
 
 
 def get_serial_port(
@@ -247,47 +339,12 @@ def serial_console_mode(chip: str | None, port: str | None = None) -> str | None
     if not port:
         return NATIVE_CONSOLE_BY_CHIP.get(chip) if chip is not None else None
     try:
-        import serial.tools.list_ports
+        ports = _serial_ports()
     except ImportError:
         return None
-    for usb_port in serial.tools.list_ports.comports():
-        if not _serial_ports_match(port, usb_port.device):
-            continue
-        blob = " ".join(
-            value
-            for value in (
-                getattr(usb_port, "description", None),
-                getattr(usb_port, "product", None),
-                getattr(usb_port, "interface", None),
-                getattr(usb_port, "manufacturer", None),
-            )
-            if value
-        ).lower()
-        vendor_id = getattr(usb_port, "vid", None)
-        if vendor_id == ESPRESSIF_USB_VENDOR_ID:
-            if NATIVE_CONSOLE_BY_CHIP.get(chip) == "usb_cdc" or (
-                "cdc" in blob and "jtag" not in blob
-            ):
-                return "usb_cdc"
-            return "usb_serial_jtag"
-        if vendor_id in UART_BRIDGE_VENDOR_IDS or any(
-            token in blob
-            for token in (
-                "cp210",
-                "ch340",
-                "ch341",
-                "ch343",
-                "ch910",
-                "ftdi",
-                "uart",
-                "usbserial",
-                "usb serial",
-                "single serial",
-                "slab",
-            )
-        ):
-            return "uart"
-        return None
+    for usb_port in ports:
+        if _serial_ports_match(port, usb_port.device):
+            return _serial_candidate(usb_port).console
     return NATIVE_CONSOLE_BY_CHIP.get(chip) if chip is not None else None
 
 

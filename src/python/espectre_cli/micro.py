@@ -32,6 +32,7 @@ from .common import (
     cli_command,
     copy_config_command,
     print_box_banner,
+    usb_reenumeration_timeout,
 )
 from .build_artifacts import build_artifact_metadata, print_build_artifact_metadata
 from .device_discovery import ESPECTRE_DIRECT_PORT
@@ -73,7 +74,6 @@ MICRO_DEPLOY_CHUNK_BYTES = 32
 MICROPYTHON_READY_TIMEOUT_SECONDS = 15.0
 MICROPYTHON_HEALTHCHECK_TIMEOUT_SECONDS = 5.0
 MICROPYTHON_READY_RETRY_SECONDS = 1.0
-ESP32_S2_USB_REENUMERATION_WAIT_SECONDS = 10.0
 
 
 def _resolve_config_local_path(config_path: str | Path | None = None) -> Path:
@@ -388,18 +388,15 @@ def _install_deployment(port: str, compiled_files: List[Tuple[str, str]]) -> Non
 
 def deploy_code(args) -> None:
     """Compile and deploy optimized MicroPython bytecode using mpremote."""
-    _require_supported_micro_chip(getattr(args, "chip", None))
+    chip = getattr(args, "chip", None)
+    _require_supported_micro_chip(chip)
     _require_mpremote()
     port = get_serial_port(
         args.port,
-        chip=getattr(args, "chip", None),
+        chip=chip,
         frontend="micro",
         purpose="deploy",
-        wait_timeout_s=(
-            ESP32_S2_USB_REENUMERATION_WAIT_SECONDS
-            if getattr(args, "chip", None) == "s2"
-            else 0.0
-        ),
+        wait_timeout_s=usb_reenumeration_timeout(chip),
     )
 
     config_local_path = _resolve_config_local_path(getattr(args, "config", None))
@@ -466,18 +463,15 @@ def deploy_code(args) -> None:
 
 def run_application(args) -> None:
     """Run the MicroPython application on ESP32."""
-    _require_supported_micro_chip(getattr(args, "chip", None))
+    chip = getattr(args, "chip", None)
+    _require_supported_micro_chip(chip)
     _require_mpremote()
     port = get_serial_port(
         args.port,
-        chip=getattr(args, "chip", None),
+        chip=chip,
         frontend="micro",
         purpose="run",
-        wait_timeout_s=(
-            ESP32_S2_USB_REENUMERATION_WAIT_SECONDS
-            if getattr(args, "chip", None) == "s2"
-            else 0.0
-        ),
+        wait_timeout_s=usb_reenumeration_timeout(chip),
     )
 
     print_box_banner("Running MicroPython Application")
@@ -522,7 +516,7 @@ def run_application(args) -> None:
                 print(
                     json.dumps(
                         {
-                            "chip": getattr(args, "chip", None),
+                            "chip": chip,
                             "endpoint": direct_endpoint_from_device_url(
                                 f"http://{address}:{ESPECTRE_DIRECT_PORT}"
                             ),
@@ -558,17 +552,14 @@ def run_application(args) -> None:
 
 def verify_installation(args) -> None:
     """Verify MicroPython firmware and deployed code."""
-    _require_supported_micro_chip(getattr(args, "chip", None))
+    chip = getattr(args, "chip", None)
+    _require_supported_micro_chip(chip)
     port = get_serial_port(
         args.port,
-        chip=getattr(args, "chip", None),
+        chip=chip,
         frontend="micro",
         purpose="verify",
-        wait_timeout_s=(
-            ESP32_S2_USB_REENUMERATION_WAIT_SECONDS
-            if getattr(args, "chip", None) == "s2"
-            else 0.0
-        ),
+        wait_timeout_s=usb_reenumeration_timeout(chip),
     )
     print_box_banner("Verifying Installation")
     print()

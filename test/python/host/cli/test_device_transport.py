@@ -215,6 +215,115 @@ def test_improv_client_handles_multiple_frames_in_one_serial_read():
     assert serial.closed
 
 
+def test_improv_bounds_serial_io_by_the_remaining_budget(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(device_transport.time, "monotonic", lambda: now[0])
+    replies = {
+        ImprovCommand.GET_CURRENT_STATE: _state(2),
+        ImprovCommand.GET_DEVICE_INFO: _improv_rpc_response(ImprovCommand.GET_DEVICE_INFO, ["Native"]),
+        ImprovCommand.WIFI_SETTINGS: _improv_rpc_response(ImprovCommand.WIFI_SETTINGS, ["http://192.0.2.10"]),
+    }
+
+    class Console(ImprovConsole):
+        timeout = 0.1
+        write_timeout = 2.0
+        read_limits = []
+        write_limits = []
+
+        @property
+        def in_waiting(self):
+            return len(self.input)
+
+        def write(self, data):
+            self.write_limits.append(self.write_timeout)
+            now[0] += 0.005
+            return super().write(data)
+
+        def read(self, size):
+            self.read_limits.append(self.timeout)
+            # pySerial waits for the requested byte count or the full timeout.
+            now[0] += self.timeout if size > len(self.input) else 0.005
+            return super().read(size)
+
+    serial = Console(replies.__getitem__)
+    with ImprovSerialClient("/dev/fake", serial_factory=lambda **_: serial) as client:
+        result = client.provision("Lab", "secret", timeout=0.05)
+
+    # Optional metadata may use at most half the remaining time.
+    assert serial.write_limits == pytest.approx([0.05, 0.02, 0.03])
+    assert serial.read_limits == pytest.approx([0.045, 0.015, 0.025])
+    assert result.endpoint == "http://192.0.2.10"
+
+
+@pytest.fixture
+def timed_improv_console(monkeypatch):
+    confirmation = _state(3) + _state(4)
+    replies = {
+        ImprovCommand.GET_CURRENT_STATE: _state(2),
+        ImprovCommand.GET_DEVICE_INFO: _improv_rpc_response(ImprovCommand.GET_DEVICE_INFO, ["Native"]),
+        ImprovCommand.WIFI_SETTINGS: confirmation + _improv_rpc_response(ImprovCommand.WIFI_SETTINGS, ["http://192.0.2.10"]),
+    }
+
+    class Console(ImprovConsole):
+        now = 0.0
+        delays = iter(())
+
+        def read(self, size):
+            self.now += next(self.delays, 0.1)
+            # Deliver the optional URL in a separate read after confirmation.
+            if self.input.startswith(confirmation):
+                size = min(size, len(confirmation))
+            return super().read(size)
+
+    serial = Console(replies.__getitem__)
+    monkeypatch.setattr(device_transport.time, "monotonic", lambda: serial.now)
+    return serial
+
+
+@pytest.mark.parametrize(("timeout", "delays", "expected"), [
+    (0, [], []),
+    (1, [1.01], [ImprovCommand.GET_CURRENT_STATE]),
+    (1, [0, 0, 1.01], [ImprovCommand.GET_CURRENT_STATE, ImprovCommand.GET_DEVICE_INFO, ImprovCommand.WIFI_SETTINGS]),
+])
+def test_improv_stops_expired_requests_and_rejects_late_confirmation(timed_improv_console, timeout, delays, expected):
+    serial = timed_improv_console
+    serial.delays = iter(delays)
+    with ImprovSerialClient("/dev/fake", serial_factory=lambda **_: serial) as client:
+        with pytest.raises(TimeoutError):
+            client.provision("Lab", "secret", timeout=timeout)
+    assert serial.commands == expected
+
+
+def test_improv_does_not_send_credentials_if_reconfiguring_the_port_exhausts_time(monkeypatch, timed_improv_console):
+    serial = timed_improv_console
+
+    def set_write_timeout(port, timeout):
+        if port.commands == [ImprovCommand.GET_CURRENT_STATE, ImprovCommand.GET_DEVICE_INFO]:
+            port.now = 1.0
+
+    # pySerial reconfigures the open port when the write timeout changes.
+    monkeypatch.setattr(type(serial), "write_timeout", property(lambda _: None, set_write_timeout), raising=False)
+    with ImprovSerialClient("/dev/fake", serial_factory=lambda **_: serial) as client:
+        with pytest.raises(TimeoutError):
+            client.provision("Lab", "secret", timeout=1)
+    assert serial.commands == [ImprovCommand.GET_CURRENT_STATE, ImprovCommand.GET_DEVICE_INFO]
+
+
+@pytest.mark.parametrize(("delays", "device_info", "endpoint"), [
+    ([0, 0.51, 0, 0], (), "http://192.0.2.10"),
+    ([0, 0, 0, 0.51], ("Native",), None),
+    # Crossing a polling interval alone must not discard a valid reply.
+    ([0, 0, 2.01, 0], ("Native",), "http://192.0.2.10"),
+])
+def test_improv_honors_optional_reply_deadlines(timed_improv_console, delays, device_info, endpoint):
+    serial = timed_improv_console
+    serial.delays = iter(delays)
+    with ImprovSerialClient("/dev/fake", serial_factory=lambda **_: serial) as client:
+        result = client.provision("Lab", "secret", timeout=3)
+    assert result.device_info == device_info
+    assert result.endpoint == endpoint
+
+
 @pytest.mark.parametrize("outcome", ["accepted", "lost_completion", "rejected"])
 def test_improv_reprovision_with_truncated_usb_replies(monkeypatch, outcome):
     monkeypatch.setattr(device_transport, "IMPROV_OPTIONAL_RESPONSE_TIMEOUT", 0.02)

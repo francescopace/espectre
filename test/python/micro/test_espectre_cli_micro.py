@@ -513,7 +513,15 @@ def test_flash_firmware_accepts_s2_profile(monkeypatch, tmp_path: Path) -> None:
     ]
 
 
-def test_s2_deploy_waits_for_usb_reenumeration(monkeypatch) -> None:
+@pytest.mark.parametrize("command, purpose, chip, wait", [
+    (micro.deploy_code, "deploy", "s2", 10.0),
+    (micro.deploy_code, "deploy", "c3", 10.0),
+    (micro.run_application, "run", "c5", 10.0),
+    (micro.verify_installation, "verify", "s3", 10.0),
+    (micro.deploy_code, "deploy", "esp32", 0.0),
+    (micro.run_application, "run", None, 0.0),
+])
+def test_micro_usb_reenumeration_timeout(monkeypatch, command, purpose, chip, wait) -> None:
     observed = []
 
     def capture_port(port, **kwargs):
@@ -524,18 +532,16 @@ def test_s2_deploy_waits_for_usb_reenumeration(monkeypatch) -> None:
     monkeypatch.setattr(micro, "get_serial_port", capture_port)
 
     with pytest.raises(SystemExit):
-        micro.deploy_code(
-            _make_args(chip="s2", port="/dev/cu.usbmodem01")
-        )
+        command(_make_args(chip=chip, port="/dev/cu.usbmodem01"))
 
     assert observed == [
         (
             "/dev/cu.usbmodem01",
             {
-                "chip": "s2",
+                "chip": chip,
                 "frontend": "micro",
-                "purpose": "deploy",
-                "wait_timeout_s": 10.0,
+                "purpose": purpose,
+                "wait_timeout_s": wait,
             },
         )
     ]

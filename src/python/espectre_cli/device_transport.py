@@ -9,6 +9,7 @@ from enum import IntEnum
 import http.client
 import ipaddress
 import json
+import os
 import socket
 import threading
 import time
@@ -21,6 +22,8 @@ from .device_discovery import ESPECTRE_DIRECT_PORT
 IMPROV_HEADER = b"IMPROV"
 IMPROV_VERSION = 1
 IMPROV_MAX_FRAME_SIZE = 265
+IMPROV_READ_TIMEOUT = 0.1
+IMPROV_WRITE_TIMEOUT = 2.0
 IMPROV_OPTIONAL_RESPONSE_TIMEOUT = 0.5
 DIRECT_PATH = "/espectre/v1"
 DIRECT_EVENTS_PATH = "/espectre/v1/events"
@@ -106,7 +109,10 @@ class DirectEvent:
 class SerialTransport(Protocol):
     dtr: bool
     rts: bool
+    timeout: float | None
+    write_timeout: float | None
 
+    def fileno(self) -> int: ...
     def read(self, size: int = 1) -> bytes: ...
     def write(self, data: bytes) -> int: ...
     def close(self) -> None: ...
@@ -229,6 +235,24 @@ def parse_improv_rpc_response(data: bytes) -> tuple[ImprovCommand, tuple[str, ..
     return command, tuple(values)
 
 
+def prevent_cdc_reset_on_close(connection: SerialTransport) -> None:
+    """Keep the ROM CDC driver from treating a terminal hangup as a reset."""
+    if os.name != "posix":
+        return
+    import termios
+
+    # ESP-IDF restarts on a falling RTS edge. Clear only HUPCL so closing
+    # the last descriptor leaves RTS and DTR alone, even on process exit.
+    fd = connection.fileno()
+    try:
+        attrs = termios.tcgetattr(fd)
+        if attrs[2] & termios.HUPCL:
+            attrs[2] &= ~termios.HUPCL
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except termios.error as exc:
+        raise OSError(f"Could not disable hangup on the USB CDC console: {exc}") from exc
+
+
 class ImprovSerialClient:
     """Minimal Improv v1 client used only until Wi-Fi provisioning completes."""
 
@@ -238,12 +262,21 @@ class ImprovSerialClient:
         *,
         serial_factory: Callable[..., SerialTransport] | None = None,
         baudrate: int = 115200,
+        usb_cdc: bool = False,
     ) -> None:
         if serial_factory is None:
             from serial import Serial
 
             serial_factory = Serial
-        self._serial = serial_factory(port=port, baudrate=baudrate, timeout=0.1, write_timeout=2.0)
+        self._serial = serial_factory(
+            port=port, baudrate=baudrate, timeout=IMPROV_READ_TIMEOUT, write_timeout=IMPROV_WRITE_TIMEOUT,
+        )
+        if usb_cdc:
+            try:
+                prevent_cdc_reset_on_close(self._serial)
+            except OSError:
+                self._serial.close()
+                raise
         self._parser = ImprovFrameParser()
 
     def close(self) -> None:
@@ -255,8 +288,19 @@ class ImprovSerialClient:
     def __exit__(self, _type, _value, _traceback) -> None:
         self.close()
 
-    def _send_rpc(self, command: ImprovCommand, values: Sequence[str] = ()) -> None:
+    @staticmethod
+    def _remaining(deadline: float) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out during Improv provisioning")
+        return remaining
+
+    def _send_rpc(self, command: ImprovCommand, values: Sequence[str] = (), *, deadline: float) -> None:
         frame = encode_improv_rpc(command, values)
+        timeout = min(IMPROV_WRITE_TIMEOUT, self._remaining(deadline))
+        if getattr(self._serial, "write_timeout", None) != timeout:
+            self._serial.write_timeout = timeout
+            self._remaining(deadline)
         if self._serial.write(frame) != len(frame):
             raise ImprovProtocolError("short write while sending Improv request")
 
@@ -266,9 +310,14 @@ class ImprovSerialClient:
         deadline: float,
         *,
         optional: bool = False,
+        retry_at: float | None = None,
     ) -> object:
+        # A retry limits the next blocking read. A reply received across this
+        # boundary is still valid until the actual response deadline.
+        read_deadline = deadline if retry_at is None else min(deadline, retry_at)
         chunk = b""
         while True:
+            self._remaining(deadline)
             try:
                 frame = self._parser.next_frame(chunk)
             except ImprovProtocolError:
@@ -278,9 +327,14 @@ class ImprovSerialClient:
                 continue
             chunk = b""
             if frame is None:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("timed out waiting for Improv response")
-                chunk = self._serial.read(IMPROV_MAX_FRAME_SIZE)
+                # pySerial waits for the entire requested size. Wait for just
+                # one byte on an empty port, then drain the available bytes.
+                available = getattr(self._serial, "in_waiting", IMPROV_MAX_FRAME_SIZE)
+                timeout = min(IMPROV_READ_TIMEOUT, self._remaining(read_deadline))
+                if getattr(self._serial, "timeout", None) != timeout:
+                    self._serial.timeout = timeout
+                    self._remaining(read_deadline)
+                chunk = self._serial.read(max(1, min(available, IMPROV_MAX_FRAME_SIZE)))
                 continue
             if frame.packet_type == ImprovPacketType.ERROR_STATE and len(frame.data) == 1 and frame.data[0]:
                 raise ImprovProtocolError(f"Improv device reported error {frame.data[0]}")
@@ -296,7 +350,7 @@ class ImprovSerialClient:
                 return result
 
     def _rpc(self, command: ImprovCommand, deadline: float) -> tuple[str, ...]:
-        self._send_rpc(command)
+        self._send_rpc(command, deadline=deadline)
 
         def matching_response(frame: ImprovFrame) -> tuple[str, ...] | None:
             if frame.packet_type != ImprovPacketType.RPC_RESPONSE:
@@ -332,12 +386,9 @@ class ImprovSerialClient:
             return state.name.lower()
 
         while True:
-            self._send_rpc(ImprovCommand.GET_CURRENT_STATE)
+            self._send_rpc(ImprovCommand.GET_CURRENT_STATE, deadline=deadline)
             try:
-                self._read_until(
-                    current_state,
-                    min(deadline, time.monotonic() + 2.0),
-                )
+                self._read_until(current_state, deadline, retry_at=time.monotonic() + 2.0)
                 break
             except TimeoutError:
                 if time.monotonic() >= deadline:
@@ -357,7 +408,7 @@ class ImprovSerialClient:
             raise TimeoutError("timed out before sending Wi-Fi settings")
         # Discard bytes the parser buffered while reading state and device info.
         self._parser = ImprovFrameParser()
-        self._send_rpc(ImprovCommand.WIFI_SETTINGS, (ssid, password))
+        self._send_rpc(ImprovCommand.WIFI_SETTINGS, (ssid, password), deadline=deadline)
 
         endpoint: str | None = None
         joining = False
@@ -393,13 +444,13 @@ class ImprovSerialClient:
 
         while not confirmed:
             try:
-                self._read_until(provisioning_result, min(deadline, time.monotonic() + 2.0))
+                self._read_until(provisioning_result, deadline, retry_at=time.monotonic() + 2.0)
             except TimeoutError:
                 if time.monotonic() >= deadline:
                     raise
                 # Wait for the device to announce the join before polling for a lost completion.
                 if joining:
-                    self._send_rpc(ImprovCommand.GET_CURRENT_STATE)
+                    self._send_rpc(ImprovCommand.GET_CURRENT_STATE, deadline=deadline)
         if endpoint is None:
             # A short state frame can arrive before a complete, truncated, or absent URL.
             def received_endpoint(frame: ImprovFrame) -> bool | None:

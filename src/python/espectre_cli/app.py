@@ -179,7 +179,7 @@ def _add_provision_parser(subparsers) -> None:
         "--timeout",
         type=float,
         default=60.0,
-        help="Maximum provisioning time in seconds (default: 60)",
+        help="Total seconds for port selection, password entry, and provisioning (default: 60)",
     )
     provision_parser.add_argument(
         "--json",

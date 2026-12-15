@@ -109,10 +109,14 @@ The virtual environment is `.venv/`, and each frontend keeps its own build direc
 
 Commands that use a serial port (`flash`, `monitor`, `provision`, `matter qr`) pick it the same way:
 
-- `--chip` keeps only ports that match the chip. Flash commands require it, and esptool also checks the chip while flashing.
+- `--chip` filters out incompatible USB product IDs and console types. A serial bridge or a shared USB product ID may not identify a specific chip. Flash commands require `--chip`, and esptool also checks the chip while flashing.
 - If a board exposes both a native USB port and a UART bridge, the native USB port is preferred.
 - If several ports still match, the CLI asks you to choose. It never opens or resets a port just to identify it.
 - `--port` selects one port explicitly; an incompatible port is rejected.
+
+After a flash or reset, the USB port can briefly disappear. With `--chip c3`, `c5`, `c6`, `s2`, or `s3`, the `provision`, `micro deploy`, `micro run`, and `micro verify` commands wait up to 10 seconds for the chip's native USB console. Each scan uses the port names and USB metadata from the same enumeration. Specify `--port` to wait only for that port and use it as soon as it appears.
+
+Micro-ESPectre can fall back to a compatible UART bridge after 10 seconds. For `provision --frontend esphome`, the CLI accepts an available UART bridge after 10 seconds or half of `--timeout`, whichever comes first. If no compatible port has appeared, the CLI continues searching until the 10-second limit or the overall timeout.
 
 ESP32-S2 boards using USB CDC must already be in download mode to flash.
 
@@ -190,7 +194,7 @@ Examples:
 
 `monitor` shows the serial logs. Flags: `--port`, `--chip`, `--frontend`, `--baud`, `--raw`, and `--reset`. Ports are chosen as described in [serial port selection](#serial-port-selection).
 
-By default it attaches without restarting the device. `--reset` restarts it first and requires `--chip`. On USB CDC consoles, such as ESP32-S2, `--reset` does not work: reset the board by hand instead.
+By default it attaches without restarting the device. `--reset` restarts it first and requires `--chip`. On USB CDC consoles, such as ESP32-S2, reset the board by hand instead. On POSIX systems, `monitor` and `provision` clear the terminal's hangup-on-close flag for Native and ESPHome USB CDC consoles to prevent an unintended restart when the port closes.
 
 ```bash
 ./espectre monitor --chip c3 --frontend native --port /dev/cu.usbmodemXXXX
@@ -225,7 +229,9 @@ The search always runs for the full timeout, so slower devices have time to answ
 ESPECTRE_WIFI_PASSWORD='secret' ./espectre provision --chip c3 --frontend native --port /dev/cu.usbmodemXXXX --ssid MyNetwork
 ```
 
-The password comes from `ESPECTRE_WIFI_PASSWORD`, from the variable named by `--password-env`, or from a hidden prompt. It is never accepted on the command line or printed. `--timeout` limits the whole exchange, and `--json` prints the port, device address, and result for other tools. The CLI waits for the settings reply or a transition from provisioning to provisioned after sending the credentials. If both forms of confirmation are lost, the command times out. After confirmation, a missing or unusable address or a USB disconnect while reading the address yields `endpoint: null`. Run `./espectre devices` to find the device. An explicit Improv error still fails the command.
+The password comes from `ESPECTRE_WIFI_PASSWORD`, from the variable named by `--password-env`, or from a hidden prompt. It is never accepted on the command line or printed. `--timeout` takes a positive, finite number of seconds (default 60). Port selection, password entry, and the Improv exchange share this time limit. Interactive prompts stay open until you respond. If the time limit has elapsed by then, the CLI stops before sending the credentials. Each serial read and write uses at most the remaining budget, and confirmations received after the deadline are ignored. `--json` prints the port, device address, and result for other tools.
+
+The CLI waits for the settings reply or a transition from provisioning to provisioned after sending the credentials. If both forms of confirmation are lost, the command times out. After confirmation, a missing or unusable address or a USB disconnect while reading the address yields `endpoint: null`. Run `./espectre devices` to find the device. An explicit Improv error still fails the command.
 
 When reprovisioning a device that is already online, older Native firmware can report the previous connection if the CLI polls during verification. This can make the CLI report success with the previous address. The updated Native firmware reports `provisioning` until verification or rollback finishes.
 

@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import getpass
 import json
+import math
 import os
 import sys
+import time
 from contextlib import nullcontext, redirect_stdout
 
-from .common import resolve_serial_port
+from .common import resolve_serial_candidate, usb_reenumeration_timeout
 from .device_discovery import discover_devices, select_discovered_device
 from .device_transport import (
     DEFAULT_DIRECT_ORIGIN,
@@ -20,8 +22,6 @@ from .device_transport import (
     verify_direct_device_id,
 )
 
-ESP32_S2_USB_REENUMERATION_WAIT_SECONDS = 10.0
-
 
 def run_improv_provision_command(args) -> int:
     json_output = bool(getattr(args, "json", False))
@@ -29,24 +29,34 @@ def run_improv_provision_command(args) -> int:
     chip = getattr(args, "chip", None)
     frontend = getattr(args, "frontend", "native")
     try:
+        timeout = float(args.timeout)
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("--timeout must be a positive, finite number of seconds")
+        deadline = time.monotonic() + timeout
         output_context = redirect_stdout(diagnostic_stream) if json_output else nullcontext()
         with output_context:
-            port = resolve_serial_port(
+            # Give an available ESPHome UART time to complete provisioning.
+            # Keep looking for the full USB interval if no port is present.
+            selected = resolve_serial_candidate(
                 args.port,
                 chip=chip,
                 frontend=frontend,
                 purpose="improv",
-                wait_timeout_s=(
-                    min(float(args.timeout), ESP32_S2_USB_REENUMERATION_WAIT_SECONDS)
-                    if chip == "s2"
-                    else 0.0
-                ),
+                wait_timeout_s=min(timeout, usb_reenumeration_timeout(chip)),
+                uart_fallback_after_s=timeout / 2 if frontend == "esphome" and args.port is None else None,
             )
+        if time.monotonic() >= deadline:
+            raise TimeoutError("timed out waiting for the serial port")
         password = os.environ.get(args.password_env)
         if password is None:
             password = getpass.getpass(f"Wi-Fi password ({args.password_env} is unset): ")
-        with ImprovSerialClient(port) as client:
-            result = client.provision(args.ssid, password, timeout=args.timeout)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("timed out waiting for the Wi-Fi password")
+        with ImprovSerialClient(selected.device, usb_cdc=selected.console == "usb_cdc") as client:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out opening the serial port")
+            result = client.provision(args.ssid, password, timeout=remaining)
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
         print(f"Improv provisioning failed: {exc}", file=diagnostic_stream)
         return 1
@@ -62,7 +72,7 @@ def run_improv_provision_command(args) -> int:
                     "device_info": list(result.device_info),
                     "endpoint": endpoint,
                     "frontend": frontend,
-                    "port": port,
+                    "port": selected.device,
                     "states": list(result.states),
                 },
                 sort_keys=True,

@@ -172,12 +172,15 @@ def test_discovered_device_selection_filters_chip_before_ambiguity() -> None:
     ) is s3
 
 
+def _usb_ports(*devices: str, description: str = "USB JTAG/serial debug unit") -> list[SimpleNamespace]:
+    return [
+        SimpleNamespace(device=device, description=description, vid=common.ESPRESSIF_USB_VENDOR_ID)
+        for device in devices
+    ]
+
+
 def test_get_serial_port_returns_compatible_explicit_argument(monkeypatch) -> None:
-    monkeypatch.setattr(
-        common,
-        "compatible_serial_ports",
-        lambda **_kwargs: ["/dev/cu.explicit"],
-    )
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports("/dev/cu.explicit"))
 
     assert common.get_serial_port("/dev/cu.explicit") == "/dev/cu.explicit"
 
@@ -216,7 +219,7 @@ def test_matter_onboarding_json_is_machine_readable(monkeypatch, capsys) -> None
     fake_serial.Serial = FakeConnection
     fake_serial.SerialException = OSError
     monkeypatch.setitem(sys.modules, "serial", fake_serial)
-    monkeypatch.setattr(common, "detect_serial_ports", lambda: next(ports_after_reset))
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports(*next(ports_after_reset)))
     monkeypatch.setattr(
         idf,
         "run_firmware",
@@ -249,7 +252,7 @@ def test_matter_onboarding_timeout_includes_usb_reconnection(monkeypatch, final_
     port = "/dev/cu.test"
     clock = [0.0]
     ports = iter([[], [port]])
-    monkeypatch.setattr(common, "detect_serial_ports", lambda: next(ports))
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports(*next(ports)))
     monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(common.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
 
@@ -440,20 +443,20 @@ def test_micro_run_json_emits_direct_ready_event(monkeypatch, capsys) -> None:
 
 
 def test_get_serial_port_auto_detects_single_port(monkeypatch) -> None:
-    monkeypatch.setattr(common, "detect_serial_ports", lambda: ["/dev/cu.single"])
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports("/dev/cu.single"))
 
     assert common.get_serial_port(None) == "/dev/cu.single"
 
 
 def test_get_serial_port_prompts_for_multiple_ports(monkeypatch) -> None:
-    monkeypatch.setattr(common, "detect_serial_ports", lambda: ["/dev/cu.a", "/dev/cu.b"])
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports("/dev/cu.a", "/dev/cu.b"))
     monkeypatch.setattr("builtins.input", lambda _prompt: "2")
 
     assert common.get_serial_port(None) == "/dev/cu.b"
 
 
 def test_get_serial_port_rejects_invalid_selection(monkeypatch) -> None:
-    monkeypatch.setattr(common, "detect_serial_ports", lambda: ["/dev/cu.a", "/dev/cu.b"])
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports("/dev/cu.a", "/dev/cu.b"))
     monkeypatch.setattr("builtins.input", lambda _prompt: "9")
 
     with pytest.raises(SystemExit):
@@ -483,11 +486,8 @@ def test_format_serial_candidate_includes_chip_and_console() -> None:
 
 
 def test_resolve_serial_port_rejects_explicit_incompatible_port(monkeypatch) -> None:
-    monkeypatch.setattr(
-        common,
-        "compatible_serial_ports",
-        lambda **_kwargs: ["/dev/cu.usb-jtag"],
-    )
+    bridge = SimpleNamespace(device="/dev/cu.bridge", description="FTDI UART", vid=0x0403)
+    monkeypatch.setattr(common, "_serial_ports", lambda: [bridge, *_usb_ports("/dev/cu.usb-jtag")])
     with pytest.raises(SystemExit):
         common.resolve_serial_port(
             "/dev/cu.bridge",
@@ -499,12 +499,13 @@ def test_resolve_serial_port_rejects_explicit_incompatible_port(monkeypatch) -> 
 
 @pytest.mark.parametrize("port", [None, "/dev/cu.usbmodem01"])
 def test_resolve_serial_port_waits_for_port_reenumeration(monkeypatch, port) -> None:
-    attempts = iter([[], ["/dev/cu.usbmodem01"]])
+    other_ports = ["/dev/cu.usbmodem02"] if port is not None else []
+    attempts = iter([other_ports, [*other_ports, "/dev/cu.usbmodem01"]])
     clock = [0.0]
     monkeypatch.setattr(
         common,
-        "compatible_serial_ports",
-        lambda **_kwargs: next(attempts),
+        "_serial_ports",
+        lambda: _usb_ports(*next(attempts), description="USB CDC"),
     )
     monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(
@@ -526,7 +527,7 @@ def test_resolve_serial_port_waits_for_port_reenumeration(monkeypatch, port) -> 
 @pytest.mark.parametrize("port", [None, "/dev/cu.usbmodem01"])
 def test_resolve_serial_port_stops_waiting_at_deadline(monkeypatch, port) -> None:
     clock = [0.0]
-    monkeypatch.setattr(common, "compatible_serial_ports", lambda **_kwargs: [])
+    monkeypatch.setattr(common, "_serial_ports", lambda: [])
     monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(common.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
 
@@ -537,6 +538,142 @@ def test_resolve_serial_port_stops_waiting_at_deadline(monkeypatch, port) -> Non
 
     assert exc.value.code == 1
     assert clock[0] == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize("frontend, purpose", [("micro", "deploy"), ("esphome", "improv")])
+@pytest.mark.parametrize("chip", ["c3", "s2"])
+@pytest.mark.parametrize("explicit, usb_delay, expected, elapsed", [
+    (None, 0.2, "usb", 0.2),
+    (None, 0.5, "uart", 0.25),
+    ("uart", 0.2, "uart", 0.1),
+])
+def test_usb_reenumeration_prefers_native_console_before_uart_fallback(
+    monkeypatch, frontend, purpose, chip, explicit, usb_delay, expected, elapsed,
+) -> None:
+    import serial.tools.list_ports
+
+    uart = SimpleNamespace(device="uart", description="FTDI UART", vid=0x0403)
+    usb = _usb_ports("usb", description="USB CDC" if chip == "s2" else "USB JTAG/serial")[0]
+    clock = [0.0]
+
+    def available_ports():
+        if clock[0] < 0.1:
+            return []
+        return [uart] if clock[0] < usb_delay else [uart, usb]
+
+    monkeypatch.setattr(serial.tools.list_ports, "comports", available_ports)
+    monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(common.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    assert common.resolve_serial_port(
+        explicit, chip=chip, frontend=frontend, purpose=purpose, wait_timeout_s=0.25,
+    ) == expected
+    assert clock[0] == pytest.approx(elapsed)
+
+
+@pytest.mark.parametrize("chip, other, expected", [
+    ("s2", "USB JTAG/serial debug unit", "USB CDC"),
+    ("c3", "USB CDC", "USB JTAG/serial debug unit"),
+])
+def test_serial_resolution_waits_past_incompatible_usb(monkeypatch, chip, other, expected) -> None:
+    uart = SimpleNamespace(device="uart", description="FTDI UART", vid=0x0403)
+    competing = _usb_ports("other", description=other)
+    target = _usb_ports("target", description=expected)
+    clock = [0.0]
+
+    def available_ports():
+        return [uart, *competing, *(target if clock[0] >= 0.2 else [])]
+
+    monkeypatch.setattr(common, "_serial_ports", available_ports)
+    monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(common.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    assert common.resolve_serial_port(
+        None, chip=chip, frontend="micro", purpose="deploy", wait_timeout_s=0.25,
+    ) == "target"
+    assert clock[0] == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("chip, pid", [
+    ("s2", 0x1001),
+    ("s2", 0x0009),
+    ("s3", 0x0002),
+    ("c6", 0x0002),
+    ("c5", 0x0009),
+    ("esp32", 0x1001),
+])
+@pytest.mark.parametrize("explicit", [None, "other"])
+def test_incompatible_usb_pid_is_not_an_explicit_or_fallback_port(monkeypatch, chip, pid, explicit) -> None:
+    other = SimpleNamespace(device="other", description="USB Serial Device", vid=0x303A, pid=pid)
+    monkeypatch.setattr(common, "_serial_ports", lambda: [other])
+    with pytest.raises(SystemExit) as exc:
+        common.resolve_serial_port(explicit, chip=chip, frontend="esphome", purpose="improv")
+    assert exc.value.code == 1
+
+
+@pytest.mark.parametrize("chip, pid", [("s2", 0x0002), ("s3", 0x0009)])
+def test_serial_candidate_preserves_rom_cdc_metadata_and_explicit_path(monkeypatch, chip, pid) -> None:
+    port = SimpleNamespace(device="usb", description="USB Serial Device", vid=0x303A, pid=pid)
+    monkeypatch.setattr(common, "_serial_ports", lambda: [port])
+    alias = "USB" if os.name == "nt" else "./usb"
+    selected = common.resolve_serial_candidate(alias, chip=chip, frontend="native", purpose="monitor")
+    assert selected == common.SerialCandidate(alias, chip, "usb_cdc")
+    assert common.serial_console_mode(None, alias) == "usb_cdc"
+
+
+def test_tinyusb_cdc_is_preferred_over_a_bridge_without_assuming_the_chip(monkeypatch) -> None:
+    usb = SimpleNamespace(device="usb", description="Espressif Device", vid=0x303A, pid=0x4001)
+    bridge = SimpleNamespace(device="uart", description="USB Serial Device", vid=0x303A, pid=0x1002)
+    monkeypatch.setattr(common, "_serial_ports", lambda: [bridge, usb])
+    assert common.resolve_serial_candidate(
+        None, chip="s2", frontend="micro", purpose="deploy",
+    ) == common.SerialCandidate("usb", None, "usb_cdc")
+    assert common.serial_console_mode("s2", "uart") == "uart"
+
+
+@pytest.mark.parametrize("frontend, purpose", [
+    ("micro", "deploy"), ("micro", "run"), ("micro", "verify"), ("esphome", "improv"),
+])
+def test_s3_waits_for_jtag_when_the_application_cannot_use_cdc(monkeypatch, frontend, purpose) -> None:
+    cdc = SimpleNamespace(device="other", description="Espressif Device", vid=0x303A, pid=0x4001)
+    jtag = SimpleNamespace(device="target", description="USB Serial Device", vid=0x303A, pid=0x1001)
+    clock = [0.0]
+    monkeypatch.setattr(common, "_serial_ports", lambda: [cdc] if clock[0] < 0.1 else [cdc, jtag])
+    monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(common.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    assert common.resolve_serial_port(
+        None, chip="s3", frontend=frontend, purpose=purpose, wait_timeout_s=1.0,
+    ) == "target"
+
+
+@pytest.mark.parametrize("cdc_pid", [0x0009, 0x4001])
+def test_s3_both_native_usb_transports_require_selection(monkeypatch, cdc_pid) -> None:
+    jtag = SimpleNamespace(device="jtag", description="USB Serial Device", vid=0x303A, pid=0x1001)
+    cdc = SimpleNamespace(device="cdc", description="USB Serial Device", vid=0x303A, pid=cdc_pid)
+    monkeypatch.setattr(common, "_serial_ports", lambda: [jtag, cdc])
+    select_second = MagicMock(return_value="2")
+    monkeypatch.setattr("builtins.input", select_second)
+    selected = common.resolve_serial_candidate(
+        None, chip="s3", frontend="native", purpose="monitor",
+    )
+    select_second.assert_called_once()
+    assert selected.device == "cdc"
+    assert selected.console == "usb_cdc"
+
+
+def test_serial_resolution_uses_one_snapshot_per_poll_when_a_bridge_disappears(monkeypatch) -> None:
+    import serial.tools.list_ports
+
+    uart = SimpleNamespace(device="uart", description="FTDI UART", vid=0x0403)
+    jtag = SimpleNamespace(device="target", description="USB Serial Device", vid=0x303A, pid=0x1001)
+    scans = iter([[uart], [], [jtag]])
+    clock = [0.0]
+    monkeypatch.setattr(serial.tools.list_ports, "comports", lambda: next(scans))
+    monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(common.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    selected = common.resolve_serial_candidate(
+        None, chip="c3", frontend="micro", purpose="deploy", wait_timeout_s=0.25,
+    )
+    assert selected == common.SerialCandidate("target", None, "usb_serial_jtag")
+    assert clock[0] == pytest.approx(0.2)
 
 
 def test_resolve_serial_port_uses_metadata_without_opening_devices(monkeypatch) -> None:
@@ -571,8 +708,8 @@ def test_resolve_serial_port_uses_metadata_without_opening_devices(monkeypatch) 
 def test_compatible_serial_ports_keeps_uart_bridge_for_flash(monkeypatch) -> None:
     monkeypatch.setattr(
         common,
-        "detect_serial_ports",
-        lambda: ["/dev/cu.SLAB_USBtoUART"],
+        "_serial_ports",
+        lambda: [SimpleNamespace(device="/dev/cu.SLAB_USBtoUART", description="CP210x UART", vid=0x10C4)],
     )
 
     assert common.compatible_serial_ports(
@@ -619,9 +756,11 @@ def test_get_serial_port_forwards_operation_to_shared_resolver(monkeypatch) -> N
 ])
 def test_improv_provision_json_reports_selected_port(monkeypatch, capsys, url, endpoint) -> None:
     observed = []
+    monkeypatch.setattr(device_control.time, "monotonic", lambda: 0.0)
 
     class FakeImprovClient:
-        def __init__(self, port):
+        def __init__(self, port, *, usb_cdc):
+            assert not usb_cdc
             observed.append(("port", port))
 
         def __enter__(self):
@@ -641,8 +780,8 @@ def test_improv_provision_json_reports_selected_port(monkeypatch, capsys, url, e
     monkeypatch.setenv("TEST_ESPECTRE_WIFI_PASSWORD", "secret")
     monkeypatch.setattr(
         device_control,
-        "resolve_serial_port",
-        lambda port, **_kwargs: port or "/dev/cu.valid",
+        "resolve_serial_candidate",
+        lambda port, **_kwargs: common.SerialCandidate(port or "/dev/cu.valid", "s3", "usb_serial_jtag"),
     )
     monkeypatch.setattr(device_control, "ImprovSerialClient", FakeImprovClient)
 
@@ -673,24 +812,33 @@ def test_improv_provision_json_reports_selected_port(monkeypatch, capsys, url, e
     ]
 
 
-def test_s2_improv_provision_waits_for_usb_reenumeration(monkeypatch) -> None:
+@pytest.mark.parametrize("chip, frontend, timeout, wait", [
+    ("s2", "native", 60.0, 10.0),
+    ("c3", "esphome", 60.0, 10.0),
+    ("c5", "native", 0.25, 0.25),
+    ("c6", "native", 60.0, 10.0),
+    ("s3", "esphome", 60.0, 10.0),
+    ("esp32", "native", 60.0, 0.0),
+    (None, "esphome", 60.0, 0.0),
+])
+def test_improv_provision_usb_reenumeration_timeout(monkeypatch, chip, frontend, timeout, wait) -> None:
     observed = []
 
     def capture_port(port, **kwargs):
         observed.append((port, kwargs))
         raise SystemExit(1)
 
-    monkeypatch.setattr(device_control, "resolve_serial_port", capture_port)
+    monkeypatch.setattr(device_control, "resolve_serial_candidate", capture_port)
 
     with pytest.raises(SystemExit):
         device_control.run_improv_provision_command(
             argparse.Namespace(
                 port="/dev/cu.usbmodem01",
-                chip="s2",
-                frontend="native",
+                chip=chip,
+                frontend=frontend,
                 ssid="lab",
                 password_env="TEST_ESPECTRE_WIFI_PASSWORD",
-                timeout=60.0,
+                timeout=timeout,
                 json=False,
             )
         )
@@ -699,13 +847,94 @@ def test_s2_improv_provision_waits_for_usb_reenumeration(monkeypatch) -> None:
         (
             "/dev/cu.usbmodem01",
             {
-                "chip": "s2",
-                "frontend": "native",
+                "chip": chip,
+                "frontend": frontend,
                 "purpose": "improv",
-                "wait_timeout_s": 10.0,
+                "wait_timeout_s": wait,
+                "uart_fallback_after_s": None,
             },
         )
     ]
+
+
+@pytest.mark.parametrize("timeout, uart_at, usb_at, selected, elapsed", [
+    (10.0, 0.0, None, "uart", 5.0),
+    (0.25, 0.0, None, "uart", 0.125),
+    (60.0, 0.0, None, "uart", 10.0),
+    (2.0, 0.0, 0.5, "usb", 0.5),
+    (2.0, None, 1.4, "usb", 1.4),
+    (2.0, 1.4, None, "uart", 1.4),
+])
+def test_improv_reserves_time_for_uart_without_abandoning_usb_discovery(
+    monkeypatch, timeout, uart_at, usb_at, selected, elapsed,
+) -> None:
+    import serial.tools.list_ports
+
+    uart = SimpleNamespace(device="uart", description="FTDI UART", vid=0x0403)
+    usb = SimpleNamespace(device="usb", description="USB JTAG/serial", vid=0x303A, pid=0x1001)
+    clock = [0.0]
+
+    def available_ports():
+        return [
+            port for port, arrival in ((uart, uart_at), (usb, usb_at))
+            if arrival is not None and clock[0] + 1e-9 >= arrival
+        ]
+
+    monkeypatch.setattr(serial.tools.list_ports, "comports", available_ports)
+    monkeypatch.setattr(common.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(common.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    monkeypatch.setenv("ESPECTRE_WIFI_PASSWORD", "test")
+    client = MagicMock()
+    provision = client.return_value.__enter__.return_value.provision
+    provision.return_value = SimpleNamespace(endpoint=None)
+    monkeypatch.setattr(device_control, "ImprovSerialClient", client)
+
+    assert app.main([
+        "provision", "--frontend", "esphome", "--chip", "s3", "--ssid", "lab", "--timeout", str(timeout),
+    ]) == 0
+    assert client.call_args.args[0] == selected
+    assert clock[0] == pytest.approx(elapsed)
+    assert provision.call_args.kwargs["timeout"] == pytest.approx(timeout - elapsed)
+
+
+@pytest.mark.parametrize("timeout", ["nan", "inf", "-inf", "0", "-1"])
+def test_improv_provision_rejects_invalid_timeout_before_port_selection(monkeypatch, timeout) -> None:
+    monkeypatch.setattr(device_control, "resolve_serial_candidate", lambda *_args, **_kwargs: pytest.fail("port queried"))
+    assert app.main(["provision", "--ssid", "lab", f"--timeout={timeout}"]) == 1
+
+
+@pytest.mark.parametrize("port_delay, prompt_delay, open_delay", [
+    (1.0, 0.0, 0.0),
+    (0.5, 0.5, 0.0),
+    (0.5, 0.25, 0.25),
+])
+def test_improv_provision_does_not_start_after_timeout(monkeypatch, port_delay, prompt_delay, open_delay) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(device_control.time, "monotonic", lambda: clock[0])
+
+    def port(*_args, **_kwargs):
+        clock[0] += port_delay
+        return common.SerialCandidate("/dev/cu.usbmodem01", "c3", "usb_serial_jtag")
+
+    def prompt(_prompt):
+        assert clock[0] < 1.0
+        clock[0] += prompt_delay
+        return "test"
+
+    def open_port(_port, *, usb_cdc):
+        assert not usb_cdc
+        assert clock[0] < 1.0
+        clock[0] += open_delay
+        return client
+
+    client = MagicMock()
+    monkeypatch.delenv("ESPECTRE_WIFI_PASSWORD", raising=False)
+    monkeypatch.setattr(device_control, "resolve_serial_candidate", port)
+    monkeypatch.setattr(device_control.getpass, "getpass", prompt)
+    monkeypatch.setattr(device_control, "ImprovSerialClient", open_port)
+    assert app.main(["provision", "--chip", "c3", "--ssid", "lab", "--timeout", "1"]) == 1
+    client.__enter__.return_value.provision.assert_not_called()
+    assert clock[0] == 1.0
 
 
 def test_improv_provision_validates_port_before_requesting_password(monkeypatch) -> None:
@@ -715,7 +944,7 @@ def test_improv_provision_validates_port_before_requesting_password(monkeypatch)
     monkeypatch.delenv("TEST_ESPECTRE_WIFI_PASSWORD", raising=False)
     monkeypatch.setattr(
         device_control,
-        "resolve_serial_port",
+        "resolve_serial_candidate",
         reject_port,
     )
     monkeypatch.setattr(
@@ -740,10 +969,18 @@ def test_improv_provision_validates_port_before_requesting_password(monkeypatch)
         )
 
 
-def test_improv_provision_prompts_and_prints_text_result(monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("elapsed", [0.0, 0.9])
+def test_improv_provision_prompts_and_prints_text_result(monkeypatch, capsys, elapsed) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(device_control.time, "monotonic", lambda: clock[0])
+
+    def select_port(*_args, **_kwargs):
+        clock[0] += elapsed
+        return common.SerialCandidate("/dev/cu.valid", None, "usb_serial_jtag")
+
     class FakeImprovClient:
-        def __init__(self, _port):
-            pass
+        def __init__(self, _port, *, usb_cdc):
+            assert not usb_cdc
 
         def __enter__(self):
             return self
@@ -753,7 +990,7 @@ def test_improv_provision_prompts_and_prints_text_result(monkeypatch, capsys) ->
 
         def provision(self, _ssid, password, *, timeout):
             assert password == "prompted-secret"
-            assert timeout == 30.0
+            assert timeout == 30.0 - elapsed
             return SimpleNamespace(
                 endpoint="http://192.0.2.10",
                 device_info=(),
@@ -761,18 +998,14 @@ def test_improv_provision_prompts_and_prints_text_result(monkeypatch, capsys) ->
             )
 
     monkeypatch.delenv("TEST_ESPECTRE_WIFI_PASSWORD", raising=False)
-    monkeypatch.setattr(
-        device_control,
-        "resolve_serial_port",
-        lambda *_args, **_kwargs: "/dev/cu.valid",
-    )
+    monkeypatch.setattr(device_control, "resolve_serial_candidate", select_port)
     monkeypatch.setattr(device_control.getpass, "getpass", lambda _prompt: "prompted-secret")
     monkeypatch.setattr(device_control, "ImprovSerialClient", FakeImprovClient)
 
     result = device_control.run_improv_provision_command(
         argparse.Namespace(
             port=None,
-            chip=None,
+            chip="c3" if elapsed else None,
             frontend="native",
             ssid="lab",
             password_env="TEST_ESPECTRE_WIFI_PASSWORD",
@@ -2318,6 +2551,58 @@ def test_run_matter_qr_reads_without_idf_environment(monkeypatch, tmp_path: Path
     assert ports == ["/dev/cu.auto"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="HUPCL is a POSIX terminal flag")
+@pytest.mark.parametrize("command, frontend, chip, vid, pid, description, hangup", [
+    ("monitor", "native", "s2", 0x303A, 0x0002, "USB CDC", False),
+    ("monitor", "esphome", None, 0x303A, 0x0002, "USB CDC", False),
+    ("provision", "esphome", "s2", 0x303A, 0x0002, "USB CDC", False),
+    ("provision", "native", None, 0x303A, 0x0002, "USB CDC", False),
+    ("monitor", "micro", "s2", 0x303A, 0x0002, "USB CDC", True),
+    ("monitor", "native", "c3", 0x303A, 0x1001, "USB JTAG/serial", True),
+    ("provision", "esphome", "s2", 0x0403, 0x6001, "FTDI UART", True),
+])
+def test_serial_close_prevents_hangup_only_for_rom_cdc(
+    monkeypatch, command, frontend, chip, vid, pid, description, hangup,
+) -> None:
+    import serial.tools.list_ports
+    import termios
+
+    closed = []
+
+    class ObservedPort(serial.Serial):
+        def read(self, size=1):
+            raise KeyboardInterrupt
+
+        def close(self):
+            if self.is_open:
+                closed.append(bool(termios.tcgetattr(self.fileno())[2] & termios.HUPCL))
+            super().close()
+
+    master, slave = os.openpty()
+    try:
+        attrs = termios.tcgetattr(slave)
+        attrs[2] |= termios.HUPCL
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        device = os.ttyname(slave)
+        info = SimpleNamespace(device=device, vid=vid, pid=pid, description=description)
+        monkeypatch.setattr(serial.tools.list_ports, "comports", lambda: [info])
+        monkeypatch.setattr(serial, "Serial", ObservedPort)
+        args = [command, "--frontend", frontend, "--port", device]
+        if chip:
+            args.extend(["--chip", chip])
+        if command == "provision":
+            args.extend(["--ssid", "lab"])
+            monkeypatch.setenv("ESPECTRE_WIFI_PASSWORD", "test")
+            monkeypatch.setattr(
+                device_control.ImprovSerialClient, "provision", lambda *a, **kw: SimpleNamespace(endpoint=None),
+            )
+        assert app.main(args) == 0
+        assert closed == [hangup]
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
 def test_serial_monitor_reset_uses_esptool_run_before_open(monkeypatch) -> None:
     events: list[object] = []
 
@@ -2342,10 +2627,9 @@ def test_serial_monitor_reset_uses_esptool_run_before_open(monkeypatch) -> None:
     monkeypatch.setattr(serial_monitor, "serial", fake_serial)
     monkeypatch.setattr(
         serial_monitor,
-        "resolve_serial_port",
-        lambda *_args, **_kwargs: "/dev/cu.test",
+        "resolve_serial_candidate",
+        lambda *_args, **_kwargs: common.SerialCandidate("/dev/cu.test", None, "uart"),
     )
-    monkeypatch.setattr(serial_monitor, "serial_console_mode", lambda *_args: "uart")
     monkeypatch.setattr(
         serial_monitor,
         "run_firmware",
@@ -2397,8 +2681,8 @@ def test_serial_monitor_does_not_retry_a_disconnect(monkeypatch) -> None:
     resolutions: list[object] = []
     monkeypatch.setattr(
         serial_monitor,
-        "resolve_serial_port",
-        lambda port, **_kwargs: resolutions.append(port) or "/dev/cu.test",
+        "resolve_serial_candidate",
+        lambda port, **_kwargs: resolutions.append(port) or common.SerialCandidate("/dev/cu.test", "s3", "usb_serial_jtag"),
     )
 
     with pytest.raises(SystemExit):
@@ -2461,10 +2745,9 @@ def test_serial_monitor_rejects_unsupported_reset(
     monkeypatch.setattr(serial_monitor, "serial", SimpleNamespace())
     monkeypatch.setattr(
         serial_monitor,
-        "resolve_serial_port",
-        lambda *_args, **_kwargs: "/dev/cu.test",
+        "resolve_serial_candidate",
+        lambda *_args, **_kwargs: common.SerialCandidate("/dev/cu.test", chip, console_mode),
     )
-    monkeypatch.setattr(serial_monitor, "serial_console_mode", lambda *_args: console_mode)
 
     with pytest.raises(SystemExit) as exc_info:
         serial_monitor.run_serial_monitor(
@@ -2509,8 +2792,8 @@ def test_serial_monitor_streams_nonempty_data_and_skips_empty_reads(monkeypatch)
     )
     monkeypatch.setattr(
         serial_monitor,
-        "resolve_serial_port",
-        lambda *_args, **_kwargs: "/dev/cu.test",
+        "resolve_serial_candidate",
+        lambda *_args, **_kwargs: common.SerialCandidate("/dev/cu.test", "c6", "usb_serial_jtag"),
     )
     monkeypatch.setattr(
         serial_monitor,

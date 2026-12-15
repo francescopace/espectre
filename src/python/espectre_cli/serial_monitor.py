@@ -12,12 +12,8 @@ from __future__ import annotations
 
 import sys
 
-from .common import (
-    Fore,
-    Style,
-    resolve_serial_port,
-    serial_console_mode,
-)
+from .common import Fore, Style, resolve_serial_candidate
+from .device_transport import prevent_cdc_reset_on_close
 from .esptool_runner import run_firmware
 from .targets import IDF_TARGET_BY_CHIP
 
@@ -50,14 +46,15 @@ def run_serial_monitor(args) -> None:
     reset_on_open = bool(getattr(args, "reset", False))
     chip = getattr(args, "chip", None)
     frontend = getattr(args, "frontend", "native")
-    port = resolve_serial_port(
+    selected = resolve_serial_candidate(
         getattr(args, "port", None),
         chip=chip,
         frontend=frontend,
         purpose="monitor",
     )
 
-    if reset_on_open and serial_console_mode(chip, port) == "usb_cdc":
+    port = selected.device
+    if reset_on_open and selected.console == "usb_cdc":
         print(
             f"{Fore.RED}❌ Automatic reset is unavailable on the USB CDC console."
             f"{Style.RESET_ALL}"
@@ -82,6 +79,8 @@ def run_serial_monitor(args) -> None:
     connection = None
     try:
         connection = serial.Serial(port, baudrate=baud, timeout=1.0)
+        if selected.console == "usb_cdc" and frontend in {"native", "esphome"}:
+            prevent_cdc_reset_on_close(connection)
         while True:
             pending = connection.in_waiting
             data = connection.read(pending or 1)

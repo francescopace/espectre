@@ -54,6 +54,8 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 - **MicroPython startup.** `micro deploy` verifies filenames and bytecode before installing the app and launcher. After a power loss during the switch, the launcher restores the previous app on restart.
 - **Collection timing.** `collect` waits for fresh CSI. It schedules UDP markers independently so decoding no longer delays them.
 - **USB collection on macOS.** After a board reset, `collect` can rediscover the selected USB Serial/JTAG receiver.
+- **USB after flashing.** With `--chip` set to C3, C5, C6, S2, or S3, the CLI waits for native USB during Improv provisioning and Micro-ESPectre deployment, startup, and verification. It checks each port's USB metadata during the same scan and rejects incompatible consoles. An explicit `--port` takes priority. On POSIX systems, closing `monitor` or `provision` on a Native or ESPHome USB CDC console leaves the modem control lines alone.
+- **Provisioning timeout.** Port selection, password entry, and serial requests share one deadline. ESPHome can switch to an available UART bridge after half the timeout or 10 seconds, whichever comes first.
 - **Raw CSI buffer.** Standard captures use 1,536 fewer bytes of device RAM.
 - **Micro-ESPectre CORS.** Direct responses now specify a single valid origin. Browsers can display live motion events and generate diagnostic reports.
 - **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports require a connected device.
