@@ -51,6 +51,18 @@ idf_component_register(
         espectre_config
 )
 
+if(COMMAND espectre_apply_s2_log_v2_fix)
+    espectre_apply_s2_log_v2_fix()
+elseif(CONFIG_IDF_TARGET_ESP32S2 AND CONFIG_LOG_VERSION_2 AND
+       NOT BOOTLOADER_BUILD AND NOT CONFIG_LOG_API_CONSTRAINED_ENV_SAFE AND
+       "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}" STREQUAL "6.1.1")
+    # WORKAROUND(s2-log-v2) esp-idf=6.1.1
+    # Older SDKs lack the helper that keeps early logs out of the libc lock
+    # before heap initialization. Remove once all supported SDKs provide it.
+    idf_component_get_property(log_lib log COMPONENT_LIB)
+    target_compile_definitions(${log_lib} PRIVATE CONFIG_LOG_API_CONSTRAINED_ENV_SAFE=1)
+endif()
+
 if(CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG)
     idf_component_optional_requires(PRIVATE esp_driver_usb_serial_jtag)
 endif()

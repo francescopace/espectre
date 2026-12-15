@@ -273,6 +273,8 @@ Component Manager configures the registered component automatically. The followi
 - **Vendored ESP-IDF component**: copy the SDK root to your project's `components/espectre/` directory and add `espectre` to your own component's `REQUIRES`. The sensing runtime is always built; the optional groups are opt-in under the "ESPectre SDK" menuconfig menu.
 - **Toolchain**: C++17 or later (CI builds use C++17, C++20, and C++23), ESP-IDF `>=5.5.3` for the `runtime/esp_idf` services. Native and Matter repository builds use ESP-IDF `6.1.1`.
 
+On ESP32-S2 with ESP-IDF 6.1.1 and Log V2, the SDK component routes early logs through ROM before heap initialization. Source-list integrations can call `espectre_apply_s2_log_v2_fix()` after `idf_component_register()` for the same behavior. The helper sets a private definition on the ESP-IDF `log` component only in this configuration.
+
 Source-list integrations and vendored ESP-IDF components use the version header directly; no version resolution step is required. For a GitHub/web SDK bundle extracted into `espectre/`, a complete core-only target is:
 
 ```cmake

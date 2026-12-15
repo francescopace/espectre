@@ -71,6 +71,8 @@ idf_component_register(
         ${espectre_sdk_requires}
 )
 
+espectre_apply_s2_log_v2_fix()
+
 if(CONFIG_ESPECTRE_SDK_ENABLE_MQTT)
     # IDF 5 bundles MQTT; IDF 6 resolves it through the component manifest.
     idf_component_optional_requires(PUBLIC mqtt espressif__mqtt)

@@ -2,6 +2,21 @@ if(NOT DEFINED ESPECTRE_CPP_ROOT)
     get_filename_component(ESPECTRE_CPP_ROOT "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
 endif()
 
+# Call after idf_component_register(). Including the source lists alone must
+# not change the host application's logging configuration.
+function(espectre_apply_s2_log_v2_fix)
+    # WORKAROUND(s2-log-v2) esp-idf=6.1.1
+    # IDF log/include/esp_private/log_print.h checks the hidden Kconfig flag
+    # instead of ESP_LOG_API_CONSTRAINED_ENV_SAFE. Retire when early cache
+    # logs reach ROM without allocating a libc stdout lock before heap init.
+    if(CONFIG_IDF_TARGET_ESP32S2 AND CONFIG_LOG_VERSION_2 AND
+       NOT BOOTLOADER_BUILD AND NOT CONFIG_LOG_API_CONSTRAINED_ENV_SAFE AND
+       "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}" STREQUAL "6.1.1")
+        idf_component_get_property(log_lib log COMPONENT_LIB)
+        target_compile_definitions(${log_lib} PRIVATE CONFIG_LOG_API_CONSTRAINED_ENV_SAFE=1)
+    endif()
+endfunction()
+
 set(ESPECTRE_CORE_SOURCES
     "${ESPECTRE_CPP_ROOT}/core/espectre_log.cpp"
     "${ESPECTRE_CPP_ROOT}/core/base_detector.cpp"

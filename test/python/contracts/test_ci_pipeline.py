@@ -1034,6 +1034,48 @@ def test_native_loop_processes_wifi_events_before_frontend_updates() -> None:
     assert loop.index("g_wifi_manager.loop();") < loop.index("g_frontend->loop();")
 
 
+@pytest.mark.parametrize("legacy_sdk", [False, True])
+@pytest.mark.parametrize(("s2", "log_v2", "idf_patch", "expect_fix"), [
+    (False, True, 1, False),
+    (True, False, 1, False),
+    (True, True, 0, False),
+    (True, True, 1, True),
+])
+def test_native_sdk_startup_compatibility(
+    tmp_path: Path, legacy_sdk: bool, s2: bool, log_v2: bool, idf_patch: int, expect_fix: bool,
+) -> None:
+    """Run Native's component registration with the selected SDK and no firmware toolchain."""
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("cmake is not installed")
+    sdk = REPO_ROOT / "src/cpp"
+    if legacy_sdk:
+        sdk = tmp_path
+        (sdk / "espectre_sources.cmake").write_text("set(ESPECTRE_CORE_SOURCES core.cpp)\n", encoding="utf-8")
+    component = REPO_ROOT / "src/cpp/frontend/native/espectre/CMakeLists.txt"
+    script = tmp_path / "probe.cmake"
+    script.write_text(
+        'set(COMPONENT_LIB native)\n'
+        'set(IDF_VERSION_MAJOR 6)\nset(IDF_VERSION_MINOR 1)\n'
+        'function(idf_component_register)\nendfunction()\n'
+        'function(idf_component_optional_requires)\nendfunction()\n'
+        'function(idf_component_get_property out component property)\n'
+        '    set(${out} "${component}" PARENT_SCOPE)\nendfunction()\n'
+        'function(target_include_directories)\nendfunction()\n'
+        'function(target_link_options)\nendfunction()\n'
+        'function(target_compile_definitions)\n    message(STATUS "${ARGV}")\nendfunction()\n'
+        f'include("{component.as_posix()}")\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [cmake, f"-DESPECTRE_SDK_ROOT={sdk}", f"-DCONFIG_IDF_TARGET_ESP32S2={s2}",
+         f"-DCONFIG_LOG_VERSION_2={log_v2}", f"-DIDF_VERSION_PATCH={idf_patch}", "-P", str(script)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("log;PRIVATE;CONFIG_LOG_API_CONSTRAINED_ENV_SAFE=1") == int(expect_fix)
+
+
 def test_git_version_cmake_honors_environment(tmp_path: Path) -> None:
     cmake = shutil.which("cmake")
     if cmake is None:

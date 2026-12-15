@@ -241,18 +241,33 @@ def verify_install(project: Path, inventory: dict, files: dict[str, bytes], targ
     print(f"Verified clean registry installation on {target}")
 
 
-def verify_dependencies(project: Path) -> None:
-    """Require the isolated example to resolve only the enabled external stacks."""
+def verify_s2_log_v2(project: Path, config: dict) -> None:
+    """A successful link alone cannot detect an early log crash on ESP32-S2."""
+    if not config.get("LOG_VERSION_2"):
+        raise ValueError("The ESP32-S2 SDK example must exercise Log V2")
+    commands = json.loads((project / "build/compile_commands.json").read_text(encoding="utf-8"))
+    patched = [Path(entry["file"]).as_posix() for entry in commands
+               if "-DCONFIG_LOG_API_CONSTRAINED_ENV_SAFE=1" in entry["command"].split()]
+    if not any(path.endswith("/components/log/src/log.c") for path in patched):
+        raise ValueError("The ESP32-S2 Log V2 fix is missing from ESP-IDF log.c")
+    if any("/components/log/" not in path for path in patched):
+        raise ValueError("The ESP32-S2 Log V2 fix must stay private to the ESP-IDF log component")
+
+
+def verify_build_configuration(project: Path) -> None:
+    """Check the isolated example's effective configuration and resolved stacks."""
     config = json.loads((project / "build/config/sdkconfig.json").read_text(encoding="utf-8"))
     lock = yaml.safe_load((project / "dependencies.lock").read_text(encoding="utf-8"))
+    idf_version = str(lock["dependencies"]["idf"]["version"])
+    if config["IDF_TARGET"] == "esp32s2" and idf_version == "6.1.1":
+        verify_s2_log_v2(project, config)
     for line in (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines():
         if line.startswith(("CONFIG_ESPECTRE_SDK_ENABLE_", "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=")):
             option, value = line.removeprefix("CONFIG_").split("=", 1)
             if config.get(option, False) != (value == "y"):
                 raise ValueError(f"SDK build did not apply requested option: {line}")
     expected = set()
-    if (config.get("ESPECTRE_SDK_ENABLE_MQTT")
-            and int(str(lock["dependencies"]["idf"]["version"]).split(".", 1)[0]) >= 6):
+    if config.get("ESPECTRE_SDK_ENABLE_MQTT") and int(idf_version.split(".", 1)[0]) >= 6:
         expected.add("espressif/mqtt")
     if config.get("ESPECTRE_SDK_ENABLE_DIRECT"):
         expected.add("espressif/mdns")
@@ -312,7 +327,7 @@ def build(args: argparse.Namespace, inventory: dict, files: dict[str, bytes]) ->
             time.sleep(min(15, max(0, deadline - time.monotonic())))
     else:
         subprocess.run(command, cwd=project, check=True)
-    verify_dependencies(project)
+    verify_build_configuration(project)
     if args.idf_version:
         lock = yaml.safe_load((project / "dependencies.lock").read_text(encoding="utf-8"))
         resolved = str(lock["dependencies"]["idf"]["version"])

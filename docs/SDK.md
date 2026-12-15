@@ -333,6 +333,8 @@ Component Manager configures everything for you. To vendor the SDK, use the dire
 | Provisioning | `ESPECTRE_RUNTIME_ESP_IDF_PROVISIONING_SOURCES` | Nothing extra |
 | Frontend support | `ESPECTRE_RUNTIME_FRONTEND_SUPPORT_SOURCES` | The provisioning sources |
 
+**ESP32-S2 with ESP-IDF 6.1.1 and Log V2.** The SDK component routes early logs through ROM to avoid taking a console lock before the heap is ready. The fix changes only the compilation of ESP-IDF's `log` component. It applies to early logs across the application. If you include `espectre_sources.cmake` directly, call `espectre_apply_s2_log_v2_fix()` after `idf_component_register()` to enable it. The helper does nothing on other targets, other ESP-IDF versions, or Log V1.
+
 For core-only firmware that still wants managed traffic, add `ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_SOURCES` and its link options; it needs `esp_netif`, `esp_timer`, `esp_wifi`, `freertos`, and `lwip`.
 
 A core-only target from a source bundle extracted into `espectre/`:
