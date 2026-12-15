@@ -18,6 +18,7 @@ import serialConfig from '../../docs/web/esbuild.config.mjs';
 import { SERIAL_PACKET_HEADER, ImprovSerialMessageType, ImprovSerialCurrentState } from '../../docs/web/node_modules/@improv-wifi/serial-sdk/dist/const.js';
 import { index, read, routeManifest, runAppShell, runSiteScript, toolContent } from './fixtures/site_test_helpers.mjs';
 import { peer, result } from './fixtures/peer_discovery_fixture.mjs';
+import { rawFrame } from './fixtures/raw_csi_fixture.mjs';
 
 function loadFlashRuntime(globals = {}) {
     const window = {};
@@ -28,7 +29,9 @@ function loadFlashRuntime(globals = {}) {
         ...globals,
     };
     vm.createContext(context);
-    runSiteScript('docs/web/assets/js/flash-tool.js', context);
+    runSiteScript('docs/web/assets/js/flash-tool.js', context, {
+        importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+    });
     context.flashState = vm.runInContext('flash', context);
     return context;
 }
@@ -172,7 +175,6 @@ describe('tool reliability analytics', () => {
     }
 
     it('loads shared scripts on the first tool visit and requests only the active tool extras', async () => {
-        const source = read('docs/web/assets/js/app.js');
         const template = index.match(/<template id="device-tool-scripts">([\s\S]*?)<\/template>/)[1];
         const shared = [...template.matchAll(/<script src="([^"]+)"/g)].map(([, src]) => src);
         const extras = new Map([...index.matchAll(/<main\b[^>]*data-page="([^"]+)"[^>]*data-script-src="([^"]+)"/g)]
@@ -182,14 +184,13 @@ describe('tool reliability analytics', () => {
             assert.ok(!shell.includes(`<script src="${src}"`), `${src} must stay off the initial load path`);
         }
         const requests = [];
-        const context = vm.createContext({
+        const context = runAppShell({
             deviceToolsReady: false,
-            $: selector => selector === '#device-tool-scripts'
+            document: { querySelector: selector => selector === '#device-tool-scripts'
                 ? { content: { querySelectorAll: () => shared.map(src => ({ getAttribute: () => src })) } }
-                : { dataset: { scriptSrc: extras.get(selector.match(/data-page="([^"]+)"/)[1]) } },
+                : { dataset: { scriptSrc: extras.get(selector.match(/data-page="([^"]+)"/)[1]) } } },
             loadScriptOnce: async src => { requests.push(src); },
         });
-        vm.runInContext(source.slice(source.indexOf('    const toolInitializers ='), source.indexOf('    async function ensureActiveToolScripts(')), context);
         await context.loadToolScript('home');
         await context.loadToolScript('tools');
         assert.deepEqual(requests, []);
@@ -201,20 +202,45 @@ describe('tool reliability analytics', () => {
         assert.deepEqual(requests, [extras.get('tool-flash')]);
     });
 
+    it('shares a pending script request and retries the failed load once', async () => {
+        const scripts = [];
+        const context = runAppShell({
+            document: {
+                createElement: () => Object.assign(new EventTarget(), {
+                    dataset: {}, remove() { scripts.splice(scripts.indexOf(this), 1); }
+                }),
+                head: { appendChild: script => scripts.push(script) },
+            },
+        });
+        const url = '/assets/js/configure-tool.js';
+        const first = context.loadScriptOnce(url);
+        assert.equal(context.loadScriptOnce(url), first);
+        assert.equal(scripts.length, 1);
+        scripts[0].dispatchEvent(new Event('error'));
+        await assert.rejects(first);
+        assert.equal(scripts.length, 0);
+        const retry = context.loadScriptOnce(url);
+        scripts[0].dispatchEvent(new Event('load'));
+        await retry;
+        await context.loadScriptOnce(url);
+        assert.equal(scripts.length, 1);
+        const freshShell = runAppShell({
+            document: { querySelector: selector => selector === `script[src="${url}"]` ? scripts[0] : null },
+        });
+        await freshShell.loadScriptOnce(url);
+        assert.equal(scripts.length, 1);
+    });
+
     it('reports lazy-script and initializer failures while allowing a retry', async () => {
-        const source = read('docs/web/assets/js/app.js');
         const container = { dataset: {} };
-        const window = { ESPectreRouteManifest: routeManifest };
-        runSiteScript('docs/web/assets/js/route-registry.js', vm.createContext({ window, URL }));
-        const routeRegistry = window.ESPectreRoutes;
-        const path = routeRegistry.get('tool-game').staticPath;
-        const context = vm.createContext({
-            window, errorType, conn: {}, demoSysinfoSnapshot: null,
+        const path = routeManifest.routes.find(route => route.name === 'tool-game').staticPath;
+        const context = runAppShell({
+            window: { trackEvent: (name, params) => context.events.push({ name, params }) },
+            conn: {}, demoSysinfoSnapshot: null,
             deviceToolsReady: true, console: { warn() {} },
-            $: selector => selector.includes('.js-static-content') ? container
-                : { dataset: { scriptSrc: '/assets/js/game-tool.js' } },
-            toolNameForRoute: () => 'game',
-            routeRegistry, location: new URL(path, routeRegistry.siteOrigin),
+            document: { querySelector: selector => selector.includes('.js-static-content') ? container
+                : { dataset: { scriptSrc: '/assets/js/game-tool.js' } } },
+            location: new URL(path, routeManifest.siteOrigin),
             navigateToRoute: (route) => { context.destination = route; },
             fetch: async () => ({ ok: true, text: async () => toolContent.game }),
             loadScriptOnce: async () => { throw new TypeError('private URL'); },
@@ -222,10 +248,6 @@ describe('tool reliability analytics', () => {
             refreshes: 0,
             events: []
         });
-        vm.runInContext('const track = (name, params) => events.push({ name, params });', context);
-        const start = source.indexOf('    const staticContentCache =');
-        const end = source.indexOf('    /*', source.indexOf('    function interceptCanonicalLinks('));
-        vm.runInContext(source.slice(start, end), context);
         assert.equal(await context.prepareRouteContent('tool-game'), false);
 
         const click = (markup) => {
@@ -259,6 +281,335 @@ describe('tool reliability analytics', () => {
         assert.equal(await context.prepareRouteContent('tool-game'), true);
         assert.equal(context.refreshes, 1);
         assert.doesNotMatch(JSON.stringify(context.events), /private URL|game-tool\.js/);
+    });
+});
+
+describe('Live tool playback', () => {
+    it('updates the theremin pitch and waveform and stops both audio and animation on exit', () => {
+        const toggle = new EventTarget();
+        const wave = Object.assign(new EventTarget(), { value: 'sine' });
+        const pitches = [], notices = [];
+        let frame, stopped = false, closed = false, energy = 0;
+        const oscillator = {
+            frequency: { setTargetAtTime: hz => pitches.push(hz) },
+            connect: gain => gain, start() {}, stop() { stopped = true; },
+        };
+        class AudioContext {
+            createOscillator() { return oscillator; }
+            createGain() { return { gain: { setTargetAtTime() {} }, connect() {} }; }
+            close() { closed = true; }
+        }
+        const context = vm.createContext({
+            window: {}, document: { getElementById: () => wave }, toast: message => notices.push(message),
+            $: selector => selector === '.js-th-toggle' ? toggle : {}, track() {},
+            performance: { now: () => 10 + pitches.length * 20 },
+            energyFraction: () => energy, evaluationIntervalMs: () => 100,
+            requestAnimationFrame: callback => { frame = callback; return 1; },
+            cancelAnimationFrame: id => { assert.equal(id, 1); frame = null; },
+        });
+        runSiteScript('docs/web/assets/js/theremin-tool.js', context);
+        context.thereminInit();
+        toggle.dispatchEvent(new Event('click'));
+        assert.equal(notices.length, 1);
+        assert.equal(frame, undefined);
+        context.window.AudioContext = AudioContext;
+        toggle.dispatchEvent(new Event('click'));
+        assert.equal(oscillator.type, 'sine');
+        context.thereminStart();
+        assert.equal(pitches.length, 1);
+        energy = 1;
+        frame();
+        assert.ok(pitches[1] > pitches[0]);
+        wave.value = 'triangle';
+        wave.dispatchEvent(new Event('change'));
+        assert.equal(oscillator.type, 'triangle');
+        toggle.dispatchEvent(new Event('click'));
+        assert.ok(stopped && closed);
+        assert.equal(frame, null);
+        context.thereminStop();
+        assert.equal(notices.length, 1);
+    });
+
+    const views = [...toolContent['raw-csi'].matchAll(/<option value="([^"]+)"/g)].map(([, value]) => value);
+
+    function loadCsi({ mode = 'direct', observer = true } = {}) {
+        let now = 100, frame, points = 0;
+        const events = [];
+        const timers = new Map();
+        const arcs = [];
+        const stage = { clientWidth: 960 };
+        const nodes = new Map([['.raw-csi-visualization-stage', stage]]);
+        const $ = selector => {
+            if (!nodes.has(selector)) {
+                const classes = new Set();
+                nodes.set(selector, Object.assign(new EventTarget(), {
+                    classList: {
+                        toggle: (cls, active) => active ? classes.add(cls) : classes.delete(cls),
+                        contains: cls => classes.has(cls),
+                    },
+                }));
+            }
+            return nodes.get(selector);
+        };
+        const sample = (x, y) => {
+            assert.ok(Number.isFinite(x) && Number.isFinite(y));
+            points++;
+        };
+        const drawing = {
+            moveTo: sample, lineTo: sample, arc(x, y) { sample(x, y); arcs.push({ x, y }); },
+            clearRect() {}, fillRect() {}, strokeRect() {},
+            beginPath() {}, closePath() {}, stroke() {}, fill() {}, fillText() {}, setLineDash() {},
+            save() {}, restore() {}, rotate() {}, translate() {},
+        };
+        const canvas = Object.assign($('.js-raw-visualization'), {
+            style: {}, closest: () => stage, getContext: () => drawing,
+            setAttribute(name, value) { this[name] = value; },
+        });
+        const select = $('.js-raw-visualization-select');
+        const client = {
+            connected: true, rawEndpoint: '/espectre/v1/csi',
+            capabilities: { features: { csi: true }, csi: { protocol_version: 1, marker: '👻' } },
+        };
+        const conn = { status: 'connected', mode, movement: 0.6 };
+        const context = vm.createContext({
+            $, conn, directClient: mode === 'demo' ? null : client, AbortController, Uint8Array,
+            window: Object.assign(new EventTarget(), { matchMedia: () => ({ matches: stage.clientWidth < 620 }) }),
+            ResizeObserver: observer ? class {
+                constructor(onResize) { this.onResize = onResize; }
+                observe(node) { node.resize = this.onResize; }
+            } : undefined,
+            performance: { now: () => now },
+            setInterval(callback, ms) { timers.set(callback, ms); return callback; },
+            clearInterval: callback => timers.delete(callback),
+            requestAnimationFrame: callback => { frame = callback; return 1; },
+            markToolReady() {}, connectionParams: () => ({}), connectionInputMode: () => mode,
+            connectionTransport: () => mode === 'demo' ? 'simulation' : 'direct_http',
+            track(event, data) { events.push({ event, ...data }); return true; },
+            errorType: error => error.name,
+        });
+        runSiteScript('docs/web/assets/js/espectre-direct.js', context);
+        runSiteScript('docs/web/assets/js/csi-tool.js', context);
+        context.rawCsiInit();
+        function advance(ms) {
+            for (let elapsed = 10; elapsed <= ms; elapsed += 10) {
+                now += 10;
+                for (const [callback, interval] of timers) if (elapsed % interval === 0) callback();
+            }
+        }
+        function draw(value, delta = 50) {
+            select.value = value;
+            select.dispatchEvent(new Event('change'));
+            points = 0;
+            arcs.length = 0;
+            now += delta;
+            frame(now);
+            return points;
+        }
+        return { $, context, conn, client, timerCount: () => timers.size, events, draw, advance, canvas, stage, select, arcs };
+    }
+
+    it('renders finite CSI data in every selectable view and stops the demo timers', async () => {
+        const { $, context, timerCount, draw, advance, select, canvas } = loadCsi({ mode: 'demo', observer: false });
+        assert.ok(context.rawCsiUseConnection());
+        assert.ok(views.length);
+        for (const view of views) assert.equal(draw(view), 0);
+        await context.rawCsiStart();
+        advance(1100);
+        assert.ok(Number($('.js-raw-fresh').textContent) > 0);
+        const labels = new Set();
+        for (const value of views) {
+            assert.ok(draw(value) > 0, value);
+            assert.equal(select.value, value);
+            labels.add(canvas['aria-label']);
+        }
+        assert.equal(labels.size, views.length);
+        await context.rawCsiStop();
+        assert.equal(timerCount(), 0);
+    });
+
+    it('offers the CSI workspace only for a compatible connection and restores device selection', async () => {
+        const { $, conn, client, context, events } = loadCsi();
+        const workspace = $('.js-raw-csi-workspace');
+        const hint = $('.js-raw-csi-external-hint');
+        const unavailable = $('.js-raw-csi-unavailable');
+        conn.status = 'disconnected';
+        assert.equal(context.rawCsiUseConnection(), false);
+        assert.ok(workspace.hidden && unavailable.hidden);
+        assert.equal($('.js-raw-csi-onboarding').hidden, false);
+        await context.rawCsiStart();
+        conn.status = 'connected';
+        client.connected = false;
+        await context.rawCsiStart();
+        client.connected = true;
+        client.capabilities.features.csi = false;
+        await context.rawCsiStart();
+        assert.equal(events.length, 0);
+        assert.equal(context.rawCsiUseConnection(), false);
+        assert.equal(unavailable.hidden, false);
+        client.capabilities.features.csi = true;
+        const protocol = client.capabilities.csi;
+        for (const change of [{ marker: '?' }, { protocol_version: 2 }]) {
+            client.capabilities.csi = { ...protocol, ...change };
+            assert.equal(context.rawCsiUseConnection(), false);
+            assert.ok(workspace.hidden);
+        }
+        client.capabilities.csi = protocol;
+        assert.ok(context.rawCsiUseConnection());
+        assert.equal(workspace.hidden, false);
+        assert.ok(hint.hidden);
+        conn.trafficGeneratorMode = 'external';
+        assert.ok(context.rawCsiUseConnection());
+        assert.equal(hint.hidden, false);
+        const actions = [];
+        context.disconnect = () => actions.push('disconnect');
+        context.directEndpointInput = () => ({ focus() { actions.push('focus'); } });
+        $('.js-raw-csi-choose-device').dispatchEvent(new Event('click'));
+        assert.deepEqual(actions, ['disconnect', 'focus']);
+    });
+
+    it('ignores a late response from a cancelled CSI start while the replacement is streaming', async () => {
+        const { $, context, events, timerCount } = loadCsi();
+        const first = Promise.withResolvers();
+        const toggle = $('.js-raw-csi-toggle');
+        const calls = [];
+        let stream;
+        context.fetch = (url, options) => {
+            calls.push({ url, ...options });
+            if (calls.length === 1) return first.promise;
+            return { ok: true, body: new ReadableStream({ start(controller) { stream = controller; } }) };
+        };
+        const starting = context.rawCsiStart();
+        await context.rawCsiStart();
+        assert.equal(calls.length, 1);
+        toggle.dispatchEvent(new Event('click'));
+        assert.ok(calls[0].signal.aborted);
+        const streaming = context.rawCsiStart();
+        first.resolve({ ok: false, status: 503 });
+        await starting;
+        assert.equal(timerCount(), 1);
+        assert.ok(toggle.classList.contains('btn-secondary'));
+        await context.rawCsiStop();
+        assert.ok(calls[1].signal.aborted);
+        stream.enqueue(new Uint8Array([0]));
+        await streaming;
+        assert.deepEqual(events.map(entry => entry.result), ['attempt', 'cancelled', 'attempt', 'cancelled']);
+        assert.equal(timerCount(), 0);
+    });
+
+    it('recovers after a failed HTTP response, missing stream body, and premature end of data', async () => {
+        const { $, context, events, timerCount } = loadCsi();
+        const status = $('.js-raw-csi-status');
+        const toggle = $('.js-raw-csi-toggle');
+        for (const response of [
+            { ok: false, status: 503 }, { ok: true, status: 204, body: null },
+            { ok: true, body: new ReadableStream({ start(controller) { controller.close(); } }) },
+        ]) {
+            context.fetch = async () => response;
+            await context.rawCsiStart();
+            assert.ok(status.classList.contains('is-error'));
+            assert.ok(toggle.classList.contains('btn-primary'));
+            assert.equal(timerCount(), 0);
+            assert.deepEqual(events.splice(0).map(entry => entry.result), ['attempt', 'failure']);
+        }
+        $('.js-raw-csi-toggle').dispatchEvent(new Event('click'));
+        assert.equal(status.classList.contains('is-error'), false);
+        await context.rawCsiStop();
+        assert.equal(events.at(-1).result, 'cancelled');
+    });
+
+    function openCsiStream() {
+        const fixture = loadCsi();
+        const { context } = fixture;
+        let source, request;
+        const body = new ReadableStream({ start(controller) { source = controller; } });
+        context.fetch = async (url, options) => {
+            request = { url, ...options };
+            return { ok: true, body };
+        };
+        const streaming = context.rawCsiStart();
+        return {
+            ...fixture, request,
+            async send(chunk) {
+                source.enqueue(chunk);
+                await new Promise(resolve => setImmediate(resolve));
+            },
+            async stop() {
+                await context.rawCsiStop();
+                source.close();
+                await streaming;
+            },
+        };
+    }
+
+    it('decodes fragmented HTTP frames, reports radio metrics, and plots signed I/Q coordinates', async () => {
+        const { $, client, request, send, stop, advance, draw, arcs, canvas, events } = openCsiStream();
+        assert.equal(request.url, client.rawEndpoint);
+        assert.equal(request.headers.Accept, 'application/octet-stream');
+        assert.equal(request.cache, 'no-store');
+        const first = rawFrame({
+            captureUs: 200000n, rssi: -65, noiseFloor: -93, payload: [0, 0, 1, 2, 3, 4, 0, 0],
+        });
+        await send(first.subarray(0, first.length - 1));
+        assert.deepEqual(events.map(entry => entry.result), ['attempt']);
+        advance(1000);
+        assert.equal(Number($('.js-raw-pps').textContent), 0);
+        const second = rawFrame({
+            sequence: 0x100000000n, fresh: 2n, dropped: 3n, backpressure: 4n,
+            captureUs: 250000n, rssi: -55, noiseFloor: -97,
+            payload: [0, 0, 10, -20, -8, 24, 0, 0],
+        });
+        await send(Buffer.concat([first.subarray(-1), second]));
+        advance(1000);
+        for (const [field, expected] of Object.entries({
+            pps: 2, fresh: 2, dropped: 3, backpressure: 4, 'capture-interval': 50, rssi: -60, snr: 35,
+        })) assert.equal(Number($('.js-raw-' + field).textContent), expected, field);
+        draw('iq-constellation');
+        assert.equal(arcs.length, 2);
+        assert.ok(arcs[0].x < canvas.width / 2 && arcs[0].y < canvas.height / 2);
+        assert.ok(arcs[1].x > canvas.width / 2 && arcs[1].y > canvas.height / 2);
+        await stop();
+        assert.ok(request.signal.aborted);
+        assert.equal(Number($('.js-raw-pps').textContent), 0);
+        assert.deepEqual(events.map(entry => entry.result), ['attempt', 'success', 'stopped']);
+    });
+
+    it('renders sparse carriers after empty readings, throttles redraws, and resizes for mobile', async () => {
+        const { draw, stage, canvas, select, send, stop } = openCsiStream();
+        const original = canvas.width;
+        stage.clientWidth = 0;
+        stage.resize();
+        assert.equal(canvas.width, original);
+        stage.clientWidth = 380;
+        stage.resize();
+        assert.equal(canvas.width, 380);
+        assert.equal(canvas.style.height, canvas.height + 'px');
+        stage.resize();
+        draw('unknown');
+        assert.ok(views.includes(select.value));
+        const empty = new Uint8Array(128);
+        await send(rawFrame({ payload: empty }));
+        await send(rawFrame({ sequence: 2n, fresh: 2n, payload: empty }));
+        assert.equal(draw('relative-phase-trails'), 0);
+        assert.ok(draw('csi-amplitude-surface') > 0);
+        await send(rawFrame({ sequence: 3n, fresh: 3n, payload: [0, 0, 0, 0] }));
+        assert.equal(draw('csi-amplitude-surface'), 0);
+        assert.equal(draw('channel-profile-deviation'), 0);
+        await send(rawFrame({ sequence: 4n, fresh: 4n, payload: [0, 0, 1, 2, 0, 0, 3, 4, 0, 0] }));
+        assert.equal(draw('subcarrier-amplitudes', 1), 0);
+        for (const view of ['subcarrier-amplitudes', 'csi-amplitude-surface', 'channel-profile-deviation']) {
+            assert.ok(draw(view) > 0, view);
+        }
+        await stop();
+    });
+
+    it('does not present a malformed CSI stream as ready or retain its metrics timer', async () => {
+        const { $, request, send, stop, events, timerCount } = openCsiStream();
+        await send(rawFrame({ payload: [1, 2, 3] }));
+        assert.deepEqual(events.map(entry => entry.result), ['attempt', 'failure']);
+        assert.ok($('.js-raw-csi-status').classList.contains('is-error'));
+        assert.ok(request.signal.aborted);
+        assert.equal(timerCount(), 0);
+        await stop();
     });
 });
 
@@ -372,6 +723,162 @@ describe('Demo game controls', () => {
         assert.equal(game.flightActive, false);
     });
 
+    it('uses device readings for preview and ignores demo controls outside demo mode', () => {
+        const { canvas, context, conn, game, advance, frames } = loadGame();
+        conn.mode = 'direct';
+        const initialY = game.player.y;
+        context.gameOnTelemetry();
+        context.gameOnTelemetry();
+        assert.equal(frames.size, 1);
+        advance(50);
+        assert.ok(game.player.y < initialY);
+        conn.movement = 0;
+        context.gameOnTelemetry();
+        canvas.dispatchEvent(new Event('pointerdown'));
+        assert.equal(game.flightActive, false);
+        const raisedY = game.player.y;
+        advance(50);
+        assert.ok(game.player.y > raisedY);
+        assert.equal(game.distance, 0);
+        vm.runInContext("route = 'tool-monitor'", context);
+        conn.movement = 1;
+        context.gameOnTelemetry();
+        advance(50);
+        assert.equal(game.flightActive, false);
+        assert.equal(frames.size, 0);
+    });
+
+    it('captures pointer drags on the vertical slider and releases the flight keys', () => {
+        const { canvas, game, slider, fullscreen } = loadGame();
+        const drag = (type, clientY) => fullscreen.dispatchEvent(Object.assign(
+            new Event(type, { cancelable: true }), { pointerId: 7, clientY }));
+        assert.equal(drag('pointermove', 100), true);
+        assert.equal(drag('pointerdown', 70), false);
+        assert.equal(slider.value, '1');
+        assert.equal(drag('pointermove', 225), false);
+        assert.equal(slider.value, '0');
+        canvas.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerId: 2 }));
+        assert.equal(canvas.capture, 2);
+        canvas.dispatchEvent(new Event('pointerup'));
+        assert.equal(game.flightActive, false);
+        for (const type of ['keydown', 'keyup']) {
+            canvas.dispatchEvent(Object.assign(new Event(type), { key: ' ' }));
+            assert.equal(game.flightActive, type === 'keydown');
+        }
+    });
+
+    it('keeps the game playable through image fallback and crops the factory to the resized canvas', async () => {
+        const { context, images, bounds, crops, canvas } = loadGame();
+        context.window.devicePixelRatio = 3;
+        context.gameResizeCanvas();
+        assert.equal(canvas.width, 2 * bounds.width);
+        const pending = context.gameLoadFactoryImage();
+        assert.equal(context.gameLoadFactoryImage(), pending);
+        const [ghost, factory] = images;
+        const first = factory.src;
+        factory.dispatchEvent(new Event('error'));
+        assert.notEqual(factory.src, first);
+        Object.assign(factory, { complete: true, naturalWidth: 1200, naturalHeight: 600 });
+        factory.dispatchEvent(new Event('load'));
+        assert.equal(await pending, factory);
+        assert.ok(crops.at(-1)[1] > 0);
+        Object.assign(ghost, { complete: true, naturalWidth: 128 });
+        ghost.dispatchEvent(new Event('load'));
+        context.gameStart();
+        bounds.width = 480;
+        context.window.dispatchEvent(new Event('resize'));
+        assert.ok(crops.at(-1)[0] > 0);
+        assert.equal(crops.at(-1)[6], bounds.width);
+        for (const [x, y, width, height, , , w, h] of crops) {
+            assert.ok(x >= 0 && x + width <= factory.naturalWidth);
+            assert.ok(y >= 0 && y + height <= factory.naturalHeight);
+            assert.equal(width / height, w / h);
+        }
+    });
+
+    it('cancels the countdown on departure, including when both image formats failed', async () => {
+        const { context, images, advance, frames, timers, events, delay } = loadGame();
+        const pending = context.gameLoadFactoryImage();
+        for (const _ of vm.runInContext('GAME_FACTORY_IMAGE_SOURCES', context)) {
+            images.at(-1).dispatchEvent(new Event('error'));
+        }
+        assert.equal(await pending, null);
+        context.gameStart();
+        vm.runInContext("route = 'home'", context);
+        context.reportGameAbandon('navigation');
+        context.reportGameAbandon('navigation');
+        advance(delay);
+        assert.equal(timers.size + frames.size, 0);
+        assert.deepEqual(events.map(entry => entry.event), ['game_start', 'game_abandon']);
+        assert.equal(events.at(-1).reason, 'navigation');
+    });
+
+    it('awards each orb once, ends on a collision, and preserves the best score across retries', () => {
+        // A low obstacle followed by a hanging one, with the player flying the high lane.
+        let pattern = 0.1;
+        const { context, canvas, advance, delay, game, $, events, frames, images, orbPoints } = loadGame({
+            random: () => pattern,
+        });
+        const start = $('.js-game-start');
+        const screen = $('.game-screen');
+        start.dispatchEvent(new Event('click'));
+        assert.equal(screen.dataset.phase, 'ready');
+        assert.ok(start.hidden);
+        assert.equal(context.document.activeElement, canvas);
+        advance(delay - 1);
+        assert.equal(game.distance, 0);
+        advance(1);
+        assert.equal(screen.dataset.phase, 'running');
+        Object.assign(images[0], { complete: true, naturalWidth: 128 });
+        const collectibles = game.entities.filter(entity => entity.kind === 'orb');
+        assert.ok(collectibles.length > 0);
+        pattern = 0.5;
+        for (let step = 0; step < 200 && frames.size; step++) advance(50);
+        assert.equal(screen.dataset.phase, 'done');
+        assert.equal(frames.size, 0);
+        assert.equal(start.hidden, false);
+        assert.equal(game.orbs, collectibles.length);
+        assert.equal(game.particles.length, 0);
+        const total = Math.floor(game.distance) + game.orbs * orbPoints;
+        assert.equal(Number($('.js-game-score').textContent), total);
+        assert.deepEqual(events.at(-1), {
+            event: 'game_over', input_mode: 'demo', score: total, orbs: game.orbs,
+            distance: Math.floor(game.distance),
+        });
+        canvas.dispatchEvent(new Event('pointerdown'));
+        assert.equal(game.manualFlight, false);
+        start.dispatchEvent(new Event('click'));
+        assert.equal(Number($('.js-game-best').textContent), total);
+        assert.equal(game.score, 0);
+        assert.equal(game.orbs, 0);
+        assert.equal(game.player.grounded, true);
+        assert.deepEqual(events.map(entry => entry.event), ['game_start', 'game_over', 'game_start']);
+    });
+
+    it('keeps one animation and one countdown when restarting on a new course', () => {
+        const rolls = [0.2, 0.9]; // Start with a gate, then switch to open lanes.
+        let pattern = 0.8;
+        const { context, game, conn, frames, timers, advance, delay, events } = loadGame({
+            random: () => rolls.shift() ?? pattern,
+        });
+        conn.movement = 0;
+        context.gameStart();
+        advance(delay);
+        assert.equal(game.flightActive, false);
+        assert.ok(game.entities.some(entity => entity.obstacleKind === 'gate'));
+        context.gameStart();
+        assert.equal(events.at(-2).reason, 'restart');
+        assert.equal(frames.size, 1);
+        assert.equal(timers.size, 1);
+        assert.ok(game.entities.every(entity => entity.lane === 'low'));
+        pattern = 0.95;
+        advance(delay);
+        for (let step = 0; step < 85; step++) advance(50);
+        assert.ok(game.entities.some(entity => entity.lane === 'high'));
+        assert.ok(game.orbs > 0);
+        assert.equal(frames.size, 1);
+    });
+
     function installGameAudio(context) {
         const voices = [];
         class Parameter {
@@ -424,6 +931,84 @@ describe('Demo game controls', () => {
             sound.dispatchEvent(new Event('click'));
             advance(50);
             assert.ok(gain.value > muted);
+        });
+    }
+
+    it('schedules music once, maps stronger motion to higher pitch, and stops audio after a collision', () => {
+        let pattern = 0.1;
+        const { context, advance, delay, game, $, conn, timers } = loadGame({ random: () => pattern });
+        const sound = $('.js-game-sound');
+        const voices = installGameAudio(context);
+        sound.dispatchEvent(new Event('click'));
+        context.gameStart();
+        advance(20);
+        assert.equal(voices.length, 0);
+        assert.equal(sound['aria-pressed'], 'false');
+        sound.dispatchEvent(new Event('click'));
+        advance(20);
+        const motion = voices.find(voice => voice.stopAt === undefined);
+        const pitch = motion.frequency.value;
+        const gain = motion.output.gain.value;
+        assert.ok(voices.length > 1);
+        assert.equal(sound['aria-pressed'], 'true');
+        context.gameSetFlight(false);
+        advance(50);
+        assert.ok(motion.output.gain.value < gain);
+        conn.movement = 1;
+        context.gameOnTelemetry();
+        advance(50);
+        assert.ok(motion.frequency.value > pitch);
+        advance(delay);
+        sound.dispatchEvent(new Event('click'));
+        assert.equal(timers.size, 0);
+        assert.ok(motion.output.gain.value < gain);
+        sound.dispatchEvent(new Event('click'));
+        assert.equal(timers.size, 1);
+        context.gameStart();
+        pattern = 0.5;
+        advance(delay);
+        for (let step = 0; step < 200 && game.phase === 'running'; step++) advance(50);
+        assert.equal(game.phase, 'done');
+        assert.ok(game.orbs > 0);
+        assert.equal(timers.size, 0);
+        assert.ok(motion.output.gain.value < gain);
+        assert.equal(voices.filter(voice => voice.stopAt === undefined).length, 1);
+        assert.ok(voices.some(voice => voice.type === 'sawtooth'));
+        assert.ok(voices.filter(voice => voice !== motion).every(voice => voice.stopAt > voice.startAt));
+    });
+
+    for (const webkit of [false, true]) {
+        it(`synchronizes ${webkit ? 'WebKit' : 'standard'} fullscreen state with focus and button controls`, async () => {
+            const { context, $, canvas, advance } = loadGame();
+            const { document } = context;
+            const button = $('.js-game-fullscreen');
+            assert.ok(button.hidden);
+            const screen = $('.game-screen');
+            const change = element => {
+                document[webkit ? 'webkitFullscreenElement' : 'fullscreenElement'] = element;
+                document.dispatchEvent(new Event(webkit ? 'webkitfullscreenchange' : 'fullscreenchange'));
+            };
+            const request = webkit ? 'webkitRequestFullscreen' : 'requestFullscreen';
+            screen[request] = () => change(screen);
+            document[webkit ? 'webkitExitFullscreen' : 'exitFullscreen'] = () => change(null);
+            context.gameSyncFullscreenButton();
+            assert.equal(button.hidden, false);
+            button.dispatchEvent(new Event('click'));
+            advance(20);
+            assert.equal(button['aria-pressed'], 'true');
+            assert.equal(document.activeElement, canvas);
+            await context.gameToggleFullscreen();
+            assert.equal(button['aria-pressed'], 'false');
+            let warnings = 0;
+            context.toast = () => warnings++;
+            screen[request] = async () => { throw new Error('denied'); };
+            await context.gameToggleFullscreen();
+            assert.equal(warnings, 1);
+            assert.equal(button['aria-pressed'], 'false');
+            change(screen);
+            document[webkit ? 'webkitExitFullscreen' : 'exitFullscreen'] = async () => { throw new Error('denied'); };
+            await context.gameToggleFullscreen();
+            assert.equal(button['aria-pressed'], 'true');
         });
     }
 });
@@ -797,6 +1382,254 @@ describe('Direct connection lifecycle', () => {
         return { ...f, input, button, panel, help, status, events, notices, choices };
     }
 
+    it('consumes a device handoff once, normalizes its target, and drops invalid handoffs', () => {
+        const { context, input, notices } = discovery();
+        const radio = {};
+        const paths = [];
+        context.document.getElementById = id => id === 'monitor-transport-direct' ? radio : null;
+        context.history = { replaceState: (_, __, path) => paths.push(path) };
+        const { device_id: id, hostname } = peer();
+        for (const [target, normalized] of [[id.toUpperCase(), id], [hostname + '.local', id],
+            ['172.31.0.5', '172.31.0.5'], ['http://10.2.0.4', '10.2.0.4'], ['office.local', 'office.local'],
+            ['http://[fd00::4]', '[fd00::4]']]) {
+            context.location.search = '?target=' + encodeURIComponent(target);
+            context.consumeDirectHandoff();
+            assert.equal(input.value, normalized);
+            assert.equal(radio.checked, true);
+            assert.equal(paths.at(-1), context.location.pathname + '#live');
+        }
+        const consumed = paths.length;
+        assert.deepEqual(notices, []);
+        context.location.search = '';
+        context.consumeDirectHandoff();
+        assert.equal(paths.length, consumed);
+        for (const invalid of ['172.32.0.1', '192.168.300.2', 'https://example.com', 'X'.repeat(64)]) {
+            context.location.search = '?target=' + invalid;
+            radio.checked = false;
+            context.consumeDirectHandoff();
+            assert.equal(radio.checked, false);
+        }
+        assert.equal(notices.length, 4);
+        assert.equal(paths.length, consumed + 4);
+    });
+
+    it('replaces browser search results, exposing each identity and its validated endpoint for selection', async () => {
+        const f = discovery();
+        const { context, state, panel, button, events } = f;
+        const second = peer({ device_id: '2222222222222222', name: '', addresses: ['10.0.0.2'] });
+        state.peers = result([peer(), second], { truncated: true });
+        const pending = context.discoverLocalPeers(button);
+        assert.equal(button.disabled, true);
+        assert.equal(button.attributes.get('aria-disabled'), 'true');
+        await pending;
+        assert.equal(button.disabled, false);
+        assert.equal(panel.hidden, false);
+        assert.deepEqual(f.choices().map(choice => choice.dataset), state.peers.devices.map(device => ({
+            deviceId: device.device_id, frontend: device.frontend,
+            endpoint: context.DirectProtocolClient.normalizeEndpoint(device.addresses[0])
+        })));
+        for (const choice of f.choices()) {
+            assert.ok(choice.attributes.get('aria-label').includes(choice.dataset.deviceId.slice(-6)));
+        }
+        assert.equal(events.at(-1).truncated, true);
+        state.peers = result([peer()]);
+        await context.discoverLocalPeers(button);
+        assert.equal(f.choices().length, 1);
+        state.peers = result([]);
+        await context.discoverLocalPeers(button);
+        assert.deepEqual(f.choices(), []);
+        assert.deepEqual(events.map(event => event.result), ['attempt', 'success', 'attempt', 'success', 'attempt', 'empty']);
+        assert.equal(f.conn.status, 'disconnected');
+    });
+
+    it('rejects ambiguous names and short IDs until a specific matching device is selected', async () => {
+        const f = discovery();
+        const { context, input, state, events } = f;
+        const second = peer({ device_id: '2222222222abcdef', name: 'Guest', addresses: ['10.0.0.2'] });
+        state.peers = result([peer(), second]);
+        for (const query of ['kitchen sensor', 'abcdef']) {
+            input.value = query;
+            await context.connectDirect();
+            assert.equal(events.at(-1).result, 'multiple');
+            assert.equal(f.choices().length, 2);
+            assert.equal(f.requests.length, 0);
+        }
+        await context.connectDirect(f.choices()[0].dataset);
+        assert.equal(f.conn.status, 'connected');
+        assert.equal(input.value, peer().device_id);
+    });
+
+    it('keeps invalid targets editable and clears validation after resolving a unique short ID', async () => {
+        const { context, input, status, help, conn, events } = discovery();
+        for (const query of ['', '203.0.113.1', 'unknown room']) {
+            input.value = query;
+            await context.connectDirect();
+            assert.equal(input.attributes.get('aria-invalid'), 'true');
+            assert.equal(help.hidden, false);
+            assert.equal(status.hidden, true);
+        }
+        input.value = peer().device_id.slice(-6);
+        await context.connectDirect();
+        assert.equal(input.hasAttribute('aria-invalid'), false);
+        assert.equal(help.hidden, true);
+        assert.equal(conn.status, 'connected');
+        assert.equal(conn.deviceId, peer().device_id);
+        assert.equal(events.find(event => event.result === 'success').method, 'target');
+    });
+
+    it('falls back to the exact device ID when the canonical hostname fails', async () => {
+        const { context, input, state, conn, events } = discovery();
+        input.value = state.device.device_id;
+        state.failLocal = true;
+        await context.connectDirect();
+        assert.equal(conn.status, 'connected');
+        assert.equal(new URL(conn.endpoint).hostname, state.device.addresses[0]);
+        assert.equal(events.filter(event => event.name === 'local_discovery').at(-1).result, 'success');
+    });
+
+    it('cancels a pending browser search without replacing a newer result or its final status', async () => {
+        const { context, button, state, events, choices } = discovery();
+        let finish;
+        state.beforeDiscovery = () => new Promise(resolve => { finish = resolve; });
+        const first = context.discoverLocalPeers(button);
+        await new Promise(resolve => setImmediate(resolve));
+        state.beforeDiscovery = null;
+        await context.discoverLocalPeers(button);
+        finish();
+        await first;
+        assert.deepEqual(events.map(event => event.result), ['attempt', 'cancelled', 'attempt', 'success']);
+        assert.equal(choices().length, 1);
+        assert.equal(button.disabled, false);
+    });
+
+    it('restores search controls on failure and keeps the reason and permission in discovery telemetry', async () => {
+        const { context, button, state, events, choices, panel } = discovery();
+        for (const code of ['unsupported_crypto', 'unsupported_capability', 'timeout', 'unsupported_version',
+            'invalid_envelope', 'invalid_peer_result', 'frame_too_large', 'connection_failed', 'unknown', 'local_network_denied']) {
+            state.permission = code === 'local_network_denied' ? 'denied' : 'granted';
+            context.queryLocalPeers = async () => { throw Object.assign(new Error(), { code }); };
+            await context.discoverLocalPeers(button);
+            assert.equal(button.disabled, false);
+            assert.equal(panel.hidden, false);
+            assert.ok(panel.textContent);
+            assert.deepEqual(choices(), []);
+            assert.equal(events.at(-1).result, 'failure');
+            assert.equal(events.at(-1).error_type, code);
+            assert.equal(events.at(-1).network_permission, state.permission);
+        }
+    });
+
+    it('updates browser guidance as transport support and page origins change', () => {
+        const { context } = discovery();
+        const note = control();
+        context.$$ = selector => selector === '.js-direct-browser-note' ? [note] : [];
+        for (const [protocol, hostedDirect, operatingSystem, hidden] of [
+            ['https:', 'targeted', 'windows', false], ['https:', 'targeted', 'linux', false],
+            ['https:', 'targeted', 'macos', true], ['https:', 'unsupported', 'macos', false],
+            ['http:', 'targeted', 'macos', false]
+        ]) {
+            context.location.protocol = protocol;
+            Object.assign(context.browserSupport, { hostedDirect, operatingSystem });
+            context.renderDirectBrowserGuidance();
+            assert.equal(note.hidden, hidden);
+            assert.equal(Boolean(note.textContent), !hidden);
+        }
+    });
+
+    it('distinguishes permission, browser, origin, compatibility, and target errors without exposing device details', () => {
+        const { context } = discovery();
+        const message = (code, host = '10.0.0.1', permission = 'granted') =>
+            context.directConnectionErrorMessage({ code, message: 'private-value' }, 'http://' + host, permission);
+        const denied = message('local_network_denied');
+        assert.equal(message('closed', 'node.local', 'denied'), denied);
+        const incompatible = message('invalid_capabilities');
+        for (const code of ['invalid_envelope', 'subprotocol_mismatch', 'unsupported_version']) {
+            assert.equal(message(code), incompatible);
+        }
+        const reports = [denied, incompatible, message('timeout'), message('timeout', 'node.local'),
+            message('connection_failed'), message('closed', 'node.local'), message('closed', '10.0.0.1', 'prompt')];
+        context.browserSupport.hostedDirect = 'unsupported';
+        reports.push(message('connection_failed'));
+        for (const origin of ['loopback', 'other']) {
+            context.sitePolicy.directOriginKind = () => origin;
+            reports.push(message('closed'));
+        }
+        assert.equal(new Set(reports).size, reports.length);
+        for (const report of reports) assert.ok(report && !report.includes('private-value'));
+    });
+
+    it('reports a failed fallback discovery without leaving an active session or a busy prompt', async () => {
+        const f = discovery();
+        f.context.console = { warn() {} };
+        f.state.failLocal = true;
+        f.state.peers = result([]);
+        f.input.value = f.state.device.device_id;
+        await f.context.connectDirect();
+        assert.equal(f.conn.status, 'disconnected');
+        assert.equal(f.help.hidden, false);
+        assert.equal(f.status.hidden, true);
+        assert.equal(f.events.at(-1).result, 'failure');
+        assert.equal(f.run('directClient'), null);
+        assert.equal(f.timers.size, 0);
+    });
+
+    it('restarts the stream after a transient outage and rechecks the verified device before accepting events', async () => {
+        const f = discovery();
+        await f.connect();
+        const first = f.state.stream;
+        first.close();
+        f.state.offline = true;
+        await f.nextTimer();
+        assert.equal(f.conn.status, 'connecting');
+        f.state.offline = false;
+        await f.nextTimer();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.conn.status, 'connected');
+        assert.notEqual(f.state.stream, first);
+        assert.equal(f.requests.filter(request => request.resource === 'device').length, 2);
+        f.sendEvent('device', { ...peer(), label: 'New name' });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.conn.deviceName, 'New name');
+        assert.equal(f.timers.size, 0);
+    });
+
+    for (const reason of ['local_network_denied', 'reconnect_failed']) {
+        it(`stops automatic retries and releases the session on ${reason}`, async () => {
+            const f = discovery();
+            await f.connect();
+            f.state.stream.close();
+            if (reason === 'local_network_denied') f.state.permission = 'denied';
+            else f.state.offline = true;
+            const attempts = reason === 'local_network_denied' ? 1 : f.run('DIRECT_RECONNECT_DELAYS_MS.length');
+            for (let i = 0; i < attempts; i++) await f.nextTimer();
+            assert.equal(f.timers.size, 0);
+            assert.equal(f.conn.status, 'disconnected');
+            assert.equal(f.run('directClient'), null);
+            assert.equal(f.events.at(-1).reason, reason);
+            if (reason === 'local_network_denied') assert.equal(f.help.hidden, false);
+        });
+    }
+
+    it('abandons a connection when the initial resource refresh fails and lets the user retry', async () => {
+        const f = discovery();
+        const fetchDevice = f.context.fetch;
+        f.context.fetch = (url, options) => url.endsWith('/health')
+            ? { ok: false, status: 503, text: async () => '' } : fetchDevice(url, options);
+        f.context.console = { warn() {} };
+        await f.connect();
+        assert.equal(f.conn.status, 'disconnected');
+        assert.equal(f.events.at(-1).error_type, 'http_503');
+        assert.equal(f.help.hidden, false);
+        f.context.fetch = fetchDevice;
+        f.run("route = 'tool-raw-csi'");
+        let ready = false;
+        f.context.window.rawCsiUseConnection = () => { ready = true; };
+        await f.connect();
+        assert.equal(f.conn.status, 'connected');
+        assert.equal(ready, true);
+        assert.equal(f.help.hidden, true);
+    });
+
     function session() {
         const f = loadDeviceHttpRuntime({ renderDevice: true, renderSensing: true });
         const { context, run } = f;
@@ -1046,6 +1879,194 @@ describe('Direct connection lifecycle', () => {
         assert.deepEqual(writes, [{ method: 'patch', resource: 'sensing', threshold: 0.7 }]);
     });
 
+    it('uses the reported motion state, updates the energy gauge, and records readiness only once', () => {
+        const { context, conn, setClient, element, notices, events } = session();
+        setClient({ connected: true });
+        let reported = 0;
+        context.window.gameOnTelemetry = () => reported++;
+        context.ingestDirectEvent('motion', { score: 0.8, state: 'idle', evaluation_interval_ms: 200, timestamp_ms: 40 });
+        assert.equal(conn.motion, false);
+        assert.equal(element('energy-fill').style.width, '80%');
+        assert.equal(element('game-motion-fill').style.transitionDuration, '0.2s');
+        context.ingestDirectEvent('motion', { score: 0.1, state: 'motion' });
+        assert.equal(conn.motion, true);
+        assert.equal(element('motion-label').classes.has('motion'), true);
+        context.ingestDirectEvent('motion', { score: 1.1 });
+        assert.equal(element('energy-fill').style.width, '100%');
+        assert.equal(reported, 3);
+        assert.equal(events.filter(event => event.name === 'tool_ready').length, 1);
+        context.ingestDirectEvent('fault', { message: 'Runtime fault' });
+        assert.equal(notices.at(-1), 'Runtime fault');
+        context.ingestDirectEvent('fault', { code: 'internal_error' });
+        assert.equal(notices.length, 2);
+    });
+
+    it('opens the requested live tool after connection and focuses the Monitor on an ordinary start', async () => {
+        const { context, setClient, run, add, destinations, panel } = session();
+        const picker = add('espectre-connection-picker[data-surface="monitor"]', { select(mode) { this.mode = mode; } });
+        run("route = 'tool-theremin'");
+        await context.startDetection('direct');
+        assert.equal(picker.mode, 'direct');
+        assert.deepEqual(destinations, ['tool-monitor']);
+        run("route = 'tool-monitor'");
+        context.rememberConnectionOrigin();
+        assert.equal(context.connectionParams().entry_point, 'theremin');
+        const changes = [];
+        setClient({ connected: true, capabilities: { operations: [{ name: 'update_sensing' }] },
+            async request(method, resource, data) { changes.push({ method, resource, ...data }); } });
+        run("route = 'tool-monitor'");
+        await context.startDetection();
+        assert.deepEqual(changes, [{ method: 'patch', resource: 'sensing', enabled: true }]);
+        assert.equal(destinations.at(-1), 'tool-theremin');
+        await context.startDetection();
+        assert.equal(panel.focused, true);
+        assert.equal(panel.attributes.get('tabindex'), '-1');
+        context.setDeviceView('connectivity');
+        assert.equal(destinations.at(-1), 'tool-configure');
+    });
+
+    it('keeps the active view and reports an error if starting sensing fails', async () => {
+        const { context, destinations, notices, setClient, conn } = session();
+        context.console = { warn() {} };
+        await context.startDetection();
+        assert.deepEqual(destinations, ['tool-monitor']);
+        setClient({ connected: true, capabilities: { operations: [{ name: 'update_sensing' }] },
+            request: async () => { throw new Error('Rejected'); } });
+        await context.startDetection();
+        assert.deepEqual(destinations, ['tool-monitor']);
+        assert.equal(notices.length, 1);
+        assert.equal(conn.status, 'connected');
+    });
+
+    it('restores a rejected device name and suppresses duplicate or unchanged submissions', async () => {
+        const { context, conn, setClient, element } = session();
+        setClient({ connected: true });
+        context.applySysinfo({ name: 'Kitchen', label: 'Desk', supports_device_config: true });
+        const editor = element('configure-name-editor');
+        const input = element('configure-name-input');
+        let rejectChange;
+        const saved = [];
+        context.cfgSaveDeviceLabel = label => {
+            saved.push(label);
+            return new Promise(resolve => { rejectChange = () => resolve(false); });
+        };
+        context.startDeviceNameEdit('configure');
+        input.value = '  Desk ';
+        await context.saveDeviceNameOnBlur('configure');
+        assert.deepEqual(saved, []);
+        context.startDeviceNameEdit('configure');
+        input.value = '';
+        const pending = context.saveDeviceNameOnBlur('configure');
+        assert.equal(editor.attributes.get('aria-busy'), 'true');
+        assert.equal(conn.deviceName, 'Kitchen');
+        await context.saveDeviceNameOnBlur('configure');
+        rejectChange();
+        await pending;
+        assert.deepEqual(saved, ['']);
+        assert.equal(editor.attributes.get('aria-busy'), 'false');
+        assert.equal(conn.deviceName, 'Desk');
+        assert.equal(element('monitor-name-display').textContent, 'Desk');
+    });
+
+    it('updates Demo state after motion bursts and restores Direct selection on disconnect', async () => {
+        const { context, run, element, conn, nextTimer, events, add, timers } = session();
+        const picker = add('espectre-connection-picker', { select(value) { this.mode = value; } });
+        context.connectDemo('live');
+        await nextTimer();
+        assert.equal(conn.status, 'connected');
+        assert.equal(element('demo-tag').hidden, false);
+        assert.equal(element('transport-tag').hidden, true);
+        context.connectDemo();
+        assert.equal(events.filter(event => event.name === 'tool_demo_start').length, 1);
+        assert.equal(context.connectionTransport(), 'simulation');
+        await context.startDetection();
+        context.setDemoMotionHits(2, 1);
+        context.simulateDemoMotion();
+        for (let i = 0; i < 4; i++) await nextTimer();
+        assert.equal(conn.motion, true);
+        for (let i = 0; i < 10; i++) await nextTimer();
+        assert.equal(conn.motion, false);
+        run("route = 'tool-game'");
+        context.game = { phase: 'playing', manualFlight: true };
+        let resizes = 0;
+        context.window.gameResizeCanvas = () => resizes++;
+        context.renderConnection();
+        await nextTimer();
+        assert.ok(resizes > 0);
+        assert.ok(conn.movement > conn.threshold);
+        assert.equal(events.some(event => event.name === 'device_profile'), false);
+        context.disconnect();
+        assert.equal(conn.motion, false);
+        assert.equal(picker.mode, 'direct');
+        assert.equal(timers.size, 0);
+    });
+
+    it('binds each connection picker to its own form controls and preserves the selected panel on reattachment', () => {
+        const registry = new Map();
+        const modes = [...index.matchAll(/data-connection-mode="([^"]+)"/g)].map(match => match[1]);
+        class Element {
+            dataset = {};
+            replaceChildren(fragment) { this.fragment = fragment; }
+            querySelector(selector) { return this.fragment.querySelector(selector); }
+            querySelectorAll(selector) { return this.fragment.querySelectorAll(selector); }
+        }
+        const templates = {
+            'direct-connect-template'() {
+                const controls = { '.js-direct-endpoint': {}, '.js-direct-endpoint-label': {} };
+                return { querySelector: key => controls[key] };
+            },
+            'connection-picker-template'() {
+                const controls = { '.transport-choice': control() };
+                const radios = [];
+                const panels = [];
+                for (const mode of modes) {
+                    const radio = control({ value: mode, dataset: { connectionMode: mode } });
+                    controls[`input[data-connection-mode="${mode}"]`] = radio;
+                    controls[`label[data-connection-label="${mode}"]`] = {};
+                    const panel = mode === 'direct' ? new (registry.get('espectre-direct-connect'))() : control();
+                    panel.dataset.connectionPanel = mode;
+                    if (mode === 'direct') controls['espectre-direct-connect'] = panel;
+                    radios.push(radio);
+                    panels.push(panel);
+                }
+                return { querySelector: key => controls[key],
+                    querySelectorAll: key => key === 'input[data-connection-mode]' ? radios : panels };
+            }
+        };
+        runSiteScript('docs/web/assets/js/device-session.js', vm.createContext({
+            HTMLElement: Element, customElements: { get: key => registry.get(key), define: (key, cls) => registry.set(key, cls) },
+            document: { getElementById: id => ({ content: { cloneNode: templates[id] } }) }
+        }));
+        const names = new Set();
+        for (const surface of ['monitor', 'configure']) {
+            const picker = new (registry.get('espectre-connection-picker'))();
+            if (surface === 'configure') picker.dataset = { surface, openView: 'connectivity' };
+            picker.connectedCallback();
+            const direct = picker.querySelector('espectre-direct-connect');
+            direct.connectedCallback();
+            const input = direct.querySelector('.js-direct-endpoint');
+            assert.equal(input.id, surface + '-direct-endpoint');
+            assert.equal(direct.querySelector('.js-direct-endpoint-label').htmlFor, input.id);
+            assert.equal(direct.dataset.openView, picker.dataset.openView);
+            const radios = picker.querySelectorAll('input[data-connection-mode]');
+            for (const radio of radios) {
+                assert.equal(picker.querySelector(`label[data-connection-label="${radio.value}"]`).htmlFor, radio.id);
+                names.add(radio.name);
+                radio.checked = true;
+                radio.dispatchEvent(new Event('change'));
+                const visible = picker.querySelectorAll('[data-connection-panel]').filter(panel => !panel.hidden);
+                assert.deepEqual(visible.map(panel => panel.dataset.connectionPanel), [radio.value]);
+            }
+            picker.connectedCallback();
+            direct.connectedCallback();
+            assert.equal(picker.querySelector('espectre-direct-connect'), direct);
+            assert.equal(direct.querySelector('.js-direct-endpoint'), input);
+            picker.select('unknown');
+            assert.equal(direct.hidden, false);
+        }
+        assert.equal(names.size, 2);
+    });
+
     it('extends reconnect attempts while verifying a Wi-Fi change and reports failure once the deadline expires', async () => {
         const f = discovery();
         await f.connect();
@@ -1066,6 +2087,44 @@ describe('Direct connection lifecycle', () => {
         assert.equal(verification.length, 1);
         assert.equal(verification[0].result, 'unconfirmed');
         assert.equal(verification[0].error_type, 'VerificationTimeout');
+    });
+
+    it('ignores a malformed event without losing the next reading or starting a second connection', async () => {
+        const f = discovery();
+        const warnings = [];
+        f.context.console = { warn: (...args) => warnings.push(args) };
+        f.context.requestAnimationFrame = () => 1;
+        await f.connect();
+        await f.connect();
+        f.state.stream.enqueue(new TextEncoder().encode('event: motion\ndata: [\n\n'));
+        f.sendEvent('motion', { score: 0.6, state: 'motion' });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(warnings.length, 1);
+        assert.equal(f.conn.motion, true);
+        assert.equal(f.conn.status, 'connected');
+        assert.equal(f.requests.filter(request => request.resource === 'events').length, 1);
+    });
+
+    it('discards late search and permission answers after cancellation', async () => {
+        for (const phase of ['response', 'permission']) {
+            const { context, events, button, panel, choices } = discovery();
+            let finish;
+            const pending = new Promise(resolve => { finish = resolve; });
+            context.queryLocalPeers = async () => {
+                if (phase === 'response') return pending;
+                throw new Error('Offline');
+            };
+            context.window.ESPectreBrowserSupport.localNetworkAccessState = () => pending;
+            const search = context.discoverLocalPeers(button);
+            await Promise.resolve();
+            context.cancelDirectDiscovery({ clear: true });
+            finish(phase === 'response' ? result([]) : 'denied');
+            await search;
+            assert.equal(button.disabled, false);
+            assert.equal(panel.hidden, true);
+            assert.deepEqual(choices(), []);
+            assert.deepEqual(events.map(event => event.result), ['attempt', 'cancelled']);
+        }
     });
 
     it('rechecks Wi-Fi settings immediately on reconnect, then ignores refreshes from the old session', async () => {
@@ -3054,6 +4113,61 @@ describe('High Accuracy occupancy comparison', () => {
         assert.equal(report.disabled, false);
     });
 
+    it('recovers from a lost acknowledgement and waits for calibration before restoring the threshold', async () => {
+        const f = fixture();
+        const request = f.client.request;
+        let transientRead = true, lostAck = true, calibrationReads = 0;
+        f.client.request = async (method, resource, data) => {
+            if (method === 'get' && resource === 'sensing' && transientRead) {
+                transientRead = false;
+                throw Object.assign(new Error(), { code: 'http_503' });
+            }
+            if (method === 'patch' && data.threshold !== undefined) assert.equal(calibrationReads, 0);
+            const result = await request(method, resource, data);
+            if (method === 'patch' && data.detector === 'high_accuracy' && lostAck) {
+                lostAck = false;
+                throw Object.assign(new Error(), { code: 'timeout' });
+            }
+            if (method === 'patch' && data.detector === f.before.detector) calibrationReads = 3;
+            if (resource === 'sensing' && method === 'get' && calibrationReads) {
+                calibrationReads--;
+                result.calibrating = true;
+            }
+            return result;
+        };
+        const result = await f.api.start('compare');
+        assert.ok(result.winner);
+        assert.equal(lostAck, false);
+        assert.equal(f.writes.filter(data => data.detector === 'high_accuracy').length, 1);
+        assert.deepEqual(f.state, f.before);
+        assert.equal(f.storage.size, 0);
+    });
+
+    it('leaves settings untouched when another tab holds the comparison lock or the device changes', async () => {
+        const { api, context, writes, storage } = fixture();
+        const alerts = [];
+        context.toast = message => alerts.push(message);
+        const dialog = context.$('.js-occ-dialog');
+        dialog.showModal();
+        let acquire;
+        context.navigator = {
+            locks: { request(_key, options, callback) {
+                assert.equal(options.ifAvailable, true);
+                acquire = callback;
+            } },
+        };
+        await api.start('compare');
+        await acquire(null);
+        assert.equal(dialog.open, false);
+        assert.equal(alerts.length, 1);
+        await api.start('compare');
+        context.conn.deviceId = 'device-B';
+        await acquire({});
+        assert.equal(writes.length, 0);
+        assert.equal(storage.size, 0);
+        assert.equal(api.busy(), false);
+    });
+
     it('confirms a winning pair, restores detector and threshold, and applies only on request', async () => {
         const f = fixture();
         const result = await f.api.start('compare');
@@ -3234,6 +4348,80 @@ describe('High Accuracy occupancy comparison', () => {
 });
 
 describe('Web Monitor diagnostic report', () => {
+    it('cancels the sampling window if the connected device changes and blocks offline exports', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const { context } = runtime;
+        const alerts = [];
+        context.toast = message => alerts.push(message);
+        context.$ = () => null;
+        assert.equal(await context.monitorStartDiagnosticReport(), null);
+        const client = { connected: false, request: async () => ({}) };
+        runtime.setClient(client);
+        assert.equal(await context.monitorStartDiagnosticReport(), null);
+        client.connected = true;
+        const sample = context.monitorStartDiagnosticReport({ sampleDurationSec: 2 });
+        assert.equal(await context.monitorStartDiagnosticReport(), null);
+        runtime.setClient({ ...client });
+        assert.equal(await sample, null);
+        await context.monitorCopyDiagnosticReport();
+        context.monitorDownloadDiagnosticReport();
+        assert.equal(alerts.length, 5);
+        assert.equal(runtime.timers.size, 0);
+    });
+
+    it('removes temporary clipboard controls after both acceptance and denial and releases download URLs', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const { context, timers } = runtime;
+        const button = { textContent: 'test label' };
+        const inserted = new Set();
+        const copied = [], clicked = [], revoked = [];
+        const warnings = [];
+        context.console = { warn: (_message, error) => warnings.push(error) };
+        context.$ = selector => selector === '.js-mon-report-copy' ? button : null;
+        context.window.location = new URL('https://test.espectre.dev/');
+        const revision = 'b'.repeat(40);
+        const asset = revision.slice(0, 12);
+        Object.assign(context.document, {
+            querySelector: selector => selector.startsWith('meta') ? { content: revision } : { src: '/monitor.js?v=' + asset },
+            createElement: tag => ({
+                tag, style: {}, select() { copied.push(this.value); }, click() { clicked.push(this.href); },
+            }),
+            body: { appendChild: node => inserted.add(node), removeChild: node => inserted.delete(node) },
+            execCommand: () => false,
+        });
+        runtime.setClient({ connected: true, request: async () => ({ csi_accepted_pps: 15 }) });
+        const sample = context.monitorStartDiagnosticReport({ sampleDurationSec: 1 });
+        await runtime.nextTimer();
+        const report = await sample;
+        assert.equal(report.client.site_revision, revision);
+        assert.equal(report.client.monitor_revision, asset);
+        await context.monitorCopyDiagnosticReport();
+        assert.equal(inserted.size, 0);
+        assert.equal(timers.size, 0);
+        assert.equal(warnings.length, 1);
+        context.document.execCommand = command => command === 'copy';
+        await context.monitorCopyDiagnosticReport();
+        assert.equal(inserted.size, 0);
+        assert.equal(copied.length, 2);
+        assert.deepEqual(JSON.parse(copied[1].split('\n').slice(1, -1).join('\n')), JSON.parse(JSON.stringify(report)));
+        assert.notEqual(button.textContent, 'test label');
+        await runtime.nextTimer();
+        assert.equal(button.textContent, 'test label');
+        context.Blob = Blob;
+        context.URL = { createObjectURL: blob => blob, revokeObjectURL: blob => revoked.push(blob) };
+        context.monitorDownloadDiagnosticReport();
+        assert.equal(inserted.size, 0);
+        assert.equal(clicked[0].type, 'application/json');
+        assert.equal(revoked.length, 0);
+        await runtime.nextTimer();
+        assert.deepEqual(revoked, clicked);
+        const unavailable = new Error('unavailable');
+        context.URL.createObjectURL = () => { throw unavailable; };
+        context.monitorDownloadDiagnosticReport();
+        assert.equal(warnings.at(-1), unavailable);
+        assert.equal(clicked.length, 1);
+    });
+
     it('calculates min, median, and max for sampled rate values', () => {
         const runtime = loadDeviceHttpRuntime();
         const calc = runtime.context.calculateRateStats;
@@ -3524,12 +4712,963 @@ describe('Web Monitor diagnostic report', () => {
     });
 });
 
+function flashFactoryImage() {
+    const factory = new Uint8Array(0x50000).fill(0xFF);
+    const partition = (offset, type, subtype, address, size) => {
+        factory[offset] = 0xAA;
+        factory[offset + 1] = 0x50;
+        factory[offset + 2] = type;
+        factory[offset + 3] = subtype;
+        new DataView(factory.buffer).setUint32(offset + 4, address, true);
+        new DataView(factory.buffer).setUint32(offset + 8, size, true);
+    };
+    factory[0] = 0xE9;
+    factory[1] = 0;
+    factory[23] = 0;
+    partition(0x8000, 0x01, 0x02, 0x9000, 0x5000);
+    partition(0x8020, 0x01, 0x00, 0xE000, 0x2000);
+    partition(0x8040, 0x01, 0x04, 0x10000, 0x1000);
+    partition(0x8060, 0x00, 0x10, 0x20000, 0x10000);
+    partition(0x8080, 0x00, 0x11, 0x30000, 0x10000);
+    factory[0x20000] = 0xE9;
+    factory[0x20001] = 0;
+    factory[0x20017] = 0;
+    return factory;
+}
+
 let ImprovSerial;
 let ESPLoader;
 let Transport;
 before(async () => {
     const { outputFiles } = await build({ ...serialConfig, write: false });
     ({ ImprovSerial, ESPLoader, Transport } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`));
+});
+
+describe('USB firmware installer', () => {
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+
+    // Bind event handlers to the controls in the shipping fragment. The dynamic
+    // menus and select options are built by the installer itself.
+    function controls() {
+        const document = new EventTarget();
+        const matches = new Map();
+        class Control extends EventTarget {
+            constructor(tag) {
+                super();
+                this.tag = tag;
+                this.children = [];
+                this.dataset = {};
+                this.attributes = new Map();
+                this.value = '';
+                this.isConnected = true;
+            }
+            setAttribute(key, value) { this.attributes.set(key, String(value)); }
+            getAttribute(key) { return this.attributes.get(key); }
+            append(...items) { this.children.push(...items); }
+            replaceChildren(...items) {
+                this.children = items;
+                if (this.tag === 'select') this.value = '';
+            }
+            appendChild(item) {
+                if (this.tag === 'select' && !this.children.length) this.value = item.value;
+                this.append(item);
+            }
+            get options() { return this.children; }
+            set innerHTML(html) { this.content = { textContent: html.replace(/<[^>]+>/g, '') }; }
+            querySelector(selector) {
+                return this.children.find(node => '.' + node.className === selector)
+                    || matches.get(selector)?.[0];
+            }
+            focus() { document.activeElement = this; }
+            click() {
+                if (!this.disabled) return this.dispatchEvent(new Event('click', { cancelable: true }));
+            }
+            requestFullscreen() {
+                document.fullscreenElement = this;
+                document.dispatchEvent(new Event('fullscreenchange'));
+            }
+        }
+        document.createElement = tag => new Control(tag);
+        document.exitFullscreen = () => {
+            document.fullscreenElement = null;
+            document.dispatchEvent(new Event('fullscreenchange'));
+        };
+        for (const [, tag, attrs] of toolContent.flash.matchAll(/<(\w+)\b([^>]*)>/g)) {
+            const node = new Control(tag);
+            const id = attrs.match(/\bid="([^"]+)"/)?.[1];
+            const classes = attrs.match(/class="([^"]+)"/)?.[1]?.split(/\s+/) || [];
+            const step = attrs.match(/data-flash-step="([^"]+)"/)?.[1];
+            const selectors = classes.map(name => '.' + name);
+            if (id) selectors.push('#' + id);
+            if (step) {
+                node.dataset.flashStep = step;
+                selectors.push('[data-flash-step="' + step + '"]');
+            }
+            if (tag === 'option') selectors.push('option[value="' + attrs.match(/value="([^"]+)"/)[1] + '"]');
+            node.hidden = /\bhidden\b/.test(attrs);
+            for (const selector of selectors) {
+                if (!matches.has(selector)) matches.set(selector, []);
+                matches.get(selector).push(node);
+            }
+        }
+        const $$ = selector => selector === '.flash-frontend-choice'
+            ? $('.js-flash-frontend-switch').children.filter(node => node.tag === 'button')
+            : matches.get(selector) || [];
+        const $ = selector => $$(selector)[0];
+        document.getElementById = id => $('#' + id);
+        $('#flash-channel').value = 'release';
+        return { document, $, $$ };
+    }
+
+    function catalog(channel) {
+        const artifact = (chip, build_type = 'factory') => ({
+            chip, chip_family: chip.toUpperCase().replace(/^ESP32(?=\w)/, 'ESP32-'),
+            chip_label: chip, build_type, url: '/' + chip + '-' + build_type + '.bin',
+        });
+        return {
+            channel, version: channel === 'release' ? '3.2.3' : '3.3.0-rc.1',
+            frontends: {
+                matter: { label: 'Matter', artifacts: [artifact('esp32s3')] },
+                native: { label: 'Native', artifacts: [artifact('esp32s3'), artifact('esp32s3', 'ota'),
+                    artifact('esp32c3'), artifact('esp32')] },
+                esphome: { label: 'ESPHome', artifacts: [artifact('esp32c3')] },
+            }
+        };
+    }
+
+    function installer() {
+        const { document, $, $$ } = controls();
+        const events = [], calls = [], downloads = [], warnings = [];
+        const location = new URL('http://localhost/tools/flash/');
+        const window = Object.assign(new EventTarget(), {
+            location,
+            confirm: () => { calls.push('confirm'); return true; },
+            QRCode: class {
+                static CorrectLevel = { M: 0 };
+                constructor(canvas, options) { canvas.append(options.text); }
+            },
+        });
+        const board = {
+            chip: 'ESP32-S3',
+            info: { chipFamily: 'ESP32-S3', firmware: 'ESPectre Native', version: '3.2.2' },
+            state: ImprovSerialCurrentState.READY, chunks: [], writes: [], writeStarted: Promise.withResolvers(),
+        };
+        const reader = {
+            async read() {
+                const text = board.chunks.shift();
+                if (text instanceof Error) throw text;
+                return text === undefined ? { done: true } : { value: new TextEncoder().encode(text) };
+            },
+            async cancel() { calls.push('cancel'); },
+            releaseLock() { calls.push('release'); },
+        };
+        const port = {
+            getInfo: () => ({ usbVendorId: 0x303a, usbProductId: 1 }),
+            async setSignals({ requestToSend }) { calls.push(requestToSend ? 'reset' : 'resume'); },
+            async open() { this.readable = { getReader: () => reader }; calls.push('open'); },
+            async close() { this.readable = null; calls.push('close'); },
+        };
+        const serial = {
+            addEventListener(type, listener) { this[type] = listener; },
+            async requestPort() { calls.push('select'); return port; },
+        };
+        const api = {
+            ImprovSerialCurrentState,
+            ImprovSerial: class {
+                async initialize() {
+                    if (!board.info) throw new Error('No response');
+                    await this.requestCurrentState();
+                    await this.requestInfo();
+                    this.nextUrl = board.nextUrl;
+                }
+                async requestCurrentState() { this.state = board.state; }
+                async requestInfo() { this.info = board.info; }
+                async close() { calls.push('close-improv'); }
+                async provision() { calls.push('provision'); this.nextUrl = board.nextUrl; }
+                async requestMatterOnboarding() { return board.codes; }
+            },
+            Transport: class {
+                setDeviceLostCallback(callback) { board.lost = callback; }
+                async setRTS() { calls.push('rts'); }
+                async disconnect() { calls.push('disconnect'); }
+            },
+            ESPLoader: class {
+                constructor({ terminal }) { this.terminal = terminal; }
+                async _connectAttempt() { calls.push('bootloader'); }
+                async connect() { await this._connectAttempt(); }
+                async main() {
+                    await this.connect();
+                    this.terminal.write('Board: ');
+                    this.terminal.writeLine(board.chip);
+                    return board.chip;
+                }
+                async eraseFlash() { calls.push('erase'); }
+                async writeFlash({ fileArray, reportProgress }) {
+                    calls.push('write');
+                    board.writes.push(fileArray);
+                    fileArray.forEach((part, i) => reportProgress(i, part.data.byteLength));
+                    board.writeStarted.resolve();
+                    await board.writing;
+                }
+                async after() { calls.push('restart'); }
+            },
+        };
+        const runtime = loadFlashRuntime({
+            window, document, $, $$, location, navigator: { serial }, DOMException,
+            browserSupport: { flash: true }, dropdownOpen: false, route: 'tool-flash',
+            renderConnection() {}, syncFirmwareUpdateNotice() {}, syncModalOpenState() {},
+            setInterval: callback => callback, clearInterval() {},
+            flashUnsupportedMessage: () => 'unsupported', toast() {},
+            loadScriptOnce: async () => {}, errorType: error => error.name,
+            track(name, fields) { events.push({ name, ...fields }); return true; },
+            console: { warn(...args) { warnings.push(args); } },
+            async fetch(url) {
+                const channel = url.match(/firmware-manifest-(\w+)\.json$/)?.[1];
+                if (channel) return { ok: true, json: () => catalog(channel) };
+                downloads.push(url);
+                const image = flashFactoryImage();
+                return { ok: true, arrayBuffer: () => url.endsWith('-ota.bin')
+                    ? image.slice(0x20000, 0x22000).buffer : image.buffer };
+            }
+        });
+        runtime.flashDelay = async () => {};
+        const flash = runtime.flashState;
+        flash.dependency = Promise.resolve(api);
+        flash.ansiDependency = Promise.resolve({ AnsiUp });
+        runtime.flashInit();
+        const menu = (kind, channel) => flash.installMenus[kind].buttons.find(
+            button => button.dataset.flashChannel === channel);
+        const choice = frontend => $$('.flash-frontend-choice').find(
+            button => button.dataset.frontend === frontend);
+        const connect = async () => {
+            assert.equal(await runtime.flashRefresh(), true);
+            await runtime.flashDetect();
+            await flash.channelVersionsPromise;
+        };
+        return { runtime, flash, document, window, $, $$, port, serial, reader, board, events, calls,
+            downloads, warnings, menu, choice, connect };
+    }
+
+    it('binds the catalog once and enables only matching boards and available channels', async () => {
+        const { runtime, flash, $, choice, menu, events, calls } = installer();
+        runtime.flashInit();
+        const fetch = runtime.fetch;
+        runtime.fetch = async url => url.includes('/preview/') ? { ok: false, status: 503 } : fetch(url);
+        assert.equal(flash.installMenus.current.toggle.click(), false);
+        assert.equal($('.js-flash-connect').disabled, true);
+        await runtime.flashRefresh();
+        assert.equal($('.js-flash-connect').disabled, false);
+        $('.js-flash-connect').click();
+        await settle();
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.selectedArtifact.chip_family, 'ESP32-S3');
+        assert.equal(flash.selectedUpdateArtifact.build_type, 'ota');
+        assert.equal(runtime.flashUsbIdentity().deviceId, '303A:0001');
+        assert.equal($('.js-flash-console').hidden, false);
+        assert.equal($('.js-flash-stage').hidden, true);
+        assert.equal($('.js-flash-connect').getAttribute('aria-busy'), 'false');
+        assert.equal(menu('current', 'release').disabled, false);
+        assert.equal(menu('current', 'preview').disabled, true);
+        assert.equal(menu('change', 'release').disabled, true);
+        assert.equal(choice('esphome').disabled, true);
+        assert.equal(choice('matter').disabled, false);
+        choice('matter').click();
+        await settle();
+        assert.equal(choice('matter').getAttribute('aria-pressed'), 'true');
+        assert.equal(menu('change', 'release').disabled, false);
+        assert.equal(flash.requiresErase, true);
+        assert.equal(flash.selectedUpdateArtifact, null);
+        assert.equal(flash.installMenus.current.toggle.click(), true);
+        $('#flash-frontend').value = 'native';
+        $('#flash-frontend').dispatchEvent(new Event('change'));
+        await settle();
+        assert.equal(menu('change', 'release').disabled, true);
+        assert.equal(flash.requiresErase, false);
+        $('.js-firmware-releases').click();
+        assert.equal(events.at(-1).name, 'firmware_releases_open');
+        assert.equal(events.filter(e => e.name === 'firmware_catalog').length, 1);
+        assert.equal(calls.filter(action => action === 'select').length, 1);
+        await runtime.flashInstallCurrent('preview');
+        await runtime.flashInstallChange('preview');
+        assert.equal(flash.attempt, null);
+    });
+
+    it('rejects invalid and empty catalogs and isolates failed channel changes', async () => {
+        const { runtime, $, flash, events } = installer();
+        const select = $('#flash-channel');
+        runtime.fetch = async () => ({ ok: false, status: 503 });
+        assert.equal(await runtime.flashRefresh(), false);
+        assert.equal(flash.state, 'error');
+        assert.equal(await runtime.flashRefresh(), false);
+        assert.equal(events.length, 1);
+        select.value = 'develop';
+        runtime.fetch = async () => ({ ok: true, json: () => ({ frontends: [] }) });
+        assert.equal(await runtime.flashRefresh(), false);
+        assert.equal(events.at(-1).error_type, 'FirmwareCatalogFormatError');
+        select.value = 'preview';
+        runtime.fetch = async () => ({ ok: true, json: () => ({ frontends: { native: {} } }) });
+        assert.equal(await runtime.flashRefresh(), true);
+        assert.equal(flash.state, 'error');
+        assert.equal($('.js-flash-connect').disabled, true);
+    });
+
+    for (const ok of [true, false]) {
+        it('ignores a stale catalog ' + (ok ? 'response' : 'error') + ' after switching channels', async () => {
+            const { runtime, $, flash, events } = installer();
+            const fetch = runtime.fetch;
+            const pending = Promise.withResolvers();
+            runtime.fetch = () => pending.promise;
+            const first = runtime.flashRefresh();
+            runtime.fetch = fetch;
+            $('#flash-channel').value = 'preview';
+            $('#flash-channel').dispatchEvent(new Event('change'));
+            await settle();
+            pending.resolve({ ok, json: () => catalog('release') });
+            assert.equal(await first, false);
+            assert.equal(flash.loadedChannel, 'preview');
+            assert.equal(flash.targetVersion, catalog('preview').version);
+            assert.equal(flash.state, 'ready');
+            assert.equal(events.filter(e => e.name === 'firmware_catalog').length, 1);
+        });
+    }
+
+    it('disables installation without Web Serial and allows a dependency retry', async () => {
+        const { runtime, $, flash, calls, events } = installer();
+        runtime.browserSupport.flash = false;
+        await runtime.flashRefresh();
+        await runtime.flashDetect();
+        assert.equal($('.js-flash-connect').disabled, true);
+        assert.equal(calls.length, 0);
+        runtime.browserSupport.flash = true;
+        await runtime.flashRefresh();
+        const api = flash.dependency;
+        flash.ansiDependency = Promise.resolve({});
+        await runtime.flashDetect();
+        assert.equal(flash.step, 'error');
+        assert.equal(events.find(e => e.name === 'tool_load_error').error_type, 'WebSerialBundleError');
+        assert.equal(calls.length, 0);
+        flash.dependency = api;
+        flash.ansiDependency = Promise.resolve({ AnsiUp });
+        $('.js-flash-retry').click();
+        await settle();
+        assert.equal(flash.step, 'review');
+        assert.equal(calls.filter(action => action === 'select').length, 1);
+    });
+
+    it('identifies firmware from split startup logs and closes the reader before another probe', async () => {
+        const { runtime, flash, board, calls, port, connect } = installer();
+        board.info = null;
+        board.chunks = ['ESP-ROM:esp32s3\nProject name: espectre-', 'native\nApp version: 3.2.3\n'];
+        await connect();
+        assert.equal(flash.sameFirmware, true);
+        assert.equal(flash.detectedFrontend, 'native');
+        assert.equal(flash.currentInfo.version, '3.2.3');
+        assert.deepEqual(calls.slice(-3), ['cancel', 'release', 'close']);
+        assert.equal(port.readable, null);
+        assert.equal(await runtime.flashProbeFirmware(), null);
+        assert.equal(port.readable, null);
+        await runtime.flashStartOver();
+        assert.equal(flash.port, null);
+        await assert.rejects(runtime.flashOpenPort('console'), { name: 'NetworkError' });
+        await assert.rejects(runtime.flashEnterLoader({}), { name: 'NetworkError' });
+    });
+
+    it('rejects boards with no firmware for their detected chip and resets on a new session', async () => {
+        const { flash, $, board, calls, events, connect } = installer();
+        board.chip = 'ESP32-P4';
+        board.info.chipFamily = board.chip;
+        await connect();
+        assert.equal(flash.step, 'error');
+        assert.equal(events.at(-1).result, 'unsupported');
+        assert.equal(events.at(-1).error_type, 'UnsupportedChipError');
+        assert.ok(calls.includes('restart'));
+        assert.equal(board.writes.length, 0);
+        $('.js-flash-new-session').click();
+        await settle();
+        assert.equal(flash.step, 'select');
+        assert.equal(flash.port, null);
+        assert.equal($('.js-flash-console').hidden, true);
+    });
+
+    it('ignores a late USB selection after leaving the installer', async () => {
+        const { runtime, serial, flash, $, port, calls, events } = installer();
+        const chooser = Promise.withResolvers();
+        serial.requestPort = () => chooser.promise;
+        const detecting = runtime.flashDetect();
+        await settle();
+        assert.equal($('.js-flash-connect').getAttribute('aria-busy'), 'true');
+        assert.equal(runtime.window.flashRouteLeave(), true);
+        chooser.resolve(port);
+        await detecting;
+        assert.equal(flash.port, null);
+        assert.equal(calls.length, 0);
+        assert.equal(events.at(-1).result, 'cancelled');
+    });
+
+    it('updates via the selected channel, preserving settings and guarding navigation during writing', async () => {
+        const { runtime, flash, $, board, calls, downloads, window, events, connect } = installer();
+        await connect();
+        board.info = { ...board.info, version: catalog('preview').version };
+        board.state = ImprovSerialCurrentState.PROVISIONED;
+        board.nextUrl = '/?target=192.0.2.1';
+        const writing = Promise.withResolvers();
+        board.writing = writing.promise;
+        const installation = runtime.flashInstallCurrent('preview');
+        await Promise.race([board.writeStarted.promise, installation]);
+        assert.equal(flash.state, 'write');
+        assert.equal($('.js-flash-progress-card').hidden, false);
+        assert.equal($('.js-flash-progress').value, 95);
+        assert.equal($('#flash-channel').disabled, true);
+        assert.equal(window.flashRouteLeave(), false);
+        const leave = new Event('beforeunload', { cancelable: true });
+        Object.defineProperty(leave, 'returnValue', { writable: true });
+        assert.equal(window.dispatchEvent(leave), false);
+        assert.equal(leave.returnValue, '');
+        await runtime.flashInstall();
+        assert.equal(board.writes.length, 1);
+        assert.deepEqual(Array.from(board.writes[0], part => part.address), [0, 0x8000, 0xe000, 0x20000]);
+        assert.equal(board.writes[0].at(-1).data.length, 0x2000);
+        assert.equal(calls.includes('erase'), false);
+        assert.deepEqual(downloads, ['/esp32s3-factory.bin', '/esp32s3-ota.bin']);
+        writing.resolve();
+        await installation;
+        await flash.closePromise;
+        assert.equal(flash.state, 'complete');
+        assert.equal(flash.currentInfo.version, board.info.version);
+        assert.equal($('.js-flash-progress-card').hidden, true);
+        assert.equal($('.js-flash-progress').value, 100);
+        assert.equal($('.js-flash-device-settings').hidden, false);
+        assert.equal(events.at(-1).result, 'already_configured');
+        assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), true);
+        assert.equal(window.flashRouteLeave(), true);
+    });
+
+    it('confirms a firmware change before erasing and obtains pairing codes from the new board', async () => {
+        const { runtime, flash, document, $, menu, choice, board, calls, downloads, events, connect } = installer();
+        await connect();
+        choice('matter').click();
+        await settle();
+        board.info = { firmware: 'ESPectre Matter', chipFamily: board.chip, version: catalog('develop').version };
+        board.codes = { qr: 'MT:EXAMPLE', manual: '12345678901' };
+        const target = menu('change', 'develop');
+        target.focus();
+        const installation = runtime.flashInstallChange('develop');
+        await settle();
+        assert.equal(document.activeElement, $('#flash-erase-cancel'));
+        assert.equal(calls.includes('erase'), false);
+        assert.equal(downloads.length, 0);
+        $('.js-flash-erase-confirm').click();
+        await installation;
+        await flash.closePromise;
+        assert.deepEqual(calls.filter(action => ['confirm', 'erase', 'write', 'restart'].includes(action)),
+            ['confirm', 'erase', 'write', 'restart']);
+        assert.deepEqual(downloads, ['/esp32s3-factory.bin']);
+        assert.equal(board.writes[0].length, 1);
+        assert.equal(board.writes[0][0].address, 0);
+        assert.equal(flash.detectedFrontend, 'matter');
+        assert.equal(flash.step, 'onboarding');
+        assert.equal(flash.state, 'complete');
+        assert.equal($('.js-flash-configure-wifi').hidden, true);
+        assert.equal($('.js-flash-show-matter').hidden, false);
+        assert.equal($('.js-matter-result').hidden, false);
+        assert.equal($('.js-matter-manual').textContent, board.codes.manual);
+        assert.equal($('.js-matter-payload').textContent, board.codes.qr);
+        assert.equal($('.js-matter-canvas').children[0], board.codes.qr);
+        assert.equal(events.at(-1).result, 'success');
+        $('.js-flash-flow-close').click();
+        await settle();
+        assert.equal(flash.step, 'review');
+        assert.equal(document.activeElement, target);
+        await runtime.flashConfigureWifi(true);
+        assert.equal(flash.step, 'review');
+    });
+
+    it('cancels forced erasure by keyboard, backdrop, or button without starting a download', async () => {
+        const { flash, $, menu, document, calls, downloads, connect } = installer();
+        await connect();
+        const force = $('.js-flash-force-erase');
+        force.checked = true;
+        force.dispatchEvent(new Event('change'));
+        const install = menu('current', 'release');
+        const modal = $('.js-flash-erase-modal');
+        install.focus();
+        for (const dismiss of [
+            () => document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })),
+            () => modal.click(),
+            () => $('#flash-erase-cancel').click(),
+        ]) {
+            install.click();
+            assert.equal(modal.hidden, false);
+            dismiss();
+            await settle();
+            assert.equal(modal.hidden, true);
+            assert.equal(document.activeElement, install);
+            assert.equal(flash.state, 'review');
+        }
+        assert.equal(downloads.length, 0);
+        assert.equal(calls.includes('erase'), false);
+    });
+
+    it('does not install a target absent from the newly selected catalog', async () => {
+        const { runtime, flash, choice, calls, connect } = installer();
+        await connect();
+        choice('matter').click();
+        await settle();
+        delete flash.manifests.preview.frontends.matter;
+        await runtime.flashInstallChange('preview');
+        assert.equal(flash.loadedChannel, 'preview');
+        assert.equal(flash.attempt, null);
+        assert.equal(calls.includes('bootloader'), false);
+        delete flash.manifests.develop.frontends.native;
+        await runtime.flashInstallCurrent('develop');
+        assert.equal(flash.loadedChannel, 'develop');
+        assert.equal(flash.installChoice, 'change');
+        assert.equal(choice('matter').disabled, false);
+        choice('matter').click();
+        await settle();
+        assert.equal(flash.selectedArtifact.chip_family, flash.detectedChip);
+        assert.equal(calls.includes('bootloader'), false);
+    });
+
+    it('stops before download when the bootloader reports a different board', async () => {
+        const { runtime, board, flash, downloads, events, connect } = installer();
+        await connect();
+        board.chip = 'ESP32-C3';
+        await runtime.flashInstallCurrent('release');
+        assert.equal(flash.step, 'error');
+        assert.equal(events.at(-1).error_type, 'SerialDeviceChangedError');
+        assert.equal(downloads.length, 0);
+        assert.equal(board.writes.length, 0);
+    });
+
+    for (const failure of ['http', 'empty', 'wrong-channel', 'verification', 'lost-session']) {
+        it('blocks a firmware write on ' + failure + ' failure', async () => {
+            const { runtime, board, window, flash, calls, events, connect } = installer();
+            await connect();
+            if (failure === 'http') runtime.fetch = async () => ({ ok: false, status: 404 });
+            if (failure === 'empty') runtime.fetch = async () => ({ ok: true, arrayBuffer: () => new ArrayBuffer(0) });
+            if (failure === 'wrong-channel') flash.manifests.release.channel = 'develop';
+            if (failure === 'verification') window.confirm = () => false;
+            if (failure === 'lost-session') window.confirm = () => { flash.loader = null; return true; };
+            await runtime.flashInstallCurrent('release');
+            assert.equal(flash.step, 'error');
+            assert.equal(flash.attempt, null);
+            assert.equal(calls.includes('erase'), false);
+            assert.equal(board.writes.length, 0);
+            const result = events.find(event => event.name === 'firmware_install_result');
+            assert.equal(result.result, 'failure');
+            assert.equal(result.stage, 'download');
+            if (failure === 'lost-session') assert.equal(result.error_type, 'SerialSessionError');
+            if (failure === 'verification') assert.equal(result.error_type, 'FirmwareSignatureError');
+            if (failure === 'http' || failure === 'empty') assert.equal(result.error_type, 'FirmwareDownloadError');
+        });
+    }
+
+    it('refuses to start an installation without an active serial session', async () => {
+        const { runtime, flash, board, calls, warnings } = installer();
+        flash.requiresErase = false;
+        await runtime.flashInstall();
+        assert.equal(flash.step, 'error');
+        assert.equal(warnings.at(-1)[1].name, 'SerialSessionError');
+        assert.equal(calls.length, 0);
+        assert.equal(board.writes.length, 0);
+    });
+
+    it('validates image segments, checksums, and partition boundaries before preserving data', () => {
+        const { espImageLength, preservedParts } = loadFlashCore();
+        const image = new Uint8Array(80);
+        image.set([0xe9, 1]);
+        image[23] = 1;
+        image[28] = 4;
+        assert.equal(espImageLength(image), image.length);
+        for (const size of [10, 25, 34, 79]) assert.throws(() => espImageLength(image.slice(0, size)));
+        assert.throws(() => preservedParts({ factory: image }), { name: 'FirmwareLayoutError' });
+        const oversize = new Uint8Array(0x10001);
+        oversize.set(image);
+        assert.throws(() => preservedParts({ factory: flashFactoryImage(), update: oversize }),
+            { name: 'FirmwareLayoutError' });
+    });
+
+    it('reuses the selected USB session for Wi-Fi and clears the fields on success', async () => {
+        const { runtime, flash, $, board, calls, events, connect } = installer();
+        await connect();
+        $('.js-flash-configure-wifi').click();
+        await settle();
+        assert.equal(flash.step, 'onboarding');
+        assert.equal($('.js-flash-improv-onboarding').hidden, false);
+        assert.equal($('.js-flash-matter-onboarding').hidden, true);
+        assert.equal(calls.filter(action => action === 'select').length, 1);
+        const form = $('.js-flash-wifi-form');
+        const submit = () => form.dispatchEvent(new Event('submit', { cancelable: true }));
+        submit();
+        assert.equal(calls.includes('provision'), false);
+        $('.js-flash-wifi-ssid').value = crypto.randomUUID();
+        $('.js-flash-wifi-password').value = crypto.randomUUID();
+        board.nextUrl = '/?target=192.0.2.3';
+        submit();
+        submit();
+        assert.equal($('.js-flash-provision').disabled, true);
+        await settle();
+        assert.equal(calls.filter(action => action === 'provision').length, 1);
+        assert.equal($('.js-flash-wifi-ssid').value, '');
+        assert.equal($('.js-flash-wifi-password').value, '');
+        assert.equal($('.js-flash-provision').disabled, false);
+        assert.equal(flash.state, 'complete');
+        assert.equal(new URL($('.js-flash-device-settings').href).searchParams.get('target'), '192.0.2.3');
+        assert.equal(events.at(-1).result, 'success');
+        await runtime.flashProvision({ preventDefault() {} });
+        assert.equal(calls.filter(action => action === 'provision').length, 1);
+    });
+
+    it('returns to review after a failed Wi-Fi attempt without retaining a password', async () => {
+        const { runtime, flash, $, document, events, connect } = installer();
+        await connect();
+        await runtime.flashConfigureWifi(true);
+        const network = crypto.randomUUID();
+        $('.js-flash-wifi-ssid').value = network;
+        for (const error of ['INVALID_RPC_PACKET', 'UNABLE_TO_CONNECT']) {
+            flash.improv.provision = async () => { throw error; };
+            $('.js-flash-wifi-password').value = crypto.randomUUID();
+            await runtime.flashProvision({ preventDefault() {} });
+            assert.equal($('.js-flash-wifi-password').value, '');
+            assert.equal($('.js-flash-wifi-ssid').value, network);
+            assert.equal($('.js-flash-provision').disabled, false);
+            assert.equal(events.at(-1).result, 'failure');
+        }
+        document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+        await settle();
+        assert.equal($('.js-flash-wifi-ssid').value, '');
+        assert.equal(flash.state, 'review');
+        assert.equal($('.js-flash-flow-modal').hidden, true);
+    });
+
+    for (const unavailable of ['ImprovWifiStoppedError', 'ImprovUnavailableError']) {
+        it('recovers from ' + unavailable + ' without asking for the same port twice', async () => {
+            const { runtime, flash, $, calls, board, events } = installer();
+            const info = board.info;
+            if (unavailable === 'ImprovWifiStoppedError') board.state = ImprovSerialCurrentState.STOPPED;
+            else board.info = null;
+            await runtime.flashConfigureWifi();
+            assert.equal(flash.step, 'error');
+            assert.equal(events.at(-1).error_type, unavailable);
+            board.info = info;
+            board.state = ImprovSerialCurrentState.READY;
+            $('.js-flash-retry').click();
+            await settle();
+            assert.equal(flash.state, 'provisioning');
+            assert.equal(calls.filter(action => action === 'select').length, 1);
+            $('.js-flash-wifi-password').value = crypto.randomUUID();
+            $('.js-flash-skip-onboarding').click();
+            await settle();
+            assert.equal($('.js-flash-wifi-password').value, '');
+            assert.equal(events.at(-1).result, 'skipped');
+            assert.equal(flash.state, 'complete');
+        });
+    }
+
+    it('restarts the detected bootloader before Wi-Fi setup and accepts cancellation', async () => {
+        const { runtime, flash, $, calls, events, connect } = installer();
+        await connect();
+        await runtime.flashEnterLoader(await runtime.flashLoadHeadless());
+        await runtime.flashConfigureWifi(true);
+        assert.deepEqual(calls.slice(-4), ['rts', 'restart', 'disconnect', 'open']);
+        assert.equal(flash.step, 'onboarding');
+        $('.js-flash-flow-modal').click();
+        await settle();
+        assert.equal(flash.state, 'review');
+        assert.equal(events.at(-1).result, 'cancelled');
+    });
+
+    it('leaves the installer ready when the Wi-Fi port chooser is dismissed', async () => {
+        const { runtime, flash, serial, events } = installer();
+        serial.requestPort = async () => { throw new DOMException('Dismissed', 'NotFoundError'); };
+        await runtime.flashConfigureWifi();
+        assert.equal(flash.step, 'select');
+        assert.equal(flash.flow, 'flash');
+        assert.equal(flash.state, 'ready');
+        assert.equal(flash.port, null);
+        assert.deepEqual(events.map(event => event.result), ['cancelled', 'cancelled']);
+    });
+
+    it('distinguishes post-install setup from a board without Improv', async () => {
+        const { runtime, flash, $, board, events, connect } = installer();
+        await connect();
+        await runtime.flashPostInstall('native');
+        assert.equal(flash.state, 'provisioning');
+        assert.equal(flash.step, 'onboarding');
+        assert.equal($('.js-flash-improv-onboarding').hidden, false);
+        $('.js-flash-skip-onboarding').click();
+        await settle();
+        assert.equal(events.at(-1).result, 'skipped');
+        board.info = null;
+        await runtime.flashPostInstall('native');
+        assert.equal(events.at(-1).result, 'unavailable');
+        assert.equal(flash.state, 'complete');
+        assert.equal(flash.step, 'review');
+    });
+
+    it('falls back to serial Matter codes when Improv does not return the full pair', async () => {
+        const { flash, $, board, events, connect } = installer();
+        board.info.firmware = 'ESPectre Matter';
+        board.codes = { qr: 'MT:PARTIAL' };
+        board.chunks = ['MATTER_QR=MT:SERIAL\n', 'MATTER_MANUAL_CODE=12345678901\n'];
+        await connect();
+        $('.js-flash-show-matter').click();
+        await settle();
+        assert.equal(flash.state, 'complete');
+        assert.equal($('.js-matter-loading').hidden, true);
+        assert.equal($('.js-matter-payload').textContent, 'MT:SERIAL');
+        assert.equal($('.js-matter-manual').textContent, '12345678901');
+        assert.equal(events.at(-1).result, 'success');
+        $('.js-flash-show-matter').click();
+        await settle();
+        assert.equal(events.at(-1).error_type, 'MatterCodeTimeoutError');
+        assert.equal($('.js-matter-result').hidden, true);
+        assert.equal($('.js-flash-show-matter').disabled, false);
+    });
+
+    it('discards late pairing codes after a USB disconnect', async () => {
+        const { runtime, flash, $, board, serial, port, events, connect } = installer();
+        board.info.firmware = 'ESPectre Matter';
+        const pairing = Promise.withResolvers();
+        board.codes = pairing.promise;
+        await connect();
+        const showing = runtime.flashShowMatterCodes();
+        await settle();
+        assert.equal($('.js-matter-loading').hidden, false);
+        serial.disconnect({ target: {} });
+        assert.equal(flash.port, port);
+        serial.disconnect({ target: port });
+        pairing.resolve({ qr: 'MT:STALE', manual: '12345678901' });
+        await showing;
+        assert.equal(flash.port, null);
+        assert.equal(flash.step, 'select');
+        assert.equal($('.js-matter-result').hidden, true);
+        assert.equal(events.some(event => event.name === 'matter_qr_read'), false);
+    });
+
+    it('streams, redacts, downloads, and clears serial output without leaving the port open', async () => {
+        const { runtime, flash, $, document, board, calls, connect } = installer();
+        await connect();
+        board.chunks = ['\x1b[32mboot\x1b[0m\n[[secret:start]]\n', 'private\n', '[[secret:end]]\nready\n'];
+        const details = $('.js-flash-console');
+        details.open = true;
+        details.dispatchEvent(new Event('toggle'));
+        await settle();
+        assert.equal(flash.mode, null);
+        assert.equal($('.js-flash-console-reset').disabled, true);
+        assert.deepEqual(calls.slice(-2), ['release', 'close']);
+        const output = $('.js-flash-console-output');
+        const displayed = output.children.map(node => node.textContent).join('');
+        assert.match(displayed, /boot[\s\S]+ready/);
+        assert.doesNotMatch(displayed, /private|\x1b/);
+        let downloaded, revoked, filename;
+        runtime.URL = class extends URL {
+            static createObjectURL(blob) { downloaded = blob; return 'blob:fixture'; }
+            static revokeObjectURL(url) { revoked = url; }
+        };
+        const create = document.createElement;
+        document.createElement = tag => {
+            const node = create(tag);
+            if (tag === 'a') node.addEventListener('click', () => { filename = node.download; });
+            return node;
+        };
+        runtime.setTimeout = callback => callback();
+        $('.js-flash-console-download').click();
+        assert.equal(filename, 'espectre-serial.log');
+        assert.equal(await downloaded.text(), displayed);
+        assert.equal(revoked, 'blob:fixture');
+        const limit = runtime.window.ESPectreFlashCore.consoleLimit;
+        runtime.flashAppendConsole('x'.repeat(limit) + '\n');
+        assert.equal(output.children.length, 1);
+        assert.equal(output.children[0].textContent.length, limit);
+        assert.equal(flash.consoleText.length, limit);
+        $('.js-flash-console-clear').click();
+        assert.equal(output.children.length, 0);
+        assert.equal(flash.consoleText, '');
+        assert.equal(flash.consoleAnsiText, '');
+    });
+
+    it('syncs the full-screen toggle with browser changes and recovers from rejection', async () => {
+        const { runtime, $, document, warnings } = installer();
+        const button = $('.js-flash-console-fullscreen');
+        const body = $('.flash-console-body');
+        button.click();
+        assert.equal(document.fullscreenElement, body);
+        assert.equal(button.getAttribute('aria-pressed'), 'true');
+        button.click();
+        assert.equal(button.getAttribute('aria-pressed'), 'false');
+        body.requestFullscreen = async () => { throw new Error('Rejected'); };
+        await runtime.flashToggleConsoleFullscreen();
+        assert.equal(button.getAttribute('aria-pressed'), 'false');
+        assert.equal(warnings.length, 1);
+        document.exitFullscreen = undefined;
+        await runtime.flashToggleConsoleFullscreen();
+        assert.equal(warnings.length, 1);
+    });
+
+    it('closes a live console before detecting the same board again', async () => {
+        const { runtime, $, flash, reader, calls, connect } = installer();
+        await connect();
+        const reading = Promise.withResolvers();
+        reader.read = () => reading.promise;
+        reader.cancel = async () => { reading.resolve({ done: true }); };
+        const stream = runtime.flashToggleConsole(true);
+        await settle();
+        assert.equal($('.js-flash-console-reset').disabled, false);
+        $('.js-flash-console-reset').click();
+        await settle();
+        assert.deepEqual(calls.slice(-2), ['reset', 'resume']);
+        await runtime.flashToggleConsole(true);
+        const selecting = runtime.flashContinueToDetection();
+        await Promise.all([stream, selecting]);
+        assert.equal($('.js-flash-console-reset').disabled, true);
+        assert.equal(flash.mode, 'improv');
+        assert.equal(flash.step, 'review');
+        assert.equal(calls.filter(action => action === 'select').length, 1);
+    });
+
+    it('bounds plain console output and cleans up interrupted stream and open attempts', async () => {
+        const { runtime, $, board, flash, port, calls } = installer();
+        await runtime.flashToggleConsole(true);
+        assert.equal(calls.length, 0);
+        runtime.flashActivateUsb(port);
+        board.chunks = ['\x1b[34mboot\x1b[0m\n', new Error('Interrupted')];
+        await runtime.flashToggleConsole(true);
+        assert.match($('.js-flash-console-output').textContent, /^boot\n/);
+        assert.equal(flash.reader, null);
+        assert.equal(flash.mode, null);
+        assert.equal($('.js-flash-console-reset').disabled, true);
+        port.open = async () => { throw new DOMException('Unavailable', 'NetworkError'); };
+        await runtime.flashToggleConsole(true);
+        assert.equal($('.js-flash-console').open, false);
+        assert.equal(flash.step, 'error');
+    });
+
+    it('shares in-flight cleanup and releases the port if a disconnect follows a console close', async () => {
+        const { runtime, port, flash, calls, $ } = installer();
+        runtime.flashActivateUsb(port);
+        await runtime.flashOpenPort('console');
+        const closing = Promise.withResolvers();
+        port.close = () => { calls.push('close'); return closing.promise; };
+        const first = runtime.flashToggleConsole(false);
+        const second = runtime.flashCleanup();
+        await settle();
+        assert.equal(flash.port, port);
+        assert.equal(calls.filter(action => action === 'close').length, 1);
+        closing.resolve();
+        await Promise.all([first, second]);
+        assert.equal(flash.port, null);
+        assert.equal(flash.closePromise, null);
+        assert.equal($('.js-flash-console').hidden, true);
+    });
+
+    it('can review an unknown board application without offering an in-place update', async () => {
+        const { flash, $, choice, menu, board, port, runtime, connect } = installer();
+        board.info = null;
+        port.getInfo = () => { throw new Error('No USB descriptor'); };
+        const { loader } = flashReadFixture((_address, size) => new Uint8Array(size).fill(0xff));
+        const api = await flash.dependency;
+        loader.main = async () => board.chip;
+        loader.after = async () => {};
+        api.ESPLoader = class { constructor() { return loader; } };
+        await connect();
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.currentInfo, null);
+        assert.equal(runtime.flashUsbIdentity().deviceId, '');
+        assert.equal(runtime.flashUsbIdentity().deviceName, board.chip);
+        assert.equal(menu('current', 'release').disabled, true);
+        assert.equal($('.js-flash-configure-wifi').disabled, true);
+        assert.equal(choice('native').disabled, false);
+        assert.equal(flash.requiresErase, true);
+        await runtime.flashCleanup();
+    });
+
+    it('keeps USB setup disabled for a MicroPython board identified from its boot banner', async () => {
+        const { runtime, flash, $, board, calls, connect } = installer();
+        board.info = null;
+        board.chunks = ['MicroPython v1.25.0 on 2026-03-01; ESPectre ESP32-S3\n'];
+        await connect();
+        assert.equal(flash.currentInfo.inferred, true);
+        assert.equal(flash.currentInfo.runtimeVersion, 'v1.25.0');
+        assert.equal($('.js-flash-configure-wifi').hidden, true);
+        assert.equal(flash.requiresErase, true);
+        await runtime.flashConfigureWifi(true);
+        assert.equal(calls.filter(action => action === 'select').length, 1);
+        assert.equal(flash.step, 'review');
+    });
+
+    it('keeps the only published frontend updatable without offering a switch', async () => {
+        const { runtime, flash, menu, $$, connect } = installer();
+        const manifest = catalog('release');
+        manifest.frontends = { native: manifest.frontends.native };
+        manifest.release_tag = 'v3.3.0-rc.1';
+        runtime.fetch = async () => ({ ok: true, json: () => manifest });
+        await connect();
+        assert.equal(flash.installChoice, 'update');
+        assert.equal(menu('current', 'release').disabled, false);
+        assert.equal(menu('change', 'release').disabled, true);
+        assert.equal($$('.flash-frontend-choice').length, 0);
+    });
+
+    it('releases all USB references when a lost device also fails to close', async () => {
+        const { runtime, flash, port, reader, connect } = installer();
+        const failed = async () => { throw new DOMException('Detached', 'NetworkError'); };
+        await connect();
+        flash.improv.close = failed;
+        port.close = failed;
+        await runtime.flashOpenPort('console');
+        assert.equal(flash.improv, null);
+        flash.reader = reader;
+        reader.cancel = failed;
+        reader.releaseLock = () => { throw new Error('Already released'); };
+        await runtime.flashEnterLoader(await runtime.flashLoadHeadless());
+        assert.equal(flash.reader, null);
+        flash.loader.after = failed;
+        flash.transport.disconnect = failed;
+        await runtime.flashCleanup();
+        assert.equal(flash.mode, null);
+        assert.equal(flash.transport, null);
+        assert.equal(flash.loader, null);
+        assert.equal(flash.port, null);
+        assert.equal(flash.closePromise, null);
+    });
+
+    for (const source of ['transport', 'browser']) {
+        it('reports a single install failure when the ' + source + ' disconnects while writing', async () => {
+            const { runtime, flash, board, events, serial, port, connect } = installer();
+            await connect();
+            const pending = Promise.withResolvers();
+            board.writing = pending.promise;
+            const installation = runtime.flashInstallCurrent('release');
+            await Promise.race([board.writeStarted.promise, installation]);
+            assert.equal(flash.state, 'write');
+            if (source === 'transport') board.lost();
+            else serial.disconnect({ target: port });
+            pending.reject(new Error('Lost writer'));
+            await installation;
+            assert.equal(flash.step, 'error');
+            assert.equal(flash.attempt, null);
+            assert.equal(flash.loader, null);
+            assert.deepEqual(events.filter(e => e.name === 'firmware_install_result')
+                .map(e => [e.stage, e.result]), [['write', 'failure']]);
+        });
+    }
+
+    it('cancels selection when the page changes while a serial session is closing', async () => {
+        const { runtime, flash, calls, connect } = installer();
+        await connect();
+        const closing = Promise.withResolvers();
+        flash.improv.close = () => closing.promise;
+        const previous = runtime.flashCloseMode();
+        const detection = runtime.flashContinueToDetection();
+        runtime.route = 'tool-monitor';
+        closing.resolve();
+        await Promise.all([previous, detection]);
+        assert.equal(calls.filter(action => action === 'open').length, 1);
+        assert.equal(flash.mode, null);
+    });
+
 });
 
 describe('Improv Serial initialization', () => {
@@ -3759,6 +5898,202 @@ function loadDemoMonitor() {
     demo.connect();
     return demo;
 }
+
+describe('Monitor session and controls', () => {
+    it('coalesces repaints, plots motion bands with the threshold, and clears all traces on reset', () => {
+        const { context, feedAt, state, chartTimes } = loadDemoMonitor();
+        const calls = [], paths = [], labels = [], frames = new Map();
+        const ctx = {
+            clearRect(...bounds) { calls.push(bounds); },
+            fillRect(...bounds) { calls.push(bounds); },
+            fillText(_text, x, y) { labels.push([x, y]); },
+            beginPath() { paths.push([]); },
+            moveTo(x, y) { paths.at(-1).push([x, y]); },
+            lineTo(x, y) { paths.at(-1).push([x, y]); },
+            stroke() {}, setLineDash() {},
+        };
+        let width = 300;
+        const canvas = { width: 0, height: 100, getContext: () => ctx, getBoundingClientRect: () => ({ width }) };
+        const lookup = context.$;
+        context.$ = selector => selector === '.js-mon-chart' ? canvas : lookup(selector);
+        context.getComputedStyle = () => ({ getPropertyValue: () => '' });
+        context.requestAnimationFrame = fn => { frames.set(1, fn); return 1; };
+        context.cancelAnimationFrame = id => frames.delete(id);
+        context.monitorResetChart();
+        context.monitorResizeChart();
+        state.threshold = 0.5;
+        for (const [time, score] of [[0, 0.1], [10000, 0.6], [20000, 0.8], [30000, 0.1], [60000, 1]]) {
+            feedAt(time, score);
+        }
+        assert.equal(frames.size, 1);
+        calls.length = 0;
+        frames.get(1)();
+        frames.clear();
+        const [, completed, ongoing] = calls;
+        assert.equal(completed[0], canvas.width / 6);
+        assert.equal(completed[2], canvas.width / 3);
+        assert.equal(ongoing[0], canvas.width);
+        assert.ok(ongoing[2] > 0);
+        const [threshold, values] = paths.slice(-2);
+        assert.equal(new Set(threshold.map(([, y]) => y)).size, 1);
+        assert.deepEqual(values.map(([x]) => x), threshold.map(([x]) => x));
+        assert.ok(values[0][1] > threshold[0][1] && values[1][1] < threshold[1][1]);
+        const narrow = labels.length;
+        labels.length = 0;
+        width = 700.4;
+        context.monitorResizeChart();
+        assert.equal(canvas.width, 700);
+        assert.ok(labels.length > narrow);
+        assert.ok(labels.flat().every(Number.isFinite));
+        const count = calls.length;
+        context.monitorResizeChart();
+        assert.equal(calls.length, count);
+        feedAt(61000, 0.1);
+        assert.equal(chartTimes()[0], 10000);
+        context.resetMonitorLiveView();
+        assert.equal(frames.size, 0);
+        assert.deepEqual(chartTimes(), []);
+        assert.deepEqual(calls.at(-1), [0, 0, canvas.width, canvas.height]);
+        assert.equal(state.motion, false);
+        assert.equal(state.movement, 0);
+    });
+
+    it('tracks readiness once, resets the session, and stops publishing diagnostics after disconnect', () => {
+        const { context, feedAt } = loadDemoMonitor();
+        const events = [];
+        Object.assign(context, {
+            track(name, data) { events.push([name, data]); return true; },
+            renderConnection() {}, clearInterval() {}, clearTimeout() {}, syncSensingControls() {},
+        });
+        vm.runInContext("Object.assign(monitor, { inputMode: 'demo', connectedAt: 100, readyState: '', readyTracked: false })", context);
+        feedAt(300, 0.5);
+        context.markMonitorReady('telemetry');
+        context.markMonitorReady('diagnostics');
+        feedAt(2100, 0.5);
+        context.monitorStopAll('page_exit');
+        context.markMonitorReady('diagnostics');
+        context.monitorStopAll();
+        assert.deepEqual(events.map(([name]) => name), ['tool_ready', 'tool_disconnect']);
+        assert.equal(events[0][1].latency_ms, 200);
+        assert.equal(events[1][1].duration_seconds, 2);
+        assert.equal(events[1][1].reason, 'page_exit');
+    });
+
+    it('routes transport choices, demo traffic, and detector updates through the active connection', async () => {
+        const { context, element, connectDirect } = loadDemoMonitor();
+        const actions = [];
+        context.document.querySelector = () => ({ select: mode => actions.push(mode) });
+        context.setDeviceView = view => actions.push(view);
+        context.renderConnection = () => actions.push('render');
+        context.selectMonitorTransport('direct');
+        element('.js-device-edit-connectivity').listeners.click();
+        assert.deepEqual(actions, ['direct', 'connectivity', 'render']);
+        const change = (id, value) => {
+            element(id).value = value;
+            element(id).listeners.change();
+        };
+        change('sense-generator-mode', 'ping');
+        assert.equal(vm.runInContext('demoSysinfoSnapshot.traffic_mode', context), 'ping');
+        change('sense-sample-spacing', 'distinct');
+        assert.equal(vm.runInContext('demoSysinfoSnapshot.csi_sample_spacing', context), 'distinct');
+        context.setTimeout = callback => { callback(); return 1; };
+        await element('sense-raw-target-refresh').listeners.click();
+        const options = element('sense-raw-target').options;
+        assert.ok(options.some(option => option.dataset.discovered === 'true'));
+        connectDirect({});
+        const requests = [];
+        context.testClient.request = async (method, resource, fields) => {
+            requests.push([method, resource, { ...fields }]);
+            return {};
+        };
+        change('sense-detector', 'mvs');
+        change('sense-generator-mode', 'dns');
+        assert.deepEqual(requests, [
+            ['patch', 'sensing', { detector: 'mvs' }],
+            ['patch', 'sensing', { traffic_generator_mode: 'dns' }],
+        ]);
+    });
+
+    it('routes each diagnostic report button to its own action', () => {
+        const { context, element } = loadDemoMonitor();
+        const actions = [];
+        for (const action of ['Start', 'Copy', 'Download', 'Cancel']) {
+            context['monitor' + action + 'DiagnosticReport'] = () => actions.push(action);
+        }
+        for (const control of ['start', 'cancel', 'start', 'copy', 'download']) {
+            element('.js-mon-report-' + control).listeners.click();
+        }
+        assert.deepEqual(actions, ['Start', 'Cancel', 'Start', 'Copy', 'Download']);
+    });
+
+    it('prevents overlapping calibrations, clears busy state on timeout, and reports write failures', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const { context, run } = runtime;
+        const actions = [], requests = [];
+        const button = { setAttribute(key, value) { this[key] = value; } };
+        const errors = [];
+        context.console = { warn: (_message, error) => errors.push(error) };
+        context.$ = selector => selector === '.js-sense-recalibrate' ? button : null;
+        context.syncSensingControls = () => {};
+        context.track = (name, data) => actions.push([name, data.result, data.error_type]);
+        context.errorType = error => error.name;
+        const client = { connected: true, request: async (method, resource) => {
+            requests.push([method, resource]);
+            return {};
+        } };
+        run("conn.mode = 'demo'");
+        await context.beginCalibration();
+        assert.equal(button['aria-busy'], undefined);
+        runtime.setClient(client);
+        await Promise.all([context.beginCalibration(), context.beginCalibration()]);
+        assert.deepEqual(requests, [['post', 'sensing/calibrations']]);
+        assert.equal(button['aria-busy'], 'true');
+        await runtime.nextTimer();
+        assert.equal(button['aria-busy'], 'false');
+        client.request = async () => { throw new RangeError(); };
+        await context.beginCalibration();
+        assert.equal(button['aria-busy'], 'false');
+        await context.runSensingCommand({ command: 'update_sensing', detector: 'mvs' });
+        assert.deepEqual(errors.map(error => error.name), ['RangeError', 'RangeError']);
+        assert.deepEqual(actions, [
+            ['sensing_change', 'accepted', undefined],
+            ['sensing_change', 'failure', 'RangeError'],
+            ['sensing_change', 'failure', 'RangeError'],
+        ]);
+    });
+
+    it('serializes diagnostics polling and recovers after a failed read without creating extra timers', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const { context, panel, run, timers } = runtime;
+        const status = {};
+        const lookup = context.$;
+        context.$ = selector => selector === '.js-mon-diag-status' ? status : lookup(selector);
+        let reject, requests = 0;
+        const client = { connected: true, request: () => {
+            requests++;
+            return new Promise((_resolve, fail) => { reject = fail; });
+        } };
+        runtime.setClient(client);
+        run("route = 'tool-monitor'");
+        context.syncDiagnosticsPolling();
+        context.syncDiagnosticsPolling();
+        await context.monitorRequestStats();
+        assert.equal(requests, 1);
+        assert.equal(timers.size, 1);
+        reject(new Error('offline'));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(status.hidden, false);
+        client.request = async () => ({ csi_occupancy: 0.81 });
+        await runtime.nextTimer();
+        assert.equal(status.hidden, true);
+        client.connected = false;
+        await context.monitorRequestStats();
+        await assert.rejects(context.monitorPublishCommand({ command: 'read_diagnostics' }));
+        panel.open = false;
+        await runtime.nextTimer();
+        assert.equal(timers.size, 0);
+    });
+});
 
 describe('Monitor motion hits', () => {
     it('keeps the first timestamp and the last score in each burst of readings', () => {
@@ -4908,26 +7243,7 @@ describe('website tool contracts', () => {
 
     it('matches the CLI flash regions while preserving device data', () => {
         const core = loadFlashCore();
-        const factory = new Uint8Array(0x50000).fill(0xFF);
-        const partition = (offset, type, subtype, address, size) => {
-            factory[offset] = 0xAA;
-            factory[offset + 1] = 0x50;
-            factory[offset + 2] = type;
-            factory[offset + 3] = subtype;
-            new DataView(factory.buffer).setUint32(offset + 4, address, true);
-            new DataView(factory.buffer).setUint32(offset + 8, size, true);
-        };
-        factory[0] = 0xE9;
-        factory[1] = 0;
-        factory[23] = 0;
-        partition(0x8000, 0x01, 0x02, 0x9000, 0x5000);
-        partition(0x8020, 0x01, 0x00, 0xE000, 0x2000);
-        partition(0x8040, 0x01, 0x04, 0x10000, 0x1000);
-        partition(0x8060, 0x00, 0x10, 0x20000, 0x10000);
-        partition(0x8080, 0x00, 0x11, 0x30000, 0x10000);
-        factory[0x20000] = 0xE9;
-        factory[0x20001] = 0;
-        factory[0x20017] = 0;
+        const factory = flashFactoryImage();
         const parts = core.preservedParts({ factory, update: null });
         assert.deepEqual(Array.from(parts, (part) => part.address), [0, 0x8000, 0xE000, 0x20000]);
         assert.deepEqual(Array.from(parts, (part) => part.data.length), [32, 0xC00, 0x2000, 0x10000]);

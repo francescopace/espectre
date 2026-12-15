@@ -57,7 +57,54 @@ function navigationDocument() {
     return document;
 }
 
+function pressKey(node, key) {
+    node.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key }));
+}
+
 describe('website navigation contracts', () => {
+    it('loads the route map without an embedded manifest and propagates fetch failures', async () => {
+        for (const ok of [true, false]) {
+            const window = {};
+            const requests = [];
+            const fetch = async (path, { cache }) => {
+                requests.push([path, cache]);
+                return { ok, status: ok ? 200 : 503, json: async () => routeManifest };
+            };
+            runSiteScript('docs/web/assets/js/route-registry.js', createContext({ URL, window, fetch }));
+            assert.deepEqual(requests, [['/routes.json', 'no-cache']]);
+            if (ok) {
+                const registry = await window.ESPectreRoutesReady;
+                assert.equal(registry, window.ESPectreRoutes);
+                assert.equal(registry.routeForPath('/'), 'home');
+                assert.equal(registry.staticTargetForHref('/', 'invalid'), null);
+                assert.equal(registry.staticTargetForHref('/?q=x', routeManifest.siteOrigin), null);
+            } else {
+                await assert.rejects(window.ESPectreRoutesReady, /503/);
+                assert.equal(window.ESPectreRoutes, undefined);
+            }
+        }
+    });
+
+    it('rejects inconsistent routes, invalid groups, and ambiguous legacy paths before installation', () => {
+        const { routes, legacyRedirects, legacyNotFound, contentGroups } = routeManifest;
+        const path = legacyRedirects.find(entry => entry.path);
+        const doc = legacyRedirects.find(entry => entry.doc);
+        const duplicate = routes.map((route, i) => i ? route : { ...route, staticPath: routes[1].staticPath });
+        for (const invalid of [
+            { routes: [] }, { routes: duplicate }, { contentGroups: [] }, { contentGroups: {} },
+            { contentGroups: { ...contentGroups, [routes[0].name]: '' } },
+            { legacyRedirects: null }, { legacyNotFound: null }, { legacyRedirects: [null] },
+            { legacyRedirects: [path, path] }, { legacyRedirects: [doc, doc] },
+            { legacyRedirects: [{ ...doc, title: ' ' }] }, { legacyRedirects: [{ ...doc, href: '/?test' }] },
+            { legacyRedirects: [{ ...path, path: routes.find(r => r.staticPath !== '/').staticPath }] },
+            { legacyNotFound: [legacyNotFound[0], legacyNotFound[0]] },
+        ]) {
+            const window = { ESPectreRouteManifest: { ...routeManifest, ...invalid } };
+            assert.throws(() => runRegistry(window));
+            assert.equal(window.ESPectreRoutes, undefined);
+        }
+    });
+
     it('redirects legacy doc entries to their mapped destinations on the current host', () => {
         const entries = [...routeManifest.legacyRedirects.filter((entry) => entry.doc),
             ...routeManifest.legacyNotFound.map((entry) => ({ ...entry, href: entry.path }))];
@@ -283,6 +330,154 @@ describe('website navigation contracts', () => {
             });
             assert.equal(appended.length, route.pathLabel ? 1 : 0, route.name);
         }
+    });
+
+    it('marks the active guide on a static page and avoids duplicate or unrelated menus', () => {
+        const document = navigationDocument();
+        const guide = routeManifest.routes.find(entry => entry.group === 'guides' && entry.pathLabel);
+        const window = { location: new URL(guide.staticPath, routeManifest.siteOrigin), ESPectreRouteManifest: routeManifest };
+        runRegistry(window);
+        runNavigation({ document, window });
+        const container = document.createElement('article');
+        container.dataset.pagePath = guide.group;
+        container.matches = selector => selector === '[data-page-path]';
+        container.closest = () => null;
+        container.querySelector = () => container.querySelectorAll('details')[0];
+        window.initPagePaths(container);
+        window.initPagePaths(container);
+        assert.equal(container.childNodes.length, 1);
+        const links = container.childNodes[0].querySelector('nav').querySelectorAll('a');
+        assert.deepEqual(links.filter(a => a.hasAttribute('aria-current')).map(a => a.href), [guide.staticPath]);
+        container.replaceChildren();
+        window.location.pathname = '/missing/';
+        window.initPagePaths(container);
+        container.dataset.pagePath = 'empty';
+        window.initPagePaths(container);
+        assert.equal(container.childNodes.length, 0);
+    });
+
+    it('adds a section list to a root article only once a second heading exists', () => {
+        const document = navigationDocument();
+        const article = document.createElement('article');
+        article.matches = selector => selector === '[data-page-toc]';
+        const headings = [];
+        article.querySelectorAll = selector => selector.startsWith('h2') ? headings : [];
+        document.getElementById = id => headings.find(heading => heading.id === id);
+        document.querySelectorAll = () => [];
+        const window = runNavigation({ document, window: { requestAnimationFrame: fn => fn() } });
+        const heading = textContent => ({ textContent, dataset: {}, closest: () => article, parentElement: article });
+        headings.push(heading('---'));
+        article.insertBefore = node => article.append(node);
+        window.initPageTocs(article);
+        assert.equal(article.childNodes.length, 0);
+        headings.push(heading('...'));
+        window.initPageTocs(article);
+        assert.ok(headings[0].id && headings[1].id);
+        assert.notEqual(headings[0].id, headings[1].id);
+        const links = article.childNodes[0].querySelector('nav').querySelectorAll('a');
+        assert.deepEqual(links.map(link => link.href), headings.map(item => '#' + item.id));
+    });
+
+    it('links distinct section anchors and updates the active section on scroll and resize', () => {
+        const document = navigationDocument();
+        const media = Object.assign(new EventTarget(), { matches: false });
+        let frame;
+        const window = Object.assign(new EventTarget(), {
+            innerHeight: 700, scrollY: 0, matchMedia: () => media,
+            requestAnimationFrame(fn) { frame = fn; return 1; },
+        });
+        let toc;
+        const article = {
+            getBoundingClientRect: () => ({ top: 0, bottom: 1500 }),
+            querySelector: () => toc,
+            querySelectorAll: () => headings,
+            insertBefore(node, before) { assert.equal(before, group); toc = node; },
+        };
+        const headings = ['Release', 'Release', 'API'].map((textContent, i) => ({
+            textContent, id: i === 2 ? 'custom-id' : '', dataset: {}, closest: () => article, parentElement: article,
+            getBoundingClientRect: () => ({ top: 100 + 300 * i - window.scrollY }),
+        }));
+        document.getElementById = id => headings.find(heading => heading.id === id);
+        document.querySelectorAll = selector => selector === '[data-page-toc]' ? [article] : [toc];
+        runNavigation({ document, window, getComputedStyle: () => ({ getPropertyValue: () => '64px' }) });
+        const group = { parentElement: article };
+        headings[0].parentElement = group;
+        window.initPageTocs();
+        const links = toc.querySelector('nav').querySelectorAll('a');
+        const initialToc = toc;
+        window.initPageTocs();
+        assert.equal(toc, initialToc);
+        assert.deepEqual(links.map(link => link.href), ['#release', '#release-2', '#custom-id']);
+        for (const link of links) link.hash = link.href;
+        toc.querySelectorAll = () => links;
+        toc.closest = () => article;
+        const current = () => links.filter(link => link.getAttribute('aria-current') === 'location');
+        frame();
+        assert.deepEqual(current(), [links[0]]);
+        window.scrollY = 350;
+        window.dispatchEvent(new Event('scroll'));
+        frame();
+        assert.deepEqual(current(), [links[1]]);
+        media.matches = true;
+        media.dispatchEvent(new Event('change'));
+        frame();
+        assert.equal(toc.open, false);
+        assert.deepEqual(current(), []);
+    });
+
+    it('keeps focus and the displayed example aligned when switching code tabs', () => {
+        const document = navigationDocument();
+        const panels = ['cpp', 'python', 'shell'].map(id => ({ id }));
+        const tabs = panels.map(({ id }) => {
+            const tab = document.createElement('button');
+            tab.setAttribute('aria-controls', id);
+            return tab;
+        });
+        const group = { dataset: {}, querySelectorAll: selector => selector === '[role="tab"]' ? tabs : panels };
+        document.querySelectorAll = () => [group];
+        runNavigation({ document }).initCodeTabs();
+        tabs[1].dispatchEvent(new Event('click'));
+        pressKey(tabs[1], 'Tab');
+        assert.equal(panels[1].hidden, false);
+        for (const [from, key, to] of [[1, 'Home', 0], [0, 'ArrowLeft', 2], [2, 'ArrowRight', 0], [0, 'End', 2]]) {
+            pressKey(tabs[from], key);
+            assert.equal(document.activeElement, tabs[to]);
+            assert.deepEqual(panels.filter(panel => !panel.hidden), [panels[to]]);
+            assert.deepEqual(tabs.filter(tab => tab.tabIndex === 0), [tabs[to]]);
+            assert.equal(tabs[to].getAttribute('aria-selected'), 'true');
+        }
+    });
+
+    it('closes the mobile menu on Escape, an outside click, or a link selection', async () => {
+        const document = navigationDocument();
+        const toggle = document.createElement('button');
+        const label = document.createElement('span');
+        toggle.querySelector = () => label;
+        const nav = document.createElement('nav');
+        const downloads = { open: true, contains: () => false };
+        document.documentElement = { hasAttribute: () => false };
+        document.querySelector = () => toggle;
+        document.getElementById = () => nav;
+        document.querySelectorAll = selector => selector === 'details.sdk-download[open]' ? [downloads] : [];
+        runNavigation({ document, window: { requestAnimationFrame: fn => fn() } });
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await new Promise(resolve => setImmediate(resolve));
+        nav.closest = () => document.createElement('a');
+        document.dispatchEvent(new Event('click'));
+        pressKey(document, 'Escape');
+        for (const close of [() => pressKey(document, 'Escape'), () => document.dispatchEvent(new Event('click')),
+            () => nav.dispatchEvent(new Event('click'))]) {
+            toggle.dispatchEvent(new Event('click'));
+            pressKey(document, 'Tab');
+            assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+            const openLabel = label.textContent;
+            close();
+            assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+            assert.notEqual(label.textContent, openLabel);
+            assert.equal(nav.classList.contains('is-open'), false);
+        }
+        assert.equal(document.activeElement, toggle);
+        assert.equal(downloads.open, false);
     });
 
     it('uses canonical paths for static pages and SPA navigation', () => {
@@ -716,6 +911,45 @@ describe('SDK reference navigation', () => {
         }
     });
 
+    it('filters SDK symbols and keeps keyboard focus and the selected symbol in sync', async () => {
+        const h = referencePage(async () => ({ ok: true, text: async () => 'details' }));
+        await h.sync();
+        await h.select();
+        const search = value => {
+            h.filter.value = value;
+            h.filter.dispatchEvent(new Event('input'));
+        };
+        h.filter.focus();
+        assert.equal(h.filter.getAttribute('aria-expanded'), 'true');
+        assert.equal(h.popover.hidden, false);
+        search('absent');
+        assert.equal(h.results.querySelectorAll('button').length, 0);
+        search('CLASS');
+        const options = h.results.querySelectorAll('button');
+        assert.deepEqual(options.map(button => button.dataset.apiReferenceRef), ['type', 'other']);
+        pressKey(h.filter, 'ArrowDown');
+        assert.equal(h.document.activeElement, options[0]);
+        pressKey(h.results, 'ArrowDown');
+        assert.equal(h.document.activeElement, options[1]);
+        pressKey(h.results, 'ArrowUp');
+        assert.equal(h.document.activeElement, options[0]);
+        pressKey(h.results, 'ArrowUp');
+        assert.equal(h.document.activeElement, h.filter);
+        pressKey(h.results, 'Escape');
+        assert.equal(h.document.activeElement, h.filter);
+        assert.equal(h.popover.hidden, true);
+        assert.equal(h.filter.getAttribute('aria-expanded'), 'false');
+        assert.ok(h.filter.value.includes('type'));
+        search('other');
+        assert.equal(h.popover.hidden, false);
+        pressKey(h.filter, 'Escape');
+        assert.equal(h.popover.hidden, true);
+        assert.equal(h.document.activeElement, null);
+        h.filter.focus();
+        h.document.dispatchEvent(new Event('click'));
+        assert.equal(h.popover.hidden, true);
+    });
+
     it('leaves modified SDK links alone and opens explicit cross-references outside the picker', async () => {
         let requests = 0;
         const h = referencePage(async () => {
@@ -748,6 +982,20 @@ describe('SDK reference navigation', () => {
         h.location.search = '?api=other';
         await h.sync();
         assert.equal(requests, 1);
+    });
+
+    it('renders generated SDK tables with relative, site, and external documentation links', async () => {
+        const links = ['#setup', '/sdk/', './controller.html', '../api/', 'https://example.org/guide'];
+        const fragmentNodes = links.map(value => ({ localName: 'a', attributes: [{ name: 'href', value }] }));
+        fragmentNodes.push({
+            localName: 'td', attributes: [{ name: 'style', value: 'width: 1%' }, { name: 'aria-label', value: 'type' }],
+        });
+        const h = referencePage(async () => ({ ok: true, text: async () => 'setup' }), undefined,
+            { search: '?api=type&member=setup', fragmentNodes });
+        await h.sync();
+        assert.equal(h.browser.dataset.apiReferenceCurrent, 'type');
+        assert.deepEqual(h.scrolled, ['setup']);
+        assert.deepEqual(h.warnings, []);
     });
 
     it('keeps the SDK picker usable after an initial fragment failure and allows a retry', async () => {
@@ -1047,6 +1295,297 @@ describe('website application lifecycle', () => {
         return { context, document, get, window, timers, expireTimers };
     }
 
+    it('preloads adjacent scenes, keeps only the active caption accessible, and respects reduced motion', () => {
+        const { context, get, document, window, expireTimers } = shell();
+        const section = get('.js-scrolly');
+        const media = get('.hero-media');
+        const frames = [];
+        const scenes = [], captions = [], images = [];
+        let reducedMotion = false;
+        for (let i = 0; i < 3; i++) {
+            const scene = document.createElement('section');
+            const caption = document.createElement('p');
+            const image = document.createElement('img');
+            caption.classList.add('js-scrolly-caption');
+            scene.dataset.scene = caption.dataset.scene = String(i);
+            image.dataset.src = 'desktop-' + i;
+            if (i === 0) image.dataset.srcMobile = 'mobile';
+            image.setAttribute('data-src', image.dataset.src);
+            scene.querySelector = () => image.hasAttribute('data-src') ? image : null;
+            scenes.push(scene);
+            captions.push(caption);
+            images.push(image);
+        }
+        document.querySelectorAll = selector => selector === '.js-scrolly-scene' ? scenes : [...scenes, ...captions];
+        get('.js-scrolly-current');
+        get('.scrolly-stage');
+        section.getBoundingClientRect = () => ({ top: -window.scrollY, height: 4000, bottom: 4000 - window.scrollY });
+        window.innerHeight = 1000;
+        window.scrollY = 0;
+        window.matchMedia = query => ({ matches: query.includes('reduced-motion') ? reducedMotion : true });
+        context.requestAnimationFrame = callback => frames.push(callback);
+        context.scrollyInit();
+        assert.equal(images[0].src, 'mobile');
+        assert.equal(images[1].src, 'desktop-1');
+        assert.equal(images[2].src, undefined);
+        assert.equal(media.classList.contains('is-connected'), false);
+        expireTimers();
+        assert.ok(media.classList.contains('is-connected'));
+        window.scrollY = 3200;
+        window.dispatchEvent(new Event('resize'));
+        window.dispatchEvent(new Event('scroll'));
+        assert.equal(frames.length, 1);
+        frames.shift()();
+        assert.equal(images[2].src, 'desktop-2');
+        assert.ok(captions[0].hasAttribute('inert'));
+        assert.equal(captions[2].getAttribute('aria-hidden'), 'false');
+        assert.ok(scenes[2].classList.contains('is-active'));
+        reducedMotion = true;
+        window.scrollY = 0;
+        context.renderScrolly();
+        assert.ok(media.classList.contains('is-connected'));
+        assert.equal(captions[0].hasAttribute('inert'), false);
+        assert.equal(captions[2].getAttribute('aria-hidden'), 'true');
+        section.offsetParent = null;
+        window.scrollY = 3200;
+        context.renderScrolly();
+        assert.ok(scenes[0].classList.contains('is-active'));
+    });
+
+    it('advances to the requested scene during smooth scrolling without intercepting text input', () => {
+        const { context, get, document, window, expireTimers } = shell();
+        const section = get('.js-scrolly');
+        const positions = [];
+        section.getBoundingClientRect = () => ({ top: -window.scrollY, height: 4000, bottom: 4000 - window.scrollY });
+        document.querySelectorAll = () => [{}, {}, {}];
+        window.innerHeight = 1000;
+        window.scrollY = 0;
+        window.scrollTo = ({ top, behavior }) => positions.push([top, behavior]);
+        window.matchMedia = () => ({ matches: false });
+        context.Element = class { closest() { return this; } };
+        function key(key, props = {}) {
+            let handled = false;
+            context.scrollyHandleKeydown({ key, preventDefault() { handled = true; }, ...props });
+            return handled;
+        }
+        assert.equal(key('Enter'), false);
+        assert.equal(key('ArrowDown', { shiftKey: true }), false);
+        assert.equal(key('ArrowDown', { target: new context.Element() }), false);
+        assert.equal(key('ArrowUp'), false);
+        assert.equal(key('ArrowDown'), true);
+        assert.equal(key('ArrowDown'), true);
+        assert.equal(key('ArrowDown'), false);
+        expireTimers();
+        window.scrollY = 1500;
+        window.matchMedia = () => ({ matches: true });
+        assert.equal(key('ArrowUp'), true);
+        assert.deepEqual(positions, [[1500, 'smooth'], [2500, 'smooth'], [500, 'auto']]);
+        window.scrollY = 4500;
+        assert.equal(key('ArrowDown'), false);
+        section.offsetParent = null;
+        assert.equal(key('ArrowDown'), false);
+    });
+
+    it('keeps demo help visible and dismisses direct connection and error notices independently', async () => {
+        const { context, get, timers, expireTimers } = shell();
+        const callout = get('.js-connection-callout');
+        get('.js-connection-callout-title');
+        get('.js-connection-callout-message');
+        const toast = get('.js-toast');
+        context.conn = { mode: 'direct', status: 'connected' };
+        context.showDirectConnectionCallout();
+        context.showDirectConnectionCallout();
+        context.syncConnectionCallout();
+        assert.equal(callout.hidden, false);
+        assert.equal(timers.size, 1);
+        await context.runToolAction(async () => { throw new Error('offline'); }, assert.fail);
+        assert.equal(toast.hidden, false);
+        assert.equal(timers.size, 2);
+        context.clearDirectConnectionCallout();
+        context.syncConnectionCallout();
+        assert.equal(callout.hidden, true);
+        assert.equal(timers.size, 1);
+        context.showDirectConnectionCallout();
+        expireTimers();
+        assert.ok(callout.hidden && toast.hidden);
+        context.conn.mode = 'demo';
+        for (const route of ['tool-monitor', 'tool-theremin', 'tool-game']) {
+            context.route = route;
+            context.syncConnectionCallout();
+            assert.equal(callout.hidden, false);
+        }
+        context.dropdownOpen = true;
+        context.syncConnectionCallout();
+        assert.ok(callout.hidden);
+    });
+
+    it('routes shared dialog, backdrop, and Escape decisions to the visible modal', async () => {
+        const { context, get, window, document } = shell();
+        const actions = [];
+        const clear = get('.js-config-clear-modal');
+        const ota = get('.js-ota-modal');
+        const cancel = get('.js-config-clear-cancel');
+        const confirm = get('.js-config-clear-confirm');
+        const channel = get('#ota-channel');
+        const close = get('.js-ota-close');
+        const start = get('.js-ota-start');
+        get('.js-ota-retry');
+        Object.assign(window, {
+            closeConfigClearDialog: decision => actions.push(decision), otaClose: () => actions.push('close'),
+            cfgOtaStart: () => actions.push('start'), startManualOtaCheck: () => actions.push('check'),
+        });
+        context.sharedDialogsInit();
+        const click = node => node.dispatchEvent(new Event('click'));
+        click(confirm);
+        click(cancel);
+        click(clear);
+        pressKey(document, 'Enter');
+        pressKey(document, 'Escape');
+        clear.hidden = true;
+        click(start);
+        channel.dispatchEvent(new Event('change'));
+        await settled();
+        assert.deepEqual(actions, [true, false, false, false, 'start']);
+        assert.equal(context.otaChannelChanged, false);
+        context.conn.mode = 'direct';
+        channel.dispatchEvent(new Event('change'));
+        click(close);
+        click(ota);
+        pressKey(document, 'Escape');
+        ota.hidden = true;
+        pressKey(document, 'Escape');
+        await settled();
+        assert.equal(context.otaChannelChanged, true);
+        assert.deepEqual(actions.slice(5), ['check', 'close', 'close', 'close']);
+    });
+
+    it('forwards the selected device identity, transport, and destination from delegated controls', async () => {
+        const { context, document, window } = shell();
+        const actions = [];
+        const input = {};
+        const picker = { dataset: { openView: 'tool-monitor' } };
+        class Button {
+            constructor(selector, dataset = {}, inPicker = true) {
+                this.selector = selector;
+                this.dataset = dataset;
+                this.picker = inPicker ? picker : null;
+            }
+            closest(selector) {
+                if (selector === this.selector) return this;
+                if (selector === '.device-connect-card') return { querySelector: () => input };
+                if (['espectre-direct-connect', 'espectre-connection-picker'].includes(selector)) return this.picker;
+            }
+        }
+        let click;
+        document.addEventListener = (name, listener) => { if (name === 'click') click = listener; };
+        Object.assign(context, {
+            Element: Button, connectDirect: opts => actions.push({ ...opts }),
+            discoverLocalPeers: node => actions.push(node), startDetection: transport => actions.push(transport),
+            simulateDemoMotion: () => actions.push('motion'), connectDemo: view => actions.push(view),
+        });
+        window.otaOpen = node => actions.push(node);
+        context.sharedToolControlsInit();
+        const peer = { deviceId: 'desk', endpoint: 'http://desk.local', frontend: 'native' };
+        const discovery = new Button('.js-direct-discover');
+        const notice = new Button('.js-firmware-update-notice');
+        for (const target of [
+            {}, new Button('.js-connect-direct'), discovery, new Button('.direct-discovery-device', peer),
+            new Button('.js-start-detection', { liveTransport: 'direct' }), new Button('.js-start-detection'),
+            new Button('.js-demo'), new Button('.js-demo', {}, false), notice, new Button('.js-simulate-motion'),
+        ]) {
+            click({ target });
+            await settled();
+        }
+        assert.equal(input.value, peer.deviceId);
+        assert.deepEqual(actions, [
+            { openView: picker.dataset.openView }, discovery, { ...peer, openView: picker.dataset.openView },
+            'direct', '', 'tool-monitor', '', notice, 'motion',
+        ]);
+    });
+
+    it('pauses discovery in a hidden tab and keeps a cached page session alive until a real page exit', () => {
+        const { context, document, window } = shell();
+        const actions = [];
+        const record = key => arg => actions.push([key, arg]);
+        Object.assign(context, {
+            deviceToolsReady: false, syncDiagnosticsPolling: record('poll'), cancelWifiScan: record('wifi'),
+            cancelRawTrafficDiscovery: ({ keepManual }) => actions.push(['raw', keepManual]),
+            teardownConnection: record('disconnect'),
+        });
+        Object.assign(window, {
+            flashCleanup: record('flash'), rawCsiStop: record('stop'), reportGameAbandon: record('abandon'),
+            monitorStopAll: record('monitor'),
+        });
+        const exit = persisted => window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
+        const visibility = () => document.dispatchEvent(new Event('visibilitychange'));
+        visibility();
+        exit(false);
+        context.deviceToolsReady = true;
+        exit(true);
+        assert.deepEqual(actions, []);
+        visibility();
+        document.hidden = true;
+        visibility();
+        assert.deepEqual(actions, [['poll', undefined], ['poll', undefined], ['wifi', undefined], ['raw', true]]);
+        for (const mode of [null, 'direct']) {
+            context.conn.mode = mode;
+            actions.length = 0;
+            exit(false);
+            assert.deepEqual(actions, [['flash', undefined], ['stop', 'page_exit'], ['abandon', 'page_exit'],
+                [mode ? 'disconnect' : 'monitor', 'page_exit']]);
+        }
+    });
+
+    it('starts on DOM ready and lets the header open, refocus, and leave the monitor', async () => {
+        const { context, get, document, window } = shell();
+        const header = get('.js-header-connect');
+        const skip = get('.skip-link');
+        const dropdown = get('.js-dropdown-toggle');
+        for (const selector of ['.js-disconnect', '.js-config-clear-confirm', '.js-config-clear-modal',
+            '.js-ota-start', '.js-ota-retry', '.js-ota-modal']) get(selector);
+        const page = get('[data-page="tool-monitor"]');
+        const clicks = [];
+        Object.assign(context, {
+            applyRoute: () => clicks.push(context.route), disconnect() {},
+            demoStartPointer() {}, demoTrackPointer() {}, demoEndPointer() {}, Element: EventTarget,
+        });
+        document.closest = () => null;
+        window.selectMonitorTransport = transport => clicks.push(transport);
+        window.location.pathname = '/unknown/';
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await settled();
+        header.dispatchEvent(new Event('click'));
+        header.dispatchEvent(new Event('click'));
+        assert.deepEqual(clicks, ['home', 'direct', 'tool-monitor', 'direct']);
+        assert.equal(document.activeElement, get('#monitor-direct-endpoint'));
+        skip.dispatchEvent(new Event('click'));
+        assert.equal(document.activeElement, page);
+        dropdown.dispatchEvent(new Event('click'));
+        assert.equal(context.dropdownOpen, true);
+        document.dispatchEvent(new Event('click'));
+        assert.equal(context.dropdownOpen, false);
+        window.thereminStop = () => clicks.push('stop');
+        context.navigateToRoute('guides');
+        assert.deepEqual(clicks.slice(-2), ['stop', 'guides']);
+    });
+
+    it('drops symbol parameters and invalidates only snapshots that lack live updates on route exit', () => {
+        const { context, window } = shell();
+        const snapshots = new Map([['wifi', {}], ['sensing', {}]]);
+        const client = { capabilities: { events: ['sensing'] } };
+        Object.assign(context, {
+            route: 'sdk-api', directClient: client, directResourceSessions: new Map([[client, { snapshots }]]),
+            applyRoute() {},
+        });
+        window.location.search = '?api=controller&member=setup&ref=guide';
+        context.setRoute('sdk-api');
+        assert.ok(window.location.searchParams.has('api'));
+        context.setRoute('tool-configure');
+        assert.equal(window.location.search, '?ref=guide');
+        context.setRoute('tool-monitor');
+        assert.deepEqual([...snapshots.keys()], ['sensing']);
+    });
+
     it('focuses only anchors in the active page and preserves the search for local jumps', async () => {
         const { context, get, document, window } = shell();
         const page = get('[data-page="guides"]');
@@ -1101,6 +1640,128 @@ describe('website application lifecycle', () => {
         context.applyRoute = () => {};
         assert.equal(click('/#device'), true);
         assert.equal(context.route, 'tool-configure');
+    });
+
+    it('loads a tool fragment once, recovers from a failed script, and initializes only on success', async () => {
+        const { context, get, window } = shell();
+        const container = get('[data-page="tool-monitor"] .js-static-content');
+        get('[data-page="tool-monitor"]').dataset.scriptSrc = '/monitor.js';
+        const failures = [], loads = [], restored = [], hydrated = [];
+        let requests = 0, initialized = 0, refreshes = 0;
+        const snapshot = { version: 'demo' };
+        get('#device-tool-scripts').content = { querySelectorAll: () => [{ getAttribute: () => '/common.js' }] };
+        Object.assign(context, {
+            deviceToolsReady: false, conn: { mode: 'demo' }, demoSysinfoSnapshot: snapshot,
+            applySysinfo: value => restored.push(value), cfgRefreshDevice: () => refreshes++,
+            fetch: async () => ({ ok: ++requests > 1, status: 503, text: async () => '<h1></h1>' }),
+            loadScriptOnce: async src => { loads.push(src); },
+        });
+        window.trackEvent = (name, data) => failures.push([name, data.stage]);
+        const first = context.loadStaticContent('tool-monitor');
+        assert.equal(first, context.loadStaticContent('tool-monitor'));
+        assert.equal(await first, false);
+        assert.ok(container.innerHTML.includes(window.ESPectreRoutes.get('tool-monitor').staticPath));
+        context.loadScriptOnce = async () => { throw Object.assign(new Error(), { status: 502 }); };
+        assert.equal(await context.loadStaticContent('tool-monitor'), false);
+        assert.equal(container.dataset.loaded, undefined);
+        context.loadScriptOnce = async src => { loads.push(src); };
+        const hooks = ['initPageTocs', 'initPagePaths', 'initSdkDownloadVersions', 'initPublishedReleaseTags',
+            'initCodeTabs', 'initApiReferenceBrowsers'];
+        for (const name of hooks) window[name] = node => hydrated.push([name, node]);
+        await assert.rejects(context.prepareRouteContent('tool-monitor'));
+        window.monitorInit = () => initialized++;
+        assert.equal(await context.prepareRouteContent('tool-monitor'), true);
+        assert.equal(await context.prepareRouteContent('tool-monitor'), true);
+        assert.equal(requests, 2);
+        assert.deepEqual(loads, ['/common.js', '/monitor.js', '/monitor.js']);
+        assert.deepEqual(hydrated.map(([name]) => name).sort(), hooks.sort());
+        assert.ok(hydrated.every(([, node]) => node === container));
+        assert.equal(container.dataset.loaded, 'true');
+        assert.deepEqual(failures, ['content', 'script', 'initialization'].map(stage => ['tool_load_error', stage]));
+        assert.deepEqual(restored, [snapshot]);
+        assert.equal(initialized, 1);
+        assert.equal(refreshes, 1);
+    });
+
+    it('renders each tool after its page becomes active and cleans up the previous tool', async () => {
+        const { context, get, document, window } = shell();
+        const actions = [];
+        const links = ['tools', 'guides'].map(name => {
+            const link = document.createElement('a');
+            link.dataset.routeLink = name;
+            return link;
+        });
+        document.querySelectorAll = selector => selector === '[data-route-link]' ? links : [];
+        const pages = ['tool-game', 'tool-monitor', 'tool-raw-csi', 'tool-theremin', 'tool-configure', 'tool-flash'];
+        for (const name of pages) get(`[data-page="${name}"]`);
+        const record = name => () => actions.push(name);
+        Object.assign(context, {
+            requestAnimationFrame: callback => callback(), resetGameThreshold: record('reset'),
+            conn: { status: 'connected' }, cfgRefreshDevice: record('settings'), flashRefresh: record('flash'),
+            LIVE_EXPERIENCE_ROUTES: new Set(['tool-game', 'tool-theremin', 'tool-raw-csi']),
+            pendingLiveDestination: 'tool-theremin',
+        });
+        Object.assign(window, {
+            gameLoadFactoryImage: record('image'), gameResizeCanvas: record('resize'),
+            gameSetFlight: enabled => actions.push(enabled), gameSensingActive: () => true,
+            gameStartPreview: record('preview'), gameExitFullscreen: record('fullscreen exit'),
+            reportGameAbandon: reason => actions.push(reason), monitorResizeChart: record('chart'),
+            cancelRawTrafficDiscovery: record('stop discovery'), rawCsiUseConnection: record('raw'),
+            rawCsiStop: reason => actions.push(reason), getRouteTitle: name => name,
+        });
+        const canonical = get('link[rel="canonical"]');
+        canonical.href = routeManifest.siteOrigin;
+        const title = get('meta[property="og:title"]');
+        const url = get('meta[property="og:url"]');
+        const social = get('meta[property="og:description"]');
+        const twitterTitle = get('meta[name="twitter:title"]');
+        const twitterDescription = get('meta[name="twitter:description"]');
+        const description = get('meta[name="description"]');
+        for (const name of pages) {
+            context.navigateToRoute(name);
+            await settled();
+            assert.equal(document.activeElement, get(`[data-page="${name}"]`));
+            assert.equal(links[0].getAttribute('aria-current'), 'page');
+            assert.equal(links[1].hasAttribute('aria-current'), false);
+            assert.equal(canonical.href, window.location.href);
+            assert.equal(url.content, canonical.href);
+            assert.equal(title.content, name);
+            assert.equal(description.content, window.ESPectreRoutes.get(name).description || '');
+            assert.equal(social.content, description.content);
+            assert.equal(twitterTitle.content, title.content);
+            assert.equal(twitterDescription.content, description.content);
+        }
+        assert.equal(context.pendingLiveDestination, '');
+        assert.deepEqual(actions, ['reset', 'image', 'resize', true, 'preview', 'fullscreen exit', 'route_change',
+            'chart', 'stop discovery', 'raw', 'route_change', 'settings', 'flash']);
+    });
+
+    it('defers navigation while a flash is active and only refreshes a live page on analytics consent', async () => {
+        const { context, document, window } = shell();
+        const actions = [];
+        context.route = 'tool-flash';
+        context.applyRoute = () => {};
+        window.flashInit = () => {};
+        window.flashRouteLeave = () => false;
+        context.cfgRefreshDevice = () => {};
+        await context.prepareRouteContent(context.route);
+        context.navigateToRoute('guides');
+        assert.equal(context.route, 'tool-flash');
+        assert.equal(window.location.pathname, window.ESPectreRoutes.get('tool-flash').staticPath);
+        Object.assign(context, {
+            conn: { mode: 'direct', readyState: 'online' }, directClient: {},
+            monitor: { readyState: 'running' }, markToolReady: state => actions.push(state),
+            flashRefresh: () => actions.push('flash'), cfgRefreshDevice: () => actions.push('read'),
+        });
+        window.trackRouteView = (route, options) => actions.push([route, options.sendPageView]);
+        window.cfgRefreshDevice = context.cfgRefreshDevice;
+        window.markMonitorReady = state => actions.push(state);
+        document.dispatchEvent(new Event('espectre:analytics-enabled'));
+        await settled();
+        assert.deepEqual(actions, [['tool-flash', false], 'online', 'running', 'read', 'flash']);
+        window.flashRouteLeave = () => true;
+        context.navigateToRoute('guides');
+        assert.equal(context.route, 'guides');
     });
 });
 

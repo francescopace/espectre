@@ -8,8 +8,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createContext, runInContext, runInNewContext } from 'node:vm';
-import { browserSupportSource, index, routeManifest, runSiteScript, toolContent, toolFragments } from './fixtures/site_test_helpers.mjs';
+import { createContext, runInContext } from 'node:vm';
+import { index, routeManifest, runSiteScript, toolContent, toolFragments } from './fixtures/site_test_helpers.mjs';
 
 describe('website accessibility and UX contracts', () => {
     it('exposes navigation controls and live status regions', () => {
@@ -97,10 +97,20 @@ describe('website accessibility and UX contracts', () => {
     it('enforces the supported browser capability matrix', async () => {
         const detect = (navigator) => {
             const context = { window: { navigator } };
-            runInNewContext(browserSupportSource, context);
+            runSiteScript('docs/web/assets/js/browser-support.js', createContext(context));
             return context.window.ESPectreBrowserSupport.current;
         };
         const serial = { requestPort() {} };
+        const edge = detect({
+            userAgent: 'Mozilla/5.0 Chrome/151.0 Safari/537.36 Edg/151.4',
+            userAgentData: { platform: 'Windows', mobile: false }, serial,
+        });
+        assert.equal(edge.browser, 'edge');
+        assert.equal(edge.browserVersion, '151.4');
+        assert.equal(edge.operatingSystem, 'windows');
+        assert.equal(edge.flash, true);
+        assert.equal(detect({ userAgentData: { mobile: true }, serial }).flash, false);
+        assert.equal(detect(undefined).flash, false);
         assert.equal(detect({ userAgent: 'Chrome', platform: 'Linux x86_64', serial }).flash, true);
         assert.equal(detect({ userAgent: 'Chrome Android Mobile', platform: 'Linux armv8', serial }).flash, false);
         assert.equal(detect({ userAgent: 'CriOS iPhone Mobile', platform: 'iPhone', serial }).flash, false);
@@ -121,7 +131,7 @@ describe('website accessibility and UX contracts', () => {
             query: async ({ name }) => ({ state: name === 'local-network' ? 'denied' : 'prompt' }),
         };
         const context = { window: { navigator: { permissions } } };
-        runInNewContext(browserSupportSource, context);
+        runSiteScript('docs/web/assets/js/browser-support.js', createContext(context));
         assert.equal(
             await context.window.ESPectreBrowserSupport.localNetworkAccessState(context.window.navigator),
             'denied'
@@ -130,5 +140,14 @@ describe('website accessibility and UX contracts', () => {
             await context.window.ESPectreBrowserSupport.localNetworkAccessState({}),
             'unavailable'
         );
+        const { localNetworkAccessState } = context.window.ESPectreBrowserSupport;
+        const queries = [];
+        assert.equal(await localNetworkAccessState({ permissions: { async query({ name }) {
+            queries.push(name);
+            if (name === 'local-network') throw new TypeError();
+            return { state: 'prompt' };
+        } } }), 'prompt');
+        assert.deepEqual(queries, ['local-network', 'local-network-access']);
+        assert.equal(await localNetworkAccessState({ permissions: { query: async () => ({}) } }), 'unavailable');
     });
 });

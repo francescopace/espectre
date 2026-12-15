@@ -110,6 +110,21 @@ jobs:
       - name: Audit website dependencies
         run: npm --prefix docs/web audit --package-lock-only --include=dev --audit-level=low
       
+      - name: Select comparison base for web coverage
+        env:
+          PUSH_DELETED: ${{ github.event.deleted || false }}
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref_type == 'branch' && !github.event.created && !github.event.forced && github.event.before) || '' }}
+        run: |
+          if [[ "$PUSH_DELETED" == true ]]; then
+            # A deletion introduces no changes and the deleted tip may be unreachable.
+            BASE=HEAD
+          elif [[ -z "$BASE" && "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" != main && "$GITHUB_REF_NAME" != develop ]] &&
+               git rev-parse --verify --quiet origin/develop >/dev/null; then
+            # A new or rewritten feature branch may contain multiple commits.
+            BASE=$(git merge-base HEAD origin/develop)
+          fi
+          echo "WEB_COVERAGE_BASE=${BASE:-HEAD^}" >> "$GITHUB_ENV"
+
       - name: Build and verify Pages tree
         uses: ./.github/actions/build-pages
         env:

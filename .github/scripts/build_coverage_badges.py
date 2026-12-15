@@ -56,12 +56,15 @@ def _load_minimums(kind: str, thresholds_path: Path) -> dict[str, float]:
     policy = json.loads(thresholds_path.read_text(encoding="utf-8"))
     if policy.get("version") != 1:
         raise ValueError("unsupported coverage threshold schema")
-    minimums = (
-        policy["segments"]["runtime"]
-        if kind == "cpp-runtime"
-        else policy["minimums"]
-    )
+    if kind == "cpp-runtime":
+        minimums = policy["segments"]["runtime"]
+    else:
+        minimums = policy["minimums"]
     return {metric: float(value) for metric, value in minimums.items()}
+
+
+def _web_checks_failed(report_path: Path) -> bool:
+    return "Web coverage checks failed." in report_path.read_text(encoding="utf-8").splitlines()
 
 
 def build_badge(kind: str, report_path: Path, thresholds_path: Path) -> dict:
@@ -73,6 +76,8 @@ def build_badge(kind: str, report_path: Path, thresholds_path: Path) -> dict:
     passed = all(
         metrics[metric] + 1e-9 >= minimum for metric, minimum in minimums.items()
     )
+    if kind == "web" and _web_checks_failed(report_path):
+        passed = False
     return {
         "subject": BADGE_LABELS[kind],
         "status": f"{metrics['lines']:.2f}%",
@@ -111,7 +116,13 @@ def main() -> int:
                     passed = metrics[metric] + 1e-9 >= minimums[metric]
                     summary.write(f"| {metric} | {metrics[metric]:.2f}% | {minimums[metric]:.2f}% | "
                                   f"{'Pass' if passed else 'Below threshold'} |\n")
-            summary.write("\nUses the existing coverage scope and thresholds; no branch comparison.\n")
+            if args.kind == "web":
+                summary.write("\nThese totals cover all first-party browser scripts. "
+                              "CI also checks individual protected scripts and changed lines.\n")
+                if _web_checks_failed(args.report):
+                    summary.write("\n**Web checks failed.** See the web test log for details.\n")
+            else:
+                summary.write("\nUses the existing coverage scope and thresholds; no branch comparison.\n")
     print(args.output)
     return 0
 

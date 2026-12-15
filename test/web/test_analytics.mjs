@@ -8,18 +8,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { read, routeManifest, runSiteScript } from './fixtures/site_test_helpers.mjs';
 
-const analyticsSource = readFileSync(
-    new URL('../../docs/web/assets/js/analytics.js', import.meta.url), 'utf8'
-);
-const routeRegistrySource = readFileSync(
-    new URL('../../docs/web/assets/js/route-registry.js', import.meta.url), 'utf8'
-);
-const routeManifest = JSON.parse(readFileSync(
-    new URL('../../docs/web/routes.json', import.meta.url), 'utf8'
-));
 const testExports = `
 globalThis.__analyticsTest = {
     analyticsAllowedHere, applyConsent, commitConsent, disableAnalytics, enableAnalytics, getRouteTitle, getSiteSection,
@@ -102,7 +93,9 @@ function analyticsContext({
         window, globalThis: null
     });
     context.globalThis = context;
-    vm.runInContext(routeRegistrySource + analyticsSource + testExports, context);
+    runSiteScript('docs/web/assets/js/route-registry.js', context);
+    runSiteScript('docs/web/assets/js/analytics.js', context);
+    vm.runInContext(testExports, context);
     return {
         api: context.__analyticsTest,
         sitePolicy: context.window.ESPectreSite,
@@ -231,6 +224,7 @@ describe('analytics privacy boundary', () => {
             ['autotune_applied', { traffic_generator_mode: 'dns_tcp', csi_sample_spacing: 'distinct' }],
             ['firmware_usb_result', { result: 'cancelled', stage: 'port_selection', flow: 'flash' }],
             ['wifi_provision_result', { result: 'failure', stage: 'provision', error_type: 'NetworkError' }],
+            ['configure_change', { action: 'update_mqtt', result: 'failure', error_type: 'NetworkError' }],
             ['tool_load_error', { tool_name: 'game', stage: 'script', error_type: 'TypeError' }],
             ['local_discovery', { method: 'target', result: 'empty', network_permission: 'granted' }],
             ['firmware_install_result', { stage: 'download', result: 'failure', error_type: 'FirmwareSignatureError', firmware_version: '3.0.0-rc3' }]
@@ -262,6 +256,25 @@ describe('analytics privacy boundary', () => {
             assert.equal(api.sanitizeAnalyticsEvent('tool_connection', { transport }).transport, transport);
         }
         assert.equal(api.sanitizeAnalyticsEvent('tool_connection', { transport: '192.168.1.1' }).transport, 'unknown');
+    });
+
+    it('keeps build channels stable and drops malformed discovery and link metadata', () => {
+        const { api } = analyticsContext();
+        const sanitize = api.sanitizeAnalyticsEvent;
+        for (const [value, expected] of [
+            ['v3.2.0-main', '3.2.0-main'], ['3.2.0-develop', '3.2.0-develop'],
+            ['3.2.0-rc100', 'unknown'], [42, 'unknown'], ['3.2.0-' + '1'.repeat(60), 'unknown'],
+        ]) {
+            assert.equal(sanitize('firmware_catalog', { firmware_version: value }).firmware_version, expected);
+        }
+        assert.deepEqual({ ...sanitize('local_discovery', []) }, {});
+        assert.deepEqual({ ...sanitize('local_discovery', { method: 1, truncated: 'yes', error_type: {} }) },
+            { method: 'unknown', error_type: 'unknown' });
+        assert.equal(sanitize('local_discovery', { truncated: false }).truncated, false);
+        for (const link_text of [42, '  ']) {
+            assert.deepEqual({ ...sanitize('select_guide', { guide_name: 'invalid slug', link_text }) },
+                { guide_name: 'unknown' });
+        }
     });
 
     it('allows the documented tool contract and rejects device-controlled analytics data', () => {
@@ -509,7 +522,7 @@ describe('analytics route metadata', () => {
 
 describe('analytics automatic events', () => {
     it('records the commercial contact action only with consent and without email data', async () => {
-        const fragment = readFileSync(new URL('../../docs/web/content/licensing.html', import.meta.url), 'utf8');
+        const fragment = read('docs/web/content/licensing.html');
         const anchor = fragment.match(/<a\b[^>]*\bdata-analytics-contact="commercial"[^>]*>/)?.[0];
         assert.ok(anchor, 'The commercial contact action must expose its analytics intent');
         const href = anchor.match(/\bhref="([^"]+)"/)?.[1];
@@ -587,6 +600,19 @@ describe('analytics automatic events', () => {
         dispatchLink('https://espectre.dev/#sdk-api');
         assert.equal(window.dataLayer.at(-1)[1], 'select_documentation');
         assert.equal(window.dataLayer.at(-1)[2].document_name, 'api');
+        for (const [path, event, field, value] of [
+            ['/guides/setup/', 'select_guide', 'guide_name', 'setup'],
+            ['/sdk/api/', 'select_documentation', 'document_name', 'api'],
+        ]) {
+            dispatchLink(new URL(path, routeManifest.siteOrigin).href);
+            assert.equal(window.dataLayer.at(-1)[1], event);
+            assert.equal(window.dataLayer.at(-1)[2][field], value);
+        }
+        const before = window.dataLayer.length;
+        dispatchLink('https://other.invalid/guides/setup/');
+        dispatchLink('https://other.invalid/sdk/api/');
+        click({ target: { closest: () => null } });
+        assert.equal(window.dataLayer.length, before);
         consentBanner.hidden = true;
         assert.equal(dispatchLink('/privacy/#cookie-settings', { cookieSettings: true }), true);
         assert.equal(consentBanner.hidden, false);

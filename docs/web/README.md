@@ -127,10 +127,15 @@ CI tests and builds the website. Publication workflows stage the firmware and SD
 
 ## Tests
 
-Run the web tests from the repository root; they need no hardware:
+Run the web tests from the repository root with Node.js 22. The coverage check also uses Python 3 and Git. Both commands run without hardware.
 
 ```bash
-node --test --test-reporter=dot test/web/*.mjs
+./test/web/run_tests.sh
+./test/web/run_coverage.sh
 ```
+
+The web badge reports line coverage across every JavaScript module under `docs/web/assets/js/`. The coverage check fails if any module is missing from the report or has no executed lines. When loading scripts in a test VM, run the full source with its real filename so Node can attribute coverage to the correct file.
+
+The same [coverage thresholds](../../test/web/coverage-thresholds.json) apply to the whole site and to each of three modules individually (Direct, firmware verification, and Device settings). CI also checks line coverage across all changes. Locally, the comparison includes staged, unstaged, and new scripts relative to `HEAD`. Set `WEB_COVERAGE_BASE` to compare against another revision. CI uses the pull request base or the previous push tip. For new or rewritten feature branches, it uses the common ancestor with `origin/develop` when available. Deleting a branch or tag introduces no changed lines, so CI compares against `HEAD`. Other runs fall back to the parent commit.
 
 For visual changes, rebuild the affected pages and check them in a browser. Firmware staging is separate from the test run.

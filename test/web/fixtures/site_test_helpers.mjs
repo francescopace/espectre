@@ -13,10 +13,10 @@ import vm from 'node:vm';
 export const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
 
 /** Run a site script with its real file URL so test coverage attributes it. */
-export const runSiteScript = (path, context) => vm.runInContext(
+export const runSiteScript = (path, context, { importModuleDynamically } = {}) => vm.runInContext(
     read(path),
     context,
-    { filename: fileURLToPath(new URL(`../../../${path}`, import.meta.url)) }
+    { filename: fileURLToPath(new URL(`../../../${path}`, import.meta.url)), importModuleDynamically }
 );
 
 export const index = read('docs/web/index.html');
@@ -34,9 +34,6 @@ export const app = [
     'app.js',
 ].map((name) => read(`docs/web/assets/js/${name}`)).join('\n');
 export const directProtocol = read('docs/web/assets/js/espectre-direct.js');
-export const browserSupportSource = read('docs/web/assets/js/browser-support.js');
-export const routeBootstrap = read('docs/web/assets/js/route-bootstrap.js');
-export const routeRegistry = read('docs/web/assets/js/route-registry.js');
 export const routeManifest = JSON.parse(read('docs/web/routes.json'));
 
 /** Load the full router, then attach test doubles for the surrounding tool UI. */

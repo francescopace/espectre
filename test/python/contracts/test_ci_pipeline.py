@@ -205,6 +205,38 @@ def test_web_coverage_gate_uses_canonical_thresholds() -> None:
     assert "if: always() && hashFiles('.cache/reports/coverage/coverage-web.json') != ''" in build_site
 
 
+@pytest.mark.parametrize(
+    ("deleted", "base", "expected"),
+    [
+        (True, "a" * 40, "HEAD"),
+        (True, "", "HEAD"),
+        (False, "b" * 40, "b" * 40),
+        (False, "", "HEAD^"),
+    ],
+)
+def test_web_coverage_base_on_push(tmp_path: Path, deleted: bool, base: str, expected: str) -> None:
+    workflow = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test-site"]["steps"]
+    step = next(s for s in steps if "WEB_COVERAGE_BASE=" in s.get("run", ""))
+    github_env = tmp_path / "github-env"
+    subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=REPO_ROOT,
+        env={
+            **os.environ,
+            "GITHUB_ENV": str(github_env),
+            "GITHUB_REF_TYPE": "branch" if base else "tag",
+            "GITHUB_REF_NAME": "main",
+            "BASE": base,
+            "PUSH_DELETED": str(deleted).lower(),
+        },
+        check=True,
+    )
+    assert github_env.read_text(encoding="utf-8").strip() == f"WEB_COVERAGE_BASE={expected}"
+    if deleted:
+        assert step["env"]["PUSH_DELETED"] == "${{ github.event.deleted || false }}"
+
+
 def test_cd_publishes_stable_coverage_badge_endpoints() -> None:
     workflow = (WORKFLOWS_DIR / "cd.yml").read_text(encoding="utf-8")
     validator = (SCRIPTS_DIR / "validate_publication_source.cjs").read_text(encoding="utf-8")
