@@ -40,7 +40,8 @@ wifi:
 
 captive_portal:
 
-# ESP32-S2 supports standard Improv provisioning through the serial port.
+# USB CDC provisioning requires ESPHome 2026.12.0b4 or later. The external
+# component checks this separately so UART0 can still use earlier versions.
 improv_serial:
   next_url: "https://espectre.dev/tools/device-settings/?target={{ip_address}}"
 

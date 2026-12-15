@@ -399,9 +399,11 @@ else
         exit 1
     fi
 
+    # USB CDC and host builds can give lambdas on different lines the same
+    # generated name. Keep each location and its own execution count.
     gcovr --root "$WORKSPACE_ROOT" \
           --filter "$WORKSPACE_ROOT/src/.*" \
-          --exclude '.*test.*' \
+          --merge-mode-functions=separate \
           --exclude-noncode-lines \
           --gcov-ignore-parse-errors=all \
           --print-summary \

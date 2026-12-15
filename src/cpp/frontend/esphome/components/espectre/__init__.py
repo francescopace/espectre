@@ -20,13 +20,14 @@ import re
 from esphome import git
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import logger, sensor, binary_sensor, button, number, select, switch, text, text_sensor, wifi
+from esphome.components import sensor, binary_sensor, button, number, select, switch, text, text_sensor, wifi
 from esphome.components.esp32 import (
     add_idf_component,
     add_idf_sdkconfig_option,
     const as esp32_const,
     get_esp32_variant,
 )
+from esphome.components.logger import USB_CDC
 from esphome.components.wifi import CONF_BAND_MODE
 from esphome.const import (
     CONF_COMPONENTS,
@@ -39,6 +40,7 @@ from esphome.const import (
     CONF_REF,
     CONF_SOURCE,
     CONF_TYPE,
+    CONF_UART_ID,
     CONF_URL,
     CONF_VERSION,
     CONF_WIFI,
@@ -52,8 +54,10 @@ from esphome.const import (
     ICON_PULSE,
     DEVICE_CLASS_SIGNAL_STRENGTH,
     TYPE_GIT,
+    __version__ as ESPHOME_VERSION,
 )
-from esphome.core import CORE, CoroPriority, coroutine_with_priority
+from esphome.core import CORE, Version
+import esphome.final_validate as fv
 
 DEPENDENCIES = ["logger", "wifi"]
 AUTO_LOAD = ["sensor", "binary_sensor", "button", "number", "select", "switch", "text", "text_sensor", "mdns"]
@@ -495,30 +499,29 @@ def _validate_capture_profile(config):
     return config
 
 
-FINAL_VALIDATE_SCHEMA = _validate_capture_profile
+def _validate_improv_console(config):
+    if get_esp32_variant() != esp32_const.VARIANT_ESP32S2:
+        return config
+    full_config = fv.full_config.get()
+    improv = full_config.get("improv_serial")
+    if improv is None or CONF_UART_ID in improv or full_config[CONF_LOGGER][CONF_HARDWARE_UART] != USB_CDC:
+        return config
+
+    # ESPHome orders suffixes lexically, so a min_version of 2026.12.0b4
+    # would reject both the stable 2026.12.0 release and beta 10.
+    version = Version.parse(ESPHOME_VERSION)
+    release = (version.major, version.minor, version.patch)
+    if release < (2026, 12, 0) or (
+        release == (2026, 12, 0) and version.extra in {"dev", "b0", "b1", "b2", "b3"}
+    ):
+        raise cv.Invalid(
+            "ESP32-S2 USB CDC Improv Serial requires ESPHome 2026.12.0b4 or later "
+            "to send complete replies. For a USB-to-UART bridge, set logger.hardware_uart to UART0."
+        )
+    return config
 
 
-def _uses_tinyusb_primary_console():
-    """Return whether the selected CDC console lacks reset-capable USB JTAG."""
-    logger_config = CORE.config[CONF_LOGGER]
-    if logger_config[CONF_HARDWARE_UART] != logger.USB_CDC:
-        return False
-    try:
-        logger.uart_selection(logger.USB_SERIAL_JTAG)
-    except cv.Invalid:
-        return True
-    return False
-
-
-@coroutine_with_priority(CoroPriority.WORKAROUNDS)
-async def _configure_tinyusb_primary_console():
-    """Override the ESPHome logger's ROM CDC selection after component setup."""
-    add_idf_sdkconfig_option("CONFIG_ESP_CONSOLE_USB_CDC", False)
-    add_idf_sdkconfig_option("CONFIG_ESP_CONSOLE_NONE", True)
-    add_idf_sdkconfig_option("CONFIG_ESPECTRE_TINYUSB_PRIMARY_CONSOLE", True)
-    add_idf_sdkconfig_option("CONFIG_TINYUSB_CDC_ENABLED", True)
-    # Match the ESP32-S2 ROM CDC serial so macOS preserves the device path.
-    add_idf_sdkconfig_option("CONFIG_TINYUSB_DESC_SERIAL_STRING", "0")
+FINAL_VALIDATE_SCHEMA = cv.All(_validate_capture_profile, _validate_improv_console)
 
 
 def _frontend_ref_version() -> str | None:
@@ -562,15 +565,6 @@ async def to_code(config):
     wifi.request_wifi_ip_state_listener()
     wifi.request_wifi_connect_state_listener()
     wifi.enable_runtime_roaming_suppression()
-
-    if _uses_tinyusb_primary_console():
-        # ESP-IDF's ROM CDC can enumerate without providing a reliable
-        # bidirectional application channel. ESPHome selects the logger UART
-        # itself. Route its CDC operations and Improv Serial through TinyUSB.
-        CORE.add_job(_configure_tinyusb_primary_console)
-        cg.add_define("CONFIG_ESP_CONSOLE_USB_CDC", 1)
-        cg.add_define("USE_LOGGER_USB_CDC")
-        cg.add_define("USE_LOGGER_UART_SELECTION_USB_CDC")
 
     var = cg.new_Pvariable(config[CONF_ID], MOTION_HITS_MAX)
     await cg.register_component(var, config)

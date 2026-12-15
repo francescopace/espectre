@@ -13,7 +13,11 @@ After flashing, configure Wi-Fi with one of these provisioning paths:
 | USB | Use Improv Serial with `./espectre provision --ssid MyNetwork` or any Improv Serial-compatible web flasher, such as the [ESPectre web flasher](https://espectre.dev/tools/flash/) |
 | Captive portal | Connect to the `ESPectre Fallback` network and finish setup in the browser |
 
-The examples keep the SSID, password, and BSSID out of YAML. After provisioning, Improv Serial returns a link to Device settings. On ESP32-S2, the logger and Improv Serial share the TinyUSB console.
+The examples keep the SSID, password, and BSSID out of YAML. After provisioning, Improv Serial returns a link to Device settings.
+
+On ESP32-S2, Improv Serial uses the ESPHome logger's USB CDC console by default. The external component requires ESPHome 2026.12.0b4 or later for this configuration because earlier versions can truncate Improv replies. For a board connected through a USB-to-UART bridge, set `logger.hardware_uart` to `UART0`. UART provisioning has no additional version requirement.
+
+If a previous build still lists `espressif/esp_tinyusb` in its generated dependency lockfile, run `./espectre esphome build --chip s2 --clean` once from the repository root.
 
 Once Wi-Fi is set up, Home Assistant discovers the device through ESPHome.
 

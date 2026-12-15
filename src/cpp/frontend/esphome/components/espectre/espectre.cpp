@@ -26,7 +26,6 @@
 
 #include "frontend_firmware_version.h"
 #include "frontend_loop_timer.h"
-#include "primary_console.h"
 #include "sdkconfig.h"
 
 #include <cctype>
@@ -57,12 +56,6 @@ bool bssid_equals(const std::string &left, const std::string &right) {
 }  // namespace
 
 void ESpectreComponent::setup() {
-  const esp_err_t console_result = espectre::initialize_primary_console();
-  if (console_result != ESP_OK) {
-    ESP_LOGE(TAG, "Primary console initialization failed: %s", esp_err_to_name(console_result));
-    this->mark_failed();
-    return;
-  }
   if (!::espectre::set_log_sink(make_esphome_log_sink())) {
     ESP_LOGE(TAG, "Failed to register the ESPHome log sink");
     this->mark_failed();

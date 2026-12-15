@@ -36,6 +36,10 @@ if(CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG)
     idf_component_optional_requires(PRIVATE esp_driver_usb_serial_jtag)
 endif()
 
+if(CONFIG_ESP_CONSOLE_USB_CDC)
+    idf_component_optional_requires(PRIVATE esp_usb_cdc_rom_console)
+endif()
+
 idf_component_get_property(espectre_mdns_dir espressif__mdns COMPONENT_DIR)
 target_include_directories(${COMPONENT_LIB} PRIVATE "${espectre_mdns_dir}/private_include")
 target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=mdns_priv_receive_action")

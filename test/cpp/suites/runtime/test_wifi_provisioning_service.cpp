@@ -16,6 +16,8 @@
 
 #include "device_config_store.h"
 #include "esp_event.h"
+#include "esp_log.h"
+#include "esp_private/usb_console.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "improv.h"
@@ -25,6 +27,50 @@
 #include "wifi_provisioning_service.h"
 
 using namespace espectre;
+
+namespace {
+
+struct CdcConsole {
+  std::vector<uint8_t> input;
+  std::vector<uint8_t> output;
+  bool busy{false};
+  vprintf_like_t log_sink{nullptr};
+};
+
+CdcConsole cdc;
+
+int write_console_log(const char *format, va_list) {
+  cdc.output.insert(cdc.output.end(), format, format + std::strlen(format));
+  return static_cast<int>(std::strlen(format));
+}
+
+void emit_console_log(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  cdc.log_sink(format, args);
+  va_end(args);
+}
+
+}  // namespace
+
+vprintf_like_t esp_log_set_vprintf(vprintf_like_t func) {
+  return std::exchange(cdc.log_sink, func);
+}
+
+ssize_t esp_usb_console_read_buf(char *buf, size_t size) {
+  const size_t count = std::min(size, cdc.input.size());
+  std::copy_n(cdc.input.begin(), count, buf);
+  cdc.input.erase(cdc.input.begin(), cdc.input.begin() + count);
+  return static_cast<ssize_t>(count);
+}
+
+ssize_t esp_usb_console_write_buf(const char *buf, size_t size) {
+  if (cdc.busy) return 0;
+  const size_t count = std::min<size_t>(64U, size);
+  cdc.output.insert(cdc.output.end(), buf, buf + count);
+  cdc.busy = count < size;
+  return static_cast<ssize_t>(count);
+}
 
 namespace {
 
@@ -473,6 +519,7 @@ void test_improv_serial_reports_info_and_completes_verified_provisioning(void) {
   std::vector<uint8_t> input;
   size_t input_position = 0U;
   std::vector<uint8_t> output;
+  bool tx_busy = false;
   ImprovSerialService service(
       [&input, &input_position](uint8_t *data, size_t capacity) {
         const size_t available = input.size() - input_position;
@@ -483,9 +530,12 @@ void test_improv_serial_reports_info_and_completes_verified_provisioning(void) {
         }
         return static_cast<int>(count);
       },
-      [&output](const uint8_t *data, size_t length) {
-        output.insert(output.end(), data, data + length);
-        return static_cast<int>(length);
+      [&output, &tx_busy](const uint8_t *data, size_t length) {
+        if (tx_busy) return 0;
+        const size_t count = std::min<size_t>(64U, length);
+        output.insert(output.end(), data, data + count);
+        tx_busy = count < length;
+        return static_cast<int>(count);
       });
   TEST_ASSERT_TRUE(service.setup(make_improv_wifi_config(&wifi_provisioning, &manager)));
 
@@ -499,6 +549,10 @@ void test_improv_serial_reports_info_and_completes_verified_provisioning(void) {
   output.clear();
   input = make_improv_rpc_frame(improv::GET_DEVICE_INFO);
   input_position = 0U;
+  service.loop();
+  // Both the device info and provisioning URL span multiple CDC packets.
+  TEST_ASSERT_TRUE(tx_busy);
+  tx_busy = false;
   service.loop();
   frames = parse_improv_frames(output);
   TEST_ASSERT_EQUAL(2U, frames.size());
@@ -546,6 +600,9 @@ void test_improv_serial_reports_info_and_completes_verified_provisioning(void) {
   output.clear();
   emit_got_ip(&manager);
   service.loop();
+  TEST_ASSERT_TRUE(tx_busy);
+  tx_busy = false;
+  service.loop();
   frames = parse_improv_frames(output);
   TEST_ASSERT_EQUAL(2U, frames.size());
   TEST_ASSERT_EQUAL_UINT8(improv::TYPE_CURRENT_STATE, frames[0].type);
@@ -554,6 +611,79 @@ void test_improv_serial_reports_info_and_completes_verified_provisioning(void) {
   TEST_ASSERT_EQUAL(1U, result.size());
   TEST_ASSERT_EQUAL_STRING("https://espectre.dev/tools/device-settings/?target=192.168.1.42", result[0].c_str());
   TEST_ASSERT_EQUAL_STRING(ssid.c_str(), wifi_provisioning.config().ssid.c_str());
+}
+
+void test_improv_cdc_excludes_logs_until_the_frame_completes_or_is_cancelled(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService provisioning(&manager);
+  TEST_ASSERT_EQUAL(ESP_OK, provisioning.setup_station(make_defaults()));
+  cdc = {};
+  esp_log_set_vprintf(write_console_log);
+  ImprovSerialService service;
+  TEST_ASSERT_TRUE(service.setup(make_improv_wifi_config(&provisioning, &manager, "esp32s2")));
+
+  cdc.output.clear();
+  cdc.input = make_improv_rpc_frame(improv::GET_DEVICE_INFO);
+  service.loop();
+  TEST_ASSERT_TRUE(cdc.busy);
+  const size_t partial_size = cdc.output.size();
+  emit_console_log("wifi: connected\n");
+  service.loop();
+  TEST_ASSERT_EQUAL(partial_size, cdc.output.size());
+  cdc.busy = false;
+  service.loop();
+  const auto frames = parse_improv_frames(cdc.output);
+  TEST_ASSERT_EQUAL(2U, frames.size());
+  const auto info = parse_improv_rpc_strings(frames[1], improv::GET_DEVICE_INFO);
+  TEST_ASSERT_EQUAL(6U, info.size());
+  TEST_ASSERT_EQUAL_STRING("esp32s2", info[2].c_str());
+
+  cdc.output.clear();
+  emit_console_log("ready\n");
+  TEST_ASSERT_EQUAL(6U, cdc.output.size());
+  cdc.input = make_improv_rpc_frame(improv::GET_DEVICE_INFO);
+  service.loop();
+  TEST_ASSERT_TRUE(cdc.busy);
+  service.shutdown();
+  TEST_ASSERT_TRUE(cdc.log_sink == write_console_log);
+  cdc.output.clear();
+  emit_console_log("stopped\n");
+  TEST_ASSERT_EQUAL(8U, cdc.output.size());
+
+  // The host is still stalled. No new frame has started, so logs can resume.
+  TEST_ASSERT_TRUE(service.setup(make_improv_wifi_config(&provisioning, &manager, "esp32s2")));
+  cdc.output.clear();
+  emit_console_log("retry\n");
+  TEST_ASSERT_EQUAL(6U, cdc.output.size());
+  cdc.busy = false;
+  service.loop();
+  TEST_ASSERT_EQUAL(2U, parse_improv_frames(cdc.output).size());
+}
+
+void test_improv_cdc_releases_console_ownership_on_destruction(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService provisioning(&manager);
+  TEST_ASSERT_EQUAL(ESP_OK, provisioning.setup_station(make_defaults()));
+  const auto config = make_improv_wifi_config(&provisioning, &manager, "esp32s2");
+  cdc = {};
+  esp_log_set_vprintf(write_console_log);
+  ImprovSerialService next;
+  {
+    ImprovSerialService first;
+    TEST_ASSERT_TRUE(first.setup(config));
+    cdc.input = make_improv_rpc_frame(improv::GET_DEVICE_INFO);
+    first.loop();
+    TEST_ASSERT_TRUE(cdc.busy);
+    TEST_ASSERT_FALSE(next.setup(config));
+    const size_t partial_size = cdc.output.size();
+    emit_console_log("still in progress\n");
+    TEST_ASSERT_EQUAL(partial_size, cdc.output.size());
+  }
+  TEST_ASSERT_TRUE(cdc.log_sink == write_console_log);
+  cdc.busy = false;
+  cdc.output.clear();
+  TEST_ASSERT_TRUE(next.setup(config));
+  TEST_ASSERT_EQUAL(2U, parse_improv_frames(cdc.output).size());
 }
 
 void test_improv_serial_flushes_partial_writes_without_blocking(void) {
@@ -889,6 +1019,8 @@ int process(void) {
   RUN_TEST(test_wifi_provisioning_stages_standard_improv_credentials_without_radio_lock);
   RUN_TEST(test_wifi_provisioning_rejects_overlapping_direct_and_improv_candidates);
   RUN_TEST(test_improv_serial_reports_info_and_completes_verified_provisioning);
+  RUN_TEST(test_improv_cdc_excludes_logs_until_the_frame_completes_or_is_cancelled);
+  RUN_TEST(test_improv_cdc_releases_console_ownership_on_destruction);
   RUN_TEST(test_improv_serial_flushes_partial_writes_without_blocking);
   RUN_TEST(test_improv_serial_identity_mode_exposes_only_matter_identity_and_onboarding);
   RUN_TEST(test_wifi_provisioning_bssid_command_preserves_credentials);

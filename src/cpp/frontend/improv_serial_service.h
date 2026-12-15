@@ -51,6 +51,9 @@ class ImprovSerialService {
 
   explicit ImprovSerialService(ReadCallback read_callback = {},
                                WriteCallback write_callback = {});
+  ~ImprovSerialService() { shutdown(); }
+  ImprovSerialService(const ImprovSerialService &) = delete;
+  ImprovSerialService &operator=(const ImprovSerialService &) = delete;
 
   bool setup(ImprovSerialServiceConfig config);
   /** Read and process a bounded number of bytes without blocking. */

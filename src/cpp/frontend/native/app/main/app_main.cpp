@@ -25,7 +25,6 @@
 #include "frontend_firmware_version.h"
 #include "improv_serial_service.h"
 #include "ota_service_https.h"
-#include "primary_console.h"
 
 static const char *TAG = "espectre.native.app";
 
@@ -359,7 +358,6 @@ void request_wifi_recovery() {
 }  // namespace
 
 extern "C" void app_main() {
-  ESP_ERROR_CHECK(espectre::initialize_primary_console());
   if (!register_espectre_log_sink()) {
     ESP_LOGE(TAG, "Failed to register the Native log sink");
     return;

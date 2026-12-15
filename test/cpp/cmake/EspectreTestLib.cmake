@@ -131,6 +131,10 @@ add_library(espectre_runtime_testlib STATIC
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_provisioning_service.cpp"
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_bssid_pin_service.cpp"
 )
+# Exercise the ROM CDC path with the host USB and logging mocks.
+set_source_files_properties("${ESPECTRE_FRONTEND_ROOT}/improv_serial_service.cpp"
+    PROPERTIES COMPILE_DEFINITIONS "ESP_PLATFORM=1;CONFIG_ESP_CONSOLE_USB_CDC=1"
+)
 target_link_libraries(espectre_runtime_testlib
     PUBLIC
         espectre_core_testlib

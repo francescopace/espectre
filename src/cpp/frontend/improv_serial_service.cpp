@@ -26,6 +26,11 @@
 #include <driver/usb_serial_jtag.h>
 #include <driver/usb_serial_jtag_vfs.h>
 #include <hal/usb_serial_jtag_ll.h>
+#elif defined(ESP_PLATFORM) && CONFIG_ESP_CONSOLE_USB_CDC
+#include <atomic>
+#include <cstdio>
+#include <esp_log.h>
+#include <esp_private/usb_console.h>
 #elif defined(ESP_PLATFORM) && CONFIG_ESP_CONSOLE_UART
 #include <driver/uart.h>
 #include <driver/uart_vfs.h>
@@ -42,6 +47,38 @@ static const char *const TAG = "espectre.improv";
 constexpr size_t kMaxReadBytesPerLoop = 128U;
 #else
 constexpr size_t kMaxReadBytesPerLoop = 64U;
+#endif
+
+#if defined(ESP_PLATFORM) && CONFIG_ESP_CONSOLE_USB_CDC
+// The ROM CDC driver shares one TX buffer with stdout. The single Improv
+// producer can resume a partial frame on a later loop. Log tasks must never
+// wait for the host or insert text into that frame.
+std::atomic_flag cdc_busy = ATOMIC_FLAG_INIT;
+std::atomic<vprintf_like_t> cdc_log_sink{&std::vprintf};
+const ImprovSerialService *cdc_owner = nullptr;
+bool cdc_partial = false;
+
+int cdc_log_printf(const char *format, va_list args) {
+  if (cdc_busy.test_and_set(std::memory_order_acquire)) return 0;
+  const int result = cdc_log_sink.load()(format, args);
+  cdc_busy.clear(std::memory_order_release);
+  return result;
+}
+
+int write_cdc_response(const uint8_t *data, size_t length) {
+  if (!cdc_partial && cdc_busy.test_and_set(std::memory_order_acquire)) return 0;
+  size_t written = 0;
+  while (written < length) {
+    const auto count = esp_usb_console_write_buf(
+        reinterpret_cast<const char *>(data + written), length - written);
+    if (count <= 0) break;
+    written += static_cast<size_t>(count);
+  }
+  // A stalled first packet has no bytes on the wire and need not mute logs.
+  cdc_partial = written < length && (cdc_partial || written > 0);
+  if (!cdc_partial) cdc_busy.clear(std::memory_order_release);
+  return static_cast<int>(written);
+}
 #endif
 
 }  // namespace
@@ -89,6 +126,14 @@ bool ImprovSerialService::setup(ImprovSerialServiceConfig config) {
     // Improv owns this console, so logs must not wait for a closed monitor.
     use_nonblocking_usb_log_output();
   }
+#elif defined(ESP_PLATFORM) && CONFIG_ESP_CONSOLE_USB_CDC
+  if (cdc_owner == this) shutdown();
+  // The ROM CDC VFS translates line endings, including bytes in binary frames.
+  if (!read_callback_) {
+    read_callback_ = [](uint8_t *data, size_t capacity) {
+      return static_cast<int>(esp_usb_console_read_buf(reinterpret_cast<char *>(data), capacity));
+    };
+  }
 #elif defined(ESP_PLATFORM) && CONFIG_ESP_CONSOLE_UART
   constexpr auto port = static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM);
   if (!write_callback_ && uart_vfs_dev_port_set_tx_line_endings(port, ESP_LINE_ENDINGS_LF) != 0) {
@@ -130,6 +175,14 @@ bool ImprovSerialService::setup(ImprovSerialServiceConfig config) {
     write_callback_ = [](const uint8_t *data, size_t length) {
       return usb_serial_jtag_write_bytes(data, length, 0);
     };
+#elif defined(ESP_PLATFORM) && CONFIG_ESP_CONSOLE_USB_CDC
+    if (cdc_owner != nullptr) {
+      ESPECTRE_LOGE(TAG, "The primary USB CDC console already has an Improv writer");
+      return false;
+    }
+    cdc_owner = this;
+    cdc_log_sink.store(esp_log_set_vprintf(cdc_log_printf));
+    write_callback_ = write_cdc_response;
 #else
     const int flags = fcntl(STDOUT_FILENO, F_GETFL, 0);
     if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) < 0) {
@@ -176,6 +229,15 @@ void ImprovSerialService::loop() {
 }
 
 void ImprovSerialService::shutdown() {
+#if defined(ESP_PLATFORM) && CONFIG_ESP_CONSOLE_USB_CDC
+  if (cdc_owner == this) {
+    esp_log_set_vprintf(cdc_log_sink.load());
+    if (cdc_partial) cdc_busy.clear(std::memory_order_release);
+    cdc_partial = false;
+    cdc_owner = nullptr;
+    write_callback_ = {};
+  }
+#endif
   setup_complete_ = false;
   provisioning_request_pending_ = false;
   receive_position_ = 0U;

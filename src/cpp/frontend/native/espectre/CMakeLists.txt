@@ -67,16 +67,8 @@ if(CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG)
     idf_component_optional_requires(PRIVATE esp_driver_usb_serial_jtag)
 endif()
 
-idf_component_optional_requires(PRIVATE esp_tinyusb espressif__esp_tinyusb)
-
-if(CONFIG_ESPECTRE_TINYUSB_PRIMARY_CONSOLE)
-    target_link_options(
-        ${COMPONENT_LIB}
-        INTERFACE
-            "LINKER:--wrap=esp_usb_console_available_for_read"
-            "LINKER:--wrap=esp_usb_console_read_buf"
-            "LINKER:--wrap=esp_usb_console_write_buf"
-    )
+if(CONFIG_ESP_CONSOLE_USB_CDC)
+    idf_component_optional_requires(PRIVATE esp_usb_cdc_rom_console)
 endif()
 
 idf_component_get_property(espectre_mdns_dir espressif__mdns COMPONENT_DIR)
@@ -85,4 +77,5 @@ target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=mdns_priv_receive_
 
 target_link_options(${COMPONENT_LIB} INTERFACE ${ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS})
 
+espectre_link_primary_console(${COMPONENT_LIB})
 espectre_link_emulator_csi_replay(${COMPONENT_LIB})

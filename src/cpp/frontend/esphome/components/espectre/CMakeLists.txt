@@ -24,7 +24,6 @@ include("${ESPECTRE_SDK_ROOT}/CMakeLists.txt")
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     target_sources(${COMPONENT_LIB} PRIVATE ${ESPECTRE_FRONTEND_COMMON_SOURCES})
     target_include_directories(${COMPONENT_LIB} PUBLIC "${ESPECTRE_FRONTEND_ROOT}")
-    idf_component_optional_requires(PRIVATE esp_tinyusb espressif__esp_tinyusb)
     # The primary console uses the USB Serial/JTAG driver API; Native and
     # Matter get it through `driver`, which ESPHome excludes from its builds.
     idf_component_optional_requires(PRIVATE esp_driver_usb_serial_jtag)
@@ -33,15 +32,6 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         # ESPHome excludes `driver`, so request the UART driver directly.
         idf_component_optional_requires(PRIVATE esp_driver_uart)
     endif()
+    espectre_link_primary_console(${COMPONENT_LIB})
     espectre_link_emulator_csi_replay(${COMPONENT_LIB})
-
-    if(CONFIG_ESPECTRE_TINYUSB_PRIMARY_CONSOLE)
-        target_link_options(
-            ${COMPONENT_LIB}
-            INTERFACE
-                "LINKER:--wrap=esp_usb_console_available_for_read"
-                "LINKER:--wrap=esp_usb_console_read_buf"
-                "LINKER:--wrap=esp_usb_console_write_buf"
-        )
-    endif()
 endif()

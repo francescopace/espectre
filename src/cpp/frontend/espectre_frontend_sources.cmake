@@ -52,6 +52,12 @@ set(ESPECTRE_FRONTEND_COMMON_SOURCES
     "${ESPECTRE_FRONTEND_ROOT}/primary_console.cpp"
 )
 
+function(espectre_link_primary_console component_lib)
+    if(CONFIG_IDF_TARGET_ESP32S2 AND CONFIG_ESP_CONSOLE_USB_CDC)
+        target_link_options(${component_lib} INTERFACE "LINKER:--wrap=cdc_acm_init")
+    endif()
+endfunction()
+
 set(ESPECTRE_FRONTEND_ESPHOME_SOURCES
     ${ESPECTRE_FRONTEND_COMMON_SOURCES}
     "${ESPECTRE_FRONTEND_ROOT}/esphome/components/espectre/esphome_log_sink.cpp"

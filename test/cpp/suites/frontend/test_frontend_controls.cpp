@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 #define private public
 #define protected public
 #include "detector_select.h"
@@ -29,15 +32,34 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/preferences.h"
 #include "direct_http_protocol.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_http_server.h"
+#include "esp_log.h"
 #include "esp_wifi.h"
 #include "frontend_runtime_shim.h"
 #include "mdns.h"
+#include "primary_console.h"
 #include "runtime_direct_http_bridge.h"
 
 using namespace esphome::espectre_component;
 
 namespace {
+
+struct UsbConsole {
+  vprintf_like_t sink{nullptr};
+  std::vector<std::string> writes;
+  TickType_t max_wait{0};
+  bool busy{false};
+};
+
+UsbConsole usb_console;
+
+void emit_log(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  usb_console.sink(format, args);
+  va_end(args);
+}
 
 class ESpectreComponentProbe : public ESpectreComponent {
  public:
@@ -101,6 +123,19 @@ void complete_wifi_bssid_reconnect(ESpectreComponentProbe *component,
 
 }  // namespace
 
+vprintf_like_t esp_log_set_vprintf(vprintf_like_t func) {
+  return std::exchange(usb_console.sink, func);
+}
+
+bool usb_serial_jtag_is_driver_installed() { return true; }
+
+int usb_serial_jtag_write_bytes(const void *data, size_t size, TickType_t wait_ticks) {
+  usb_console.max_wait = std::max(usb_console.max_wait, wait_ticks);
+  if (usb_console.busy) return 0;
+  usb_console.writes.emplace_back(static_cast<const char *>(data), size);
+  return static_cast<int>(size);
+}
+
 void setUp(void) {
   frontend_runtime_shim::reset();
   httpd_mock_reset();
@@ -113,6 +148,35 @@ void setUp(void) {
 }
 
 void tearDown(void) {}
+
+void test_usb_console_writes_complete_lines_without_waiting_and_recovers_after_truncation(void) {
+  usb_console = {};
+  ::espectre::use_nonblocking_usb_log_output();
+  TEST_ASSERT_TRUE(usb_console.sink != nullptr);
+  emit_log("prefix ");
+  emit_log("value %d", 42);
+  TEST_ASSERT_TRUE(usb_console.writes.empty());
+  emit_log("%s\n", LOG_ANSI_COLOR_RESET);
+  TEST_ASSERT_EQUAL(1U, usb_console.writes.size());
+  TEST_ASSERT_TRUE(usb_console.writes.back() == std::string("prefix value 42") + LOG_ANSI_COLOR_RESET + "\n");
+
+  usb_console.busy = true;
+  emit_log("drop while busy\n");
+  usb_console.busy = false;
+  const std::string long_message(1024, 'x');
+  emit_log("%s", long_message.c_str());
+  emit_log("discard this tail");
+  emit_log("\n");
+  TEST_ASSERT_EQUAL(2U, usb_console.writes.size());
+  const auto &truncated = usb_console.writes.back();
+  TEST_ASSERT_TRUE(truncated.size() > 1 && truncated.size() < long_message.size());
+  TEST_ASSERT_EQUAL(long_message.substr(0, truncated.size() - 1) + "\n", truncated);
+
+  emit_log("next line\n");
+  TEST_ASSERT_EQUAL(3U, usb_console.writes.size());
+  TEST_ASSERT_EQUAL_STRING("next line\n", usb_console.writes.back().c_str());
+  TEST_ASSERT_EQUAL(0U, usb_console.max_wait);
+}
 
 void test_espectre_component_setup_uses_mock_runtime_snapshot(void) {
   frontend_runtime_shim::state.snapshot.threshold = 4.5f;
@@ -1257,6 +1321,7 @@ void test_esphome_component_suppresses_roaming_scans_with_or_without_a_pin(void)
 
 int process(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_usb_console_writes_complete_lines_without_waiting_and_recovers_after_truncation);
   RUN_TEST(test_espectre_component_setup_uses_mock_runtime_snapshot);
   RUN_TEST(test_espectre_component_direct_api_can_be_disabled);
   RUN_TEST(test_espectre_component_setup_marks_failed_when_runtime_setup_fails);

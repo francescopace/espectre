@@ -1,7 +1,7 @@
 # Python dependencies for ESPectre
 
 # ESPHome build workflow
-esphome==2026.12.0b3
+esphome==2026.12.0b4
 aioesphomeapi==46.34.0  # required by ESPHome
 esptool==5.7.0          # required by ESPHome
 cryptography==50.0.2    # required by ESPHome; firmware and release catalog signatures

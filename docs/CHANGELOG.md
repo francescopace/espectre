@@ -39,7 +39,7 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
 - **Wi-Fi Raw recovery.** The `wifi_raw` generator pauses when the station disconnects, stops, or reassociates. It rebuilds the frame using the current connection before resuming. This reduces transmission errors during band changes, radio restarts, and roaming. A send already in progress can still fail.
 - **ESP32-S2 startup.** On ESP-IDF 6.1.1 with Log V2, the SDK component and Native route early logs through ROM so the device can boot before the heap is ready. This also covers the SDK example. Projects that use the SDK source lists directly can call `espectre_apply_s2_log_v2_fix()` after `idf_component_register()`.
-- **ESP32-S2 USB.** The external component now lets ESPHome select the logger UART. This fixes a build error with ESPHome 2026.12.
+- **ESP32-S2 USB.** Native and the ESPHome external component now use the chip's ROM USB CDC console by default. Both drop the TinyUSB dependency. Native keeps ESP-IDF logs out of multi-packet Improv replies. ESPHome selects the logger UART, fixing a build error with 2026.12. The external component requires ESPHome 2026.12.0b4 or later when Improv shares the USB CDC console.
 - **ESPHome motion after reboot.** The external component reports **Motion Detected** as soon as sensing is ready. In an empty room, Home Assistant now shows `off` without waiting for the first movement.
 - **ESPHome S3 examples.** Device Builder imports the LED, Touch LCD, or Web Server configuration that the device runs. The LED shows the first motion reading, including green for an idle room.
 - **CYD-C5 display.** The header follows the active detection profile. The graph records every published movement score, including repeated values and peaks between screen refreshes.
@@ -58,7 +58,7 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 - **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports require a connected device.
 - **Website performance.** Loading browser tools on demand cuts initial homepage JavaScript by 47% before compression.
 - **Browser accessibility.** Improved keyboard navigation, confirmation dialogs for destructive actions, progress indicators, and text input. You can simulate motion with the keyboard in Monitor and Theremin.
-- **Firmware builds.** Native, Matter, and all six Micro-ESPectre targets now use ESP-IDF 6.1.1. Micro-ESPectre's automatic backend skips incompatible local installations before trying Docker. CI also tests Arduino-ESP32 4.0.0. Development builds use ESPHome 2026.12.0b3.
+- **Firmware builds.** Native, Matter, and all six Micro-ESPectre targets now use ESP-IDF 6.1.1. Micro-ESPectre's automatic backend skips incompatible local installations before trying Docker. CI also tests Arduino-ESP32 4.0.0. Development builds use ESPHome 2026.12.0b4.
 - **Micro-ESPectre.** Development builds pin [upstream MicroPython commit `d7af18cf8077`](https://github.com/micropython/micropython/commit/d7af18cf8077fff38365961bd4d5ac8d17cd0212).
 - **Dependencies.** Updated the web flasher to Improv Serial SDK 3.1.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in JavaScript quality checks.
 

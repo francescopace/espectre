@@ -39,7 +39,6 @@
 #include "matter_commissioning_data.h"
 #include "matter_device_instance_info.h"
 #include "matter_frontend.h"
-#include "primary_console.h"
 
 static const char *TAG = "espectre.matter.app";
 
@@ -541,7 +540,6 @@ void espectre_loop_task(void *arg) {
 }  // namespace
 
 extern "C" void app_main() {
-  ESP_ERROR_CHECK(espectre::initialize_primary_console());
   if (!configure_logging()) {
     ESP_LOGE(TAG, "Failed to register the Matter log sink");
     return;

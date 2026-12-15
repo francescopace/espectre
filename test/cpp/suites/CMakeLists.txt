@@ -407,6 +407,8 @@ add_espectre_test(test_frontend_controls
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/test_frontend_controls.cpp"
     LIBRARIES espectre_frontend_esphome_testlib
 )
+target_sources(test_frontend_controls PRIVATE "${ESPECTRE_FRONTEND_ROOT}/primary_console.cpp")
+target_compile_definitions(test_frontend_controls PRIVATE CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=1)
 
 add_espectre_test(test_emulator_csi_replay
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/test_emulator_csi_replay.cpp"
