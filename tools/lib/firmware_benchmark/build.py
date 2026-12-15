@@ -22,6 +22,7 @@ from tools.lib.firmware_benchmark.settings import (
     benchmark_setting,
     benchmark_setting_int,
     require_benchmark_setting,
+    require_serial_port,
 )
 
 def parse_build_metrics(output: str, firmware_path: Path | None = None) -> BuildMetrics:
@@ -180,9 +181,10 @@ def micro_deployed_source_size(config_path: Path) -> int:
 def _commands_for_case(
     case: BenchmarkCase,
     chip: str,
-    port: str | None,
+    port: str,
     config: Path | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
+    require_serial_port(port)
     launcher = str(REPO_ROOT / "espectre")
     monitor_command = [
         launcher,
@@ -191,9 +193,9 @@ def _commands_for_case(
         chip,
         "--frontend",
         case.frontend,
+        "--port",
+        port,
     ]
-    if port:
-        monitor_command.extend(["--port", port])
     if case.frontend == "esphome":
         build_command = [
             launcher,
@@ -210,9 +212,9 @@ def _commands_for_case(
             "--chip",
             chip,
             "--erase",
+            "--device",
+            port,
         ]
-        if port:
-            flash_command.extend(["--device", port])
         return build_command, flash_command, monitor_command
     build_command = [
         launcher,
@@ -228,8 +230,7 @@ def _commands_for_case(
     flash_command.append("--erase")
     if case.frontend == "matter":
         flash_command.append("--json")
-    if port:
-        flash_command.extend(["--port", port])
+    flash_command.extend(["--port", port])
     return build_command, flash_command, monitor_command
 
 @contextmanager

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 from typing import Sequence
@@ -86,6 +87,22 @@ RUNTIME_STATUS_BOUNDARY_TOLERANCE_SAMPLES = 1
 MINIMUM_BENCHMARK_CSI_TARGET_PPS = 100
 
 SUPPORTED_CHIPS = tuple(sorted(set(ESPHOME_CONFIGS) & set(IDF_FRONTENDS["native"]["targets"])))
+
+def require_serial_port(port: str) -> None:
+    if not port or not port.strip():
+        raise RuntimeError("--port requires a non-empty serial port")
+
+
+def minimum_duration_seconds(case: BenchmarkCase) -> int:
+    """Include the first settled sample and two full heap windows before the deadline."""
+    micro = case.frontend == "micro"
+    step = MICRO_DIRECT_DIAGNOSTICS_INTERVAL_SECONDS if micro else DIRECT_SAMPLE_INTERVAL_SECONDS
+    offset = 0.0 if micro else DIRECT_SAMPLE_PHASE_OFFSET_SECONDS
+    first = math.ceil((STARTUP_GRACE_SECONDS - offset) / step)
+    span = math.ceil(2 * HEAP_STABILITY_WINDOW_SECONDS / step)
+    # Sampling stops at the deadline, so a poll exactly on it would be lost.
+    return math.floor(offset + (first + span) * step) + 1
+
 
 def benchmark_setting(name: str, default: str | None = None) -> str | None:
     if name in os.environ:

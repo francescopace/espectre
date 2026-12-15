@@ -161,15 +161,15 @@ Copy `tools/benchmark_firmware.local.env.example` to `tools/benchmark_firmware.l
 python tools/benchmark_firmware.py --chip c3 --port /dev/cu.usbmodem01
 ```
 
-- `--port` is required; the benchmark never searches for a port or resets the board on its own.
-- `--duration SECONDS` makes the scored window longer, for example a five-minute heap test: `--frontend micro --duration 300 --update`.
+- `--port` must name a serial port. The benchmark rejects empty or whitespace-only values and passes the supplied port unchanged to the CLI.
+- `--duration SECONDS` sets the scored window. The default is 60 seconds. Allow at least 31 seconds for C++ frontends or 37 seconds if Micro-ESPectre will run. These minima leave room for two heap windows on the sampling schedule. Delayed responses can still make a short run inconclusive. Use `--frontend micro --duration 300 --update` for a five-minute heap test.
 - `--resume` keeps passing results and reruns only failed or missing cases. Frontend and detector filters limit what is rerun.
 - On ESP32-S2 (USB CDC), the benchmark pauses before each flash so you can put the board in download mode. In non-interactive runs, prepare it beforehand.
 
 Optional settings:
 
 - `ESPECTRE_BENCHMARK_WIFI_BSSID` tests reconnecting to a specific access point; `ESPECTRE_BENCHMARK_WIFI_CHANNEL` also checks its channel (a channel without a BSSID is rejected).
-- Matter needs CHIP Tool built from the same `connectedhomeip` revision as the firmware's `esp-matter`. Set `ESPECTRE_BENCHMARK_CHIP_TOOL` if it is not on `PATH` or in `~/.local/bin/`. BLE commissioning is retried twice; change this with `ESPECTRE_BENCHMARK_MATTER_COMMISSIONING_ATTEMPTS`. On macOS, install Apple's Bluetooth Central Matter Client Developer Mode profile and restart first.
+- Matter needs CHIP Tool built from the same `connectedhomeip` revision as the firmware's `esp-matter`. Set `ESPECTRE_BENCHMARK_CHIP_TOOL` if it is unavailable on `PATH` or in `~/.local/bin/`. Record the commit ID in `chip-tool.revision` beside the executable or set `ESPECTRE_BENCHMARK_CHIP_TOOL_REVISION`. The benchmark checks the controller before starting the matrix and verifies the managed dependency again after the Matter build, before flashing. The first build may install that dependency. Set `ESPECTRE_BENCHMARK_MATTER_COMMISSIONING_ATTEMPTS` to change the default of two BLE commissioning attempts. On macOS, install Apple's Bluetooth Central Matter Client Developer Mode profile and restart first.
 
 ### What it does
 

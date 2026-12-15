@@ -444,8 +444,50 @@ def test_provisioned_benchmark_endpoint_and_physical_monitor_port(
     ]
 
 
+@pytest.mark.parametrize("frontend", ["native", "esphome", "matter", "micro"])
+def test_blank_port_stops_before_build_or_flash(monkeypatch, frontend):
+    case = BenchmarkCase(frontend, "lightweight")
+
+    def unexpected_command(*_args, **_kwargs):
+        pytest.fail("benchmark command started")
+
+    monkeypatch.setattr(bench, "_build_case_in_context", unexpected_command)
+    monkeypatch.setattr(bench, "run_command", unexpected_command)
+    if frontend == "micro":
+        result = bench.run_micro_case(case, "c3", "  ")
+    else:
+        result, = bench.run_direct_frontend_cases([case], "c3", "  ")
+    assert result.status == "FAIL"
+    assert result.flash is None
+
+
+def test_matter_controller_mismatch_after_build_stops_before_flash(monkeypatch):
+    case = BenchmarkCase("matter", "lightweight")
+    bootstrap = BenchmarkResult(case=case, build=CommandResult(["build"], 0, 1.0, ""))
+    steps = []
+
+    def build(*_args, **_kwargs):
+        steps.append("build")
+        return bootstrap
+
+    def incompatible_controller():
+        steps.append("check")
+        raise RuntimeError("CHIP Tool revision mismatch")
+
+    monkeypatch.setattr(bench, "_build_case_in_context", build)
+    monkeypatch.setattr(bench, "resolve_chip_tool", incompatible_controller)
+    monkeypatch.setattr(bench, "_flash_prebuilt_cpp_case_in_context", lambda *_a, **_kw: pytest.fail("flash started"))
+    results = bench.run_direct_frontend_cases([case], "c3", "/dev/cu.test")
+
+    assert steps == ["build", "check"]
+    assert results[0].status == "FAIL"
+    assert results[0].build == bootstrap.build
+    assert results[0].flash is None
+
+
 def test_matter_commissioning_uses_captured_onboarding_data(monkeypatch):
     case = BenchmarkCase("matter", "lightweight")
+    monkeypatch.setattr(bench, "resolve_chip_tool", lambda: None)
 
     class FakeContext:
         def __enter__(self):
@@ -527,6 +569,7 @@ def test_matter_commissioning_uses_captured_onboarding_data(monkeypatch):
 
 def test_matter_flash_without_onboarding_stops_without_recovery(monkeypatch):
     case = BenchmarkCase("matter", "lightweight")
+    monkeypatch.setattr(bench, "resolve_chip_tool", lambda: None)
 
     class FakeContext:
         def __enter__(self):

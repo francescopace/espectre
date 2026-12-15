@@ -81,13 +81,16 @@ class MatterOnboardingCapture:
         return MatterOnboardingData(self._qr_payload, self._manual_code)
 
 
-def expected_connectedhomeip_revision() -> str:
+def expected_connectedhomeip_revision() -> str | None:
     readme = (
         REPO_ROOT
         / "src/cpp/frontend/matter/app/managed_components/espressif__esp_matter/README.md"
     )
     try:
         content = readme.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        # A first build installs this managed component.
+        return None
     except OSError as exc:
         raise RuntimeError("could not inspect the esp-matter connectedhomeip revision") from exc
     match = CONNECTEDHOMEIP_REVISION_PATTERN.search(content)
@@ -96,8 +99,8 @@ def expected_connectedhomeip_revision() -> str:
     return match.group(1)
 
 
-def resolve_chip_tool() -> tuple[Path, str]:
-    """Return a revision-compatible installed CHIP Tool executable."""
+def resolve_chip_tool(*, before_build: bool = False) -> tuple[Path, str]:
+    """Check the installed controller, requiring the managed revision before flashing."""
     configured = benchmark_setting("ESPECTRE_BENCHMARK_CHIP_TOOL", "") or ""
     candidates = [
         Path(configured).expanduser() if configured else None,
@@ -118,8 +121,13 @@ def resolve_chip_tool() -> tuple[Path, str]:
                     "chip-tool revision is unknown; install chip-tool.revision beside the binary or "
                     "set ESPECTRE_BENCHMARK_CHIP_TOOL_REVISION"
                 )
+            if not re.fullmatch(r"[0-9a-f]{7,40}", revision):
+                raise RuntimeError("chip-tool revision must be a connectedhomeip Git commit ID")
             expected = expected_connectedhomeip_revision()
-            if not revision.startswith(expected):
+            if expected is None:
+                if not before_build:
+                    raise RuntimeError("could not inspect the esp-matter connectedhomeip revision")
+            elif not revision.startswith(expected):
                 raise RuntimeError(
                     f"chip-tool revision {revision[:10]} does not match esp-matter revision {expected}"
                 )

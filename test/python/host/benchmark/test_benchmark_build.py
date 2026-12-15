@@ -239,6 +239,18 @@ def test_esphome_bootstrap_reuses_normal_build_and_erases_during_flash(tmp_path)
     assert "--erase" in flash
 
 
+@pytest.mark.parametrize(("frontend", "selector"), [("native", "--port"), ("matter", "--port"), ("esphome", "--device")])
+def test_flash_and_monitor_require_the_explicit_port(frontend, selector):
+    case = BenchmarkCase(frontend, "lightweight")
+    with pytest.raises(RuntimeError):
+        bench._commands_for_case(case, "c3", "")
+
+    port = "/dev/cu.selected"
+    _, flash, monitor = bench._commands_for_case(case, "c3", port)
+    assert flash[flash.index(selector) + 1] == port
+    assert monitor[monitor.index("--port") + 1] == port
+
+
 def test_s2_flash_prompts_for_download_mode_at_flash_boundary(monkeypatch):
     case = BenchmarkCase("native", "lightweight")
     result = BenchmarkResult(case=case)

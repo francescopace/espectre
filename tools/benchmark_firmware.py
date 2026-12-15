@@ -19,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 from src.python.espectre_cli.common import MICRO_CHIP_CHOICES
 from src.python.espectre_cli.targets import IDF_FRONTENDS
 from tools.lib.firmware_benchmark import settings
+from tools.lib.firmware_benchmark.matter import resolve_chip_tool
 from tools.lib.firmware_benchmark.models import (
     BenchmarkCase,
     BenchmarkResult,
@@ -26,10 +27,7 @@ from tools.lib.firmware_benchmark.models import (
     CHIP_LABELS,
     CommandResult,
 )
-from tools.lib.firmware_benchmark.settings import (
-    SUPPORTED_CHIPS,
-    require_benchmark_prerequisites,
-)
+from tools.lib.firmware_benchmark.settings import SUPPORTED_CHIPS
 from tools.lib.firmware_benchmark.direct import (
     run_direct_frontend_cases_safely,
     run_micro_case,
@@ -103,6 +101,12 @@ def positive_seconds(value: str) -> int:
     return seconds
 
 
+def require_benchmark_prerequisites(cases: Sequence[BenchmarkCase]) -> None:
+    settings.require_benchmark_prerequisites(cases)
+    if any(case.frontend == "matter" for case in cases):
+        resolve_chip_tool(before_build=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -147,7 +151,10 @@ def main() -> int:
         help="Score each monitor window for this many seconds (default: 60)",
     )
     args = parser.parse_args()
-    settings.MONITOR_DURATION_SECONDS = args.duration
+    try:
+        settings.require_serial_port(args.port)
+    except RuntimeError as exc:
+        parser.error(str(exc))
 
     requested_cases = select_cases(args.frontend, args.detector, args.chip)
     if not requested_cases:
@@ -182,7 +189,14 @@ def main() -> int:
         print(f"Overall result: {'PASS' if passed else 'FAIL'}")
         return 0 if passed else 1
 
-    require_benchmark_prerequisites(selected_cases)
+    minimum_duration = max(map(settings.minimum_duration_seconds, selected_cases))
+    if args.duration < minimum_duration:
+        parser.error(f"--duration must be at least {minimum_duration} seconds for the selected cases")
+    try:
+        require_benchmark_prerequisites(selected_cases)
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.error(str(exc))
+    settings.MONITOR_DURATION_SECONDS = args.duration
     started_at = datetime.now().astimezone()
     repository_state_start = repository_state()
     artifact_dir = (

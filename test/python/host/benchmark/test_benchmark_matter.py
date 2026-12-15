@@ -56,6 +56,23 @@ def test_resolve_chip_tool_requires_matching_revision(tmp_path, monkeypatch):
     assert revision == "cf84d0360c48dbc194c48b47b09169f302a9745b"
 
 
+def test_controller_preflight_defers_only_missing_managed_revision(tmp_path, monkeypatch):
+    chip_tool = tmp_path / "chip-tool"
+    chip_tool.touch(mode=0o755)
+    monkeypatch.setattr(bench, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("ESPECTRE_BENCHMARK_CHIP_TOOL", str(chip_tool))
+    monkeypatch.setenv("ESPECTRE_BENCHMARK_CHIP_TOOL_REVISION", "cf84d0360c")
+
+    assert bench.resolve_chip_tool(before_build=True) == (chip_tool.resolve(), "cf84d0360c")
+    with pytest.raises(RuntimeError, match="connectedhomeip revision"):
+        bench.resolve_chip_tool()
+
+    monkeypatch.setattr(bench, "expected_connectedhomeip_revision", lambda: "93abd8e68")
+    for before_build in (True, False):
+        with pytest.raises(RuntimeError, match="does not match"):
+            bench.resolve_chip_tool(before_build=before_build)
+
+
 def test_expected_connectedhomeip_revision_accepts_upstream_short_hash(tmp_path, monkeypatch):
     readme = (
         tmp_path

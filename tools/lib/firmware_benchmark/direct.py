@@ -57,6 +57,7 @@ from tools.lib.firmware_benchmark.models import (
 from tools.lib.firmware_benchmark.matter import (
     MatterOnboardingCapture,
     commission_matter_device,
+    resolve_chip_tool,
 )
 from tools.lib.firmware_benchmark.process import (
     _finalize_background_command,
@@ -1149,6 +1150,7 @@ def run_direct_frontend_cases(
     onboarding_capture = MatterOnboardingCapture() if frontend == "matter" else None
     bootstrap = BenchmarkResult(case=bootstrap_case)
     try:
+        settings.require_serial_port(port)
         with case_context(bootstrap_case, chip, port) as (env, config):
             bootstrap = _build_case_in_context(
                 bootstrap_case,
@@ -1158,6 +1160,9 @@ def run_direct_frontend_cases(
                 config=config,
             )
             if bootstrap.build is not None and bootstrap.build.returncode == 0:
+                if frontend == "matter":
+                    # The build may have installed or updated the managed component.
+                    resolve_chip_tool()
                 _flash_prebuilt_cpp_case_in_context(
                     bootstrap_case,
                     chip,
@@ -1254,10 +1259,9 @@ def run_direct_frontend_cases(
                 "--timeout",
                 str(WIFI_CONNECT_WAIT_SECONDS),
                 "--json",
+                "--port",
+                port,
             ]
-            provision_port = port
-            if provision_port:
-                provision_command.extend(["--port", provision_port])
             provision_env = os.environ.copy()
             provision_env["ESPECTRE_BENCHMARK_WIFI_PASSWORD"] = require_benchmark_setting(
                 "ESPECTRE_BENCHMARK_WIFI_PASSWORD"
@@ -1589,6 +1593,7 @@ def run_micro_case(
         return result
     launcher = str(REPO_ROOT / "espectre")
     try:
+        settings.require_serial_port(port)
         flash_result = shared_flash
         if flash_result is None:
             flash_command = [

@@ -68,6 +68,75 @@ def test_main_executes_frontends_in_hardware_benchmark_order(tmp_path, monkeypat
     assert observed_ports == ["/dev/cu.explicit"] * 4
 
 
+@pytest.mark.parametrize(
+    ("frontend", "duration"),
+    [("native", 30), ("esphome", 30), ("matter", 30), ("micro", 36)],
+)
+def test_short_window_fails_before_benchmark_setup(monkeypatch, frontend, duration):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmark_firmware.py", "--chip", "c5", "--port", "/dev/cu.test",
+            "--frontend", frontend, "--duration", str(duration),
+        ],
+    )
+    monkeypatch.setattr(bench, "require_benchmark_prerequisites", lambda _: pytest.fail("setup started"))
+    with pytest.raises(SystemExit) as exc:
+        bench.main()
+    assert exc.value.code == 2
+
+
+def test_matter_controller_checked_before_first_frontend(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["benchmark_firmware.py", "--chip", "c5", "--port", "/dev/cu.test"])
+    monkeypatch.setattr(bench.settings, "require_benchmark_prerequisites", lambda _cases: None)
+    monkeypatch.setattr(bench, "repository_state", lambda: pytest.fail("benchmark started"))
+
+    def missing_controller(*, before_build):
+        assert before_build
+        raise RuntimeError("missing CHIP Tool")
+
+    monkeypatch.setattr(bench, "resolve_chip_tool", missing_controller)
+    with pytest.raises(SystemExit) as exc:
+        bench.main()
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(("pending", "seconds"), [("native", 31), ("micro", 37)])
+def test_resume_preflight_checks_only_pending_frontends(monkeypatch, pending, seconds):
+    results = [
+        BenchmarkResult(case=case, status="PASS")
+        for case in bench.select_cases(chip="c5")
+        if case.frontend != pending
+    ]
+    monkeypatch.setattr(bench, "load_report_results", lambda _: results)
+    monkeypatch.setattr(bench.settings, "require_benchmark_prerequisites", lambda _cases: None)
+    monkeypatch.setattr(bench, "resolve_chip_tool", lambda **_: pytest.fail("Matter already passed"))
+    monkeypatch.setattr(bench.settings, "MONITOR_DURATION_SECONDS", 60)
+    monkeypatch.setattr(bench, "repository_state", lambda: RepositoryState("revision", False, "fingerprint"))
+    monkeypatch.setattr(bench, "write_report", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(bench, "write_benchmark_artifacts", lambda *_args, **_kwargs: None)
+
+    def run_case(case, *_args, **_kwargs):
+        assert case.frontend == pending
+        assert bench.settings.MONITOR_DURATION_SECONDS == seconds
+        return BenchmarkResult(case=case, status="PASS")
+
+    def run_direct(cases, *_args, on_result):
+        completed = [run_case(case) for case in cases]
+        for result in completed:
+            on_result(result)
+        return completed
+
+    monkeypatch.setattr(bench, "run_direct_frontend_cases_safely", run_direct)
+    monkeypatch.setattr(bench, "run_micro_case", run_case)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["benchmark_firmware.py", "--chip", "c5", "--port", "/dev/cu.test", "--resume", "--duration", str(seconds)],
+    )
+    assert bench.main() == 0
+
+
 def test_main_passes_explicit_port_unchanged(tmp_path, monkeypatch):
     observed_ports: list[str] = []
     state = RepositoryState("revision", False, "fingerprint")
@@ -276,6 +345,8 @@ Result: **PASS**
             "--port",
             "/dev/cu.test",
             "--resume",
+            "--duration",
+            "1",
         ],
     )
 
@@ -283,8 +354,10 @@ Result: **PASS**
     assert "no failed or missing selected cases" in capsys.readouterr().out
 
 
-def test_main_requires_explicit_port(monkeypatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["benchmark_firmware.py", "--chip", "s3"])
+@pytest.mark.parametrize("port_args", [[], ["--port="], ["--port", ""], ["--port", " \t"]])
+def test_main_requires_explicit_port(monkeypatch, port_args) -> None:
+    monkeypatch.setattr(sys, "argv", ["benchmark_firmware.py", "--chip", "s3", *port_args])
+    monkeypatch.setattr(bench, "require_benchmark_prerequisites", lambda _: pytest.fail("setup started"))
 
     with pytest.raises(SystemExit) as exc_info:
         bench.main()
