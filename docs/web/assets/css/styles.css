@@ -714,10 +714,12 @@ a.hero-badge:hover {
 }
 .scrolly-caption.scrolly-hero-content {
   left: 0;
-  bottom: 0;
+  bottom: var(--consent-offset, 0px);
   width: 100%;
   max-width: none;
-  padding: 150px 40px 44px;
+  max-height: calc(100svh - var(--header-height) - var(--consent-offset, 0px));
+  overflow-y: auto;
+  padding: 16px 40px 44px;
 }
 .scrolly-caption[data-scene="1"] { --scene-color: var(--scene-privacy); }
 .scrolly-caption[data-scene="2"] { --scene-color: var(--scene-motion); }
@@ -841,6 +843,7 @@ a.hero-badge:hover {
 }
 .scrolly-cue { opacity: 0; }
 .scrolly-stage.is-intro .scrolly-cue { opacity: 1; }
+body:has(.consent-banner:not([hidden])) .scrolly-cue { visibility: hidden; }
 .scrolly-skip:hover { color: var(--media-text); text-decoration: none; }
 .scrolly-skip::before {
   content: '';
@@ -3810,6 +3813,7 @@ body.modal-open { overflow: hidden; }
 .consent-banner strong { font-family: var(--font-display); font-size: 16px; }
 .consent-banner p { margin: 4px 0 2px; color: var(--dim); font-size: 13px; }
 .consent-banner a { font-size: 13px; }
+.consent-summary a { white-space: nowrap; }
 .consent-summary { flex: 1 1 320px; }
 .consent-actions { display: flex; flex-wrap: wrap; gap: 10px; flex: none; }
 .consent-preferences { flex-basis: 100%; border-top: 1px solid var(--border); padding-top: 14px; }
@@ -3914,7 +3918,7 @@ body.modal-open { overflow: hidden; }
       linear-gradient(90deg, rgba(4, 5, 7, .9) 0%, rgba(4, 5, 7, .45) 100%),
       linear-gradient(0deg, rgba(4, 5, 7, .96) 0%, rgba(4, 5, 7, .36) 62%, rgba(4, 5, 7, .42) 100%);
   }
-  .scrolly-caption.scrolly-hero-content { padding: 126px 22px 30px; }
+  .scrolly-caption.scrolly-hero-content { padding: 16px 22px 30px; }
   .hero-content h1 {
     font-size: clamp(43px, 14vw, 62px);
     line-height: .98;
@@ -3922,7 +3926,7 @@ body.modal-open { overflow: hidden; }
   }
   .hero-sub { max-width: 480px; font-size: 18px; }
   .hero-actions { margin-top: 24px; }
-  .hero-cta { flex: 1; min-width: 170px; }
+  .hero-cta { flex: 1 0 auto; padding-inline: 12px; }
   .scrolly-inner { padding: 28px 22px 34px; }
   .scrolly-progress { top: calc(var(--header-height) + 18px); right: 22px; }
   .scrolly-caption {
@@ -3999,11 +4003,50 @@ body.modal-open { overflow: hidden; }
   .roadmap-research-list article:nth-child(even) { padding: 21px 0; border-right: 0; }
   .roadmap-changelog { align-items: flex-start; flex-direction: column; gap: 24px; padding: 30px 24px; }
   .roadmap-changelog-actions { width: 100%; }
-  .consent-banner { align-items: stretch; flex-direction: column; gap: 14px; left: 12px; right: 12px; bottom: 12px; }
-  .consent-summary { flex-basis: auto; }
-  .consent-actions { display: grid; grid-template-columns: 1fr; }
-  .consent-actions button { width: 100%; }
+  .consent-banner {
+    display: block;
+    box-sizing: border-box;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    padding: 14px;
+    max-height: calc(100dvh - 24px);
+    overflow-wrap: anywhere;
+  }
+  .consent-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+  .consent-actions button { min-width: 0; padding-inline: 4px; white-space: normal; }
+  .consent-preferences { margin-top: 14px; }
   .device-live-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-height: 800px) {
+  body:has(.consent-banner:not([hidden])) .hero-content h1 {
+    font-size: clamp(36px, min(10vw, 8svh), 68px);
+    margin-bottom: 14px;
+  }
+  body:has(.consent-banner:not([hidden])) .hero-actions { margin-top: 16px; }
+}
+
+@media (max-height: 640px) {
+  body:has(.consent-banner:not([hidden])) :is(.hero-badge, .hero-eyebrow) { display: none; }
+  .hero-content h1 { font-size: clamp(32px, 8svh, 48px); margin-bottom: 12px; }
+  .hero-actions { margin-top: 14px; }
+  .scrolly-caption.scrolly-hero-content { padding-block: 10px 16px; }
+  body:has(.consent-banner:not([hidden])) .hero-content h1 { font-size: 32px; }
+  .scrolly-caption > .hero-sub { margin-bottom: 0; font-size: 14px; }
+}
+
+@media (max-height: 500px) {
+  body:has(.consent-banner:not([hidden])) .hero-sub { display: none; }
+  .consent-banner { padding-block: 10px; }
+  .consent-actions { margin-top: 6px; }
+  .hero-content .hero-badge, .hero-content .hero-eyebrow { display: none; }
+}
+
+@media (max-height: 360px) {
+  body:has(.consent-banner:not([hidden])) .hero-content h1 { font-size: 26px; margin-bottom: 8px; }
+  body:has(.consent-banner:not([hidden])) .hero-actions { margin-top: 8px; }
+  .scrolly-caption.scrolly-hero-content { padding-block: 8px; }
 }
 
 @media (max-width: 360px) {

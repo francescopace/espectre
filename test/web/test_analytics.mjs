@@ -31,12 +31,13 @@ globalThis.__analyticsTest = {
 
 function analyticsContext({
     hostname = 'espectre.dev', path = '/', hash = '', search = '', staticPage = false,
-    navigatorValues = {}, storedConsent = null, preferences = null, storageBlocked = false, preloadManifest = true
+    navigatorValues = {}, storedConsent = null, preferences = null, storage = new Map(), storageBlocked = false,
+    preloadManifest = true
 } = {}) {
     const appendedScripts = [];
     const redirects = [];
     const listeners = new Map();
-    const storage = new Map();
+    const windowListeners = new Map();
     if (storedConsent !== null) storage.set('espectre.analytics.consent.v1', storedConsent);
     if (preferences !== null) storage.set('espectre.consent.v2', JSON.stringify(preferences));
     const controls = Object.fromEntries(['accept', 'reject', 'customize', 'save', 'analytics', 'campaigns', 'preferences'].map((name) => [
@@ -74,6 +75,8 @@ function analyticsContext({
     };
     const window = {
         location,
+        addEventListener: (name, callback) => windowListeners.set(name, callback),
+        dispatchEvent: (event) => windowListeners.get(event.type)?.(event),
         localStorage: {
             getItem: (key) => { if (storageBlocked) throw Error('blocked'); return storage.get(key) ?? null; },
             setItem: (key, value) => { if (storageBlocked) throw Error('blocked'); storage.set(key, value); },
@@ -734,13 +737,124 @@ describe('campaign consent and conversion boundaries', () => {
         }
     });
 
+    it('honors changed choices from another tab without writing them back', () => {
+        const tab = analyticsContext({ search: '?gclid=Click-123', preferences: preferences(true, true) });
+        const other = analyticsContext({ storage: tab.storage, staticPage: true });
+        tab.api.initializeConsentControls();
+        other.api.initializeConsentControls();
+        const { api, window, storage, consentBanner } = tab;
+        const changed = () => window.dispatchEvent({ type: 'storage', key: api.consentKey, storageArea: window.localStorage });
+
+        other.api.commitConsent({ analytics: true, campaigns: false });
+        changed();
+        assert.equal(window.espectreCampaignSearch(), '');
+        assert.equal(api.trackCampaignConversion('sdk_download'), false);
+        assert.equal(api.trackEvent('sdk_download'), true);
+        assert.equal(events(window, 'page_view').length, 1);
+
+        other.controls['.js-consent-reject'].click();
+        const saved = storage.get(api.consentKey);
+        changed();
+        assert.equal(storage.get(api.consentKey), saved);
+        assert.equal(consentBanner.hidden, true);
+        assert.equal(window[`ga-disable-${api.gaId}`], true);
+        assert.equal(api.trackEvent('click_commercial_contact'), false);
+        assert.equal(api.trackCampaignConversion('click_commercial_contact'), false);
+        assert.equal(events(window, 'click_commercial_contact').length, 0);
+        assert.equal(events(window, 'conversion').length, 0);
+
+        other.controls['.js-consent-accept'].click();
+        changed();
+        assert.equal(api.trackCampaignConversion('sdk_download'), true);
+        assert.equal(api.trackEvent('sdk_download'), true);
+        assert.equal(events(window, 'page_view').length, 2);
+    });
+
+    it('stops measurement and asks again after removal, storage clearing, or invalid choices', () => {
+        for (const change of ['remove', 'clear', 'expired', 'malformed']) {
+            const { api, window, storage, consentBanner } = analyticsContext({
+                preferences: preferences(true, true), search: '?gclid=Click-123'
+            });
+            api.initializeConsentControls();
+            if (change === 'remove') storage.delete(api.consentKey);
+            if (change === 'clear') storage.clear();
+            if (change === 'expired') storage.set(api.consentKey, JSON.stringify({ ...preferences(true, true), updatedAt: 1 }));
+            if (change === 'malformed') storage.set(api.consentKey, '{');
+            window.dispatchEvent({ type: 'storage', key: 'unrelated', storageArea: window.localStorage });
+            assert.equal(api.enabled(), true);
+            window.dispatchEvent({ type: 'storage', key: change === 'clear' ? null : api.consentKey, storageArea: window.localStorage });
+            assert.equal(api.trackEvent('sdk_download'), false);
+            assert.equal(api.trackCampaignConversion('sdk_download'), false);
+            assert.equal(window.espectreCampaignSearch(), '');
+            assert.equal(consentBanner.hidden, false);
+        }
+    });
+
+    it('keeps unsaved preferences open on back-forward restore while the saved choice is unchanged', async () => {
+        for (const options of [{}, { storageBlocked: true }, { preferences: preferences(true, false) }, { storedConsent: 'denied' }]) {
+            const { api, controls, consentBanner, window, storage, listeners } = analyticsContext(options);
+            await listeners.get('DOMContentLoaded')();
+            if (consentBanner.hidden) {
+                listeners.get('click')({ target: { closest: () => ({}) }, preventDefault() {} });
+            } else {
+                controls['.js-consent-customize'].click();
+            }
+            const saved = storage.get(api.consentKey);
+            const enabled = api.enabled();
+            controls['.js-consent-analytics'].checked = !enabled;
+            controls['.js-consent-campaigns'].checked = true;
+            window.dispatchEvent({ type: 'pageshow', persisted: true });
+            assert.equal(consentBanner.hidden, false);
+            assert.equal(controls['.js-consent-preferences'].hidden, false);
+            assert.equal(controls['.js-consent-analytics'].checked, !enabled);
+            assert.equal(controls['.js-consent-campaigns'].checked, true);
+            assert.equal(api.enabled(), enabled);
+            assert.equal(api.trackCampaignConversion('sdk_download'), false);
+            assert.equal(storage.get(api.consentKey), saved);
+        }
+    });
+
+    it('distinguishes a saved rejection from a missing choice when restoring a draft', async () => {
+        const { api, controls, consentBanner, window, storage, listeners } = analyticsContext();
+        await listeners.get('DOMContentLoaded')();
+        controls['.js-consent-reject'].click();
+        listeners.get('click')({ target: { closest: () => ({}) }, preventDefault() {} });
+        controls['.js-consent-analytics'].checked = true;
+        window.dispatchEvent({ type: 'pageshow', persisted: true });
+        assert.equal(consentBanner.hidden, false);
+        assert.equal(controls['.js-consent-analytics'].checked, true);
+        storage.delete(api.consentKey);
+        window.dispatchEvent({ type: 'pageshow', persisted: true });
+        assert.equal(consentBanner.hidden, false);
+        assert.equal(controls['.js-consent-preferences'].hidden, true);
+        assert.equal(controls['.js-consent-analytics'].checked, false);
+    });
+
+    it('rechecks consent on back-forward cache restoration even without a storage event', () => {
+        const { api, window, storage, consentBanner } = analyticsContext({ preferences: preferences(true, true) });
+        api.initializeConsentControls();
+        storage.set(api.consentKey, JSON.stringify(preferences(false, true)));
+        window.dispatchEvent({ type: 'pageshow', persisted: true });
+        assert.equal(api.trackEvent('sdk_download'), false);
+        assert.equal(api.trackCampaignConversion('sdk_download'), true);
+        assert.equal(consentBanner.hidden, true);
+        storage.set(api.consentKey, JSON.stringify({ ...preferences(false, true), updatedAt: 1 }));
+        window.dispatchEvent({ type: 'pageshow', persisted: true });
+        assert.equal(api.trackCampaignConversion('sdk_download'), false);
+        assert.equal(consentBanner.hidden, false);
+    });
+
     it('keeps consent usable when browser storage is blocked', () => {
-        const { api, controls, consentBanner } = analyticsContext({ storageBlocked: true });
+        const { api, controls, consentBanner, window } = analyticsContext({ storageBlocked: true });
         api.initializeConsentControls();
         assert.equal(consentBanner.hidden, false);
         controls['.js-consent-accept'].click();
+        window.dispatchEvent({ type: 'pageshow', persisted: true });
+        assert.equal(consentBanner.hidden, true);
         assert.equal(api.enabled(), true);
         controls['.js-consent-reject'].click();
+        window.dispatchEvent({ type: 'pageshow', persisted: true });
+        assert.equal(consentBanner.hidden, true);
         assert.equal(api.enabled(), false);
     });
 

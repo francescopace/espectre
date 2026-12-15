@@ -264,6 +264,8 @@ let campaignsEnabled = false;
 let googleTagInitialized = false;
 let googleTagLoaded = false;
 let consentFocusTarget = null;
+let pageOnlyConsent = false;
+let lastConsent = null;
 let lastPageViewPath = null;
 
 function currentRoute() {
@@ -305,7 +307,7 @@ function analyticsDebugEnabled() {
 function storedConsent() {
     try {
         const raw = window.localStorage.getItem(CONSENT_KEY);
-        if (raw) {
+        if (raw !== null) {
             const value = JSON.parse(raw);
             const age = Date.now() - value.updatedAt;
             if (value.version === 2 && typeof value.analytics === 'boolean'
@@ -330,8 +332,10 @@ function saveConsent(preferences) {
             updatedAt: Date.now()
         }));
         window.localStorage.removeItem(ANALYTICS_CONSENT_KEY);
+        pageOnlyConsent = false;
     } catch (error) {
         // Consent remains valid for the current page when storage is blocked.
+        pageOnlyConsent = true;
     }
 }
 
@@ -563,9 +567,28 @@ function hideConsentBanner() {
 
 function commitConsent(preferences) {
     saveConsent(preferences);
+    lastConsent = preferences;
     if (!preferences.campaigns) forgetCampaignClickIds();
     applyConsent(preferences);
     hideConsentBanner();
+}
+
+function restoreConsent({ initial = false } = {}) {
+    const consent = storedConsent();
+    // Leave an open draft alone unless the saved choice changed, expired, or disappeared.
+    if (!initial && consent?.analytics === lastConsent?.analytics
+            && consent?.campaigns === lastConsent?.campaigns && consent?.legacy === lastConsent?.legacy) return;
+    lastConsent = consent;
+    if (consent) {
+        if (!consent.campaigns && !consent.legacy) forgetCampaignClickIds();
+        applyConsent(consent);
+    } else if (!initial && (analyticsEnabled || campaignsEnabled)) {
+        // A previously valid choice has expired, been removed, or become unreadable.
+        forgetCampaignClickIds();
+        applyConsent({ analytics: false, campaigns: false });
+    }
+    if (!consent || consent.legacy) showConsentBanner();
+    else hideConsentBanner();
 }
 
 function initializeConsentControls() {
@@ -585,12 +608,17 @@ function initializeConsentControls() {
         hideConsentBanner();
         return;
     }
-    const consent = storedConsent();
-    if (consent) {
-        if (!consent.campaigns && !consent.legacy) forgetCampaignClickIds();
-        applyConsent(consent);
-    }
-    if (!consent || consent.legacy) showConsentBanner();
+    window.addEventListener('storage', ({ key, storageArea }) => {
+        if (key !== null && key !== CONSENT_KEY && key !== ANALYTICS_CONSENT_KEY) return;
+        if (storageArea !== window.localStorage) return;
+        pageOnlyConsent = false;
+        restoreConsent();
+    });
+    window.addEventListener('pageshow', (event) => {
+        // A page in the back-forward cache can miss changes made by another tab.
+        if (event.persisted && !pageOnlyConsent) restoreConsent();
+    });
+    restoreConsent({ initial: true });
 }
 
 function initializeAutoTracking() {

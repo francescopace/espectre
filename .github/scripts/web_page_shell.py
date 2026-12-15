@@ -77,8 +77,7 @@ def render_consent_banner() -> str:
     return """<aside class="consent-banner js-consent-banner" role="dialog" aria-labelledby="consent-title" aria-describedby="consent-description" hidden>
   <div class="consent-summary">
     <strong id="consent-title">Your privacy choices</strong>
-    <p id="consent-description">Choose whether to allow Google Analytics usage statistics and Google Ads campaign measurement. Both are optional. We do not use remarketing or personalized advertising.</p>
-    <a href="/privacy/">Privacy details</a>
+    <p id="consent-description">Google Analytics measures site use. Google Ads measures campaigns. Both are optional. <a href="/privacy/">Privacy details</a></p>
   </div>
   <div class="consent-actions">
     <button type="button" class="btn-secondary btn-sm js-consent-reject">Reject all</button>

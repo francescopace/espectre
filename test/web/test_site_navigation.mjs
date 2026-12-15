@@ -555,6 +555,35 @@ describe('asynchronous route rendering', () => {
         assert.deepEqual(decisions, [false]);
     });
 
+    it('reserves the measured banner height only while consent choices are collapsed and visible', () => {
+        let resize, observed, offset;
+        class ResizeObserver {
+            constructor(callback) { resize = callback; }
+            observe(element) { observed = element; }
+        }
+        const preferences = { hidden: true };
+        const banner = { hidden: false, offsetHeight: 140, querySelector: () => preferences };
+        const intro = { style: { setProperty(key, value) { if (key === '--consent-offset') offset = value; } } };
+        const context = runAppShell({
+            window: { ResizeObserver }, ResizeObserver, getComputedStyle: () => ({ bottom: '12px' }),
+            document: { querySelector: selector => ({ '.js-consent-banner': banner, '.scrolly-hero-content': intro })[selector] },
+        });
+        context.scrollyInit();
+        assert.equal(observed, banner);
+        resize();
+        assert.equal(offset, '152px');
+        preferences.hidden = false;
+        resize();
+        assert.equal(offset, '0px');
+        preferences.hidden = true;
+        banner.offsetHeight = 210;
+        resize();
+        assert.equal(offset, '222px');
+        banner.hidden = true;
+        resize();
+        assert.equal(offset, '0px');
+    });
+
     function harness({ booting = false, deferPreparation = false } = {}) {
         const source = read('docs/web/assets/js/app.js');
         const pending = [];

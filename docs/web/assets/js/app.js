@@ -707,6 +707,17 @@
     }
 
     function scrollyInit() {
+        const banner = $('.js-consent-banner');
+        const intro = $('.scrolly-hero-content');
+        if (banner && intro && window.ResizeObserver) {
+            // Reserve the actual height of the first-visit notice, including wrapped text.
+            const observer = new ResizeObserver(() => {
+                const offset = banner.hidden || !banner.querySelector('.consent-preferences').hidden
+                    ? 0 : banner.offsetHeight + parseFloat(getComputedStyle(banner).bottom);
+                intro.style.setProperty('--consent-offset', offset + 'px');
+            });
+            observer.observe(banner);
+        }
         window.addEventListener('scroll', queueScrollyRender, { passive: true });
         window.addEventListener('resize', queueScrollyRender);
         document.addEventListener('keydown', scrollyHandleKeydown);
