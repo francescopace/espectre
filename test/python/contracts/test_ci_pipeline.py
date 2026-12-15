@@ -1120,6 +1120,39 @@ def test_detect_git_version_ignores_rolling_tags(monkeypatch: pytest.MonkeyPatch
         detector.parse_version_core("preview")
 
 
+def test_firmware_workaround_reviews_match_dependency_pins() -> None:
+    """Report each workaround that needs review when its dependencies change."""
+    from espectre_cli.micro_firmware import MICROPYTHON_FIRMWARE_BUILD
+
+    lock = REPO_ROOT / "src/python/micro_espectre/firmware/lockfiles/dependencies.lock.esp32s2"
+    s2_dependencies = yaml.safe_load(lock.read_text(encoding="utf-8"))["dependencies"]
+    requirements = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
+    esphome = re.search(r"^esphome==([^\s#]+)", requirements, re.MULTILINE)
+    assert esphome, "Expected an exact ESPHome pin in requirements.txt"
+    pins = {
+        "esp-idf": IDF_VERSION,
+        "esphome": esphome.group(1),
+        "micropython": MICROPYTHON_FIRMWARE_BUILD,
+        "tinyusb": s2_dependencies["espressif/tinyusb"]["version"][:12],
+    }
+    markers = subprocess.check_output(
+        ["git", "grep", "-nF", "WORKAROUND(", "--", "src/cpp", "src/python", ":!**/third_party/**"],
+        cwd=REPO_ROOT, text=True,
+    )
+    stale = []
+    for line in markers.splitlines():
+        path, number, comment = line.split(":", 2)
+        match = re.fullmatch(r"\s*(?:#|//) WORKAROUND\(([\w-]+)\) (.+)", comment)
+        assert match, f"Malformed workaround marker at {path}:{number}"
+        name, dependencies = match.groups()
+        for item in dependencies.split():
+            dependency, reviewed = item.split("=")
+            current = pins[dependency]
+            if reviewed != current:
+                stale.append(f"{path}:{number} {name} ({dependency} {reviewed} -> {current})")
+    assert not stale, "Review workarounds in docs/RELEASING.md before updating markers:\n" + "\n".join(stale)
+
+
 @pytest.mark.parametrize(("idf_version", "supported", "external_mqtt"), [
     ("5.5.0", False, False),
     ("5.5.1", False, False),

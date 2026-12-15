@@ -15,6 +15,8 @@
 #include "esp_private/wifi.h"
 #endif
 
+// WORKAROUND(c5-vht20) esp-idf=6.1.1
+// Retire once esp_wifi_config_80211_tx accepts VHT20 in automatic band mode.
 #if CONFIG_IDF_TARGET_ESP32C5 && \
     (ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 3) || \
      ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 4) || \
@@ -58,7 +60,9 @@ esp_err_t apply_raw_tx_rate(const wifi_ap_record_t &ap, bool direct_peer) {
 #endif
 #else
   (void)ap;
-  // ESP-IDF 5.5.5 accepts the newer API but leaves raw TX at 1 Mbps on ESP32/S2/S3/C3.
+  // WORKAROUND(legacy-raw-tx) esp-idf=6.1.1
+  // Switch when esp_wifi_config_80211_tx sets the requested rate on ESP32/S2/S3/C3.
+  // On IDF 5.5.5 and 6.1.1, the newer setter can return ESP_OK but send at 1 Mbps.
   const esp_err_t err = esp_wifi_config_80211_tx_rate(WIFI_IF_STA, rate);
 #endif
   if (err != ESP_OK) {

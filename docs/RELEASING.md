@@ -95,6 +95,22 @@ Check that resolved MQTT and mDNS versions fall within the [SDK manifest ranges]
 
 These are build checks only. Before publishing, verify on hardware that the device ID stays the same after upgrading to 6.x, and check boot, Wi-Fi reconnection, sensing readiness, MQTT, and Direct on 5.5.3, on both C5 bands, and on C6. Host tests cover both SHA-256 identity backends, but not ESP-IDF's crypto drivers.
 
+### Review workarounds when dependencies change
+
+Run `.venv/bin/pytest test/python/contracts/test_ci_pipeline.py -q -k firmware_workaround` after changing ESP-IDF, ESPHome, MicroPython, or the S2 TinyUSB pin. CI lists each affected source location. Keep a `WORKAROUND(name)` comment next to each fix, followed by the reviewed `dependency=version` pairs. Use the first 12 characters for Git revisions. The next lines should identify the upstream behavior and the condition for removal.
+
+Test the affected path without the workaround. Record the evidence in the change, then remove the workaround or update its review marker. Track the reviewed pin separately from the affected versions. Keep version guards for older supported SDK consumers. Verify the driver ABI and repeat the hardware checks before extending a private driver call to a new version.
+
+| Workaround | Check before removal |
+|---|---|
+| `s2-log-v2` | Check that [Log V2](https://github.com/espressif/esp-idf/blob/v6.1.1/components/log/include/esp_private/log_print.h#L35-L43) uses ROM for early output. Cold-boot Native and the packaged `wifi_motion_detection` example on S2 with INFO enabled. Verify startup, normal log tags, and timestamps. Check Log V1 separately. |
+| `s2-usb-cdc` | After [ESP-IDF #18841](https://github.com/espressif/esp-idf/issues/18841), remove the wrapper and its linker option together for the test. On macOS, reopen the same port after flashing and resetting Native and ESPHome. Verify complete Improv replies longer than 64 bytes on both. |
+| `c6-usb-sof` | Check that the [USB Serial/JTAG driver](https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_driver_usb_serial_jtag/src/usb_serial_jtag.c) clears or handles a retained SOF interrupt. On C6, check Improv receive and transmit after a warm reset without interrupt starvation. |
+| `c5-vht20` | Repeat the [two-board VHT20 comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-raw-vht20-driver-compatibility). Verify 5 GHz peer traffic in automatic band mode after switching destinations and bands. |
+| `legacy-raw-tx` | On ESP32, S2, S3, and C3, repeat the [AP-directed rate comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#ap-directed-raw-tx-rate). Check the rate reported by the TX completion callback and the accepted CSI rate. A successful return alone is insufficient. |
+| `micro-vfs` | On a board with 8 MiB of flash, boot a 4 MiB image. Check that the filesystem mounts, stays inside the configured flash range, and retains a written file after reset. |
+| `micro-s2-usb` | Follow the S2 port on macOS from download mode to the TinyUSB REPL. Reconnect with `mpremote` on the same path after reset. |
+
 ### Registry setup
 
 Before the first upload, the repository owner must complete these steps:

@@ -105,7 +105,8 @@ bool ImprovSerialService::setup(ImprovSerialServiceConfig config) {
     if (!usb_serial_jtag_is_driver_installed()) {
       usb_serial_jtag_driver_config_t driver_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
       driver_config.tx_buffer_size = PRIMARY_CONSOLE_TX_BUFFER_SIZE;
-      // Take ownership of the interrupt mask before installing the driver.
+      // WORKAROUND(c6-usb-sof) esp-idf=6.1.1
+      // Remove once IDF's usb_serial_jtag_driver_install clears or handles SOF.
       // A retained SOF enable bit continuously interrupts the C6 because the
       // IDF driver handles only RX and TX. Preserve pending status: the driver
       // needs it to receive buffered input and start its first transmission.

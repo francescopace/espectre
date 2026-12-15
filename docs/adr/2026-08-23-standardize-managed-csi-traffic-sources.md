@@ -63,6 +63,7 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 | 2026-10-21 | Extend the C5 raw VHT20 driver workaround to ESP-IDF 5.5.6 | Accepted: 5.5.6 still rejects the public configuration |
 | 2026-12-12 | Extend the same C5 workaround to ESP-IDF 6.1.1 | Validated with two Native C5 boards on channel 48 |
 | 2026-12-13 | Include ESP-IDF 5.5.3 and 5.5.4 in the C5 workaround | Both releases required the fallback on channel 48 |
+| 2026-12-15 | Retain the older AP-directed raw TX rate setter | On ESP-IDF 6.1.1 the newer API still left the tested radios at 1 Mbps |
 
 ## Evidence
 
@@ -159,6 +160,23 @@ The receiver accepted zero packets while the sender targeted the AP. Across the 
 The older releases also exposed a separate [UART0 clock issue](https://github.com/espressif/esp-idf/issues/19080) on reset with the USB Serial/JTAG console. Restoring the clock via JTAG allowed the ROM to finish booting. ESP-IDF [5.5.5 keeps the clock enabled](https://github.com/espressif/esp-idf/blob/v5.5.5/components/esp_system/port/soc/esp32c5/clk.c#L252-L263) on affected C5 revisions.
 
 The compatibility path requires a C5 running ESP-IDF 5.5.3, 5.5.4, 5.5.5, 5.5.6, or 6.1.1, an explicit peer on a 5 GHz channel, a public API result of `ESP_FAIL`, and a confirmed VHT20 association. It applies the fixed MCS0, long-GI configuration through the driver's `ic_set_80211_tx_rate_config` symbol. Other errors, PHYs, bands, and SDK versions retain the public API result. Before adding a version, verify that the setter still copies the same 12-byte configuration and repeat the two-board comparison. Remove this dependency on an undocumented driver ABI when a driver with corrected validation is adopted.
+
+### AP-directed raw TX rate
+
+On 2026-12-15, the SDK sent `wifi_raw` traffic to the associated AP at 100 packets/s on ESP-IDF 6.1.1. Both setters requested OFDM 6 Mbps and returned `ESP_OK`. Each board restarted between runs. The newer setter used `WIFI_PHY_MODE_11G`. The table shows the rate reported by the driver's TX completion callback and the change in the SDK's accepted CSI counter over the same interval after startup.
+
+| Chip | Channel | Setter | Driver rate | Successful sends | Accepted CSI packets | Window |
+| --- | --- | --- | --- | --- | --- | --- |
+| ESP32 | 3 | `esp_wifi_config_80211_tx` | 1 Mbps | 1,105 | 21 | 11.059 s |
+| ESP32 | 3 | `esp_wifi_config_80211_tx_rate` | 6 Mbps | 1,105 | 1,051 | 11.053 s |
+| ESP32-C3 | 3 | `esp_wifi_config_80211_tx` | 1 Mbps | 1,102 | 5 | 11.025 s |
+| ESP32-C3 | 3 | `esp_wifi_config_80211_tx_rate` | 6 Mbps | 1,107 | 1,091 | 11.066 s |
+| ESP32-S2 | 3 | `esp_wifi_config_80211_tx` | 1 Mbps | 1,105 | 2 | 11.046 s |
+| ESP32-S2 | 3 | `esp_wifi_config_80211_tx_rate` | 6 Mbps | 1,104 | 1,092 | 11.052 s |
+| ESP32-S3 | 3 | `esp_wifi_config_80211_tx` | 1 Mbps | 1,102 | 6 | 11.016 s |
+| ESP32-S3 | 3 | `esp_wifi_config_80211_tx_rate` | 6 Mbps | 1,105 | 1,078 | 11.052 s |
+
+Keep the older setter on these targets. This comparison covers AP-directed traffic only.
 
 ### Station TX-rate comparison
 

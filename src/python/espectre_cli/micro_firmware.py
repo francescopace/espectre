@@ -215,6 +215,8 @@ def _configure_project_identity(micropython_dir: Path) -> None:
     cmake_path.write_text(source, encoding="utf-8")
 
 
+# WORKAROUND(micro-vfs) esp-idf=6.1.1 micropython=d7af18cf8077
+# Remove once ports/esp32/main.c respects the configured flash size on larger chips.
 def _configure_project_vfs(micropython_dir: Path) -> None:
     """Size the dynamic filesystem within the flash range registered with IDF."""
     path = micropython_dir / "ports" / "esp32" / "main.c"
@@ -1222,6 +1224,8 @@ def _configure_project_wifi_band_mode(micropython_dir: Path) -> None:
     source_path.write_text(source, encoding="utf-8")
 
 
+# WORKAROUND(micro-s2-usb) esp-idf=6.1.1 micropython=d7af18cf8077 tinyusb=e4c0ec3caab3
+# Remove once ports/esp32/usb.c keeps the download port stable through REPL startup.
 def _configure_project_s2_usb_serial(micropython_dir: Path) -> None:
     """Keep the ESP32-S2 TinyUSB path stable across ROM bootloader resets."""
     source_path = micropython_dir / "ports" / "esp32" / "usb.c"
