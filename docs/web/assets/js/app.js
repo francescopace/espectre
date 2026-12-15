@@ -186,32 +186,31 @@
         if (metaDescription) metaDescription.content = description;
     }
 
-    function replaceLegacyRouteLocation(routeName) {
+    function replaceLegacyRouteLocation(routeName, anchor = '') {
         const hashRoute = (location.hash || '').slice(1);
         if (!routeRegistry.resolveRouteName(hashRoute)) return;
         history.replaceState(
             { espectreRoute: routeName },
             '',
-            routeHistoryUrl(routeName, {
-                anchor: pendingRouteAnchor,
-                preserveSearch: true
-            })
+            routeHistoryUrl(routeName, { anchor, preserveSearch: true })
         );
     }
 
-    function navigateToRoute(next, { anchor = '', focus = true, replace = false } = {}) {
+    function navigateToRoute(next, { anchor = '', focus = true, replace = false, preserveSearch = false } = {}) {
         const target = normalizedRouteName(next);
         const sameRoute = target === route;
         pendingRouteAnchor = anchor;
         history[replace ? 'replaceState' : 'pushState'](
             { espectreRoute: target },
             '',
-            routeHistoryUrl(target, { anchor })
+            routeHistoryUrl(target, { anchor, preserveSearch })
         );
         if (!sameRoute) {
             setRoute(target, { focus });
             return;
         }
+        // pushState does not fire popstate. Supersede any symbol request before focusing the section.
+        if (target === 'sdk-api') window.syncApiReference?.();
         if (!anchor) return;
         pendingRouteAnchor = '';
         void loadStaticContent(target).then((ready) => {
@@ -223,9 +222,11 @@
 
     function onPopState() {
         const target = routeFromLocation();
-        const hash = (location.hash || '').slice(1);
-        const anchor = routeRegistry.resolveRouteName(hash) ? '' : hash;
+        // A legacy bookmark can change just the hash of an already running app.
+        replaceLegacyRouteLocation(target);
+        const anchor = (location.hash || '').slice(1);
         if (target === route) {
+            if (target === 'sdk-api') window.syncApiReference?.();
             if (anchor) {
                 void loadStaticContent(target).then((ready) => {
                     if (ready && !focusRouteAnchor(target, anchor)) focusRouteContent(target);
@@ -249,6 +250,12 @@
         document.documentElement.toggleAttribute('data-route-pending', Boolean(previousPage));
     }
 
+    function scrollToRouteStart() {
+        window.scrollTo(0, 0);
+        // A return at scrollY 0 fires no scroll event. Activate the heading before focusing it.
+        if (route === 'home') setScrollyScene(0);
+    }
+
     async function applyRoute({ focus = true } = {}) {
         const renderSequence = ++routeRenderSequence;
         const routeAtStart = route;
@@ -262,6 +269,7 @@
         setRoutePending(previousPage);
         const contentReady = await loadStaticContent(routeAtStart);
         if (renderSequence !== routeRenderSequence || route !== routeAtStart) return;
+        if (routeAtStart === 'sdk-api') window.syncApiReference?.();
         setRoutePending(null);
         $$('.js-page').forEach((page) => {
             const current = page.dataset.page === route;
@@ -279,7 +287,7 @@
             else link.removeAttribute('aria-current');
         });
         syncRouteMetadata(route);
-        window.scrollTo(0, 0);
+        scrollToRouteStart();
         const contentPromise = !contentReady ? Promise.resolve(false)
             : $(`[data-page="${routeAtStart}"] .js-static-content`)
                 ? prepareRouteContent(routeAtStart)
@@ -517,8 +525,19 @@
         if (event.defaultPrevented || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         const link = event.target.closest('a[href]');
-        if (!link || link.hasAttribute('data-standalone')) return;
+        if (!link || link.hasAttribute('data-standalone') || (link.target && link.target !== '_self')) return;
         const href = link.getAttribute('href');
+        if (href === '/') {
+            event.preventDefault();
+            if (route === 'home') {
+                if (location.hash) history.pushState({ espectreRoute: route }, '', routeHistoryUrl(route));
+                scrollToRouteStart();
+                focusRouteContent();
+            } else {
+                navigateToRoute('home');
+            }
+            return;
+        }
         const staticTarget = routeRegistry.staticTargetForHref(href, location.href);
         if (staticTarget) {
             event.preventDefault();
@@ -540,12 +559,7 @@
             const target = page && document.getElementById(decodedTargetId);
             if (!target || !page.contains(target)) return;
             event.preventDefault();
-            history.pushState(
-                { espectreRoute: route },
-                '',
-                routeHistoryUrl(route, { anchor: targetId })
-            );
-            focusRouteAnchor(route, targetId);
+            navigateToRoute(route, { anchor: targetId, preserveSearch: true });
         }
     }
 
@@ -853,7 +867,7 @@
         renderDirectBrowserGuidance();
         consumeRouteAnchorHandoff();
         const initialRoute = routeFromLocation();
-        replaceLegacyRouteLocation(initialRoute);
+        replaceLegacyRouteLocation(initialRoute, pendingRouteAnchor);
         sharedDialogsInit();
         sharedToolControlsInit();
         $('.js-header-connect').addEventListener('click', () => {

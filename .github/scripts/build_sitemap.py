@@ -20,6 +20,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from web_detectors import REPORTS, TEMPLATE
 from web_routes import (
     ROUTES_PATH,
     SITEMAP_NAMESPACE,
@@ -82,6 +83,13 @@ ROUTE_SOURCES = {
         Path("docs/web/content/changelog.html"),
         Path("docs/CHANGELOG.md"),
         Path(".github/scripts/web_changelog.py"),
+        *SHARED_STATIC_INPUTS,
+    ),
+    "/sdk/detectors/": (
+        Path("docs/web/content/sdk/detectors.html"),
+        TEMPLATE.relative_to(REPO_ROOT),
+        Path(".github/scripts/web_detectors.py"),
+        *(path.relative_to(REPO_ROOT) for path in REPORTS),
         *SHARED_STATIC_INPUTS,
     ),
 }

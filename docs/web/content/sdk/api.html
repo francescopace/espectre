@@ -98,7 +98,7 @@
 
   <h2 id="compatibility">Compatibility</h2>
   <p>Final releases follow Semantic Versioning for the stable C++ source API. Patch releases keep documented behavior, minor releases may add compatible APIs, and breaking changes need a major release, subject to the core-only exception above. Prereleases and rolling Preview and Develop bundles can change before the final release.</p>
-  <p>The SDK ships as source, with no stable binary interface (ABI): always rebuild it together with your code. Start public structs from their defaults and then set the fields you need. <code>CsiCaptureProfile</code> and <code>CsiCapturePolicy</code> can gain values, so handle values you do not know. The full rules are in the <a href="https://github.com/francescopace/espectre/blob/main/docs/SDK.md#versioning" target="_blank" rel="noopener">SDK versioning contract</a>.</p>
+  <p>The SDK ships as source, with no stable binary interface (ABI). Always rebuild it together with your code. Start public structs from their defaults and then set the fields you need. <code>CsiCaptureProfile</code> and <code>CsiCapturePolicy</code> can gain values, so handle values you do not know. See the <a href="https://github.com/francescopace/espectre/blob/main/docs/SDK.md#versioning" target="_blank" rel="noopener">SDK versioning contract</a> and the <a href="/sdk/api/?api=sdk_integration" data-api-reference-ref="sdk_integration">integration details for this SDK version</a>.</p>
 
   <h2 id="other-platforms">Other platforms</h2>
   <p>The runtime behind <code>RuntimeFrontendController</code> is internal and works only with ESP-IDF. A platform port builds its own runtime on <code>espectre_core_sdk.h</code> and can reuse the <code>IRuntimeListener</code> events.</p>

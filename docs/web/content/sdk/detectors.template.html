@@ -26,12 +26,12 @@
   <div class="table-wrap"><table>
     <thead><tr><th>Detection profile</th><th>Recall</th><th>False-positive rate</th><th>F1</th><th>Mean detection time</th><th>Mean runtime CPU</th></tr></thead>
     <tbody>
-      <tr><td>Lightweight</td><td>98.5%</td><td>1.1%</td><td>98.1%</td><td>0.769 ms</td><td>8.86%</td></tr>
-      <tr><td>High Accuracy</td><td>99.6%</td><td>0.5%</td><td>99.3%</td><td>2.970 ms</td><td>11.49%</td></tr>
+      <tr><td>Lightweight</td><td>98.5%</td><td>1.1%</td><td>98.1%</td><td>$lightweight_ms ms</td><td>$lightweight_cpu%</td></tr>
+      <tr><td>High Accuracy</td><td>99.6%</td><td>0.5%</td><td>99.3%</td><td>$high_accuracy_ms ms</td><td>$high_accuracy_cpu%</td></tr>
     </tbody>
   </table></div>
   <div class="evidence-notes">
-    <div class="note"><strong>Device figures are averages.</strong> Detection time covers feature and model work. Runtime CPU is the load of the whole runtime, not only the detector, and says nothing about energy. The 17 firmware runs were collected separately. Power use has not been measured yet.</div>
+    <div class="note"><strong>Device figures are averages.</strong> The results include $lightweight_runs passing runs for Lightweight and $high_accuracy_runs for High Accuracy. Detection time covers feature extraction and model evaluation. Runtime CPU includes the whole runtime. Power use has not been measured.</div>
     <div class="note"><strong>This is a development check, not a blind test.</strong> High Accuracy was not trained on these recordings, but parts of them have guided development choices. The table compares the two profiles under the same conditions; it does not prove how they perform everywhere.</div>
   </div>
   <div class="note"><strong>What has been tested:</strong> the results above use 2.4 GHz HT20 CSI. By default (<code>AUTO</code>), the runtime picks <code>lltf20</code> for its own raw Wi-Fi traffic, <code>vht20</code> on 5 GHz, and <code>ht20</code> otherwise; the <code>device</code> resource reports it as <code>csi_profile</code>. With <code>lltf20</code>, missing subcarriers stay missing in raw CSI and are filled in only for the detector.</div>

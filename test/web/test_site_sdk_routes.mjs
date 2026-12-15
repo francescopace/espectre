@@ -8,9 +8,16 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { index, read, routeManifest } from './fixtures/site_test_helpers.mjs';
 
-const contentPath = (route) => `docs/web/content${route.staticPath.slice(0, -1)}.html`;
+// CI exercises the website before producing the deployment tree.
+const detectors = execFileSync('python3', [
+    fileURLToPath(new URL('../../.github/scripts/web_detectors.py', import.meta.url))
+], { encoding: 'utf8' });
+const contentFor = (route) => route.name === 'sdk-detectors'
+    ? detectors : read(`docs/web/content${route.staticPath.slice(0, -1)}.html`);
 
 const deviceReportPaths = [
     'docs/performance/ESP32.md',
@@ -37,9 +44,11 @@ function cppFrontendMeans(profile) {
         }
     }
     assert.ok(samples.length > 0, `${profile} must have C++ frontend results`);
+    // Reports have two decimal places. Sum integer hundredths and round ties up at display precision.
+    const totalHundredths = (field) => samples.reduce((sum, sample) => sum + Math.round(sample[field] * 100), 0);
     return {
-        detectionMs: samples.reduce((sum, sample) => sum + sample.detectionUs, 0) / samples.length / 1000,
-        runtimeCpu: samples.reduce((sum, sample) => sum + sample.runtimeCpu, 0) / samples.length,
+        detectionMs: Math.round(totalHundredths('detectionUs') / (100 * samples.length)) / 1000,
+        runtimeCpu: Math.round(totalHundredths('runtimeCpu') / samples.length) / 100,
     };
 }
 
@@ -47,7 +56,7 @@ describe('website documentation route contracts', () => {
     it('publishes every grouped documentation route through SPA and static content', () => {
         for (const route of routeManifest.routes.filter(({ group }) => ['guides', 'sdk'].includes(group))) {
             assert.match(index, new RegExp(`data-page="${route.name}"`));
-            const content = read(contentPath(route));
+            const content = contentFor(route);
             assert.match(content, new RegExp(`data-page-path="${route.group}"`));
             assert.match(content, /<h1(?:\s[^>]*)?>/);
         }
@@ -80,7 +89,6 @@ describe('website documentation route contracts', () => {
     });
 
     it('keeps published detector means aligned with campaign reports', () => {
-        const detectors = read('docs/web/content/sdk/detectors.html');
         for (const profile of ['Lightweight', 'High Accuracy']) {
             const row = detectors.match(new RegExp(
                 `<tr><td>${profile}</td><td>[^<]+</td><td>[^<]+</td><td>[^<]+</td>`
@@ -95,7 +103,7 @@ describe('website documentation route contracts', () => {
 
     it('provides intrinsic dimensions for documentation images', () => {
         for (const route of routeManifest.routes.filter(({ group }) => ['guides', 'sdk'].includes(group))) {
-            const images = [...read(contentPath(route)).matchAll(/<img\b[^>]*>/g)].map((match) => match[0]);
+            const images = [...contentFor(route).matchAll(/<img\b[^>]*>/g)].map((match) => match[0]);
             for (const image of images) {
                 assert.match(image, /\bwidth="\d+"/);
                 assert.match(image, /\bheight="\d+"/);

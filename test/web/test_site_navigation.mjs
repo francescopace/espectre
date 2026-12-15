@@ -8,8 +8,54 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { runInNewContext } from 'node:vm';
-import { index, read, roadmapContent, routeBootstrap, routeManifest, routeRegistry, runAppShell, styles } from './fixtures/site_test_helpers.mjs';
+import { createContext } from 'node:vm';
+import { index, read, roadmapContent, routeManifest, runAppShell, runSiteScript, styles } from './fixtures/site_test_helpers.mjs';
+
+function runRegistry(window) {
+    runSiteScript('docs/web/assets/js/route-registry.js', createContext({ Map, Object, Set, URL, window }));
+}
+
+function runNavigation({ document, window = {}, ...globals }) {
+    window.location ??= new URL(routeManifest.siteOrigin);
+    window.matchMedia ??= () => ({ matches: false, addEventListener() {} });
+    document.addEventListener ??= () => {};
+    runSiteScript('docs/web/assets/js/navigation.js', createContext({ document, URL, URLSearchParams, window, ...globals }));
+    return window;
+}
+
+function navigationDocument() {
+    const document = new EventTarget();
+    document.createElement = function (localName) {
+        const attributes = new Map();
+        const classes = new Set();
+        return Object.assign(new EventTarget(), {
+            localName, childNodes: [], dataset: {},
+            classList: {
+                add: name => classes.add(name),
+                contains: name => classes.has(name),
+                toggle: (name, value) => value ? classes.add(name) : classes.delete(name),
+                remove: name => classes.delete(name),
+            },
+            getAttribute: name => attributes.get(name),
+            hasAttribute: name => attributes.has(name),
+            toggleAttribute: (name, value) => value ? attributes.set(name, '') : attributes.delete(name),
+            setAttribute: (name, value) => attributes.set(name, value),
+            removeAttribute: name => attributes.delete(name),
+            append(...nodes) { this.childNodes.push(...nodes); },
+            replaceChildren(...nodes) { this.childNodes = nodes; },
+            contains(node) { return this.childNodes.includes(node); },
+            querySelectorAll(selector) {
+                if (selector === 'a[href]') return this.childNodes.filter(node => node instanceof URL);
+                return this.childNodes.filter(node => node.localName === selector);
+            },
+            querySelector(selector) { return this.querySelectorAll(selector)[0]; },
+            focus() { document.activeElement = this; this.dispatchEvent(new Event('focus')); },
+            blur() { document.activeElement = null; },
+            select() {},
+        });
+    };
+    return document;
+}
 
 describe('website navigation contracts', () => {
     it('redirects legacy doc entries to their mapped destinations on the current host', () => {
@@ -23,7 +69,7 @@ describe('website navigation contracts', () => {
                         const location = new URL(`${origin}${path}?doc=${doc}&private=value#old-heading`);
                         location.replace = (href) => destinations.push(href);
                         const window = { location, ESPectreRouteManifest: routeManifest };
-                        runInNewContext(routeRegistry, { URL, window });
+                        runRegistry(window);
                         assert.equal(window.ESPectreRoutes.redirecting, true);
                         assert.deepEqual(destinations, [new URL(entry.href, origin).href]);
                         assert.equal(new URL(destinations[0]).origin, origin);
@@ -42,7 +88,7 @@ describe('website navigation contracts', () => {
             const location = new URL(`/?doc=${retired.doc}`, routeManifest.siteOrigin);
             location.replace = (href) => destinations.push(href);
             const window = { location, ESPectreRouteManifest: { ...routeManifest, legacyNotFound: [entry] } };
-            assert.throws(() => runInNewContext(routeRegistry, { URL, window }), /legacy/);
+            assert.throws(() => runRegistry(window), /legacy/);
             assert.deepEqual(destinations, []);
         }
     });
@@ -55,82 +101,9 @@ describe('website navigation contracts', () => {
             const location = new URL(path, routeManifest.siteOrigin);
             location.replace = (href) => destinations.push(href);
             const window = { location, ESPectreRouteManifest: routeManifest };
-            runInNewContext(routeRegistry, { URL, window });
+            runRegistry(window);
             assert.equal(window.ESPectreRoutes.redirecting, false);
             assert.deepEqual(destinations, []);
-        }
-    });
-
-    it('loads the current SDK reference, selects symbols, and rejects invalid manifests', async () => {
-        const source = read('docs/web/assets/js/navigation.js');
-        const functions = source.slice(source.indexOf('    const apiReferenceManifestPromises'),
-            source.indexOf('    function apiReferenceEntryLabel'))
-            + source.slice(source.indexOf('    async function loadApiReference'),
-                source.indexOf('    function initApiReferenceBrowsers'));
-        const commit = 'a'.repeat(40);
-        const version = '3.0.0-rc2+build';
-        const params = new URLSearchParams({ api: 'controller', member: 'setup' });
-        const index = '/artifacts/sdk/api/api-index.json';
-        const base = '/artifacts/sdk/api/';
-        const manifest = { sdk_version: version, source_commit: commit, default: 'index', entries: [{ refid: 'index' }] };
-        for (const scenario of ['selected', 'latest', 'missing', 'invalid-commit', 'incomplete', 'invalid-version']) {
-            const requests = [];
-            const shown = [];
-            const warnings = [];
-            const attributes = new Map();
-            const content = {
-                replaceChildren() {}, setAttribute: (name, value) => attributes.set(name, value),
-                removeAttribute: (name) => attributes.delete(name),
-            };
-            const label = {};
-            const filter = {};
-            const browser = {
-                dataset: { apiIndex: index },
-                querySelector: (selector) => ({
-                    '[data-api-reference-version]': label,
-                    '[data-api-reference-filter]': filter,
-                    '[data-api-reference-content]': content,
-                })[selector],
-            };
-            const location = new URL(`https://espectre.dev/sdk/api/?${params}`);
-            if (scenario === 'latest') location.search = '';
-            const context = {
-                URL, URLSearchParams, browser, console: { warn: (...args) => warnings.push(args) },
-                window: { location, history: { state: {}, pushState: (_state, _unused, url) => { location.href = new URL(url, location).href; } } },
-                fetch: async (url) => {
-                    requests.push(url);
-                    return { ok: scenario !== 'missing', status: 404,
-                        json: async () => ({
-                            ...manifest,
-                            source_commit: scenario === 'invalid-commit' ? 'short-sha' : commit,
-                            sdk_version: scenario === 'invalid-version' ? 'unknown' : version,
-                            entries: scenario === 'incomplete' ? [] : manifest.entries,
-                        }) };
-                },
-                renderApiReferencePicker() {}, refreshApiReferenceToc() {}, closeApiReferencePicker() {},
-                showApiReference: async (_browser, refid, member) => shown.push({ refid, member }),
-            };
-            await runInNewContext(functions + '\nloadApiReference(browser);', context);
-            if (['selected', 'latest'].includes(scenario)) {
-                assert.equal(browser.apiReferenceManifest.sdk_version, version);
-                assert.equal(filter.disabled, false);
-                assert.equal(browser.apiReferenceBase, base);
-                assert.equal(label.title, commit);
-                assert.deepEqual(requests, [index]);
-                assert.deepEqual(shown, [{ refid: scenario === 'latest' ? 'index' : 'controller', member: scenario === 'latest' ? '' : 'setup' }]);
-                if (scenario === 'selected') {
-                    runInNewContext("updateApiReferenceLocation('listener', 'on_ready');", context);
-                    assert.equal(location.searchParams.get('api'), 'listener');
-                    assert.equal(location.searchParams.get('member'), 'on_ready');
-                }
-            } else {
-                assert.equal(browser.apiReferenceManifest, null);
-                assert.equal(filter.disabled, true);
-                assert.equal(shown.length, 0);
-                assert.equal(warnings.length, 1);
-                assert.equal(attributes.has('aria-busy'), false);
-                assert.deepEqual(requests, [index]);
-            }
         }
     });
 
@@ -155,16 +128,38 @@ describe('website navigation contracts', () => {
             const window = { location, ESPectreRouteManifest: {
                 ...routeManifest, legacyRedirects: [{ ...entry, href }]
             } };
-            assert.throws(() => runInNewContext(routeRegistry, { URL, window }),
+            assert.throws(() => runRegistry(window),
                 /Invalid legacy redirect destination/);
             assert.deepEqual(destinations, []);
         }
     });
 
+    it('removes the SDK download destination only for an absent channel', async () => {
+        const channel = routeManifest.sdkChannels[0];
+        const responses = [[200, { version: '3.0.0' }], [200, { version: '' }], [200, null], [404], [503]];
+        for (const [status, manifest] of responses) {
+            const link = { href: channel.path, removeAttribute(name) { delete this[name]; } };
+            const labels = Array.from({ length: 2 }, () => ({
+                dataset: { sdkVersion: channel.sdkChannel }, closest: () => link,
+            }));
+            let requests = 0;
+            const context = {
+                document: { querySelectorAll: () => labels },
+                fetch: async () => {
+                    requests++;
+                    return { status, ok: status === 200, json: async () => manifest };
+                },
+            };
+            runNavigation(context).initSdkDownloadVersions();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(link.href, status === 404 ? undefined : channel.path);
+            assert.equal(requests, 1);
+            if (manifest?.version) assert.ok(labels.every(label => label.textContent.includes(manifest.version)));
+            else if (status !== 404) assert.ok(labels.every(label => label.title));
+        }
+    });
+
     it('shares the published Release tag between home and roadmap badges and preserves the Flash links', async () => {
-        const source = read('docs/web/assets/js/navigation.js');
-        const start = source.indexOf('    let publishedReleaseTagPromise;');
-        const end = source.indexOf('    function activateCodeTab(', start);
         const scenarios = [
             [{ release_tag: '3.1.0', version: '3.1.0-1-gabcdef0' }, 'v3.1.0'],
             [{ release_tag: 'v3.1.0-rc2', version: '3.1.0-rc2' }, 'v3.1.0-rc2'],
@@ -208,10 +203,9 @@ describe('website navigation contracts', () => {
                     };
                 }
             };
-            await runInNewContext(source.slice(start, end) + `
-                initPublishedReleaseTags();
-                publishedReleaseTag().catch(() => {});
-            `, context);
+            const window = runNavigation(context);
+            window.initPublishedReleaseTags();
+            await new Promise(resolve => setImmediate(resolve));
             assert.equal(badges[0].hidden, expectedTag === null);
             assert.equal(badges[1].hidden, false);
             for (const label of labels) {
@@ -221,7 +215,7 @@ describe('website navigation contracts', () => {
                 }
                 else assert.equal(label.textContent, '');
             }
-            runInNewContext('initPublishedReleaseTags();', context);
+            window.initPublishedReleaseTags();
             assert.equal(requests.length, 1);
         }
         for (const content of [index, roadmapContent]) {
@@ -248,7 +242,7 @@ describe('website navigation contracts', () => {
 
     it('keeps static page browser titles aligned with the route registry', () => {
         const window = { ESPectreRouteManifest: routeManifest };
-        runInNewContext(routeRegistry, { Map, Object, Set, URL, window });
+        runRegistry(window);
         assert.equal(index.match(/<title>([^<]*)<\/title>/)?.[1], window.ESPectreRoutes.title('home'));
         assert.equal(
             index.match(/property="og:title" content="([^"]*)"/)?.[1],
@@ -262,7 +256,7 @@ describe('website navigation contracts', () => {
 
     it('lists the guides in the section menu in the same order as the guides index', () => {
         const window = { ESPectreRouteManifest: routeManifest };
-        runInNewContext(routeRegistry, { Map, Object, Set, URL, window });
+        runRegistry(window);
         const menuPaths = [...window.ESPectreRoutes.membersOf('guides')]
             .filter((entry) => entry.name !== 'guides')
             .map((entry) => entry.staticPath);
@@ -273,18 +267,16 @@ describe('website navigation contracts', () => {
     });
 
     it('shows the guides menu only on the guides listed in it', () => {
-        const source = read('docs/web/assets/js/navigation.js');
-        const functions = source.slice(source.indexOf('    const pagePathLabels'), source.indexOf('    let pageTocUpdateFrame'))
-            + source.slice(source.indexOf('    function currentPagePathRoute'), source.indexOf('    function ensurePageTocs'));
         const window = { ESPectreRouteManifest: routeManifest };
-        runInNewContext(routeRegistry, { Map, Object, Set, URL, window });
+        runRegistry(window);
         const element = () => ({ dataset: {}, append() {}, setAttribute() {} });
-        const context = { Object, window, document: { createElement: element } };
-        runInNewContext(functions, context);
+        runNavigation({ window, document: { createElement: element } });
         for (const route of routeManifest.routes.filter(({ group }) => group === 'guides')) {
             const appended = [];
-            context.buildPagePath({
+            window.initPagePaths({
                 dataset: { pagePath: 'guides' },
+                matches: selector => selector === '[data-page-path]',
+                querySelectorAll: selector => selector.startsWith('details.page-path') ? appended : [],
                 querySelector: () => null,
                 closest: () => ({ dataset: { page: route.name } }),
                 append: (node) => appended.push(node),
@@ -324,7 +316,7 @@ describe('website navigation contracts', () => {
         };
         window.self = window;
         window.top = window;
-        runInNewContext(routeBootstrap, { document, URL, window });
+        runSiteScript('docs/web/assets/js/route-bootstrap.js', createContext({ document, URL, window }));
         assert.equal(attributes.has('data-spa-booting'), true);
         assert.match(styles, /html\[data-spa-booting\] \.js-page\[data-page="home"\] \{ display: none; \}/);
         assert.match(index, /<script src="\/assets\/js\/route-bootstrap\.js\?v=[a-f0-9]{12}"><\/script>/);
@@ -346,7 +338,7 @@ describe('website navigation contracts', () => {
         const window = { location: { hash: '#tool-configure' } };
         window.self = window;
         window.top = {};
-        runInNewContext(routeBootstrap, { document, URL, window });
+        runSiteScript('docs/web/assets/js/route-bootstrap.js', createContext({ document, URL, window }));
         assert.equal(attributes.has('data-frame-guard'), true);
         assert.equal(attributes.has('data-spa-booting'), false);
         assert.match(index, /<html[^>]+data-frame-guard/);
@@ -357,7 +349,7 @@ describe('website navigation contracts', () => {
 
     it('resolves canonical page anchors before entering the SPA', () => {
         const window = { ESPectreRouteManifest: routeManifest };
-        runInNewContext(routeRegistry, { Map, Object, Set, URL, window });
+        runRegistry(window);
         const routes = window.ESPectreRoutes;
         assert.equal(routes.siteOrigin, routeManifest.siteOrigin);
         const target = routes.staticTargetForHref(
@@ -377,8 +369,26 @@ describe('website navigation contracts', () => {
         );
     });
 
+    it('keeps plain Home and logo clicks in the active app session', () => {
+        const routed = [];
+        const app = runAppShell({
+            route: 'tool-monitor',
+            navigateToRoute: target => routed.push(target),
+            window: { location: new URL('/tools/monitor/', routeManifest.siteOrigin) },
+        });
+        for (const [attrs, expected] of [[{}, true], [{ ctrlKey: true }, false], [{ metaKey: true }, false]]) {
+            let prevented = false;
+            app.interceptCanonicalLinks({
+                button: 0, ...attrs,
+                target: { closest: () => ({ getAttribute: () => '/', hasAttribute: () => false }) },
+                preventDefault() { prevented = true; }
+            });
+            assert.equal(prevented, expected);
+        }
+        assert.deepEqual(routed, ['home']);
+    });
+
     it('normalizes explicit HTML entries and static-page clicks to root SPA hashes', () => {
-        const navigation = read('docs/web/assets/js/navigation.js');
         const listeners = new Map();
         const replacements = [];
         const assignments = [];
@@ -405,6 +415,7 @@ describe('website navigation contracts', () => {
             ESPectreRoutes: {
                 staticTargetForHref: (href) => {
                     if (href === '/contact/') return { route: 'contact', anchor: '' };
+                    if (href === '/privacy/#cookie-settings') return { route: 'privacy', anchor: 'cookie-settings' };
                     if (href === '/roadmap/#roadmap-research-title') {
                         return { route: 'roadmap', anchor: 'roadmap-research-title' };
                     }
@@ -412,9 +423,26 @@ describe('website navigation contracts', () => {
                 }
             },
         };
-        runInNewContext(navigation, { document, URL, URLSearchParams, window });
+        runNavigation({ document, window });
 
         assert.deepEqual(replacements, ['https://espectre.dev/#contact']);
+        for (const props of [{ ctrlKey: true }, { button: 1 }, { defaultPrevented: true },
+            { target: { closest: () => ({ target: '_blank' }) } },
+            { target: { closest: () => ({ getAttribute: () => '/unmapped/' }) } }]) {
+            listeners.get('click')({
+                button: 0, target: { closest: () => ({ getAttribute: () => '/contact/' }) }, ...props,
+                preventDefault: () => assert.fail('The browser should handle this click'),
+            });
+        }
+        listeners.get('click')({
+            button: 0,
+            target: { closest: () => ({
+                classList: { contains: name => name === 'js-cookie-settings' },
+                getAttribute: () => '/privacy/#cookie-settings',
+            }) },
+            preventDefault: () => assert.fail('Cookie preferences must remain on the static page'),
+        });
+        assert.deepEqual(assignments, []);
         let prevented = false;
         listeners.get('click')({
             defaultPrevented: false,
@@ -496,7 +524,7 @@ describe('website navigation contracts', () => {
                 },
                 performance: { getEntriesByType: () => [{ type: navigationType }] },
             };
-            runInNewContext(routeBootstrap, { document, URL, window });
+            runSiteScript('docs/web/assets/js/route-bootstrap.js', createContext({ document, URL, window }));
             return replacements;
         }
 
@@ -521,6 +549,559 @@ describe('website navigation contracts', () => {
         assert.deepEqual(standaloneReload, []);
     });
 
+});
+
+describe('SDK reference navigation', () => {
+    function referencePage(fetchFragment, fetchManifest = async manifest => ({ ok: true, json: async () => manifest }),
+        { staticPage = false, search = '', fragmentNodes = [], indexUrl = '/api-index.json' } = {}) {
+        const path = routeManifest.routes.find((route) => route.name === 'sdk-api').staticPath;
+        const location = new URL(path, routeManifest.siteOrigin);
+        location.search = search;
+        const scrolled = [];
+        const sourceHtml = read('docs/web/content/sdk/api.html');
+        const overview = [...sourceHtml.matchAll(/<h2 id="([^"]+)"/g)]
+            .map((match) => ({ id: match[1], scrollIntoView() {}, focus() {} }));
+        const overviewHtml = sourceHtml.split('data-api-reference-overview')[1];
+        for (const [, href] of overviewHtml.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)) {
+            overview.push(new URL(href, location));
+        }
+        const document = navigationDocument();
+        const element = document.createElement;
+        const content = element('div');
+        content.childNodes = overview;
+        const filter = element('input');
+        const results = element('div');
+        const popover = { hidden: true };
+        const label = {};
+        const warnings = [];
+        let click;
+        const browser = {
+            dataset: { apiIndex: indexUrl },
+            closest: () => staticPage ? null : ({ dataset: { page: 'sdk-api' } }),
+            addEventListener(name, handler) { if (name === 'click') click = handler; },
+            scrollIntoView() {},
+            querySelectorAll: () => [],
+            querySelector: (selector) => ({
+                '[data-api-reference-content]': content,
+                '[data-api-reference-overview]': content,
+                '[data-api-reference-version]': label,
+                '[data-api-reference-filter]': filter,
+                '[data-api-reference-results]': results,
+                '[data-api-reference-popover]': popover,
+            })[selector],
+        };
+        const manifest = {
+            sdk_version: '3.0.0', source_commit: 'a'.repeat(40), default: 'index',
+            entries: [
+                { refid: 'index', name: 'Index', kind: 'index', fragment: 'index.html' },
+                { refid: 'type', name: 'espectre::type', kind: 'class', fragment: 'type.html' },
+                { refid: 'other', name: 'espectre::other', kind: 'class', fragment: 'other.html' },
+            ],
+        };
+        const historyListeners = [];
+        const popstate = () => Promise.all(historyListeners.map(listener => listener()));
+        const context = {
+            document: Object.assign(document, {
+                createElement(tag) {
+                    if (tag !== 'template') return element(tag);
+                    // The fixture uses each response body as a section ID and supplies its parsed DOM nodes.
+                    return {
+                        set innerHTML(id) {
+                            this.content = { id, querySelectorAll: () => fragmentNodes,
+                                scrollIntoView() { scrolled.push(id); }, focus() {} };
+                        },
+                    };
+                },
+                documentElement: { hasAttribute: name => staticPage && name === 'data-static-page' },
+                getElementById: name => content.childNodes.find(node => node.id === name),
+                querySelector: () => browser,
+                querySelectorAll: (selector) => selector.startsWith('[data-api-reference-browser]') ? [browser] : [],
+            }),
+            window: {
+                location, ESPectreRoutes: { routeForPath: (url) => url === path ? 'sdk-api' : '' },
+                addEventListener(name, listener) { if (name === 'popstate') historyListeners.push(listener); },
+                history: { pushState: (_state, _title, url) => { location.href = new URL(url, location).href; } },
+                requestAnimationFrame: callback => callback(),
+            },
+            console: { warn: (...args) => warnings.push(args) },
+            fetch: (url) => url === browser.dataset.apiIndex ? fetchManifest(manifest, url) : fetchFragment(url),
+        };
+        runNavigation(context).initApiReferenceBrowsers();
+        const sync = context.window.syncApiReference;
+        function select(refid = 'type', member = '') {
+            let prevented = false;
+            const result = click({
+                button: 0,
+                target: { closest: () => ({ dataset: { apiReferenceRef: refid, apiReferenceMember: member } }) },
+                preventDefault() { prevented = true; },
+            });
+            assert.ok(prevented, 'Symbol links must stay in the app session');
+            return result;
+        }
+        function followAnchor(id) {
+            const link = { dataset: {}, hash: '#' + id, getAttribute: () => '#' + id, hasAttribute: () => false };
+            const event = {
+                button: 0,
+                target: { closest: selector => selector.includes('a[href') ? link : null },
+                preventDefault() { this.defaultPrevented = true; },
+            };
+            const handled = click(event);
+            if (event.defaultPrevented) return handled;
+            if (staticPage) {
+                // On the static page, native fragment navigation fires popstate.
+                location.hash = id;
+                return popstate();
+            }
+            const app = runAppShell({
+                window: { location, history: context.window.history, syncApiReference: sync },
+                route: 'sdk-api',
+                loadStaticContent: async () => true, focusRouteAnchor: () => true,
+                document: { getElementById: context.document.getElementById, querySelector: () => content },
+            });
+            app.interceptCanonicalLinks(event);
+            assert.ok(event.defaultPrevented);
+        }
+        return { window: context.window, document: context.document, location, content, overview, sync, select,
+            path, followAnchor, scrolled, popstate, filter, results, popover, browser, label, warnings };
+    }
+
+    it('loads the current SDK reference, selects symbols, and rejects invalid manifests', async () => {
+        const commit = 'a'.repeat(40);
+        const version = '3.0.0-rc2+build';
+        const indexUrl = '/artifacts/sdk/api/api-index.json';
+        const base = '/artifacts/sdk/api/';
+        for (const scenario of ['selected', 'latest', 'missing', 'invalid-commit', 'incomplete', 'invalid-version',
+            'missing-commit', 'missing-version']) {
+            const requests = [];
+            const search = scenario === 'latest' ? '' : '?api=controller&member=setup';
+            const h = referencePage(async url => {
+                requests.push(url);
+                return { ok: true, text: async () => 'setup' };
+            }, async (manifest, url) => {
+                requests.push(url);
+                return { ok: scenario !== 'missing', status: 404,
+                    json: async () => ({
+                        ...manifest,
+                        source_commit: scenario === 'invalid-commit' ? 'short-sha' : scenario === 'missing-commit' ? null : commit,
+                        sdk_version: scenario === 'invalid-version' ? 'unknown' : scenario === 'missing-version' ? null : version,
+                        entries: scenario === 'incomplete' ? [] : [...manifest.entries,
+                            { refid: 'controller', name: 'Controller', kind: 'class', fragment: 'controller.html' },
+                            { refid: 'listener', name: 'Listener', kind: 'class', fragment: 'listener.html' }],
+                    }) };
+            }, { search, indexUrl });
+            await h.sync();
+            assert.equal(h.content.getAttribute('aria-busy'), undefined);
+            if (['selected', 'latest'].includes(scenario)) {
+                assert.equal(h.browser.apiReferenceManifest.sdk_version, version);
+                assert.equal(h.filter.disabled, false);
+                assert.equal(h.browser.apiReferenceBase, base);
+                assert.equal(h.label.title, commit);
+                if (scenario === 'selected') {
+                    assert.deepEqual(requests, [indexUrl, base + 'controller.html']);
+                    assert.deepEqual(h.scrolled, ['setup']);
+                    await h.select('listener', 'on_ready');
+                    assert.equal(h.location.searchParams.get('api'), 'listener');
+                    assert.equal(h.location.searchParams.get('member'), 'on_ready');
+                } else {
+                    assert.deepEqual(requests, [indexUrl]);
+                    assert.deepEqual(h.content.childNodes, h.overview);
+                }
+            } else {
+                assert.equal(h.browser.apiReferenceManifest, null);
+                assert.equal(h.filter.disabled, true);
+                assert.deepEqual(h.content.childNodes, h.overview);
+                assert.equal(h.warnings.length, 1);
+                assert.deepEqual(requests, [indexUrl]);
+            }
+        }
+    });
+
+    it('leaves modified SDK links alone and opens explicit cross-references outside the picker', async () => {
+        let requests = 0;
+        const h = referencePage(async () => {
+            requests++;
+            return { ok: true, text: async () => 'setup' };
+        }, async manifest => ({
+            ok: true, json: async () => ({
+                ...manifest, entries: manifest.entries.map(entry => ({ ...entry, discoverable: entry.refid !== 'type' })),
+            }),
+        }), { search: '?api=unknown' });
+        await h.sync();
+        assert.equal(h.browser.dataset.apiReferenceCurrent, 'index');
+        assert.equal(h.results.querySelectorAll('button').some(item => item.dataset.apiReferenceRef === 'type'), false);
+        const link = h.document.createElement('a');
+        link.dataset.apiReferenceRef = 'type';
+        link.closest = selector => selector === '[data-api-reference-browser]' ? null : link;
+        h.window.initApiReferenceBrowsers({ querySelectorAll: s => s.startsWith('[data-api-reference-ref]') ? [link] : [] });
+        const click = props => link.dispatchEvent(Object.assign(new Event('click', { cancelable: true }), { button: 0, ...props }));
+        assert.ok(click({ button: 1 }));
+        assert.ok(click({ metaKey: true }));
+        assert.equal(requests, 0);
+        assert.equal(click({}), false);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(requests, 1);
+        assert.equal(h.location.searchParams.get('api'), 'type');
+        await h.select('index');
+        assert.equal(h.location.searchParams.has('api'), false);
+        assert.deepEqual(h.content.childNodes, h.overview);
+        h.location.pathname = '/guides/';
+        h.location.search = '?api=other';
+        await h.sync();
+        assert.equal(requests, 1);
+    });
+
+    it('keeps the SDK picker usable after an initial fragment failure and allows a retry', async () => {
+        for (const failure of ['http', 'fragment']) {
+            const fragmentNodes = failure === 'fragment' ? [{ localName: 'figure', attributes: [] }] : [];
+            let requests = 0;
+            const h = referencePage(async () => {
+                if (++requests === 1 && failure === 'http') return { ok: false, status: 503 };
+                return { ok: true, text: async () => 'details' };
+            }, undefined, { search: '?api=type', fragmentNodes });
+            await h.sync();
+            assert.equal(h.content.getAttribute('aria-busy'), undefined);
+            assert.equal(h.content.childNodes[0].localName, 'p');
+            assert.equal(h.filter.disabled, false);
+            const selected = () => h.results.childNodes.find(node => node.getAttribute('aria-selected') === 'true');
+            assert.equal(selected()?.dataset.apiReferenceRef, 'index');
+            assert.equal(h.filter.value, selected().childNodes[0].textContent);
+            fragmentNodes.splice(0, fragmentNodes.length, { localName: 'a', attributes: [{ name: 'href', value: '#details' }] });
+            await h.select();
+            assert.equal(requests, 2);
+            assert.equal(selected().dataset.apiReferenceRef, 'type');
+            assert.equal(h.content.childNodes[0].id, 'details');
+        }
+    });
+
+    it('fetches each SDK symbol once on history navigation across routes and within the reference', async () => {
+        for (const staticPage of [false, true]) {
+            const fetched = [];
+            const h = referencePage(async url => {
+                fetched.push(url);
+                return { ok: true, text: async () => url };
+            }, undefined, { staticPage });
+            if (!staticPage) {
+                await h.sync();
+                // The SPA has previously initialized the reference and is returning from home.
+                const { window } = h;
+                window.ESPectreRouteManifest = routeManifest;
+                window.scrollTo = () => {};
+                runRegistry(window);
+                const app = runAppShell({
+                    window, route: 'home', dropdownOpen: false,
+                    document: { documentElement: { hasAttribute: () => false, toggleAttribute() {}, removeAttribute() {} } },
+                    loadStaticContent: async () => true,
+                    pendingLiveDestination: '', cancelDirectDiscovery() {}, focusRouteContent() {},
+                    renderBrowserSupport() {}, renderDirectBrowserGuidance() {}, renderConnection() {}, consumeDirectHandoff() {},
+                });
+                window.addEventListener('popstate', app.onPopState);
+            }
+            await new Promise(resolve => setImmediate(resolve));
+            for (const symbol of ['type', 'other']) {
+                h.location.search = '?api=' + symbol;
+                await h.popstate();
+                await new Promise(resolve => setImmediate(resolve));
+                assert.equal(h.content.childNodes[0].id, '/' + symbol + '.html');
+            }
+            assert.deepEqual(fetched, ['/type.html', '/other.html']);
+        }
+    });
+
+    it('loads the SDK picker when a legacy hash changes on the running homepage', async () => {
+        let requests = 0;
+        const h = referencePage(async () => ({ ok: true, text: async () => 'symbol' }), async manifest => {
+            requests++;
+            return { ok: true, json: async () => manifest };
+        });
+        const { location } = h;
+        location.href = new URL('/?gclid=Click-123#sdk-api', location).href;
+        const routes = [];
+        const history = { replaceState: (_state, _title, url) => { location.href = new URL(url, location).href; } };
+        const app = runAppShell({
+            window: { location, history }, route: 'home',
+            setRoute: target => routes.push(target),
+        });
+        app.onPopState();
+        assert.deepEqual(routes, ['sdk-api']);
+        await h.sync();
+        assert.equal(requests, 1);
+        assert.equal(location.pathname, h.path);
+        assert.equal(location.hash, '');
+        assert.equal(location.search, '?gclid=Click-123');
+        await h.select();
+        assert.equal(location.pathname, h.path);
+        assert.equal(location.searchParams.get('api'), 'type');
+    });
+
+    it('falls back to the SDK member only when the saved section is absent from the symbol', async () => {
+        const h = referencePage(async () => ({ ok: true, text: async () => 'method' }));
+        h.location.search = '?api=type&member=method';
+        h.location.hash = h.overview[0].id;
+        await h.sync();
+        assert.deepEqual(h.scrolled, ['method']);
+
+        h.content.childNodes.push({ id: 'details', scrollIntoView() { h.scrolled.push(this.id); } });
+        h.location.hash = 'details';
+        await h.sync();
+        assert.deepEqual(h.scrolled, ['method', 'details']);
+    });
+
+    it('pins SDK guide links to the validated source commit and keeps the fallback until a successful retry', async () => {
+        const commit = 'b'.repeat(40);
+        const guide = 'https://github.com/francescopace/espectre/blob/main/docs/SDK.md';
+        for (const failFirst of [false, true]) {
+            let requests = 0;
+            const h = referencePage(async () => ({ ok: true, text: async () => 'symbol' }), async manifest => {
+                requests++;
+                const source_commit = failFirst && requests === 1 ? 'invalid' : commit;
+                return { ok: true, json: async () => ({ ...manifest, source_commit }) };
+            });
+            const destinations = () => h.content.querySelectorAll('a[href]').map(link => link.href);
+            const original = destinations();
+            assert.ok(original.includes(guide + '#optional-capability-groups'));
+            assert.ok(original.includes(guide + '#versioning'));
+            const pinned = original.map(href => href.replace(guide, guide.replace('/main/', '/' + commit + '/')));
+            if (failFirst) {
+                await h.sync();
+                assert.deepEqual(destinations(), original);
+            }
+            await h.sync();
+            assert.deepEqual(destinations(), pinned);
+            await h.select();
+            h.location.href = new URL(h.path + '#compatibility', h.location).href;
+            await h.sync();
+            assert.deepEqual(destinations(), pinned);
+            assert.equal(h.location.hash, '#compatibility');
+        }
+    });
+
+    it('handles overview links while the manifest is pending and retries a failed load in place', async () => {
+        for (const failFirst of [false, true]) {
+            let requests = 0;
+            const h = referencePage(async () => ({ ok: true, text: async () => 'symbol' }), async (manifest) => {
+                requests++;
+                if (failFirst && requests === 1) return { ok: false, status: 503 };
+                return { ok: true, json: async () => manifest };
+            });
+            const initial = h.sync();
+            if (failFirst) await initial;
+            await Promise.all([initial, h.select()]);
+            assert.equal(requests, failFirst ? 2 : 1);
+            assert.equal(h.location.searchParams.get('api'), 'type');
+            assert.equal(h.content.childNodes[0].id, 'symbol');
+        }
+    });
+
+    it('keeps linked overview headings through initialization and restores them on a cached SPA visit', async () => {
+        const fetched = [];
+        const h = referencePage(async (url) => {
+            fetched.push(url);
+            return { ok: true, text: async () => 'symbol' };
+        });
+        const anchors = [...read('docs/web/content/sdk.html').matchAll(/href="([^"]+#([^"]+))"/g)]
+            .filter((match) => match[1].startsWith(h.path)).map((match) => match[2]);
+        assert.ok(anchors.length);
+        h.location.hash = anchors[0];
+        await h.sync();
+        for (const id of anchors) assert.ok(h.content.childNodes.some((heading) => heading.id === id));
+        await h.select();
+        assert.equal(h.location.hash, '');
+        assert.equal(h.location.searchParams.get('api'), 'type');
+        assert.equal(h.content.childNodes[0].id, 'symbol');
+        h.location.href = new URL(h.path + '#' + anchors[0], h.location).href;
+        const returning = h.sync();
+        assert.deepEqual(h.content.childNodes, h.overview);
+        await returning;
+        assert.deepEqual(fetched, ['/type.html']);
+    });
+
+    it('ignores a late SDK symbol response after leaving the API route', async () => {
+        let complete;
+        const h = referencePage(() => new Promise((resolve) => { complete = resolve; }));
+        await h.sync();
+        const selecting = h.select();
+        h.location.pathname = '/guides/';
+        complete({ ok: true, text: async () => 'symbol' });
+        await selecting;
+        assert.equal(h.location.search, '');
+        assert.deepEqual(h.content.childNodes, h.overview);
+    });
+
+    it('keeps the latest overview anchor when a symbol selection is still loading', async () => {
+        for (const [waitingFor, search] of [['manifest', ''], ['fragment', '?gclid=Click-123']]) {
+            const h = referencePage(async () => ({ ok: true, text: async () => 'symbol' }));
+            const anchor = h.overview[0].id;
+            h.location.search = search;
+            const initial = h.sync();
+            if (waitingFor === 'fragment') await initial;
+            const selecting = h.select();
+            h.followAnchor(anchor);
+            await Promise.all([initial, selecting]);
+            assert.equal(h.location.hash, '#' + anchor);
+            assert.equal(h.location.search, search);
+            assert.deepEqual(h.content.childNodes, h.overview);
+        }
+    });
+
+    it('supersedes a pending SDK deep link when the visitor picks a visible overview section', async () => {
+        for (const staticPage of [false, true]) {
+            for (const waitingFor of ['manifest', 'fragment']) {
+                let resume;
+                const paused = new Promise(resolve => { resume = resolve; });
+                const h = referencePage(async () => {
+                    await paused;
+                    return { ok: true, text: async () => 'symbol' };
+                }, async manifest => {
+                    if (waitingFor === 'manifest') await paused;
+                    return { ok: true, json: async () => manifest };
+                }, { staticPage, search: '?api=type&member=method&gclid=Click-123' });
+                const initial = staticPage ? null : h.sync();
+                await new Promise(resolve => setImmediate(resolve));
+                const anchor = h.overview[0].id;
+                const navigation = h.followAnchor(anchor);
+                resume();
+                await Promise.all([initial, navigation]);
+                await new Promise(resolve => setImmediate(resolve));
+                assert.equal(h.location.search, '?gclid=Click-123');
+                assert.equal(h.location.hash, '#' + anchor);
+                assert.deepEqual(h.content.childNodes, h.overview);
+            }
+        }
+    });
+
+    it('keeps a visible symbol section selected while Back loads another SDK symbol', async () => {
+        for (const staticPage of [false, true]) {
+            const search = '?api=other&member=method&gclid=Click-123';
+            let resume;
+            let pending;
+            const h = referencePage(async (url) => {
+                if (url === '/other.html') await pending;
+                return { ok: true, text: async () => url === '/other.html' ? 'method' : 'details' };
+            }, undefined, { staticPage, search });
+            await h.sync();
+            await h.select();
+            const visible = h.content.childNodes[0];
+            pending = new Promise(resolve => { resume = resolve; });
+            h.location.search = search;
+            const back = h.sync();
+            const section = h.followAnchor(visible.id);
+            resume();
+            await Promise.all([back, section]);
+            assert.equal(h.location.search, '?api=type&gclid=Click-123');
+            assert.equal(h.location.hash, '#details');
+            assert.equal(h.content.childNodes[0], visible);
+        }
+    });
+
+    it('keeps the visible SDK symbol when its heading shares an ID with the overview', async () => {
+        const h = referencePage(async () => ({ ok: true, text: async () => h.overview[0].id }));
+        const search = '?api=type&member=method&gclid=Click-123';
+        h.location.search = search;
+        h.location.hash = h.overview[0].id;
+        await h.sync();
+        const symbol = h.content.childNodes[0];
+        assert.notEqual(symbol, h.overview[0]);
+        h.followAnchor(symbol.id);
+        assert.equal(h.location.search, search);
+        assert.equal(h.location.hash, '#' + symbol.id);
+        assert.equal(h.content.childNodes[0], symbol);
+    });
+});
+
+describe('website application lifecycle', () => {
+    const settled = () => new Promise(resolve => setImmediate(resolve));
+
+    function shell() {
+        const document = navigationDocument();
+        document.documentElement = document.createElement('html');
+        const nodes = new Map();
+        const get = selector => {
+            if (!nodes.has(selector)) nodes.set(selector, document.createElement('div'));
+            return nodes.get(selector);
+        };
+        document.querySelector = selector => nodes.get(selector);
+        document.getElementById = id => get('#' + id);
+        document.querySelectorAll = selector => nodes.has(selector) ? [get(selector)] : [];
+        const location = new URL('/', routeManifest.siteOrigin);
+        const update = (_state, _title, url) => { location.href = new URL(url, location).href; };
+        const window = Object.assign(new EventTarget(), {
+            history: { replaceState: update, pushState: update }, location, scrollTo() {},
+        });
+        const timers = new Set();
+        const context = runAppShell({
+            window, document, route: 'home', dropdownOpen: false, pendingLiveDestination: '',
+            conn: { mode: null, status: 'disconnected' }, monitor: {}, directClient: null,
+            deviceToolsReady: true, directCalloutVisible: false, connectionCalloutTimer: null,
+            DIRECT_CALLOUT_DURATION_MS: 2000, configClearResolve: null, otaChannelChanged: false,
+            renderBrowserSupport() {}, renderDirectBrowserGuidance() {}, renderConnection() {},
+            cancelDirectDiscovery() {}, cancelWifiScan() {}, consumeDirectHandoff() {},
+            setTimeout(callback) { timers.add(callback); return callback; },
+            clearTimeout(callback) { timers.delete(callback); },
+        });
+        function expireTimers() {
+            for (const callback of [...timers]) {
+                timers.delete(callback);
+                callback();
+            }
+        }
+        return { context, document, get, window, timers, expireTimers };
+    }
+
+    it('focuses only anchors in the active page and preserves the search for local jumps', async () => {
+        const { context, get, document, window } = shell();
+        const page = get('[data-page="guides"]');
+        const heading = document.createElement('h1');
+        const section = get('#part one');
+        let scrolls = 0;
+        section.scrollIntoView = () => scrolls++;
+        page.append(heading, section);
+        context.route = 'guides';
+        window.location.href = new URL('/guides/?ref=share', window.location);
+        function click(href, props = {}, target = '') {
+            const link = document.createElement('a');
+            link.setAttribute('href', href);
+            link.target = target;
+            let handled = false;
+            context.interceptCanonicalLinks({
+                button: 0, target: { closest: () => link }, preventDefault() { handled = true; }, ...props,
+            });
+            return handled;
+        }
+        assert.equal(click('#part%20one', { ctrlKey: true }), false);
+        assert.equal(click('#part%20one', { button: 1 }), false);
+        assert.equal(click('#part%20one', {}, '_blank'), false);
+        for (const href of ['#absent', '#bad%zz', '/#missing-page', 'https://other.invalid/']) {
+            assert.equal(click(href), false);
+        }
+        assert.equal(click('#part%20one'), true);
+        await settled();
+        assert.equal(window.location.search, '?ref=share');
+        assert.equal(document.activeElement, section);
+        assert.equal(section.getAttribute('tabindex'), '-1');
+        assert.equal(scrolls, 1);
+        window.location.hash = '#missing';
+        context.onPopState();
+        await settled();
+        assert.equal(document.activeElement, heading);
+        heading.setAttribute('tabindex', '0');
+        context.navigateToRoute('guides', { anchor: 'bad%zz', replace: true });
+        await settled();
+        assert.equal(heading.getAttribute('tabindex'), '0');
+        assert.equal(window.location.search, '');
+        window.location.hash = '#part%20one';
+        context.onPopState();
+        await settled();
+        assert.equal(scrolls, 2);
+        context.route = 'home';
+        const home = get('[data-page="home"]');
+        context.setScrollyScene = () => {};
+        assert.equal(click('/', {}, '_self'), true);
+        assert.equal(window.location.hash, '');
+        assert.equal(document.activeElement, home);
+        context.applyRoute = () => {};
+        assert.equal(click('/#device'), true);
+        assert.equal(context.route, 'tool-configure');
+    });
 });
 
 describe('asynchronous route rendering', () => {
@@ -585,7 +1166,6 @@ describe('asynchronous route rendering', () => {
     });
 
     function harness({ booting = false, deferPreparation = false } = {}) {
-        const source = read('docs/web/assets/js/app.js');
         const pending = [];
         const preparing = [];
         const pages = ['home', 'guides', 'sdk'].map((name) => ({
@@ -597,11 +1177,12 @@ describe('asynchronous route rendering', () => {
         const focused = [];
         const browserRenders = [];
         let preparations = 0;
-        const context = {
-            route: 'guides', pendingRouteAnchor: '',
+        const context = runAppShell({
+            route: 'guides',
             loadStaticContent: () => new Promise((resolve) => pending.push(resolve)),
-            $: () => ({}), $$: (selector) => selector === '.js-page' ? pages : [],
             document: {
+                querySelector: () => ({}),
+                querySelectorAll: selector => selector === '.js-page' ? pages : [],
                 documentElement: {
                     hasAttribute: (name) => rootAttributes.has(name),
                     removeAttribute: (name) => rootAttributes.delete(name),
@@ -611,7 +1192,6 @@ describe('asynchronous route rendering', () => {
                     },
                 },
             },
-            routeRegistry: { groupOf: () => '' },
             window: { scrollTo() {}, trackRouteView: (route) => views.push(route) },
             syncRouteMetadata() {},
             prepareRouteContent: (route) => {
@@ -623,11 +1203,9 @@ describe('asynchronous route rendering', () => {
             renderDirectBrowserGuidance() {},
             renderConnection() {}, consumeDirectHandoff() {},
             focusRouteContent: (route) => focused.push(route), focusRouteAnchor: () => false,
-        };
-        const render = runInNewContext(source.slice(source.indexOf('    let routeRenderSequence'),
-            source.indexOf('    function clearApiReferenceLocation')) + '\napplyRoute;', context);
+        });
         return {
-            context, render, pending, preparing, pages, rootAttributes, views, focused, browserRenders,
+            context, render: context.applyRoute, pending, preparing, pages, rootAttributes, views, focused, browserRenders,
             preparations: () => preparations,
         };
     }
@@ -647,6 +1225,33 @@ describe('asynchronous route rendering', () => {
         assert.equal(h.pages[1].id, 'main-content');
         assert.deepEqual(h.views, ['guides']);
         assert.deepEqual(h.focused, ['guides']);
+    });
+
+    it('reactivates the Home heading before focus when returning without a scroll event', async () => {
+        const h = harness();
+        const intro = {
+            dataset: { scene: '0' },
+            classList: { contains: name => name === 'js-scrolly-caption', toggle() {} },
+            toggleAttribute(name, value) { this[name] = value; },
+            setAttribute() {},
+        };
+        const { querySelectorAll } = h.context.document;
+        h.context.document.querySelectorAll = selector => selector.includes('.js-scrolly-caption') ? [intro] : querySelectorAll(selector);
+        h.context.document.querySelector = () => ({ classList: { toggle() {} } });
+        h.context.window.matchMedia = () => ({ matches: false });
+        h.context.startHeroFrameSequence = h.context.stopHeroFrameSequence = () => {};
+        h.context.setScrollyScene(1);
+        assert.equal(intro.inert, true);
+        const leaving = h.render();
+        h.pending.shift()(true);
+        await leaving;
+        h.context.route = 'home';
+        let headingFocused = false;
+        h.context.focusRouteContent = () => { headingFocused = !intro.inert; };
+        const returning = h.render();
+        h.pending.shift()(true);
+        await returning;
+        assert.equal(headingFocused, true);
     });
 
     it('ignores stale completions even when navigation returns to the same destination', async () => {
@@ -739,15 +1344,11 @@ describe('asynchronous route rendering', () => {
 
 describe('consented campaign navigation', () => {
     it('preserves only the measurement owner\'s allowed click identifiers on SPA routes', () => {
-        const source = read('docs/web/assets/js/app.js');
-        const start = source.indexOf('    function routeHistoryUrl(');
-        const end = source.indexOf('    function syncRouteMetadata(', start);
-        const context = {
-            URL, location: { href: 'https://espectre.dev/sdk/?secret=private&gclid=Click-123' },
-            routeRegistry: { get: () => ({ staticPath: '/licensing/' }) },
+        const context = runAppShell({
+            location: { href: 'https://espectre.dev/sdk/?secret=private&gclid=Click-123' },
             window: { espectreCampaignSearch: () => 'gclid=Click-123' }
-        };
-        const route = runInNewContext(source.slice(start, end) + '\nrouteHistoryUrl;', context);
+        });
+        const route = context.routeHistoryUrl;
         assert.equal(route('licensing'), '/licensing/?gclid=Click-123');
         assert.equal(route('licensing', { anchor: 'quote' }), '/licensing/?gclid=Click-123#quote');
         context.window.espectreCampaignSearch = () => '';

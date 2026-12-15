@@ -1644,7 +1644,8 @@ body.modal-open { overflow: hidden; }
   border-radius: 8px;
   color: var(--text);
 }
-.sdk-download-menu a:hover { background: var(--surface2); text-decoration: none; }
+.sdk-download-menu a[href]:hover { background: var(--surface2); text-decoration: none; }
+.sdk-download-menu a:not([href]), .sdk-download-menu a:not([href]) code { color: var(--dim); }
 .sdk-download-menu strong { font-size: 13.5px; }
 .sdk-download-menu span { color: var(--dim); font-size: 11.5px; }
 .sdk-download-menu code { font-family: var(--font-mono); }
@@ -2774,6 +2775,7 @@ body.modal-open { overflow: hidden; }
 .changelog-meta { color: var(--dim); font-size: inherit; font-weight: 400; letter-spacing: normal; white-space: nowrap; }
 .article p { margin: 0 0 14px; text-wrap: pretty; }
 .article code {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: .88em;
   background: var(--surface2);
@@ -3862,6 +3864,10 @@ body.modal-open { overflow: hidden; }
     top: var(--header-height);
     left: 10px;
     right: 10px;
+    box-sizing: border-box;
+    max-height: calc(100dvh - var(--header-height) - 10px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 10px;
     border: 1px solid color-mix(in srgb, var(--media-text) 16%, transparent);
     border-radius: 12px;
@@ -3870,6 +3876,7 @@ body.modal-open { overflow: hidden; }
     flex-direction: column;
   }
   .main-nav.is-open { display: flex; }
+  .site-header:has(.main-nav.is-open) { z-index: 610; }
   .main-nav .nav-link { padding: 11px 12px; font-size: 15px; }
   .nav-toggle { display: inline-flex; order: 3; min-width: 44px; min-height: 44px; }
   .conn { margin-left: auto; min-width: 0; order: 2; }

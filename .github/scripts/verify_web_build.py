@@ -22,6 +22,7 @@ if _SCRIPTS_DIR not in sys.path:
 from detect_git_version import detect_git_version, parse_version_core
 from generate_sdk_api import expected_header_paths
 from web_changelog import render_changelog
+from web_detectors import render_detectors
 from web_html_security import validate_passive_api_fragment
 from web_routes import SITEMAP_NAMESPACE, load_manifest, staged_sdk_channels
 
@@ -462,6 +463,8 @@ def verify(args: argparse.Namespace) -> None:
     verify_spa_routes()
     if require_file("content/changelog.html").read_text(encoding="utf-8") != render_changelog():
         raise ValueError("Website changelog is stale; rebuild from docs/CHANGELOG.md")
+    if require_file("content/sdk/detectors.html").read_text(encoding="utf-8") != render_detectors():
+        raise ValueError("SDK detector measurements are stale; rebuild from the firmware reports")
     verify_generated_pages()
     verify_legacy_redirects()
     verify_sdk_api_version()

@@ -30,7 +30,7 @@
         if (event.defaultPrevented || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         const link = event.target.closest('a[href]');
-        if (!link || (link.target && link.target !== '_self')) return;
+        if (!link || link.classList?.contains('js-cookie-settings') || (link.target && link.target !== '_self')) return;
         const href = link.getAttribute('href');
         let target = window.ESPectreRoutes?.staticTargetForHref(href, window.location.href);
         let directTarget = '';
@@ -221,12 +221,11 @@
     function sdkVersion(channel) {
         if (sdkVersionPromises.has(channel)) return sdkVersionPromises.get(channel);
         const promise = fetch(`/artifacts/sdk/${channel}/sdk-manifest-${channel}.json`)
-            .then((response) => {
+            .then(async (response) => {
+                if (response.status === 404) return null;
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                return response.json();
-            })
-            .then((manifest) => {
-                if (typeof manifest.version !== 'string' || !manifest.version) {
+                const manifest = await response.json();
+                if (typeof manifest?.version !== 'string' || !manifest.version) {
                     throw new Error('SDK manifest version is unavailable');
                 }
                 return manifest.version;
@@ -240,6 +239,12 @@
             label.dataset.sdkVersionInitialized = 'true';
             const channel = label.dataset.sdkVersion;
             sdkVersion(channel).then((version) => {
+                if (version === null) {
+                    // Some deployments omit channels with no published build.
+                    label.closest('a')?.removeAttribute('href');
+                    label.textContent = 'Unavailable';
+                    return;
+                }
                 label.textContent = `Version ${version}`;
             }).catch(() => {
                 label.title = `${channel} version unavailable`;
@@ -347,15 +352,14 @@
         return { refid: params.get('api') || '', member: params.get('member') || '' };
     }
 
-    function updateApiReferenceLocation(refid, member, replace = false) {
+    function updateApiReferenceLocation(refid, member, hash = '') {
         const url = new URL(window.location.href);
+        url.hash = hash;
         if (refid) url.searchParams.set('api', refid);
         else url.searchParams.delete('api');
         if (member) url.searchParams.set('member', member);
         else url.searchParams.delete('member');
-        window.history[replace ? 'replaceState' : 'pushState'](
-            window.history.state, '', `${url.pathname}${url.search}${url.hash}`
-        );
+        window.history.pushState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
     }
 
     function apiReferenceEntryLabel(entry, manifest) {
@@ -483,6 +487,8 @@
         if (!manifest) return;
         const requestId = (browser.apiReferenceRequestId || 0) + 1;
         browser.apiReferenceRequestId = requestId;
+        const path = window.location.pathname;
+        const isCurrent = () => browser.apiReferenceRequestId === requestId && window.location.pathname === path;
         const entries = new Map(manifest.entries.map((entry) => [entry.refid, entry]));
         const entry = entries.get(refid) || entries.get(manifest.default) || manifest.entries[0];
         const content = browser.querySelector('[data-api-reference-content]');
@@ -490,32 +496,49 @@
         if (showingOverview) member = '';
         content.setAttribute('aria-busy', 'true');
         try {
-            const response = await fetch(`${browser.apiReferenceBase}${entry.fragment}`);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const fragment = await response.text();
-            if (browser.apiReferenceRequestId !== requestId) return;
-            content.replaceChildren(parsePassiveApiReferenceFragment(fragment));
-            browser.dataset.apiReferenceCurrent = entry.refid;
+            if (browser.dataset.apiReferenceCurrent !== entry.refid) {
+                if (showingOverview && browser.apiReferenceOverview) {
+                    // Restore the original heading nodes before the SPA resolves an incoming anchor.
+                    content.replaceChildren(...browser.apiReferenceOverview);
+                } else {
+                    const response = await fetch(`${browser.apiReferenceBase}${entry.fragment}`);
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const fragment = await response.text();
+                    if (!isCurrent()) return;
+                    content.replaceChildren(parsePassiveApiReferenceFragment(fragment));
+                }
+                browser.dataset.apiReferenceCurrent = entry.refid;
+                refreshApiReferenceToc(browser);
+            }
             renderApiReferencePicker(browser, manifest);
-            refreshApiReferenceToc(browser);
             if (options.updateHistory) {
                 updateApiReferenceLocation(showingOverview ? '' : entry.refid, member);
             }
-            if (member) {
+            const anchor = window.location.hash.slice(1);
+            if (member || (anchor && !showingOverview)) {
                 window.requestAnimationFrame(() => {
-                    const target = document.getElementById(member);
-                    if (target && content.contains(target)) target.scrollIntoView({ block: 'start' });
+                    if (!isCurrent()) return;
+                    // Older member links can retain a section hash from the previous page.
+                    for (const id of [anchor, member]) {
+                        const target = id && document.getElementById(id);
+                        if (!target || !content.contains(target)) continue;
+                        target.scrollIntoView({ block: 'start' });
+                        break;
+                    }
                 });
             } else if (options.scrollToBrowser) {
                 browser.scrollIntoView({ block: 'start' });
             }
         } catch (error) {
-            if (browser.apiReferenceRequestId !== requestId) return;
+            if (!isCurrent()) return;
             console.warn('API reference fetch failed:', error);
             const failure = document.createElement('p');
             failure.className = 'guide-loading';
             failure.textContent = 'The generated API reference could not be loaded.';
             content.replaceChildren(failure);
+            delete browser.dataset.apiReferenceCurrent;
+            // The manifest is still usable even if the first symbol could not be loaded.
+            renderApiReferencePicker(browser, manifest);
             refreshApiReferenceToc(browser);
         } finally {
             if (browser.apiReferenceRequestId === requestId) content.removeAttribute('aria-busy');
@@ -525,19 +548,38 @@
     function apiReferenceClick(event, browser) {
         if (event.defaultPrevented || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        const link = event.target.closest('[data-api-reference-ref]');
-        if (!link || !browser.apiReferenceManifest) return;
+        const link = event.target.closest('[data-api-reference-ref], a[href^="#"]');
+        if (!link) return;
+        const { apiReferenceRef: refid, apiReferenceMember: member = '' } = link.dataset;
+        if (!refid) {
+            // Back or a deep link can change the URL before the visible headings change.
+            // Keep the clicked section on the symbol (or overview) that contains it.
+            if (!link.hash || (link.target && link.target !== '_self')) return;
+            const selection = apiReferenceLocation();
+            if (!selection.refid && !selection.member) return;
+            const heading = document.getElementById(link.hash.slice(1));
+            if (!heading || !browser.querySelector('[data-api-reference-content]').contains(heading)) return;
+            const visibleRef = browser.apiReferenceOverview?.includes(heading) ? '' : browser.dataset.apiReferenceCurrent;
+            if (visibleRef && visibleRef === selection.refid) return;
+            event.preventDefault();
+            updateApiReferenceLocation(visibleRef, '', link.hash);
+            heading.scrollIntoView();
+            heading.tabIndex = -1;
+            heading.focus({ preventScroll: true });
+            return syncApiReference();
+        }
         event.preventDefault();
+        const options = { updateHistory: true, scrollToBrowser: true };
+        if (!browser.apiReferenceManifest) {
+            // The overview is already clickable. Reuse the pending request or retry a failed one.
+            return loadApiReference(browser, { refid, member, options });
+        }
         closeApiReferencePicker(browser);
-        showApiReference(
-            browser,
-            link.dataset.apiReferenceRef,
-            link.dataset.apiReferenceMember || '',
-            { updateHistory: true, scrollToBrowser: true }
-        );
+        return showApiReference(browser, refid, member, options);
     }
 
-    async function loadApiReference(browser) {
+    async function loadApiReference(browser, selection) {
+        const path = window.location.pathname;
         const loadId = (browser.apiReferenceLoadId || 0) + 1;
         browser.apiReferenceLoadId = loadId;
         browser.apiReferenceRequestId = (browser.apiReferenceRequestId || 0) + 1;
@@ -547,35 +589,54 @@
         filter.disabled = true;
         filter.value = 'Loading symbols…';
         const content = browser.querySelector('[data-api-reference-content]');
-        content.replaceChildren();
         content.setAttribute('aria-busy', 'true');
         try {
             const indexUrl = browser.dataset.apiIndex;
             const manifest = await apiReferenceManifest(indexUrl);
-            if (browser.apiReferenceLoadId !== loadId) return;
+            if (browser.apiReferenceLoadId !== loadId || window.location.pathname !== path) return;
             browser.apiReferenceManifest = manifest;
             browser.apiReferenceBase = indexUrl.slice(0, indexUrl.lastIndexOf('/') + 1);
             const label = browser.querySelector('[data-api-reference-version]');
             label.textContent = `SDK ${manifest.sdk_version} · ${manifest.source_commit.slice(0, 7)}`;
             label.title = manifest.source_commit;
             filter.disabled = false;
-            renderApiReferencePicker(browser, manifest);
-            const initial = apiReferenceLocation();
-            await showApiReference(browser, initial.refid || manifest.default, initial.member);
+            if (browser.apiReferenceOverview) {
+                // Match the generated fragments' revision without replacing the overview's anchor targets.
+                for (const link of content.querySelectorAll('a[href]')) {
+                    if (link.origin === 'https://github.com' && link.pathname === '/francescopace/espectre/blob/main/docs/SDK.md') {
+                        link.pathname = link.pathname.replace('/main/', `/${manifest.source_commit}/`);
+                    }
+                }
+                browser.dataset.apiReferenceCurrent = manifest.default;
+            }
+            const initial = selection || apiReferenceLocation();
+            await showApiReference(browser, initial.refid || manifest.default, initial.member, initial.options);
         } catch (error) {
-            if (browser.apiReferenceLoadId !== loadId) return;
+            if (browser.apiReferenceLoadId !== loadId || window.location.pathname !== path) return;
             console.warn('API reference manifest fetch failed:', error);
             browser.querySelector('[data-api-reference-version]').textContent = 'reference unavailable';
             filter.value = 'Symbols unavailable';
-            content.textContent = 'The requested SDK API reference could not be loaded.';
+            if (!browser.apiReferenceOverview) content.textContent = 'The requested SDK API reference could not be loaded.';
             content.removeAttribute('aria-busy');
-            refreshApiReferenceToc(browser);
         }
+    }
+
+    function syncApiReference() {
+        const browser = document.querySelector('[data-api-reference-browser][data-api-reference-initialized]');
+        if (!browser) return;
+        const page = browser.closest('main[data-page]');
+        if (page && window.ESPectreRoutes.routeForPath(window.location.pathname) !== page.dataset.page) return;
+        if (!browser.apiReferenceManifest) return loadApiReference(browser);
+        closeApiReferencePicker(browser);
+        const { refid, member } = apiReferenceLocation();
+        return showApiReference(browser, refid || browser.apiReferenceManifest.default, member);
     }
 
     function initApiReferenceBrowsers(root = document) {
         root.querySelectorAll('[data-api-reference-browser]:not([data-api-reference-initialized])').forEach((browser) => {
             browser.dataset.apiReferenceInitialized = 'true';
+            const overview = browser.querySelector('[data-api-reference-overview]');
+            if (overview) browser.apiReferenceOverview = [...overview.childNodes];
             browser.addEventListener('click', (event) => apiReferenceClick(event, browser));
             const picker = browser.querySelector('[data-api-reference-picker]');
             const popover = browser.querySelector('[data-api-reference-popover]');
@@ -617,7 +678,11 @@
                     closeApiReferencePicker(browser);
                 }
             });
-            loadApiReference(browser);
+            // In the SPA the router synchronizes the reference after loading the route.
+            if (!browser.closest('main[data-page]')) {
+                window.addEventListener('popstate', syncApiReference);
+                loadApiReference(browser);
+            }
         });
         root.querySelectorAll('[data-api-reference-ref]:not([data-api-reference-link-initialized])').forEach((link) => {
             if (link.closest('[data-api-reference-browser]')) return;
@@ -635,17 +700,13 @@
     window.initPublishedReleaseTags = initPublishedReleaseTags;
     window.initCodeTabs = initCodeTabs;
     window.initApiReferenceBrowsers = initApiReferenceBrowsers;
+    window.syncApiReference = syncApiReference;
     compactToc.addEventListener('change', () => {
         document.querySelectorAll('details.page-toc, details.page-path').forEach(setSideRailMode);
         schedulePageTocUpdate();
     });
     window.addEventListener?.('scroll', schedulePageTocUpdate, { passive: true });
     window.addEventListener?.('resize', schedulePageTocUpdate);
-    window.addEventListener?.('popstate', () => {
-        document.querySelectorAll('[data-api-reference-browser][data-api-reference-initialized]').forEach((browser) => {
-            loadApiReference(browser);
-        });
-    });
 
     function closeNavigation(toggle, nav) {
         nav.classList.remove('is-open');

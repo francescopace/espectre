@@ -31,6 +31,7 @@ if _SCRIPTS_DIR not in sys.path:
 
 from web_asset_versions import asset_version
 from web_changelog import render_changelog
+from web_detectors import render_detectors
 from web_page_shell import render_consent_banner, render_footer, render_header
 from web_routes import (
     active_navigation,
@@ -267,7 +268,10 @@ def build() -> None:
     logo_version = asset_version("assets/images/brand/espectre-logo.svg")
 
     for spec in PAGES:
-        content = (WEB_ROOT / spec["source"]).read_text().rstrip("\n")
+        source = WEB_ROOT / spec["source"]
+        if spec["name"] == "sdk-detectors":
+            source.write_text(render_detectors(), encoding="utf-8")
+        content = source.read_text(encoding="utf-8").rstrip("\n")
         content = render_page_navigation(content, spec)
         canonical = f"{SITE_ORIGIN}/{spec['output']}/"
         page = PAGE_TEMPLATE.format(

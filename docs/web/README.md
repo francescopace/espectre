@@ -24,6 +24,7 @@ To connect from localhost, build firmware with `CONFIG_ESPECTRE_DIRECT_DEV_ORIGI
 | Source | Purpose |
 |---|---|
 | `content/` | Shared page fragments |
+| `content/sdk/detectors.template.html` | SDK detector comparison, rendered with measurements from the per-chip firmware reports |
 | `../CHANGELOG.md` | Release notes rendered into `/changelog/` during the static-page build |
 | `assets/` | Styles, images, and browser code |
 | `routes.json` | Public routes, metadata, content groups, SDK channels, and legacy redirects |
@@ -33,6 +34,8 @@ To connect from localhost, build firmware with `CONFIG_ESPECTRE_DIRECT_DEV_ORIGI
 Edit fragments and shared sources, not the generated `index.html` files in route directories. The SPA and static-page builder use the same route manifest. Keep `app.js` last among the core deferred scripts. In `index.html`, the `device-tool-scripts` template lists the settings and telemetry scripts shared by the interactive tools. Each tool can add its own script with `data-script-src`. The SPA fetches the required scripts alongside the HTML fragment on first use and reuses them across visits.
 
 The changelog build uses Python Markdown from `requirements.txt` and writes both `content/changelog.html` and `/changelog/index.html`. Edit `docs/CHANGELOG.md`; both generated files stay untracked. Release headings have stable `release-<version>` anchors, with dots replaced by hyphens, and work in progress is labelled Unreleased. Relative documentation links resolve against their release tag, or `develop` for unreleased notes. The roadmap links to this page. The authored `/guides/ml-data-collection/` guide covers recording and contributing datasets; `docs/ML_DATA_COLLECTION.md` remains the detailed reference.
+
+The same build renders `content/sdk/detectors.html` and the static SDK detector page. Edit the template for copy changes. After updating the per-chip reports in `docs/performance/`, rebuild to refresh each profile’s run count, mean detection time, and mean runtime CPU load. The means include passing Native, ESPHome, and Matter runs. The table rounds the means to the nearest microsecond and hundredth of a percentage point, respectively, with ties rounded up.
 
 CI checks the committed HTML with `python3 .github/scripts/web_asset_versions.py --check-current`. After changing first-party assets, refresh their cache hashes and rebuild the pages:
 
