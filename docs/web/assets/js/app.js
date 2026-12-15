@@ -348,6 +348,7 @@
         const previousRoute = route;
         if (previousRoute === 'tool-monitor' && target !== previousRoute) window.cancelRawTrafficDiscovery?.();
         if (previousRoute === 'tool-configure' && target !== previousRoute && deviceToolsReady) {
+            if (configClearResolve) closeConfigClearDialog(false);
             cancelWifiScan();
             // Re-read resources without SSE updates on the next settings visit.
             const session = directClient && directResourceSessions.get(directClient);
@@ -747,6 +748,9 @@
         });
         $('.js-ota-start').addEventListener('click', () => {
             void runConfigureAction(() => window.cfgOtaStart());
+        });
+        $('.js-ota-retry').addEventListener('click', () => {
+            void runConfigureAction(() => window.startManualOtaCheck());
         });
         document.getElementById('ota-channel').addEventListener('change', () => {
             void runConfigureAction(() => {

@@ -146,20 +146,11 @@
     };
     let lastTrackedProfile = null;
     let currentWifiBssid = '';
-    let otaUpdateAvailable = false;
-    let otaBusy = false;
-    let otaState = '';
-    let otaMessage = '';
-    let otaTargetVersion = '';
     let otaSupported = null;
     let otaDefaultChannel = '';
     let otaChannelChanged = false;
-    let otaActionPending = false;
-    let otaCheckTransport = '';
     let otaModalReturnFocus = null;
-    let otaPollTimer = null;
     let otaTracking = null;
-    let otaAwaitingReconnect = false;
     let pendingConfigVerification = null;
     let activeDeviceView = 'live';
 
@@ -585,11 +576,11 @@
         const switched = previous && previous !== next;
         if (!switched) return;
         applyConfigureMqttDefaults();
+        cancelWifiScan({ clear: true });
         monitor.handoffReady = false;
         resetSensingCadence();
         resetMonitorLiveView();
         resetOtaChannelSelection();
-        otaCheckTransport = '';
     }
 
     function markToolReady(readiness) {
@@ -651,7 +642,7 @@
 
     function paintThresholdControls(threshold) {
         const sense = document.getElementById('sense-threshold');
-        if (sense && sense !== document.activeElement && Number(sense.value) !== threshold) {
+        if (sense && sense !== document.activeElement && sense.valueAsNumber !== threshold) {
             sense.value = String(threshold);
         }
     }
@@ -674,8 +665,10 @@
         renderTelemetry();
     }
 
-    function commitThreshold(threshold) {
+    function commitThreshold(input) {
+        const threshold = input.valueAsNumber;
         if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+            input.value = String(conn.threshold);
             toast('Motion threshold must be between 0 and 1.');
             return;
         }
@@ -691,7 +684,7 @@
     function bindThresholdControls() {
         const sense = document.getElementById('sense-threshold');
         if (sense) {
-            sense.addEventListener('change', () => commitThreshold(Number(sense.value)));
+            sense.addEventListener('change', () => commitThreshold(sense));
         }
     }
 
@@ -837,23 +830,7 @@
             set('cfg-access-point', associatedBssid || 'Unknown');
         }
         applyDeviceIdentity(snapshot);
-        if (snapshot.mqtt_host) {
-            set('cfg-mqtt-scheme', snapshot.mqtt_scheme);
-            set('cfg-mqtt-host', snapshot.mqtt_host);
-            set('cfg-mqtt-port', snapshot.mqtt_port);
-            const mqttPreset = snapshot.mqtt_scheme
-                ? configuredBrokerPreset(snapshot.mqtt_scheme, snapshot.mqtt_host, snapshot.mqtt_port)
-                : 'cloud_broker';
-            const mqttPresetSelect = document.getElementById('cfg-mqtt-preset');
-            if (mqttPresetSelect) {
-                mqttPresetSelect.value = mqttPreset;
-                applyMqttPresetFieldLocks('configure', MQTT_PRESETS[mqttPreset].configure);
-                applyConfigureMqttCredentialPolicy(mqttPreset);
-            }
-            set('cfg-topic-prefix', snapshot.mqtt_topic_prefix || snapshot.topic_prefix || MQTT_FORM_DEFAULTS.topicPrefix);
-            const mqttPass = document.getElementById('cfg-mqtt-pass');
-            if (mqttPass) mqttPass.value = '';
-        }
+        if (snapshot.mqtt_host) applyConfigureMqttSnapshot(snapshot);
         if (snapshot.supports_ota !== undefined) otaSupported = sysinfoBoolean(snapshot.supports_ota);
         applySensingSnapshot(snapshot);
         syncFirmwareUpdateNotice();
@@ -1085,9 +1062,10 @@
     }
 
     function teardownConnection(reason = 'route_change') {
+        if (configClearResolve) closeConfigClearDialog(false);
         applyConfigureMqttDefaults();
         cancelRawTrafficDiscovery();
-        cancelWifiScan();
+        cancelWifiScan({ clear: true });
         cancelDirectDiscovery({ clear: true });
         cancelDirectReconnect();
         if (typeof window.rawCsiStop === 'function') void window.rawCsiStop(reason);
@@ -1152,15 +1130,8 @@
         });
         pendingLiveDestination = '';
         lastTrackedProfile = null;
-        otaUpdateAvailable = false;
-        otaBusy = false;
-        otaState = '';
-        otaMessage = '';
-        otaTargetVersion = '';
         otaSupported = null;
         resetOtaChannelSelection();
-        otaCheckTransport = '';
-        otaAwaitingReconnect = false;
         syncFirmwareUpdateNotice();
         if (typeof window.gameReset === 'function') window.gameReset();
         if (typeof window.thereminStop === 'function') window.thereminStop();

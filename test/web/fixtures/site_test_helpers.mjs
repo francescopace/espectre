@@ -38,6 +38,26 @@ export const browserSupportSource = read('docs/web/assets/js/browser-support.js'
 export const routeBootstrap = read('docs/web/assets/js/route-bootstrap.js');
 export const routeRegistry = read('docs/web/assets/js/route-registry.js');
 export const routeManifest = JSON.parse(read('docs/web/routes.json'));
+
+/** Load the full router, then attach test doubles for the surrounding tool UI. */
+export function runAppShell({ window = {}, document = {}, ...globals } = {}) {
+    window.addEventListener ??= () => {};
+    window.ESPectreBrowserSupport ??= { current: {} };
+    window.ESPectreDirectClient ??= class {};
+    document.addEventListener ??= () => {};
+    document.querySelector ??= () => null;
+    document.querySelectorAll ??= () => [];
+    const context = vm.createContext({ window, document, URL, URLSearchParams, location: window.location,
+        history: window.history });
+    if (!window.ESPectreRoutes) {
+        window.ESPectreRouteManifest = routeManifest;
+        runSiteScript('docs/web/assets/js/route-registry.js', context);
+    }
+    runSiteScript('docs/web/assets/js/app.js', context);
+    vm.runInContext('routeRegistry = window.ESPectreRoutes', context);
+    return Object.assign(context, globals);
+}
+
 export const styles = read('docs/web/assets/css/styles.css');
 export const security = read('docs/web/content/security.html');
 export const toolsContent = read('docs/web/content/tools.html');

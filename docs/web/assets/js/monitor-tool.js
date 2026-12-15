@@ -23,7 +23,7 @@
     }
 
     function monitorChartCoalesceMs() {
-        return Math.max(16, Math.min(100, Math.floor(evaluationIntervalMs() / 2)));
+        return Math.min(100, Math.floor(evaluationIntervalMs() / 2));
     }
 
     const monitor = {
@@ -117,9 +117,9 @@
             : movement >= threshold;
         const last = monitor.points[monitor.points.length - 1];
         if (last && now - last.at < monitorChartCoalesceMs()) {
+            // Keep the bucket's start time so a burst cannot absorb the entire series.
             last.m = movement;
             last.t = threshold;
-            last.at = now;
             last.on = motion;
         } else {
             monitor.points.push({ m: movement, t: threshold, at: now, on: motion });

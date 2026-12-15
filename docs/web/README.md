@@ -66,6 +66,16 @@ In the Monitor and Device settings, select the device name to edit it. Press Ent
 
 When you select a discovered device, the browser checks its ID and frontend before enabling controls or displaying live events. It checks the same identity after a connection loss, including when you first connected by IP address. If another device answers at that address, search again and select the intended device. Disconnecting discards unsaved MQTT settings, including credentials.
 
+On Native 3.2.3 or later, leave an MQTT credential blank in Device settings to keep it for the same broker. Changing the scheme, host, or port clears any credential you leave blank. Flespi uses the token as the username and always clears the saved password, including when you enter its host manually.
+
+If Device settings detects an older firmware version or cannot verify the version, it asks before clearing blank credentials. Select **Cancel** to enter the credentials you want to keep, or **Clear and save** to clear the blank fields.
+
+You can keep editing MQTT settings while a save or removal is pending. When the device confirms a change, Device settings clears each credential field unless you edited it after submitting. Those fields stay cleared even if a later request fails. If you queue a save for another broker, enter the credentials for that broker. The queued save keeps the new address and sends only credentials you entered again.
+
+If you save new settings while a confirmed removal is pending, Device settings waits for the removal to succeed. If it fails, retry the removal before saving again.
+
+After you change the OTA channel or reconnect to the device, Device settings checks the selected channel again before allowing installation. If an installation fails, the firmware dialog keeps the device’s error visible. If another channel replaces the installation check or the check times out before download, the dialog reports that it could not confirm the update. Verify the installed version, then select **Check again** to check the same channel, or choose another channel.
+
 In Demo mode, select **Simulate motion** in the Monitor or Theremin to generate a short burst of movement. You can also move the pointer or drag on the chart or pitch display. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight.
 
 The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.

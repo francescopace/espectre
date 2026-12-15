@@ -108,10 +108,10 @@
             <div class="field"><label for="cfg-mqtt-port">Port</label><input type="number" id="cfg-mqtt-port" value="1883" placeholder="1883"></div>
           </div>
           <div class="field-row">
-            <div class="field"><label for="cfg-mqtt-user">New username <span class="opt">(optional)</span></label><input type="text" id="cfg-mqtt-user" placeholder="Keep saved username" autocomplete="off" aria-describedby="cfg-mqtt-credentials-help"></div>
-            <div class="field"><label for="cfg-mqtt-pass">New password <span class="opt">(optional)</span></label><input type="password" id="cfg-mqtt-pass" placeholder="Keep saved password" autocomplete="new-password" spellcheck="false" aria-describedby="cfg-mqtt-credentials-help"></div>
+            <div class="field"><label for="cfg-mqtt-user">New username <span class="opt">(optional)</span></label><input type="text" id="cfg-mqtt-user" placeholder="Enter a new username" autocomplete="off" aria-describedby="cfg-mqtt-credentials-help"></div>
+            <div class="field"><label for="cfg-mqtt-pass">New password <span class="opt">(optional)</span></label><input type="password" id="cfg-mqtt-pass" placeholder="Enter a new password" autocomplete="new-password" spellcheck="false" aria-describedby="cfg-mqtt-credentials-help"></div>
           </div>
-          <small class="field-help" id="cfg-mqtt-credentials-help">Leave blank to keep each saved credential.</small>
+          <small class="field-help" id="cfg-mqtt-credentials-help">Leave a field blank to keep that credential for the same broker. Changing the scheme, host, or port clears any credential you leave blank. On older firmware, enter both credentials or confirm clearing blank fields.</small>
           <label class="check credential-clear-control" for="cfg-mqtt-credentials-clear"><input type="checkbox" id="cfg-mqtt-credentials-clear"> Connect without a username or password</label>
           <details class="config-advanced">
             <summary>Advanced MQTT settings</summary>

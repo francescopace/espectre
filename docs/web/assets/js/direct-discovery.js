@@ -263,6 +263,7 @@
             directResourceSessions.delete(client);
             if (expected || directClient !== client) return;
             if (conn.mode === 'direct') {
+                syncOtaUpdateButton();
                 scheduleDirectReconnect(client);
             } else {
                 // The stream ended before the initial handshake could establish a session.
@@ -672,9 +673,13 @@
             if (!session.pending.has(resource)) {
                 const request = client.request('get', resource, resource === 'diagnostics' ? { fields: ['wifi_channel'] } : {}).then((snapshot) => {
                     if (settingsResource && activeToolName() !== 'configure') return;
-                    // An SSE snapshot received during the GET is newer.
-                    if (current() && !session.snapshots.has(resource)) session.snapshots.set(resource, snapshot);
-                }).finally(() => session.pending.delete(resource));
+                    // A write can invalidate this read, and a live event can supersede it.
+                    if (current() && session.pending.get(resource) === request && !session.snapshots.has(resource)) {
+                        session.snapshots.set(resource, snapshot);
+                    }
+                }).finally(() => {
+                    if (session.pending.get(resource) === request) session.pending.delete(resource);
+                });
                 session.pending.set(resource, request);
             }
             try {
@@ -699,7 +704,8 @@
             ...(diagnostics || {})
         });
         applyDirectConfig({ device: info, runtime: sensing, wifi, mqtt });
-        if (otaStatus) applyOtaStatus(otaStatus);
+        // The OTA dialog lives in the shared shell. Seed it once, then let live events drive it.
+        if (otaStatus && !session.ota) applyOtaStatus(otaStatus);
         return true;
     }
 

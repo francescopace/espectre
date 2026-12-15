@@ -16,7 +16,7 @@ import { AnsiUp } from '../../docs/web/node_modules/ansi_up/ansi_up.js';
 import { build } from '../../docs/web/node_modules/esbuild/lib/main.js';
 import serialConfig from '../../docs/web/esbuild.config.mjs';
 import { SERIAL_PACKET_HEADER, ImprovSerialMessageType, ImprovSerialCurrentState } from '../../docs/web/node_modules/@improv-wifi/serial-sdk/dist/const.js';
-import { index, read, routeManifest, runSiteScript, toolContent } from './fixtures/site_test_helpers.mjs';
+import { index, read, routeManifest, runAppShell, runSiteScript, toolContent } from './fixtures/site_test_helpers.mjs';
 import { peer, result } from './fixtures/peer_discovery_fixture.mjs';
 
 function loadFlashRuntime(globals = {}) {
@@ -474,7 +474,9 @@ function flashReadFixture(contents) {
     return { loader, transport, reads, writes, get packets() { return transport.packets; } };
 }
 
-function loadDeviceHttpRuntime({ renderDiagnostics = false, renderDevice = false } = {}) {
+function loadDeviceHttpRuntime({
+    renderDiagnostics = false, renderDevice = false, renderSettings = false, renderSensing = false
+} = {}) {
     let now = 0;
     let timerId = 0;
     const timers = new Map();
@@ -498,9 +500,11 @@ function loadDeviceHttpRuntime({ renderDiagnostics = false, renderDevice = false
         runSiteScript(`docs/web/assets/js/${file}.js`, context);
     }
     if (!renderDevice) context.applySysinfo = (snapshot) => context.evaluateConfigVerification(snapshot);
-    context.applySensingSnapshot = () => {};
-    context.applyOtaStatus = () => {};
-    context.renderWifiAccessPoints = () => {};
+    if (!renderSensing) context.applySensingSnapshot = () => {};
+    if (!renderSettings) {
+        context.applyOtaStatus = () => {};
+        context.renderWifiAccessPoints = () => {};
+    }
     if (!renderDiagnostics) context.monitorStats = () => {};
     context.activeToolName = () => vm.runInContext("route === 'tool-configure' ? 'configure' : 'monitor'", context);
     const run = (code) => vm.runInContext(code, context);
@@ -523,8 +527,8 @@ function loadDeviceHttpRuntime({ renderDiagnostics = false, renderDevice = false
 }
 
 describe('Direct connection lifecycle', () => {
-    function connection() {
-        const runtime = loadDeviceHttpRuntime({ renderDevice: true });
+    function connection({ renderSettings = false } = {}) {
+        const runtime = loadDeviceHttpRuntime({ renderDevice: true, renderSettings });
         const { context, run } = runtime;
         const target = peer();
         const requests = [];
@@ -553,9 +557,22 @@ describe('Direct connection lifecycle', () => {
                     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
                 }
                 if (resource === 'device' && state.beforeDevice) await state.beforeDevice();
+                if (method === 'POST' && ['checks', 'updates'].includes(resource)) {
+                    if (resource === 'updates' && state.beforeUpdate) await state.beforeUpdate();
+                    const accepted = resource === 'checks' || !state.updateBusy;
+                    return { ok: accepted, status: accepted ? 202 : 409, text: async () => JSON.stringify({
+                        accepted, code: accepted ? 'ok' : 'busy', message: ''
+                    }) };
+                }
                 const data = {
-                    capabilities: { protocol_version: '1.0', operations: [{ name: 'update_sensing', fields: ['enabled'] }] },
+                    capabilities: { protocol_version: '1.0', resources: state.ota ? ['ota'] : [], operations: [
+                        { name: 'update_sensing', fields: ['enabled'] },
+                        { name: 'update_mqtt' }
+                    ] },
                     device: state.device,
+                    ota: state.ota,
+                    mqtt: method === 'GET' ? { configured: false, host: '' }
+                        : { accepted: true, code: 'ok', message: '' },
                     sensing: method === 'GET' ? { enabled: false } : { accepted: true, code: 'ok', message: '' }
                 };
                 return { ok: true, text: async () => JSON.stringify(data[resource] || {}) };
@@ -564,9 +581,9 @@ describe('Direct connection lifecycle', () => {
         const connect = (selection = {}) => context.connectDirect({
             endpoint: target.addresses[0], deviceId: target.device_id, frontend: target.frontend, ...selection
         });
-        const sendDevice = info => state.stream.enqueue(new TextEncoder().encode(
-            `event: device\ndata: ${JSON.stringify(info)}\n\n`));
-        return { ...runtime, state, requests, applied, connect, sendDevice, conn: run('conn') };
+        const sendEvent = (name, data) => state.stream.enqueue(new TextEncoder().encode(
+            `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`));
+        return { ...runtime, state, requests, applied, connect, sendEvent, conn: run('conn') };
     }
 
     for (const mismatch of [{ device_id: 'abcdef0123456789' }, { frontend: 'matter' }, { device_id: '' }]) {
@@ -574,7 +591,7 @@ describe('Direct connection lifecycle', () => {
             const f = connection();
             f.state.device = peer(mismatch);
             f.state.beforeDevice = async () => {
-                f.sendDevice(f.state.device);
+                f.sendEvent('device', f.state.device);
                 await assert.rejects(f.run("directClient.request('patch', 'sensing', { enabled: true })"),
                     error => error.code === 'handshake_required');
             };
@@ -609,21 +626,388 @@ describe('Direct connection lifecycle', () => {
         f.state.dropHandshake = false;
         await f.connect();
         assert.equal(f.conn.status, 'connected');
-        f.sendDevice(peer({ device_id: 'abcdef0123456789' }));
+        f.sendEvent('device', peer({ device_id: 'abcdef0123456789' }));
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(f.conn.status, 'disconnected');
     });
 
+    function control(properties = {}) {
+        const classes = new Set();
+        const attributes = new Map();
+        return Object.assign(new EventTarget(), {
+            dataset: {}, style: {}, children: [], classes, attributes, value: '',
+            setAttribute(key, value) { attributes.set(key, value); },
+            removeAttribute(key) { attributes.delete(key); },
+            hasAttribute(key) { return attributes.has(key); },
+            classList: {
+                toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
+                remove(name) { classes.delete(name); },
+            },
+            append(...items) { this.children.push(...items); },
+            appendChild(item) { this.append(item); },
+            replaceChildren(...items) { this.children = items; },
+            focus() { this.focused = true; }, select() {},
+        }, properties);
+    }
+
+    function discovery() {
+        const f = connection();
+        const { context, state } = f;
+        const events = [];
+        const notices = [];
+        const input = control();
+        const button = control();
+        const panel = control();
+        const help = control({ querySelector: () => control() });
+        const status = control();
+        const card = { querySelector: selector => ({
+            '.js-direct-discovery': panel, '.js-direct-help': help, '.js-direct-status': status
+        })[selector] };
+        input.closest = button.closest = () => card;
+        const controls = {
+            '.js-direct-endpoint': input, '.js-direct-discover': button, '.js-direct-discovery': panel
+        };
+        context.document.querySelector = selector => controls[selector] || null;
+        context.document.createElement = tagName => control({ tagName });
+        context.window.ESPectreBrowserSupport = { localNetworkAccessState: () => state.permission || 'granted' };
+        const fetchDevice = context.fetch;
+        state.peers = result([state.device]);
+        Object.assign(context, {
+            URLSearchParams, navigator: {}, performance: { now: context.Date.now },
+            crypto: { getRandomValues: bytes => bytes.fill(1) },
+            location: new URL('https://espectre.dev/tools/monitor/#live'),
+            sitePolicy: { directOriginKind: () => 'hosted' },
+            browserSupport: { hostedDirect: 'targeted' },
+            $$: selector => controls[selector] ? [controls[selector]] : [],
+            track(name, params) { events.push({ name, ...params }); return true; },
+            toast: message => notices.push(message), errorType: error => error.code || error.name,
+            async fetch(url, options) {
+                const { hostname, pathname } = new URL(url);
+                if (pathname.endsWith('/devices')) {
+                    if (state.beforeDiscovery) await state.beforeDiscovery();
+                    return { ok: true, text: async () => JSON.stringify(state.peers) };
+                }
+                if (state.offline || (state.failLocal && hostname.endsWith('.local'))) throw new Error('Offline');
+                return fetchDevice(url, options);
+            },
+        });
+        const choices = () => panel.children.find(child => child.tagName === 'ul')
+            ?.children.map(item => item.children[0]) || [];
+        return { ...f, input, button, panel, help, status, events, notices, choices };
+    }
+
+    function session() {
+        const f = loadDeviceHttpRuntime({ renderDevice: true, renderSensing: true });
+        const { context, run } = f;
+        const events = [];
+        const destinations = [];
+        const notices = [];
+        const selectors = new Map();
+        const fields = {};
+        const add = (selector, node = control()) => {
+            selectors.set(selector, [node]);
+            return node;
+        };
+        const element = name => selectors.get('.js-' + name)?.[0];
+        for (const name of [
+            'conn-disconnected', 'conn-connecting', 'conn-connected', 'dropdown', 'dropdown-toggle', 'demo-tag',
+            'transport-tag', 'needs-conn', 'has-conn', 'needs-live', 'has-live', 'live-energy', 'configure-onboarding',
+            'configure-workspace', 'monitor-onboarding', 'monitor-workspace', 'connectivity-setup', 'device-edit-connectivity',
+            'device-name', 'connection-device-name', 'device-banner-sub', 'configure-device-banner-sub', 'menu-frontend',
+            'menu-chip', 'menu-device-id', 'menu-firmware', 'menu-frontend-row', 'menu-device-id-label', 'menu-firmware-label',
+            'usb-port-note', 'disconnect', 'direct-chip', 'flash-chip', 'flash-requirement', 'configure-name-unavailable',
+            'wifi-unavailable', 'mqtt-unavailable', 'energy-fill', 'motion-label', 'game-motion-fill', 'game-motion-gauge',
+            'game-motion-threshold', 'game-threshold-value', 'game-fullscreen-threshold', 'sense-recalibrate'
+        ]) add('.js-' + name);
+        for (const surface of ['configure', 'monitor']) {
+            for (const name of ['editor', 'display', 'trigger', 'input']) add('.js-' + surface + '-name-' + name);
+        }
+        for (const surface of ['wifi', 'mqtt']) {
+            for (const suffix of ['', '-dot', '-text']) add('.js-' + surface + '-status' + suffix);
+        }
+        for (const id of ['sense-detector', 'sense-generator-mode', 'sense-motion-on', 'sense-motion-off',
+            'sense-sample-spacing', 'sense-threshold', 'game-threshold']) fields[id] = control();
+        fields['sense-generator-mode'].options = [{ value: 'wifi_raw' }];
+        const label = control({ textContent: 'Initial' });
+        add('.js-connect-direct', control({ querySelector: () => label }));
+        add('[data-page="tool-configure"] .js-start-detection');
+        const panel = add('[data-page="tool-monitor"] .device-view[data-device-view="live"]');
+        const query = selector => selectors.get(selector)?.[0] || null;
+        Object.assign(context.document, {
+            body: control(), activeElement: null, querySelector: query, getElementById: id => fields[id] || null
+        });
+        Object.assign(context, {
+            $: query, $$: selector => selectors.get(selector) || [],
+            browserSupport: { flash: true, mobile: false }, routeRegistry: { has: name => routeManifest.routes.some(r => r.name === name) },
+            requestAnimationFrame(fn) { fn(); return 1; }, cancelAnimationFrame() {},
+            showDirectConnectionCallout() {}, clearDirectConnectionCallout() {}, syncConnectionCallout() {},
+            track(name, params) { events.push({ name, ...params }); return true; },
+            toast: message => notices.push(message), toolNameForRoute: name => name.replace('tool-', ''),
+        });
+        context.window.navigateToRoute = name => destinations.push(name);
+        run("deviceToolsReady = true; route = 'tool-monitor'");
+        return { ...f, conn: run('conn'), add, element, selectors, fields, events, notices, destinations, panel };
+    }
+
+    it('switches connection, setup, and firmware controls between disconnected, Direct, and USB sessions', () => {
+        const { context, element, conn, setClient, run } = session();
+        const client = { connected: false, close() { this.closed = true; } };
+        context.renderConnection();
+        assert.equal(element('conn-disconnected').hidden, false);
+        assert.equal(element('has-live').hidden, true);
+        assert.equal(element('transport-tag').hidden, true);
+        setClient(client);
+        context.setStatus('connecting');
+        assert.equal(element('conn-connecting').hidden, false);
+        assert.equal(element('connect-direct').attributes.get('aria-disabled'), 'true');
+        client.connected = true;
+        run('dropdownOpen = true');
+        context.applySysinfo({ ...peer(), label: 'Hall', supports_device_config: true });
+        context.setStatus('connected');
+        assert.equal(element('dropdown-toggle').attributes.get('aria-expanded'), 'true');
+        assert.equal(element('direct-chip').classes.has('ready'), true);
+        assert.equal(element('connect-direct').disabled, false);
+        assert.equal(element('configure-workspace').hidden, false);
+        assert.equal(element('monitor-onboarding').hidden, true);
+        assert.equal(element('menu-device-id').textContent, peer().device_id);
+        assert.equal(element('connection-device-name').textContent, 'Hall');
+        assert.equal(element('monitor-name-trigger').disabled, false);
+        context.applySysinfo({ frontend: 'esphome', supports_device_config: false });
+        assert.equal(element('configure-name-unavailable').hidden, false);
+        assert.equal(element('configure-name-trigger').disabled, true);
+        const stopped = [];
+        context.beginConfigVerification('update_device', () => false, {}, 'device');
+        Object.assign(context.window, {
+            reportGameAbandon: reason => stopped.push(reason),
+            gameReset: () => stopped.push('game'),
+            thereminStop: () => stopped.push('theremin'),
+        });
+        context.disconnect();
+        assert.equal(client.closed, true);
+        assert.deepEqual(stopped, ['disconnect', 'game', 'theremin']);
+        assert.equal(conn.status, 'disconnected');
+        assert.equal(element('configure-workspace').hidden, true);
+        assert.equal(element('dropdown-toggle').attributes.get('aria-expanded'), 'false');
+        context.flash = { usbDialog: true };
+        context.flashUsbIdentity = () => ({ deviceName: 'USB device', deviceId: '0001:0002' });
+        context.window.flashDisconnect = () => { context.flash.usbDialog = false; };
+        context.renderConnection();
+        assert.equal(element('connection-device-name').textContent, 'USB device');
+        assert.equal(element('menu-device-id').textContent, '0001:0002');
+        assert.equal(element('usb-port-note').hidden, false);
+        assert.equal(element('has-live').hidden, true);
+        context.disconnect();
+        assert.equal(context.flash.usbDialog, false);
+        for (const mobile of [true, false]) {
+            context.browserSupport = { mobile, flash: false };
+            context.renderConnection();
+            assert.ok(element('flash-requirement').classes.has('is-error'));
+            assert.ok(element('flash-chip').classes.has('unavailable'));
+        }
+    });
+
+    it('applies capability, Wi-Fi, and MQTT updates without erasing unrelated settings', () => {
+        const { context, add, fields, element, setClient, events } = session();
+        setClient({ connected: true });
+        const wifi = add('[data-capability]', control({ dataset: { capability: 'supports_wifi_status' } }));
+        const unavailable = add('[data-capability-unavailable]', control({ dataset: { capabilityUnavailable: 'supports_wifi_status' } }));
+        const any = add('[data-capability-any]', control({ dataset: { capabilityAny: 'supports_wifi_status supports_mqtt_config' } }));
+        fields['cfg-ssid'] = control({ tagName: 'INPUT' });
+        fields['cfg-bssid'] = control({ options: [], add(option) { this.options.push(option); } });
+        for (const id of ['cfg-channel', 'cfg-wifi-band', 'cfg-wifi-phy', 'cfg-access-point']) fields[id] = control();
+        const operations = ['set_wifi_bssid', 'clear_wifi_bssid', 'scan_wifi'].map(name => ({ name }));
+        assert.equal(context.directCapabilitiesSnapshot({ operations }).supports_wifi_bssid, true);
+        assert.equal(context.directCapabilitiesSnapshot({ operations: operations.slice(0, 2) }).supports_wifi_bssid, false);
+        context.applySysinfo({ ...peer(), supports_wifi_status: false, supports_mqtt_config: false, mqtt_configured: false });
+        assert.equal(wifi.hidden, true);
+        assert.equal(unavailable.hidden, false);
+        assert.equal(any.hidden, true);
+        assert.equal(element('mqtt-status').dataset.state, 'not-configured');
+        context.applySysinfo({ ...peer(), supports_wifi_status: true, csi_profile: 'vht20', mqtt_connected: false });
+        assert.equal(wifi.hidden, false);
+        assert.equal(unavailable.hidden, true);
+        assert.equal(any.hidden, false);
+        assert.equal(element('mqtt-status').dataset.state, 'disconnected');
+        assert.equal(events.filter(event => event.name === 'device_profile').length, 1);
+        context.ingestDirectEvent('wifi', { connected: true, ssid: 'Lab', band: '2g', channel: 6,
+            bssid: '11:22:33:44:55:66', pinned_bssid: 'aa:bb:cc:dd:ee:ff' });
+        context.ingestDirectEvent('health', { mqtt_connected: true });
+        assert.equal(element('wifi-status').dataset.state, 'connected');
+        assert.equal(element('mqtt-status').dataset.state, 'connected');
+        assert.equal(fields['cfg-bssid'].value, 'AA:BB:CC:DD:EE:FF');
+        assert.equal(fields['cfg-access-point'].textContent, '11:22:33:44:55:66');
+        assert.equal(fields['cfg-ssid'].value, 'Lab');
+        assert.equal(fields['cfg-channel'].textContent, 6);
+        assert.equal(fields['cfg-wifi-phy'].textContent, 'VHT20');
+        assert.equal(wifi.hidden, false);
+        context.ingestDirectEvent('wifi', { connected: false, ssid: '', band: '', channel: 0 });
+        assert.equal(element('wifi-status').dataset.state, 'disconnected');
+        context.ingestDirectEvent('sensing', { threshold: 0.3 });
+        assert.equal(element('wifi-status').dataset.state, 'disconnected');
+    });
+
+    it('preserves local threshold edits while accepting runtime cadence, gate, and calibration changes', async () => {
+        const { context, selectors, fields, element, nextTimer, conn, setClient, add } = session();
+        setClient({ connected: true });
+        const threshold = fields['sense-threshold'];
+        const calibrate = element('sense-recalibrate');
+        const calibration = { dataset: { deviceCommand: 'recalibrate' }, querySelectorAll: () => [calibrate] };
+        const settings = { dataset: { deviceCommand: 'update_sensing', sensingField: 'threshold' }, querySelectorAll: () => [threshold] };
+        selectors.set('[data-device-command]', [calibration, settings]);
+        const advanced = add('.live-sensing-controls details.config-advanced', { querySelectorAll: () => [calibration] });
+        context.directCapabilitiesSnapshot({ operations: [{ name: 'recalibrate' }, { name: 'update_sensing', fields: ['threshold'] }] });
+        context.ingestDirectEvent('sensing', { detection: { algorithm: 'lightweight', threshold: 0.6 },
+            motion_on_hits: 3, motion_off_hits: 2, csi_sample_spacing: 'half_slot', traffic_mode: 'ping',
+            evaluation_interval_ms: 100, csi_target_pps: 85, calibrating: true });
+        assert.equal(fields['sense-motion-on'].value, 3);
+        assert.equal(fields['sense-motion-off'].value, 2);
+        assert.equal(fields['sense-sample-spacing'].value, 'half_slot');
+        assert.equal(fields['sense-generator-mode'].value, 'ping');
+        assert.equal(context.evaluationIntervalMs(), 100);
+        assert.equal(context.csiTargetPps(), 85);
+        assert.equal(threshold.value, '0.6');
+        assert.equal(threshold.disabled, false);
+        assert.equal(advanced.hidden, false);
+        assert.equal(calibrate.disabled, true);
+        assert.equal(calibrate.attributes.get('aria-busy'), 'true');
+        await nextTimer();
+        assert.equal(calibrate.disabled, false);
+        context.document.activeElement = threshold;
+        threshold.value = '0.8';
+        context.ingestDirectEvent('sensing', { threshold: 0.4, evaluation_interval_ms: -1, csi_target_pps: 1.5, calibrating: true });
+        assert.equal(context.evaluationIntervalMs(), 100);
+        assert.equal(context.csiTargetPps(), 85);
+        assert.equal(threshold.value, '0.8');
+        assert.equal(conn.threshold, 0.6);
+        context.document.activeElement = null;
+        context.ingestDirectEvent('sensing', { detector: 'high_accuracy', threshold: 0.4, calibrating: false });
+        assert.equal(advanced.hidden, true);
+        assert.equal(threshold.value, '0.4');
+        assert.equal(calibrate.attributes.get('aria-busy'), 'false');
+        context.directCapabilitiesSnapshot({ operations: [{ name: 'update_sensing', fields: ['enabled'] }] });
+        context.syncSensingControls();
+        assert.equal(threshold.disabled, true);
+    });
+
+    it('saves valid sensing thresholds, rejects out-of-range values, and keeps game controls local', async () => {
+        const { context, fields, setClient, conn, element, run } = session();
+        const writes = [];
+        setClient({ connected: true, request: async (method, resource, data) => {
+            writes.push({ method, resource, ...data });
+            return {};
+        } });
+        const sense = fields['sense-threshold'];
+        context.bindThresholdControls();
+        for (const invalid of [-1, 2, NaN]) {
+            sense.valueAsNumber = invalid;
+            sense.dispatchEvent(new Event('change'));
+            assert.equal(sense.value, String(conn.threshold));
+        }
+        sense.valueAsNumber = 0.7;
+        sense.dispatchEvent(new Event('change'));
+        await Promise.resolve();
+        assert.equal(conn.threshold, 0.7);
+
+        const slider = fields['game-threshold'];
+        const fullscreen = element('game-fullscreen-threshold');
+        run("route = 'tool-game'");
+        let flight;
+        Object.assign(context.window, {
+            gameSetFlight(value) { flight = value; }, gameSensingActive: () => conn.movement >= context.gameThreshold(),
+            gameStartPreview() {}
+        });
+        context.bindGameThresholdControls();
+        context.applyLiveTelemetry(0.5, 0.7);
+        slider.value = '0.4';
+        slider.dispatchEvent(new Event('input'));
+        assert.equal(fullscreen.value, '0.4');
+        assert.equal(flight, true);
+        let captured;
+        fullscreen.getBoundingClientRect = () => ({ bottom: 200, height: 100 });
+        fullscreen.setPointerCapture = id => { captured = id; };
+        fullscreen.hasPointerCapture = id => captured === id;
+        const drag = (type, y) => fullscreen.dispatchEvent(Object.assign(new Event(type, { cancelable: true }),
+            { pointerId: 7, clientY: y }));
+        assert.equal(drag('pointermove', 100), true);
+        assert.equal(context.gameThreshold(), 0.4);
+        assert.equal(drag('pointerdown', 125), false);
+        assert.equal(flight, false);
+        assert.equal(slider.value, '0.75');
+        assert.equal(element('game-motion-threshold').style.bottom, '75%');
+        drag('pointermove', 90);
+        assert.equal(slider.value, '1');
+        fullscreen.value = '0.2';
+        fullscreen.dispatchEvent(new Event('change'));
+        assert.equal(slider.value, '0.2');
+        context.resetGameThreshold();
+        assert.equal(slider.value, String(run('GAME_THRESHOLD_DEFAULT')));
+        assert.equal(conn.threshold, 0.7);
+        assert.deepEqual(writes, [{ method: 'patch', resource: 'sensing', threshold: 0.7 }]);
+    });
+
+    it('extends reconnect attempts while verifying a Wi-Fi change and reports failure once the deadline expires', async () => {
+        const f = discovery();
+        await f.connect();
+        const delays = f.run('DIRECT_RECONNECT_DELAYS_MS');
+        const timeoutMs = delays.reduce((a, b) => a + b) + 1;
+        f.context.beginConfigVerification('set_wifi_bssid', {
+            waitForReconnect: true, timeoutMs, initialDelayMs: timeoutMs * 2,
+            verify: () => false
+        }, {}, 'wifi');
+        f.state.offline = true;
+        f.state.stream.close();
+        for (let i = 0; i < delays.length; i++) await f.nextTimer();
+        assert.equal(f.conn.status, 'connecting');
+        await f.nextTimer();
+        assert.equal(f.conn.status, 'disconnected');
+        assert.equal(f.timers.size, 0);
+        const verification = f.events.filter(event => event.name === 'configure_change');
+        assert.equal(verification.length, 1);
+        assert.equal(verification[0].result, 'unconfirmed');
+        assert.equal(verification[0].error_type, 'VerificationTimeout');
+    });
+
+    it('rechecks Wi-Fi settings immediately on reconnect, then ignores refreshes from the old session', async () => {
+        const f = discovery();
+        await f.connect();
+        const client = f.run('directClient');
+        f.context.beginConfigVerification('set_wifi_bssid', {
+            waitForReconnect: true, timeoutMs: 30000, initialDelayMs: 10000,
+            verify: snapshot => snapshot.wifi_bssid === '11:22:33:44:55:66'
+        }, {}, 'wifi');
+        const fetchDevice = f.context.fetch;
+        f.context.fetch = (url, options) => url.endsWith('/wifi')
+            ? { ok: true, text: async () => JSON.stringify({ bssid: '11:22:33:44:55:66' }) } : fetchDevice(url, options);
+        f.state.stream.close();
+        await f.nextTimer();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.conn.status, 'connected');
+        assert.equal(f.events.at(-1).name, 'configure_change');
+        assert.equal(f.events.at(-1).result, 'success');
+        f.context.disconnect();
+        const count = f.requests.length;
+        assert.equal(await f.context.refreshDirectDevice({ client }), false);
+        f.context.scheduleDirectReconnect(client);
+        assert.equal(f.timers.size, 0);
+        assert.equal(f.requests.length, count);
+    });
+
+    const mqttOptions = vm.runInContext('({ MQTT_PRESETS, MQTT_FORM_DEFAULTS })', runAppShell());
+
+    function mqttFields(f) {
+        class HTMLSelectElement extends EventTarget {}
+        const fields = Object.fromEntries([...toolContent.configure.matchAll(/<(input|select)\b[^>]*\bid="(cfg-mqtt-[^"]+|cfg-topic-prefix)"/g)]
+            .map(([, type, id]) => [id, Object.assign(type === 'select' ? new HTMLSelectElement() : new EventTarget(), {
+                tagName: type.toUpperCase(), value: '', toggleAttribute() {}
+            })]));
+        f.context.document.getElementById = id => fields[id] || null;
+        Object.assign(f.context, { HTMLSelectElement, ...mqttOptions });
+        return fields;
+    }
+
     it('resets MQTT drafts and credential removal on disconnect and device changes', async () => {
         const f = connection();
-        const fields = Object.fromEntries([...toolContent.configure.matchAll(/id="(cfg-mqtt-[^"]+|cfg-topic-prefix)"/g)]
-            .map(([, id]) => [id, { tagName: 'INPUT', value: '', toggleAttribute() {} }]));
-        f.context.document.getElementById = id => fields[id] || null;
-        Object.assign(f.context, {
-            HTMLSelectElement: class {},
-            MQTT_PRESETS: { home_assistant: { configure: { scheme: 'mqtt', host: 'homeassistant.local', port: '1883' } } },
-            MQTT_FORM_DEFAULTS: { topicPrefix: 'espectre/v1/devices' }
-        });
+        const fields = mqttFields(f);
         await f.connect();
         fields['cfg-mqtt-user'].value = 'draft';
         fields['cfg-mqtt-pass'].value = 'unsaved';
@@ -631,7 +1015,7 @@ describe('Direct connection lifecycle', () => {
         fields['cfg-topic-prefix'].value = 'first';
         f.context.teardownConnection('user');
         assert.equal(fields['cfg-mqtt-pass'].value, '');
-        f.state.device = peer({ device_id: 'abcdef0123456789' });
+        f.state.device = peer({ device_id: 'abcdef0123456789', firmware: '3.2.3-7-g123abcd' });
         await f.connect({ deviceId: f.state.device.device_id });
         f.context.applyDirectConfig({ mqtt: { configured: false, host: '' } });
         let payload;
@@ -643,6 +1027,1194 @@ describe('Direct connection lifecycle', () => {
         fields['cfg-mqtt-credentials-clear'].checked = true;
         f.context.adoptDeviceId(peer().device_id);
         assert.equal(fields['cfg-mqtt-credentials-clear'].checked, false);
+    });
+
+    it('leaves blank credentials to Native in a single PATCH and always clears the Flespi password', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        f.state.device = peer({ firmware: '3.2.3' });
+        await f.connect();
+        const save = async () => {
+            const before = f.requests.length;
+            await f.context.cfgSaveMqtt();
+            assert.deepEqual(f.requests.slice(before).map(r => [r.method, r.resource]), [['PATCH', 'mqtt']]);
+            return f.requests.at(-1).data;
+        };
+        f.context.applyConfigureMqttPreset('home_assistant');
+        const endpoint = { scheme: 'mqtt', host: 'homeassistant.local', port: 1883, topic_prefix: 'espectre/v1/devices' };
+        assert.deepEqual(await save(), endpoint);
+        fields['cfg-mqtt-host'].value = 'other.local';
+        fields['cfg-mqtt-user'].value = 'new-user';
+        assert.deepEqual(await save(), { ...endpoint, host: 'other.local', username: 'new-user' });
+        fields['cfg-mqtt-pass'].value = 'new-password';
+        assert.deepEqual(await save(), { ...endpoint, host: 'other.local', password: 'new-password' });
+        fields['cfg-mqtt-credentials-clear'].checked = true;
+        assert.deepEqual(await save(), { ...endpoint, host: 'other.local', username: '', password: '' });
+        f.context.applyConfigureMqttPreset('flespi');
+        fields['cfg-mqtt-user'].value = 'new-token';
+        assert.equal(fields['cfg-mqtt-pass'].disabled, true);
+        const flespi = await save();
+        assert.deepEqual([flespi.username, flespi.password], ['new-token', '']);
+        const retainedToken = await save();
+        assert.ok(!('username' in retainedToken));
+        assert.equal(retainedToken.password, '');
+        fields['cfg-mqtt-preset'].value = 'cloud_broker';
+        fields['cfg-mqtt-host'].value = 'MQTT.FLESPI.IO';
+        fields['cfg-mqtt-pass'].value = 'draft';
+        f.context.syncConfigureMqttCredentialMode();
+        assert.equal(fields['cfg-mqtt-pass'].disabled, true);
+        assert.equal(fields['cfg-mqtt-pass'].value, '');
+        fields['cfg-mqtt-pass'].value = 'autofill';
+        const custom = await save();
+        assert.equal(custom.password, '');
+        assert.ok(!('username' in custom));
+        fields['cfg-mqtt-host'].value = 'other.local';
+        f.context.syncConfigureMqttCredentialMode();
+        assert.equal(fields['cfg-mqtt-pass'].disabled, false);
+    });
+
+    it('keeps the edited MQTT broker when an earlier verification arrives during confirmation', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        f.state.device = peer({ firmware: '3.2.2' });
+        await f.connect();
+        f.run("route = 'tool-configure'");
+        const fetch = f.context.fetch;
+        let finishRead;
+        f.context.fetch = (url, options) => {
+            if (options.method !== 'GET' || !url.endsWith('/mqtt')) return fetch(url, options);
+            return new Promise(resolve => {
+                finishRead = () => resolve({ ok: true, text: async () => JSON.stringify({
+                    configured: true, scheme: 'mqtt', host: 'homeassistant.local', port: 1883,
+                    topic_prefix: 'first'
+                }) });
+            });
+        };
+        f.context.applyConfigureMqttPreset('home_assistant');
+        fields['cfg-topic-prefix'].value = 'first';
+        fields['cfg-mqtt-credentials-clear'].checked = true;
+        await f.context.cfgSaveMqtt();
+        await f.nextTimer();
+        fields['cfg-mqtt-host'].value = 'second.local';
+        fields['cfg-topic-prefix'].value = 'second';
+        fields['cfg-mqtt-user'].value = 'replacement';
+        let cancel;
+        f.context.openConfigClearDialog = () => new Promise(resolve => { cancel = () => resolve(false); });
+        const save = f.context.cfgSaveMqtt();
+        await new Promise(resolve => setImmediate(resolve));
+        finishRead();
+        await new Promise(resolve => setImmediate(resolve));
+        cancel();
+        await save;
+        assert.equal(fields['cfg-mqtt-host'].value, 'second.local');
+        assert.equal(fields['cfg-topic-prefix'].value, 'second');
+        fields['cfg-mqtt-pass'].value = 'replacement-password';
+        await f.context.cfgSaveMqtt();
+        assert.deepEqual(f.requests.filter(r => r.resource === 'mqtt' && r.method === 'PATCH')
+            .map(({ data }) => [data.host, data.topic_prefix, data.username]), [
+            ['homeassistant.local', 'first', ''], ['second.local', 'second', 'replacement']
+        ]);
+    });
+
+    function mqttEditor(f) {
+        const fields = mqttFields(f);
+        f.context.applyConfigureMqttPreset('lan_broker');
+        f.context.$ = () => ({ addEventListener() {} });
+        f.context.bindDeviceNameEditor = () => {};
+        f.context.configureInit();
+        f.context.$ = () => null;
+        return fields;
+    }
+
+    function mqttWriteSequence({ firmware = '3.2.3', failures = [] } = {}) {
+        const f = connection();
+        const fields = mqttEditor(f);
+        const writes = [];
+        const release = Promise.withResolvers();
+        f.setClient({ connected: true, async request(method, resource, data) {
+            writes.push({ method, resource, ...data });
+            const index = writes.length;
+            if (index === 1) await release.promise;
+            if (failures.includes(index)) throw new Error('Rejected');
+            return {};
+        } });
+        f.context.rememberDirectResource(f.context.testClient, 'device', peer({ firmware }));
+        f.context.openConfigClearDialog = async kind => kind === 'mqtt';
+        f.context.console = { warn() {} };
+        f.context.errorType = error => error.name;
+        const edit = (name, value) => {
+            const field = fields['cfg-mqtt-' + name];
+            field.value = value;
+            field.dispatchEvent(new Event('input'));
+        };
+        const snapshot = host => f.context.applyDirectConfig({
+            mqtt: { configured: true, scheme: 'mqtt', host, port: 1883, topic_prefix: host }
+        });
+        snapshot('first.local');
+        return { ...f, fields, writes, edit, snapshot, acknowledge: release.resolve };
+    }
+
+    it('never pairs autofilled MQTT credentials with a refreshed endpoint', () => {
+        for (const id of ['cfg-mqtt-user', 'cfg-mqtt-pass']) {
+            const f = mqttWriteSequence();
+            f.fields[id].value = 'autofill';
+            f.snapshot('second.local');
+            assert.equal(f.fields['cfg-mqtt-host'].value, 'first.local');
+            assert.equal(f.fields[id].value, 'autofill');
+        }
+    });
+
+    it('restores MQTT provider controls and credential clearing from the device editor', () => {
+        const f = connection();
+        const fields = mqttEditor(f);
+        for (const [provider, { configure }] of Object.entries(mqttOptions.MQTT_PRESETS)) {
+            const host = configure.host || '192.168.1.100';
+            const port = Number(configure.port || 8883);
+            f.context.applyDirectConfig({ mqtt: { configured: true, scheme: configure.scheme, host, port } });
+            assert.equal(fields['cfg-mqtt-preset'].value, provider);
+            assert.equal(fields['cfg-mqtt-scheme'].disabled, !!configure.locked?.includes('scheme'));
+            assert.equal(fields['cfg-mqtt-host'].value, host);
+            assert.equal(Number(fields['cfg-mqtt-port'].value), port);
+            assert.equal(fields['cfg-mqtt-pass'].disabled, provider === 'flespi');
+        }
+        fields['cfg-mqtt-user'].value = 'user';
+        fields['cfg-mqtt-pass'].value = 'draft';
+        const clear = fields['cfg-mqtt-credentials-clear'];
+        clear.checked = true;
+        clear.dispatchEvent(new Event('change'));
+        for (const id of ['cfg-mqtt-user', 'cfg-mqtt-pass']) {
+            assert.equal(fields[id].disabled, true);
+            assert.equal(fields[id].value, '');
+        }
+    });
+
+    it('rejects invalid MQTT fields without submitting or clearing a draft', async () => {
+        const f = mqttWriteSequence();
+        f.acknowledge();
+        f.edit('user', 'draft');
+        for (const [id, input] of [['cfg-mqtt-host', ''], ['cfg-mqtt-host', 'broker.local:1883'],
+            ['cfg-mqtt-scheme', 'https'], ['cfg-mqtt-port', '65536'], ['cfg-topic-prefix', 'prefix/#']]) {
+            const original = f.fields[id].value;
+            f.fields[id].value = input;
+            await f.context.cfgSaveMqtt();
+            assert.equal(f.fields['cfg-mqtt-user'].value, 'draft');
+            f.fields[id].value = original;
+        }
+        assert.deepEqual(f.writes, []);
+    });
+
+    it('limits confirmed MQTT removal to the session that opened the dialog', async () => {
+        for (const state of ['disconnected', 'cancelled', 'reconnected']) {
+            const f = mqttWriteSequence();
+            f.acknowledge();
+            if (state === 'disconnected') f.context.testClient.connected = false;
+            f.context.openConfigClearDialog = async () => {
+                if (state === 'reconnected') f.run('directResourceSessions.delete(directClient)');
+                return state !== 'cancelled';
+            };
+            await f.context.cfgClearMqtt();
+            assert.deepEqual(f.writes, []);
+        }
+    });
+
+    for (const action of ['save', 'removal']) {
+        it(`clears accepted MQTT fields even if a subsequent ${action} fails`, async () => {
+            for (const firstFails of [false, true]) {
+                for (const newUser of [false, true]) {
+                    const f = mqttWriteSequence({ failures: firstFails ? [1, 2] : [2] });
+                    f.edit('user', 'first-user');
+                    f.edit('pass', 'first-value');
+                    const first = f.context.cfgSaveMqtt();
+                    await new Promise(resolve => setImmediate(resolve));
+                    const next = action === 'save' ? f.context.cfgSaveMqtt() : f.context.cfgClearMqtt();
+                    await new Promise(resolve => setImmediate(resolve));
+                    if (newUser) f.edit('user', 'replacement');
+                    assert.equal(f.writes.length, 1);
+                    f.acknowledge();
+                    await Promise.all([first, next]);
+                    assert.deepEqual(f.writes.map(w => w.method), ['patch', action === 'save' ? 'patch' : 'delete']);
+                    assert.equal(f.fields['cfg-mqtt-user'].value, newUser ? 'replacement' : firstFails ? 'first-user' : '');
+                    assert.equal(f.fields['cfg-mqtt-pass'].value, firstFails ? 'first-value' : '');
+                    if (firstFails) continue;
+                    f.edit('host', 'second.local');
+                    await f.context.cfgSaveMqtt();
+                    assert.equal(f.writes.at(-1).host, 'second.local');
+                    assert.equal(f.writes.at(-1).username, newUser ? 'replacement' : undefined);
+                    assert.ok(!('password' in f.writes.at(-1)));
+                }
+            }
+        });
+    }
+
+    it('sends only freshly edited MQTT credentials when a different broker is queued before acknowledgement', async () => {
+        for (const [field, value] of [['host', 'second.local'], ['scheme', 'mqtts'], ['port', '8883']]) {
+            for (const edited of ['user', 'pass', null]) {
+                const f = mqttWriteSequence();
+                f.edit('user', 'first-user');
+                f.edit('pass', 'first-value');
+                const first = f.context.cfgSaveMqtt();
+                await new Promise(resolve => setImmediate(resolve));
+                f.edit(field, value);
+                if (edited) f.edit(edited, 'replacement');
+                const next = f.context.cfgSaveMqtt();
+                f.acknowledge();
+                await Promise.all([first, next]);
+                assert.equal(f.writes.length, 2);
+                assert.equal(String(f.writes[1][field]), value);
+                assert.equal(f.writes[1].username, edited === 'user' ? 'replacement' : undefined);
+                assert.equal(f.writes[1].password, edited === 'pass' ? 'replacement' : undefined);
+            }
+        }
+    });
+
+    it('does not reintroduce the previous MQTT credentials when a queued broker change needs a retry', async () => {
+        const f = mqttWriteSequence({ failures: [1, 2] });
+        f.edit('user', 'first-user');
+        f.edit('pass', 'first-value');
+        const first = f.context.cfgSaveMqtt();
+        await new Promise(resolve => setImmediate(resolve));
+        f.edit('host', 'second.local');
+        f.edit('user', 'replacement');
+        const next = f.context.cfgSaveMqtt();
+        f.acknowledge();
+        await Promise.all([first, next]);
+        await f.context.cfgSaveMqtt();
+        assert.deepEqual(f.writes.slice(1).map(w => [w.host, w.username, w.password]), [
+            ['second.local', 'replacement', undefined], ['second.local', 'replacement', undefined]
+        ]);
+    });
+
+    it('does not undo a pending MQTT removal by saving unchanged credentials', async () => {
+        for (const outcome of ['accepted', 'rejected']) {
+            const f = mqttWriteSequence({ failures: outcome === 'rejected' ? [1] : [] });
+            f.edit('user', 'first-user');
+            f.edit('pass', 'first-value');
+            const removal = f.context.cfgClearMqtt();
+            await new Promise(resolve => setImmediate(resolve));
+            f.edit('user', 'replacement');
+            const save = f.context.cfgSaveMqtt();
+            f.acknowledge();
+            await Promise.all([removal, save]);
+            assert.equal(f.writes[0].method, 'delete');
+            if (outcome === 'accepted') {
+                assert.equal(f.writes[1].username, 'replacement');
+                assert.ok(!('password' in f.writes[1]));
+            } else {
+                assert.equal(f.writes.length, 1);
+                assert.equal(f.fields['cfg-mqtt-user'].value, 'replacement');
+                assert.equal(f.fields['cfg-mqtt-pass'].value, 'first-value');
+            }
+        }
+    });
+
+    for (const outcome of ['failure', 'cancellation']) {
+        it(`resumes MQTT refresh after ${outcome} only if there are no unsaved edits`, async () => {
+            for (const timing of ['none', 'before', 'during']) {
+                const f = mqttWriteSequence({ firmware: outcome === 'failure' ? '3.2.3' : '3.2.2', failures: [1] });
+                if (timing === 'before') f.edit('host', 'draft.local');
+                const save = f.context.cfgSaveMqtt();
+                if (timing === 'during') f.edit('host', 'draft.local');
+                f.snapshot('pending.local');
+                assert.equal(f.fields['cfg-mqtt-host'].value, timing === 'none' ? 'first.local' : 'draft.local');
+                f.acknowledge();
+                await save;
+                assert.equal(f.writes.length, outcome === 'failure' ? 1 : 0);
+                f.snapshot('second.local');
+                assert.equal(f.fields['cfg-mqtt-host'].value, timing === 'none' ? 'second.local' : 'draft.local');
+                assert.equal(f.fields['cfg-topic-prefix'].value, timing === 'none' ? 'second.local' : 'first.local');
+            }
+        });
+    }
+
+    it('sends only MQTT credentials edited after submitting the previous broker', async () => {
+        for (const changes of [{}, { username: 'second-user' }, { password: 'second-value' },
+            { username: 'first-user', password: 'second-value' }]) {
+            const f = mqttWriteSequence();
+            const { fields, writes, edit, acknowledge } = f;
+            fields['cfg-topic-prefix'].value = mqttOptions.MQTT_FORM_DEFAULTS.topicPrefix;
+            edit('host', 'first.local');
+            edit('user', 'first-user');
+            edit('pass', 'first-value');
+            const first = f.context.cfgSaveMqtt();
+            await new Promise(resolve => setImmediate(resolve));
+            edit('host', 'second.local');
+            if ('username' in changes) edit('user', changes.username);
+            if ('password' in changes) edit('pass', changes.password);
+            acknowledge();
+            await first;
+            assert.equal(fields['cfg-mqtt-host'].value, 'second.local');
+            assert.equal(fields['cfg-mqtt-user'].value, changes.username ?? '');
+            assert.equal(fields['cfg-mqtt-pass'].value, changes.password ?? '');
+            await f.context.cfgSaveMqtt();
+            const common = { method: 'patch', resource: 'mqtt', scheme: 'mqtt', port: 1883, topic_prefix: 'espectre/v1/devices' };
+            assert.deepEqual(writes, [
+                { ...common, host: 'first.local', username: 'first-user', password: 'first-value' },
+                { ...common, host: 'second.local', ...changes }
+            ]);
+        }
+    });
+
+    it('preserves new MQTT edits through delayed saves, removals, and refreshed snapshots', async () => {
+        for (const action of ['save', 'remove', 'refresh']) {
+            const f = connection();
+            const fields = mqttEditor(f);
+            f.context.openConfigClearDialog = async () => true;
+            let acknowledge;
+            f.setClient({ connected: true, request: () => new Promise(resolve => { acknowledge = resolve; }) });
+            const original = { mqtt: { configured: true, scheme: 'mqtt', host: 'first.local', port: 1883 } };
+            f.context.applyDirectConfig(original);
+            assert.equal(fields['cfg-mqtt-host'].value, 'first.local');
+            let operation;
+            if (action === 'save') operation = f.context.cfgSaveMqtt();
+            if (action === 'remove') operation = f.context.cfgClearMqtt();
+            await new Promise(resolve => setImmediate(resolve));
+            fields['cfg-topic-prefix'].value = 'edited';
+            fields['cfg-topic-prefix'].dispatchEvent(new Event('input'));
+            f.context.applyDirectConfig(original);
+            assert.equal(fields['cfg-topic-prefix'].value, 'edited');
+            fields['cfg-mqtt-pass'].value = 'new-draft';
+            fields['cfg-mqtt-pass'].dispatchEvent(new Event('input'));
+            if (operation) acknowledge({});
+            await operation;
+            f.context.applyDirectConfig(original);
+            assert.equal(fields['cfg-topic-prefix'].value, 'edited');
+            assert.equal(fields['cfg-mqtt-pass'].value, 'new-draft');
+        }
+    });
+
+    it('discards MQTT reads that began before the submitted settings were accepted', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        const previous = { configured: true, scheme: 'mqtt', host: 'first.local', port: 1883 };
+        let finishRead;
+        const client = {
+            connected: true, capabilities: { resources: ['mqtt'] },
+            request: async (method, resource) => {
+                if (method !== 'get' || resource !== 'mqtt') return {};
+                return new Promise(resolve => { finishRead = () => resolve(previous); });
+            }
+        };
+        f.setClient(client);
+        f.context.applyConfigureMqttPreset('home_assistant');
+        const refresh = f.context.refreshDirectDevice();
+        await new Promise(resolve => setImmediate(resolve));
+        fields['cfg-mqtt-host'].value = 'second.local';
+        fields['cfg-mqtt-credentials-clear'].checked = true;
+        await f.context.cfgSaveMqtt();
+        finishRead();
+        await refresh;
+        assert.equal(fields['cfg-mqtt-host'].value, 'second.local');
+        assert.equal(fields['cfg-mqtt-credentials-clear'].checked, false);
+    });
+
+    it('requires explicit MQTT credentials or confirmed removal on older Native firmware', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        f.state.device = peer({ firmware: '3.2.2' });
+        await f.connect();
+        f.run("route = 'tool-configure'");
+        const confirmations = [];
+        f.context.openConfigClearDialog = async kind => {
+            confirmations.push(kind);
+            return confirmations.length === 2;
+        };
+        f.context.applyConfigureMqttPreset('home_assistant');
+        fields['cfg-mqtt-user'].value = 'replacement';
+        await f.context.cfgSaveMqtt();
+        assert.deepEqual(f.requests.filter(r => r.resource === 'mqtt'), []);
+        assert.equal(fields['cfg-mqtt-user'].value, 'replacement');
+        await f.context.cfgSaveMqtt();
+        fields['cfg-mqtt-user'].value = 'replacement';
+        fields['cfg-mqtt-pass'].value = 'new-password';
+        await f.context.cfgSaveMqtt();
+        fields['cfg-mqtt-credentials-clear'].checked = true;
+        await f.context.cfgSaveMqtt();
+        assert.deepEqual(confirmations, ['mqttCredentials', 'mqttCredentials']);
+        assert.deepEqual(f.requests.filter(r => r.resource === 'mqtt' && r.method === 'PATCH')
+            .map(({ data }) => [data.username, data.password]), [
+            ['replacement', ''], ['replacement', 'new-password'], ['', '']
+        ]);
+    });
+
+    it('cancels a pending credential clear when the unversioned device disconnects', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        const requests = [];
+        let confirm;
+        const client = {
+            connected: true, close() { this.connected = false; },
+            request(method, resource) { requests.push([method, resource]); }
+        };
+        f.setClient(client);
+        f.context.openConfigClearDialog = () => new Promise(resolve => { confirm = resolve; });
+        f.context.applyConfigureMqttPreset('home_assistant');
+        fields['cfg-mqtt-user'].value = 'replacement';
+        const save = f.context.cfgSaveMqtt();
+        await new Promise(resolve => setImmediate(resolve));
+        f.context.teardownConnection('user');
+        f.setClient({ ...client, connected: true });
+        confirm(true);
+        await save;
+        assert.deepEqual(requests, []);
+    });
+
+    it('keeps the MQTT draft when a write fails without retrying', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        const writes = [];
+        f.setClient({
+            connected: true,
+            request: async (method, resource, data) => {
+                writes.push([method, resource, data.username]);
+                throw Object.assign(new Error('Failed'), { code: 'unavailable' });
+            }
+        });
+        f.context.console = { warn() {} };
+        f.context.errorType = error => error.code;
+        f.context.applyConfigureMqttPreset('home_assistant');
+        fields['cfg-mqtt-user'].value = 'replacement';
+        fields['cfg-mqtt-pass'].value = 'new-password';
+        await f.context.cfgSaveMqtt();
+        assert.deepEqual(writes, [['patch', 'mqtt', 'replacement']]);
+        assert.equal(fields['cfg-mqtt-user'].value, 'replacement');
+        assert.equal(fields['cfg-mqtt-pass'].value, 'new-password');
+    });
+
+    it('skips superseded MQTT saves and discards queued changes on disconnect', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        const requests = [];
+        let finishWrite;
+        const client = {
+            connected: true, close() { this.connected = false; },
+            request(method, resource, params) {
+                requests.push([method, resource, params.host]);
+                return new Promise(resolve => { finishWrite = resolve; });
+            }
+        };
+        f.setClient(client);
+        f.context.applyConfigureMqttPreset('home_assistant');
+        fields['cfg-mqtt-credentials-clear'].checked = true;
+        const first = f.context.cfgSaveMqtt();
+        await new Promise(resolve => setImmediate(resolve));
+        fields['cfg-mqtt-host'].value = 'superseded.local';
+        const second = f.context.cfgSaveMqtt();
+        fields['cfg-mqtt-host'].value = 'other.local';
+        const third = f.context.cfgSaveMqtt();
+        finishWrite({});
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(requests, [['patch', 'mqtt', 'homeassistant.local'], ['patch', 'mqtt', 'other.local']]);
+        fields['cfg-mqtt-host'].value = 'queued.local';
+        const queued = f.context.cfgSaveMqtt();
+        f.context.teardownConnection('user');
+        f.setClient({ ...client, connected: true });
+        finishWrite({});
+        await Promise.all([first, second, third, queued]);
+        assert.equal(requests.length, 2);
+    });
+
+    it('serializes MQTT removal with a write in progress', async () => {
+        const f = connection();
+        const fields = mqttFields(f);
+        const requests = [];
+        let finishWrite;
+        f.setClient({ connected: true, request(method, resource) {
+            requests.push([method, resource]);
+            if (method === 'patch') return new Promise(resolve => { finishWrite = resolve; });
+            return Promise.resolve({});
+        } });
+        f.context.openConfigClearDialog = async () => true;
+        f.context.applyConfigureMqttPreset('home_assistant');
+        fields['cfg-mqtt-credentials-clear'].checked = true;
+        const save = f.context.cfgSaveMqtt();
+        await new Promise(resolve => setImmediate(resolve));
+        fields['cfg-mqtt-host'].value = 'superseded.local';
+        const superseded = f.context.cfgSaveMqtt();
+        const remove = f.context.cfgClearMqtt();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(requests, [['patch', 'mqtt']]);
+        finishWrite({});
+        await Promise.all([save, superseded, remove]);
+        assert.deepEqual(requests, [['patch', 'mqtt'], ['delete', 'mqtt']]);
+    });
+
+    it('keeps a confirmed MQTT removal ahead of later saves for the same broker', async () => {
+        for (const failRemoval of [false, true]) {
+            const f = connection();
+            const fields = mqttFields(f);
+            const requests = [];
+            let finishWrite;
+            f.setClient({ connected: true, async request(method, resource, data) {
+                requests.push([method, resource, data.topic_prefix]);
+                if (requests.length === 1) await new Promise(resolve => { finishWrite = resolve; });
+                if (method === 'delete' && failRemoval) throw new Error('Removal failed');
+                return {};
+            } });
+            f.context.rememberDirectResource(f.context.testClient, 'device', peer({ firmware: '3.2.3' }));
+            f.context.openConfigClearDialog = async () => true;
+            f.context.console = { warn() {} };
+            f.context.errorType = error => error.name;
+            f.context.applyConfigureMqttPreset('home_assistant');
+            fields['cfg-topic-prefix'].value = 'first';
+            const first = f.context.cfgSaveMqtt();
+            await new Promise(resolve => setImmediate(resolve));
+            const remove = f.context.cfgClearMqtt();
+            await new Promise(resolve => setImmediate(resolve));
+            fields['cfg-topic-prefix'].value = 'last';
+            const last = f.context.cfgSaveMqtt();
+            finishWrite();
+            await Promise.all([first, remove, last]);
+            const expected = [['patch', 'mqtt', 'first'], ['delete', 'mqtt', undefined]];
+            if (!failRemoval) expected.push(['patch', 'mqtt', 'last']);
+            assert.deepEqual(requests, expected);
+            assert.equal(fields['cfg-topic-prefix'].value, 'last');
+        }
+    });
+
+    it('clears scanned access points and cancels pending demo results on disconnect', async () => {
+        const f = connection({ renderSettings: true });
+        const select = { replaceChildren(...options) { this.options = options; } };
+        const button = { classList: { toggle() {} }, setAttribute() {} };
+        f.context.document.getElementById = id => id === 'cfg-bssid' ? select : null;
+        f.context.$ = selector => selector === '.js-wifi-scan' ? button : null;
+        f.run("route = 'tool-configure'; conn.mode = 'demo'");
+        const scan = f.context.cfgRefreshWifiAccessPoints();
+        await f.nextTimer();
+        await scan;
+        assert.ok(select.options.some(option => option.value));
+        f.context.teardownConnection('user');
+        assert.deepEqual(select.options.map(option => option.value), ['']);
+        f.conn.mode = 'demo';
+        const pending = f.context.cfgRefreshWifiAccessPoints();
+        assert.equal(button.disabled, true);
+        f.context.teardownConnection('user');
+        f.conn.mode = 'demo';
+        await f.nextTimer();
+        await pending;
+        assert.deepEqual(select.options.map(option => option.value), ['']);
+        assert.equal(select.disabled, false);
+        assert.equal(button.disabled, false);
+    });
+
+    function otaClient() {
+        const runtime = loadDeviceHttpRuntime({ renderSettings: true });
+        const { context } = runtime;
+        const requests = [];
+        const channel = { value: 'release' };
+        const target = {};
+        const update = {};
+        context.document.getElementById = id => ({ 'ota-channel': channel, 'cfg-ota-target': target })[id];
+        context.$ = selector => selector === '.js-ota-start' ? update : null;
+        context.$$ = () => [];
+        runtime.setClient({ connected: true, request: async (method, resource, params) => {
+            requests.push([method, resource, params.channel]);
+        } });
+        const available = (name, version) => context.applyOtaStatus({
+            state: 'update_available', busy: false, update_available: true, channel: name, target_version: version
+        });
+        context.applyOtaStatus({ state: 'idle', default_channel: 'release', busy: false });
+        available('release', '3.0.0');
+        return { runtime, context, channel, target, update, requests, available };
+    }
+
+    async function otaConnection() {
+        const f = connection({ renderSettings: true });
+        const current = {};
+        const target = {};
+        const update = {};
+        const retry = {};
+        const status = {};
+        const message = {};
+        const channel = { value: 'release' };
+        const results = [];
+        f.context.track = (name, data) => {
+            if (name === 'ota_update_result') results.push(data.result);
+        };
+        f.context.document.getElementById = id => ({
+            'ota-channel': channel, 'cfg-ota-current': current, 'cfg-ota-target': target,
+            'cfg-ota-state': status, 'cfg-ota-message': message
+        })[id];
+        f.context.$ = selector => ({ '.js-ota-start': update, '.js-ota-retry': retry })[selector] || null;
+        const posts = () => f.requests.filter(r => r.method === 'POST').map(r => [r.resource, r.data.channel]);
+        const assertState = state => assert.equal(status.textContent, f.context.otaStateLabel(state));
+        const sendOta = async data => {
+            f.sendEvent('ota', { ...f.state.ota, channel: 'release', ...data });
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        const available = version => sendOta({
+            state: 'update_available', update_available: true, target_version: version
+        });
+        const reconnect = async (version, data = {}) => {
+            f.state.stream.close();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(update.disabled, true);
+            f.state.device = peer({ firmware: version });
+            f.state.ota = { ...f.state.ota, current_version: version, ...data };
+            await f.nextTimer();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(f.conn.status, 'connected');
+            assert.equal(current.textContent, version);
+        };
+        f.state.device = peer({ firmware: '3.2.2' });
+        f.state.ota = { state: 'idle', default_channel: 'release', channel: 'release', busy: false,
+            current_version: '3.2.2', target_version: '', message: '', update_available: false };
+        await f.connect();
+        await new Promise(resolve => setImmediate(resolve));
+        assertState('checking');
+        await available('3.2.3');
+        assert.equal(update.disabled, false);
+        return { ...f, update, retry, target, channel, message, results, posts, assertState, sendOta, available, reconnect };
+    }
+
+    it('keeps the OTA dialog and update notice in sync through installation and restart', async () => {
+        const { runtime, context, channel, update, requests } = otaClient();
+        const description = {};
+        let focused;
+        const card = { focus() { focused = this; } };
+        const modal = {
+            hidden: true,
+            querySelector: selector => selector === '.modal-card' ? card : description
+        };
+        const notice = { dataset: {}, isConnected: true, focus() { focused = this; } };
+        context.$ = selector => ({ '.js-ota-modal': modal, '.js-ota-start': update })[selector];
+        context.$$ = selector => selector === '.js-firmware-update-notice' ? [notice] : [];
+        context.syncModalOpenState = () => {};
+        context.otaOpen(notice);
+        assert.equal(modal.hidden, false);
+        assert.equal(focused, card);
+        await context.cfgOtaStart();
+        for (const [state, expected] of [['checking', 'idle'], ['downloading', 'busy'],
+            ['applying', 'busy'], ['reboot_scheduled', 'busy']]) {
+            description.textContent = '';
+            context.applyOtaStatus({ channel: 'release', state, busy: state !== 'reboot_scheduled' });
+            assert.ok(description.textContent);
+            assert.equal(notice.dataset.otaStatus, expected);
+            assert.equal(notice.hidden, false);
+            assert.equal(channel.disabled, true);
+            assert.equal(update.disabled, true);
+            context.startManualOtaCheck();
+        }
+        await runtime.nextTimer();
+        assert.equal(channel.disabled, true);
+        assert.equal(requests.length, 2);
+        context.otaClose();
+        assert.equal(modal.hidden, true);
+        assert.equal(focused, notice);
+        context.resetOtaChannelSelection();
+        assert.equal(channel.disabled, false);
+        runtime.run("conn.mode = 'demo'");
+        context.otaOpen(notice);
+        assert.equal(modal.hidden, true);
+    });
+
+    it('reports an OTA check failure only while the request is current', async () => {
+        const { context, update, available, runtime } = otaClient();
+        const retry = {};
+        const notice = { dataset: {} };
+        const description = {};
+        const modal = { hidden: false, querySelector: () => description };
+        context.$ = selector => ({
+            '.js-ota-modal': modal, '.js-ota-start': update, '.js-ota-retry': retry
+        })[selector];
+        context.$$ = selector => selector === '.js-firmware-update-notice' ? [notice] : [];
+        context.console = { warn() {} };
+        let reject;
+        context.testClient.request = () => new Promise((_, fail) => { reject = fail; });
+        context.startManualOtaCheck();
+        reject(new Error('offline'));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(retry.hidden, false);
+        assert.equal(notice.dataset.otaStatus, 'error');
+        assert.ok(description.textContent);
+        context.startManualOtaCheck();
+        context.applyOtaStatus({ state: 'up_to_date', channel: 'release', busy: false });
+        reject(new Error('late response'));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(notice.dataset.otaStatus, 'latest');
+        assert.equal(retry.hidden, true);
+        context.startManualOtaCheck();
+        available('release', '3.2.3');
+        assert.equal(update.disabled, false);
+        const start = context.cfgOtaStart();
+        runtime.setClient({ connected: true, request: async () => ({}) });
+        context.applyOtaStatus({ state: 'idle', default_channel: 'release', busy: false });
+        available('release', '3.2.4');
+        reject(new Error('previous session'));
+        await start;
+        assert.equal(notice.dataset.otaStatus, 'update');
+        assert.equal(update.disabled, false);
+    });
+
+    it('requires a new OTA check after reconnecting, even if another channel was checked while offline', async () => {
+        const { reconnect, assertState, target, update, context, posts, available } = await otaConnection();
+        await reconnect('3.2.3', { state: 'up_to_date', channel: 'preview', target_version: '3.2.3' });
+        assertState('checking');
+        assert.notEqual(target.textContent, '3.2.3');
+        assert.equal(update.disabled, true);
+        await context.cfgOtaStart();
+        assert.deepEqual(posts(), [['checks', 'release'], ['checks', 'release']]);
+        await available('3.2.4');
+        assert.equal(target.textContent, '3.2.4');
+        assert.equal(update.disabled, false);
+    });
+
+    it('allows a new OTA check when another channel wins a race with the update request', async () => {
+        for (const resultFirst of [false, true]) {
+            const f = await otaConnection();
+            const finishPreview = () => f.sendOta({ state: 'up_to_date', channel: 'preview' });
+            f.context.console = { warn() {} };
+            f.context.errorType = error => error.code;
+            f.state.updateBusy = true;
+            f.state.beforeUpdate = async () => {
+                await f.sendOta({ state: 'checking', channel: 'preview', busy: true });
+                if (resultFirst) await finishPreview();
+            };
+            await f.context.cfgOtaStart();
+            if (!resultFirst) await finishPreview();
+            assert.equal(f.channel.disabled, false);
+            f.run('otaChannelChanged = true');
+            f.channel.value = 'develop';
+            f.context.startManualOtaCheck();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(f.posts(), [['checks', 'release'], ['updates', 'release'], ['checks', 'develop']]);
+            await f.sendOta({ state: 'update_available', channel: 'develop', update_available: true,
+                target_version: '3.2.4-dev' });
+            assert.equal(f.update.disabled, false);
+            assert.deepEqual(f.results, []);
+        }
+    });
+
+    for (const progress of [true, false]) {
+        const events = [
+            { state: 'checking', channel: 'release', busy: true, timestamp_ms: 100 },
+            { state: 'checking', channel: 'preview', busy: true, timestamp_ms: 200 },
+            { state: 'up_to_date', channel: 'preview', timestamp_ms: 300 },
+        ];
+        if (!progress) events.splice(1, 1);
+        const timing = progress ? 'with progress' : 'with a coalesced result';
+        it(`unlocks an accepted OTA installation superseded by another channel ${timing}`, async () => {
+            // The HTTP response can arrive before, between, or after the live events.
+            for (let ack = 0; ack <= events.length; ++ack) {
+                const f = await otaConnection();
+                f.state.beforeUpdate = async () => {
+                    for (const event of events.slice(0, ack)) await f.sendOta(event);
+                    assert.equal(f.channel.disabled, true);
+                };
+                await f.context.cfgOtaStart();
+                for (const event of events.slice(ack)) await f.sendOta(event);
+                assert.equal(f.channel.disabled, false);
+                assert.equal(f.update.disabled, true);
+                assert.equal(f.retry.hidden, false);
+                assert.deepEqual(f.results, ['unconfirmed']);
+                f.run('otaChannelChanged = true');
+                f.channel.value = 'develop';
+                f.context.startManualOtaCheck();
+                await new Promise(resolve => setImmediate(resolve));
+                assert.deepEqual(f.posts(), [['checks', 'release'], ['updates', 'release'], ['checks', 'develop']]);
+                await f.sendOta({ state: 'update_available', channel: 'develop', update_available: true,
+                    target_version: '3.2.4-dev', timestamp_ms: 400 });
+                assert.equal(f.update.disabled, false);
+                assert.deepEqual(f.results, ['unconfirmed']);
+            }
+        });
+    }
+
+    it('waits for the superseding OTA worker before retrying the original channel', async () => {
+        const f = await otaConnection();
+        await f.context.cfgOtaStart();
+        await f.sendOta({ state: 'checking', busy: true });
+        await f.sendOta({ state: 'checking', channel: 'preview', busy: true });
+        assert.equal(f.retry.hidden, false);
+        f.context.startManualOtaCheck();
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['updates', 'release']]);
+        await f.sendOta({ state: 'error', channel: 'preview' });
+        assert.deepEqual(f.posts().at(-1), ['checks', 'release']);
+        await f.available('3.2.3');
+        assert.equal(f.update.disabled, false);
+        assert.deepEqual(f.results, ['unconfirmed']);
+    });
+
+    it('keeps an OTA installation locked on older snapshots and unrelated activity before its first progress', async () => {
+        for (const ackFirst of [true, false]) {
+            const f = await otaConnection();
+            const statuses = async () => {
+                await f.sendOta({ state: 'up_to_date', channel: 'preview', timestamp_ms: 100 });
+                await f.sendOta({ state: 'checking', busy: true, timestamp_ms: 300 });
+                await f.sendOta({ state: 'checking', channel: 'preview', busy: true, timestamp_ms: 150 });
+                await f.sendOta({ state: 'error', channel: 'preview', timestamp_ms: 200 });
+                await f.sendOta({ state: 'error', timestamp_ms: 250 });
+            };
+            if (!ackFirst) f.state.beforeUpdate = statuses;
+            await f.context.cfgOtaStart();
+            if (ackFirst) await statuses();
+            assert.equal(f.channel.disabled, true);
+            assert.deepEqual(f.results, []);
+            await f.sendOta({ state: 'error', timestamp_ms: 400, message: 'manifest fetch failed' });
+            assert.equal(f.channel.disabled, false);
+            assert.deepEqual(f.results, ['failure']);
+            assert.equal(f.message.textContent, 'manifest fetch failed');
+        }
+    });
+
+    it('preserves an explicit OTA failure across a second worker until the firmware changes', async () => {
+        for (const channel of ['preview', 'release']) {
+            const f = await otaConnection();
+            const failure = { state: 'error', message: 'manifest fetch failed', timestamp_ms: 100 };
+            f.state.beforeUpdate = async () => {
+                await f.sendOta(failure);
+                await f.sendOta({ state: 'checking', busy: true, channel, timestamp_ms: 200 });
+                await f.sendOta({ state: 'up_to_date', channel, timestamp_ms: 300 });
+            };
+            await f.context.cfgOtaStart();
+            assert.deepEqual(f.results, ['failure']);
+            assert.equal(f.message.textContent, failure.message);
+            assert.equal(f.retry.hidden, false);
+            await f.reconnect('3.2.3');
+            assert.equal(f.retry.hidden, true);
+            assert.deepEqual(f.posts().at(-1), ['checks', 'release']);
+            await f.available('3.2.4');
+            assert.equal(f.update.disabled, false);
+        }
+    });
+
+    it('offers an OTA retry after the installation times out without a result', async () => {
+        for (const progress of [true, false]) {
+            const f = await otaConnection();
+            await f.context.cfgOtaStart();
+            if (progress) await f.sendOta({ state: 'checking', busy: true });
+            await f.nextTimer();
+            assert.deepEqual(f.results, ['unconfirmed']);
+            assert.equal(f.channel.disabled, false);
+            assert.equal(f.update.disabled, true);
+            assert.equal(f.retry.hidden, false);
+            f.context.startManualOtaCheck();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(f.posts().at(-1), ['checks', 'release']);
+            await f.available('3.2.3');
+            assert.equal(f.update.disabled, false);
+        }
+    });
+
+    it('clears the previous OTA offer while a different channel is being checked on reconnect', async () => {
+        const f = await otaConnection();
+        await f.reconnect('3.2.3', { state: 'checking', channel: 'preview', busy: true });
+        f.assertState('checking');
+        assert.notEqual(f.target.textContent, '3.2.3');
+        assert.equal(f.update.disabled, true);
+        assert.deepEqual(f.posts(), [['checks', 'release']]);
+        await f.sendOta({ state: 'up_to_date', channel: 'preview', busy: false });
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'release']]);
+    });
+
+    it('keeps the Native OTA download error visible on reconnect until a manual check', async () => {
+        const f = await otaConnection();
+        await f.context.cfgOtaStart();
+        await f.sendOta({ state: 'checking', busy: true });
+        const failure = { state: 'error', target_version: '3.2.3', message: 'ESP_ERR_OTA_VALIDATE_FAILED' };
+        await f.reconnect('3.2.2', failure);
+        f.assertState('error');
+        assert.equal(f.message.textContent, failure.message);
+        assert.deepEqual(f.results, ['failure']);
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['updates', 'release']]);
+        assert.equal(f.update.disabled, true);
+        assert.equal(f.retry.hidden, false);
+        assert.equal(f.channel.disabled, false);
+        await f.sendOta({ state: 'checking', busy: true });
+        await f.sendOta({ state: 'error', message: 'manifest fetch failed', target_version: '' });
+        assert.equal(f.message.textContent, failure.message);
+        assert.equal(f.target.textContent, failure.target_version);
+        await f.reconnect('3.2.2', { state: 'up_to_date', channel: 'preview', message: '' });
+        f.assertState('error');
+        assert.equal(f.message.textContent, failure.message);
+        assert.deepEqual(f.results, ['failure']);
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['updates', 'release']]);
+        f.context.startManualOtaCheck();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(f.posts().at(-1), ['checks', 'release']);
+        f.assertState('checking');
+        assert.equal(f.retry.hidden, true);
+        await f.available('3.2.3');
+        assert.equal(f.update.disabled, false);
+    });
+
+    it('confirms the installed Native OTA version independently of the next check', async () => {
+        for (const checkingFirst of [true, false]) {
+            const f = await otaConnection();
+            // Native stops Direct after checking the manifest, before it downloads and reboots.
+            const checking = () => f.sendOta({ state: 'checking', busy: true });
+            if (checkingFirst) f.state.beforeUpdate = checking;
+            await f.context.cfgOtaStart();
+            if (!checkingFirst) await checking();
+            await f.reconnect('3.2.3');
+            assert.deepEqual(f.results, ['success']);
+            assert.deepEqual(f.posts(), [['checks', 'release'], ['updates', 'release'], ['checks', 'release']]);
+            f.assertState('checking');
+            await f.sendOta({ state: 'error', message: 'manifest fetch failed' });
+            f.assertState('error');
+            assert.deepEqual(f.results, ['success']);
+            assert.equal(f.channel.disabled, false);
+        }
+    });
+
+    it('does not confirm a Native OTA update when the previous firmware reconnects', async () => {
+        const f = await otaConnection();
+        await f.context.cfgOtaStart();
+        await f.sendOta({ state: 'checking', busy: true });
+        await f.reconnect('3.2.2');
+        assert.deepEqual(f.results, ['unconfirmed']);
+        f.assertState('checking');
+        await f.sendOta({ state: 'error', message: 'manifest fetch failed' });
+        assert.deepEqual(f.results, ['unconfirmed']);
+    });
+
+    it('checks the latest OTA selection before offering or starting an update', async () => {
+        const { runtime, context, channel, target, update, requests, available } = otaClient();
+        assert.equal(update.disabled, false);
+        runtime.run('otaChannelChanged = true');
+        channel.value = 'preview';
+        await context.cfgOtaStart();
+        context.startManualOtaCheck();
+        assert.equal(update.disabled, true);
+        assert.notEqual(target.textContent, '3.0.0');
+        channel.value = 'develop';
+        context.startManualOtaCheck();
+        available('preview', '3.1.0-rc1');
+        available('preview', '3.1.0-rc1');
+        assert.equal(update.disabled, true);
+        assert.notEqual(target.textContent, '3.1.0-rc1');
+        await context.cfgOtaStart();
+        assert.deepEqual(requests, ['release', 'preview', 'develop'].map(name => ['post', 'ota/checks', name]));
+        available('develop', '3.2.0-dev');
+        assert.equal(target.textContent, '3.2.0-dev');
+        assert.equal(update.disabled, false);
+        await context.cfgOtaStart();
+        assert.deepEqual(requests.at(-1), ['post', 'ota/updates', 'develop']);
+        assert.equal(channel.disabled, true);
+    });
+
+    it('allows another channel check after an OTA error on either side of the HTTP acknowledgement', async () => {
+        for (const errorFirst of [true, false]) {
+            const { runtime, context, channel, update, requests, available } = otaClient();
+            const results = [];
+            context.track = (name, data) => {
+                if (name === 'ota_update_result') results.push(data.result);
+            };
+            const fail = () => context.ingestDirectEvent('ota', {
+                state: 'error', channel: 'release', busy: false, update_available: false
+            });
+            const start = context.cfgOtaStart();
+            assert.equal(channel.disabled, true);
+            context.ingestDirectEvent('ota', { state: 'checking', channel: 'release', busy: true });
+            if (errorFirst) fail();
+            await start;
+            if (!errorFirst) fail();
+            assert.equal(channel.disabled, false);
+            assert.equal(update.disabled, true);
+            assert.deepEqual(results, ['failure']);
+            runtime.run('otaChannelChanged = true');
+            channel.value = 'preview';
+            context.startManualOtaCheck();
+            assert.deepEqual(requests.at(-1), ['post', 'ota/checks', 'preview']);
+            available('preview', '3.1.0-rc1');
+            assert.equal(update.disabled, false);
+        }
+    });
+
+    it('ignores a late OTA start acknowledgement after changing sessions', async () => {
+        const { runtime, context, channel, update, available } = otaClient();
+        const start = context.cfgOtaStart();
+        runtime.setClient({ connected: true, request: async () => ({}) });
+        context.applyOtaStatus({ state: 'idle', default_channel: 'release', busy: false });
+        available('release', '3.2.3');
+        await start;
+        assert.equal(channel.disabled, false);
+        assert.equal(update.disabled, false);
+    });
+
+    it('does not accept a cached OTA result while rechecking the same channel', async () => {
+        const { runtime, context, channel, target, update, requests, available } = otaClient();
+        context.testClient.capabilities = { resources: ['ota'] };
+        const previous = {
+            state: 'update_available', busy: false, update_available: true, channel: 'preview', target_version: '3.1.0-rc1'
+        };
+        context.rememberDirectResource(context.testClient, 'ota', previous);
+        context.ingestDirectEvent('ota', previous);
+        runtime.run('otaChannelChanged = true');
+        channel.value = 'preview';
+        context.startManualOtaCheck();
+        await context.refreshDirectDevice();
+        assert.equal(update.disabled, true);
+        assert.notEqual(target.textContent, previous.target_version);
+        await context.cfgOtaStart();
+        assert.deepEqual(requests.filter(([method]) => method === 'post'), [
+            ['post', 'ota/checks', 'release'], ['post', 'ota/checks', 'preview']
+        ]);
+        available('preview', '3.1.0-rc2');
+        assert.equal(update.disabled, false);
+        assert.equal(target.textContent, '3.1.0-rc2');
+    });
+
+    it('does not repeat checks when other clients select a different OTA channel', () => {
+        const release = otaClient();
+        const preview = otaClient();
+        preview.runtime.run('otaChannelChanged = true');
+        preview.channel.value = 'preview';
+        preview.context.startManualOtaCheck();
+        const checking = { state: 'checking', busy: true, channel: 'preview' };
+        for (const tab of [release, preview]) {
+            tab.context.ingestDirectEvent('ota', checking);
+            tab.context.applyOtaStatus(checking);
+            assert.equal(tab.update.disabled, true);
+            tab.available('preview', '3.1.0-rc1');
+            tab.available('preview', '3.1.0-rc1');
+            assert.equal(tab.update.disabled, false);
+        }
+        assert.equal(release.target.textContent, '3.0.0');
+        assert.equal(preview.target.textContent, '3.1.0-rc1');
+        assert.deepEqual(release.requests.map(r => r[2]), ['release']);
+        assert.deepEqual(preview.requests.map(r => r[2]), ['release', 'preview']);
+    });
+
+    for (const [timing, progress] of [
+        ['during', true], ['after', true], ['during', false], ['after', false]
+    ]) {
+        const missing = progress ? 'a missing result' : 'missing intermediate events';
+        it(`checks the OTA channel selected ${timing} back-to-back checks with ${missing}`, async () => {
+            const f = await otaConnection();
+            const selectDevelop = async () => {
+                f.run('otaChannelChanged = true');
+                f.channel.value = 'develop';
+                f.context.startManualOtaCheck();
+                await new Promise(resolve => setImmediate(resolve));
+            };
+            await f.sendOta({ state: 'checking', channel: 'preview', busy: true });
+            if (timing === 'during') await selectDevelop();
+            // Native can coalesce the previous result and the next worker's progress.
+            if (progress) await f.sendOta({ state: 'checking', channel: 'release', busy: true });
+            assert.deepEqual(f.posts(), [['checks', 'release']]);
+            assert.equal(f.update.disabled, true);
+            await f.sendOta({ state: 'up_to_date', channel: 'release' });
+            if (timing === 'after') await selectDevelop();
+            assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'develop']]);
+            f.assertState('checking');
+            assert.equal(f.update.disabled, true);
+            await f.sendOta({ state: 'update_available', channel: 'develop', update_available: true,
+                target_version: '3.2.4-dev' });
+            assert.equal(f.target.textContent, '3.2.4-dev');
+            assert.equal(f.update.disabled, false);
+        });
+    }
+
+    it('accepts a new OTA check after 25 days of silence and still rejects delayed events', async () => {
+        const f = await otaConnection();
+        await f.sendOta({ state: 'up_to_date', timestamp_ms: 100 });
+        const elapsed = 25 * 24 * 60 * 60 * 1000;
+        f.context.Date.now = () => elapsed;
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'preview';
+        f.context.startManualOtaCheck();
+        await f.sendOta({ state: 'checking', channel: 'preview', busy: true, timestamp_ms: elapsed + 100 });
+        await f.sendOta({ state: 'update_available', channel: 'preview', update_available: true,
+            target_version: '3.2.4-rc1', timestamp_ms: elapsed + 50 });
+        f.assertState('checking');
+        assert.equal(f.update.disabled, true);
+        await f.sendOta({ state: 'update_available', channel: 'preview', update_available: true,
+            target_version: '3.2.4-rc2', timestamp_ms: elapsed + 300 });
+        assert.equal(f.target.textContent, '3.2.4-rc2');
+        assert.equal(f.update.disabled, false);
+        f.channel.value = 'develop';
+        f.context.startManualOtaCheck();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'preview'], ['checks', 'develop']]);
+    });
+
+    it('keeps a local OTA check pending when a stale offer arrives for the queued channel', async () => {
+        const f = await otaConnection();
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'develop';
+        f.context.startManualOtaCheck();
+        await f.sendOta({ state: 'checking', channel: 'develop', busy: true, timestamp_ms: 200 });
+        f.channel.value = 'preview';
+        f.context.startManualOtaCheck();
+        await f.sendOta({ state: 'update_available', channel: 'preview', update_available: true,
+            target_version: '3.2.4-rc1', timestamp_ms: 100 });
+        assert.equal(f.update.disabled, true);
+        assert.notEqual(f.target.textContent, '3.2.4-rc1');
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'develop']]);
+        await f.sendOta({ state: 'up_to_date', channel: 'develop', timestamp_ms: 300 });
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'develop'], ['checks', 'preview']]);
+        assert.equal(f.update.disabled, true);
+        await f.sendOta({ state: 'update_available', channel: 'preview', update_available: true,
+            target_version: '3.2.4-rc2', timestamp_ms: 400 });
+        assert.equal(f.target.textContent, '3.2.4-rc2');
+        assert.equal(f.update.disabled, false);
+    });
+
+    it('does not use a replayed OTA offer to complete the queued check it triggered', async () => {
+        const f = await otaConnection();
+        await f.sendOta({ state: 'checking', channel: 'preview', busy: true, timestamp_ms: 100 });
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'develop';
+        f.context.startManualOtaCheck();
+        const prior = { state: 'update_available', channel: 'develop', update_available: true,
+            target_version: '3.2.4-dev', timestamp_ms: 200 };
+        await f.sendOta(prior);
+        await f.sendOta(prior);
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'develop']]);
+        assert.equal(f.update.disabled, true);
+        f.assertState('checking');
+        await f.sendOta({ ...prior, timestamp_ms: 300 });
+        assert.equal(f.update.disabled, false);
+    });
+
+    it('rechecks the selected OTA channel if its result was replaced by another worker', async () => {
+        const f = await otaConnection();
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'develop';
+        f.context.startManualOtaCheck();
+        await f.sendOta({ state: 'checking', channel: 'develop', busy: true });
+        await f.sendOta({ state: 'checking', channel: 'preview', busy: true });
+        await f.sendOta({ state: 'up_to_date', channel: 'preview' });
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'develop'], ['checks', 'develop']]);
+        assert.equal(f.update.disabled, true);
+        await f.sendOta({ state: 'update_available', channel: 'develop', update_available: true,
+            target_version: '3.2.4-dev' });
+        assert.equal(f.update.disabled, false);
+    });
+
+    it('retries a lost local OTA result once when another channel finishes across a clock wrap', async () => {
+        const f = await otaConnection();
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'preview';
+        f.context.startManualOtaCheck();
+        await f.sendOta({ state: 'checking', channel: 'preview', busy: true, timestamp_ms: 0xfffffff0 });
+        const foreign = { state: 'update_available', channel: 'release', update_available: true,
+            target_version: '3.2.4', timestamp_ms: 10 };
+        await f.sendOta(foreign);
+        await f.sendOta(foreign);
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'preview'], ['checks', 'preview']]);
+        assert.equal(f.update.disabled, true);
+        assert.notEqual(f.target.textContent, foreign.target_version);
+        await f.sendOta({ state: 'update_available', channel: 'preview', update_available: true,
+            target_version: '3.3.0-rc1', timestamp_ms: 20 });
+        assert.equal(f.target.textContent, '3.3.0-rc1');
+        assert.equal(f.update.disabled, false);
+    });
+
+    it('honors a local OTA selection made during another client’s check', () => {
+        const { runtime, context, channel, target, update, requests, available } = otaClient();
+        context.ingestDirectEvent('ota', { state: 'checking', busy: true, channel: 'preview' });
+        runtime.run('otaChannelChanged = true');
+        channel.value = 'develop';
+        context.startManualOtaCheck();
+        assert.notEqual(target.textContent, '3.0.0');
+        assert.equal(update.disabled, true);
+        assert.equal(requests.length, 1);
+        available('preview', '3.1.0-rc1');
+        assert.deepEqual(requests.map(r => r[2]), ['release', 'develop']);
+        available('develop', '3.2.0-dev');
+        assert.equal(update.disabled, false);
     });
 });
 
@@ -1031,6 +2603,112 @@ describe('device HTTP request budgets', () => {
         assert.deepEqual(results, ['accepted', 'success']);
     });
 
+    it('keeps a failed refresh recoverable and rejects invalid or offline edits before writing', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const actions = [];
+        const client = { connected: false, request: async () => assert.fail('Unexpected device write') };
+        runtime.setClient(client);
+        runtime.context.track = (_name, event) => actions.push([event.action, event.result]);
+        await runtime.context.cfgClearWifi();
+        assert.equal(await runtime.context.cfgSaveDeviceLabel('Office'), false);
+        client.connected = true;
+        assert.equal(await runtime.context.cfgSaveDeviceLabel('é'.repeat(17)), false);
+        assert.deepEqual(actions, [
+            ['clear_wifi', 'failure'], ['update_device', 'failure'], ['update_device', 'validation_failure']
+        ]);
+        let attempts = 0;
+        runtime.context.console = { warn() {} };
+        runtime.context.refreshDirectDevice = async () => {
+            if (++attempts === 1) throw new Error('Temporary refresh failure');
+        };
+        await runtime.context.cfgRefreshDevice();
+        await runtime.context.cfgRefreshDevice();
+        assert.equal(attempts, 2);
+    });
+
+    it('verifies Wi-Fi changes across a reconnect and distinguishes rollback from a mismatched selection', async () => {
+        const selected = '02:00:00:00:00:01';
+        const previous = '02:00:00:00:00:02';
+        for (const [phase, actual, result, error] of [
+            ['applied', selected, 'success'],
+            ['applied', previous, 'unconfirmed', 'VerificationMismatch'],
+            ['rolled_back', previous, 'failure', 'WifiRolledBack'],
+            ['recovery_required', previous, 'failure', 'WifiRecoveryRequired'],
+            ['', selected, 'success'],
+            ['', previous, 'failure', 'WifiRolledBack'],
+        ]) {
+            const runtime = loadDeviceHttpRuntime();
+            const results = [];
+            let reads = 0;
+            runtime.context.document.getElementById = () => ({ value: selected });
+            runtime.context.track = (_name, event) => results.push(event);
+            runtime.setClient({ connected: true, request: async (method, path) => {
+                if (method === 'put' && path === 'wifi/bssid') return { current_bssid: previous };
+                assert.equal(path, 'wifi');
+                if (++reads === 1) return { connected: true, bssid: previous };
+                if (reads === 2) throw new Error('Reconnecting');
+                return { connected: true, bssid: actual, pinned_bssid: actual, apply_state: phase };
+            } });
+            await runtime.context.cfgSaveWifi();
+            await runtime.nextTimer();
+            await runtime.nextTimer();
+            assert.deepEqual(results.map(event => event.result), ['accepted']);
+            await runtime.nextTimer();
+            assert.deepEqual(results.map(event => event.result), ['accepted', result]);
+            assert.equal(results.at(-1).error_type, error);
+            assert.equal(runtime.timers.size, 0);
+        }
+    });
+
+    it('bounds Wi-Fi verification when the device stays offline or never finishes applying', async () => {
+        for (const state of ['connecting', 'disconnected', 'applying']) {
+            const runtime = loadDeviceHttpRuntime();
+            const results = [];
+            runtime.context.document.getElementById = () => ({ value: '' });
+            runtime.context.track = (_name, event) => results.push(event.result);
+            const client = { connected: true, request: async () => ({ bssid: '', apply_state: 'pending' }) };
+            runtime.setClient(client);
+            await runtime.context.cfgSaveWifi();
+            if (state !== 'applying') {
+                client.connected = false;
+                runtime.run(`conn.status = '${state}'`);
+            }
+            const budget = runtime.run('Math.ceil(WIFI_BSSID_VERIFICATION_TIMEOUT_MS / CONFIG_VERIFICATION_RETRY_MS)');
+            for (let i = 0; i < budget; i++) await runtime.nextTimer();
+            assert.deepEqual(results, ['accepted', 'unconfirmed']);
+            assert.equal(runtime.timers.size, 0);
+        }
+    });
+
+    it('only clears the displayed Wi-Fi settings after acceptance or an expected connection loss', async () => {
+        for (const [outcome, result] of [
+            ['cancel', undefined], ['rejected', 'failure'], ['timeout', 'unconfirmed'],
+            ['closed', 'unconfirmed'], ['ok', 'accepted'],
+        ]) {
+            const runtime = loadDeviceHttpRuntime();
+            const events = [];
+            const actions = [];
+            const ssid = { value: 'Demo' };
+            Object.assign(runtime.context, {
+                console: { warn() {} }, errorType: error => error.code,
+                track: (_name, event) => events.push(event.result),
+                openConfigClearDialog: async () => outcome !== 'cancel',
+                teardownConnection: () => actions.push('disconnect'),
+            });
+            runtime.context.document.getElementById = id => id === 'cfg-ssid' ? ssid : {};
+            runtime.setClient({ connected: true, request: async (method, resource) => {
+                actions.push(method + ' ' + resource);
+                if (outcome !== 'ok') throw Object.assign(new Error('Failed'), { code: outcome });
+            } });
+            await runtime.context.cfgClearWifi();
+            const cleared = result === 'accepted' || result === 'unconfirmed';
+            assert.deepEqual(events, result ? [result] : []);
+            assert.deepEqual(actions, outcome === 'cancel' ? []
+                : cleared ? ['delete wifi/credentials', 'disconnect'] : ['delete wifi/credentials']);
+            assert.equal(ssid.value, cleared ? '' : 'Demo');
+        }
+    });
+
     it('limits verification retries to the changed resource and ignores unrelated events', async () => {
         const runtime = loadDeviceHttpRuntime();
         const reads = [];
@@ -1047,6 +2725,29 @@ describe('device HTTP request budgets', () => {
         assert.deepEqual(reads, Array(attempts).fill('device'));
         assert.equal(runtime.run('pendingConfigVerification'), null);
         assert.equal(runtime.timers.size, 0);
+    });
+
+    it('ignores a late Wi-Fi scan failure when a newer scan is already running', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const first = Promise.withResolvers();
+        const second = Promise.withResolvers();
+        const requests = [first, second];
+        const busy = [];
+        runtime.context.renderWifiAccessPoints = data => busy.push(data.scanning === true);
+        runtime.context.console = { warn() {} };
+        runtime.setClient({ connected: true, request: () => requests.shift().promise });
+        runtime.run("monitor.commands.add('scan_wifi')");
+        const original = runtime.context.cfgRefreshWifiAccessPoints();
+        runtime.context.cancelWifiScan();
+        const replacement = runtime.context.cfgRefreshWifiAccessPoints();
+        const updates = busy.length;
+        first.reject(new Error('Cancelled scan'));
+        await original;
+        assert.equal(busy.length, updates);
+        assert.equal(busy.at(-1), true);
+        second.reject(new Error('Current scan failed'));
+        await replacement;
+        assert.equal(busy.at(-1), false);
     });
 
     it('backs off scan polling and cancels it without restarting the device scan', async () => {
@@ -1853,7 +3554,7 @@ function loadDemoMonitor() {
     const element = (key) => {
         if (!elements.has(key)) elements.set(key, {
             value: '', dataset: {}, options: [], listeners: {},
-            classList: { toggle() {} },
+            classList: { toggle() {}, remove() {} },
             setAttribute() {},
             replaceChildren(...options) { this.options = options; },
             addEventListener(type, handler) { this.listeners[type] = handler; },
@@ -1861,7 +3562,8 @@ function loadDemoMonitor() {
         return elements.get(key);
     };
     const context = vm.createContext({
-        window: { addEventListener() {} }, HTMLElement: class {},
+        window: { addEventListener() {} }, HTMLElement: class {}, AbortController,
+        directResourceSessions: new WeakMap(),
         Option: class { constructor(text, value) { this.text = text; this.value = value; this.dataset = {}; } },
         customElements: { get: () => true },
         Date: class extends Date { static now() { return now; } },
@@ -1892,8 +3594,21 @@ function loadDemoMonitor() {
     vm.runInContext("route = 'tool-monitor'", context);
 
     const demo = {
-        state,
+        state, element, context,
         simulateMotion: context.simulateDemoMotion,
+        chartTimes: () => Array.from(vm.runInContext('monitor.points', context), point => point.at),
+        feedAt(time, score) {
+            now = time;
+            context.monitorFeed(score, state.threshold);
+            return vm.runInContext('monitor.points.at(-1)', context);
+        },
+        changeThreshold(value) {
+            const input = element('sense-threshold');
+            input.value = value;
+            input.valueAsNumber = value === '' ? NaN : Number(value);
+            input.listeners.change();
+            return input.value;
+        },
         nextReading() {
             now += context.evaluationIntervalMs();
             tick();
@@ -1907,7 +3622,8 @@ function loadDemoMonitor() {
         connectDirect(capabilities) {
             const requests = [];
             context.testClient = { connected: true, capabilities, request: async (method, resource, params) => {
-                requests.push([method, resource, params.motion_on_hits, params.motion_off_hits]);
+                if ('threshold' in params) requests.push([method, resource, params.threshold]);
+                else requests.push([method, resource, params.motion_on_hits, params.motion_off_hits]);
                 return {};
             } };
             vm.runInContext("directClient = testClient; conn.mode = 'direct'", context);
@@ -1944,6 +3660,41 @@ function loadDemoMonitor() {
 }
 
 describe('Monitor motion hits', () => {
+    it('keeps the first timestamp and the last score in each burst of readings', () => {
+        const demo = loadDemoMonitor();
+        demo.state.evaluationIntervalMs = 100;
+        for (const time of [0, 20, 40, 60, 80, 100, 120]) {
+            const score = time / 200;
+            assert.equal(demo.feedAt(time, score).m, score);
+        }
+        assert.deepEqual(demo.chartTimes(), [0, 60, 120]);
+    });
+
+    it('restores invalid thresholds without sending a change and accepts explicit zero', () => {
+        const demo = loadDemoMonitor();
+        const requests = demo.connectDirect({});
+        const previous = demo.state.threshold;
+        for (const invalid of ['', '-0.1', '1.1']) {
+            assert.equal(demo.changeThreshold(invalid), String(previous));
+            assert.equal(demo.state.threshold, previous);
+        }
+        assert.deepEqual(requests, []);
+        demo.changeThreshold('0');
+        assert.deepEqual(requests, [['patch', 'sensing', 0]]);
+        assert.equal(demo.changeThreshold(''), '0');
+        assert.equal(requests.length, 1);
+    });
+
+    it('retains the time series at the fastest supported evaluation intervals', () => {
+        for (const interval of [10, 15, 16, 250]) {
+            const demo = loadDemoMonitor();
+            demo.state.evaluationIntervalMs = interval;
+            const times = Array.from({ length: 200 }, (_, i) => (i + 1) * interval);
+            for (const _ of times) demo.nextReading();
+            assert.deepEqual(demo.chartTimes(), times);
+        }
+    });
+
     it('simulates a finite pulse through the normal threshold and reading counts', () => {
         for (const tool of ['monitor', 'theremin']) {
             assert.match(toolContent[tool], /<button\b[^>]*type="button"[^>]*\bjs-simulate-motion\b[^>]*>/);
@@ -1990,6 +3741,19 @@ describe('Monitor motion hits', () => {
             assert.deepEqual(monitor.maxima(), [20, 20]);
             assert.equal(monitor.limitNoticeHidden(), false);
         }
+    });
+
+    it('counts an exact threshold match as a motion reading in Demo mode', () => {
+        const demo = loadDemoMonitor();
+        const firstScore = demo.nextReading().m;
+        // Restart the simulation to replay the same score at the new threshold.
+        demo.connect();
+        demo.setHits(1, 1);
+        demo.changeThreshold(String(firstScore));
+        const reading = demo.nextReading();
+        assert.equal(reading.m, reading.t);
+        assert.equal(reading.on, true);
+        assert.equal(demo.state.motion, true);
     });
 
     it('requires consecutive opposite readings before changing state', () => {

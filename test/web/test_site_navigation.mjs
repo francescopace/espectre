@@ -9,7 +9,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { index, read, roadmapContent, routeBootstrap, routeManifest, routeRegistry, styles } from './fixtures/site_test_helpers.mjs';
+import { index, read, roadmapContent, routeBootstrap, routeManifest, routeRegistry, runAppShell, styles } from './fixtures/site_test_helpers.mjs';
 
 describe('website navigation contracts', () => {
     it('redirects legacy doc entries to their mapped destinations on the current host', () => {
@@ -524,6 +524,37 @@ describe('website navigation contracts', () => {
 });
 
 describe('asynchronous route rendering', () => {
+    it('handles a legacy settings entry, OTA retry, and cancellation of an open confirmation on exit', async () => {
+        const location = new URL('/?anchor=network#tool-configure', routeManifest.siteOrigin);
+        const history = { replaceState(_state, _title, url) { location.href = new URL(url, location).href; } };
+        const retry = new EventTarget();
+        const control = Object.assign(new EventTarget(), { dataset: {} });
+        const decisions = [];
+        let checks = 0;
+        const context = runAppShell({
+            window: { location, history, startManualOtaCheck() { checks++; } },
+            document: {
+                querySelector: selector => selector === '.js-ota-retry' ? retry : selector.startsWith('.js-scrolly') ? null : control,
+                getElementById: () => control,
+            },
+            route: 'home', dropdownOpen: false, pendingLiveDestination: '', deviceToolsReady: true, directClient: null,
+            cancelDirectDiscovery() {}, cancelWifiScan() {}, disconnect() {}, renderConnection() {},
+            demoStartPointer() {}, demoTrackPointer() {}, demoEndPointer() {}, applyRoute() {},
+            renderBrowserSupport() {}, renderDirectBrowserGuidance() {},
+            configClearResolve() {}, closeConfigClearDialog: confirmed => decisions.push(confirmed),
+        });
+        await context.init();
+        assert.equal(context.route, 'tool-configure');
+        assert.equal(location.pathname, context.window.ESPectreRoutes.get(context.route).staticPath);
+        assert.equal(location.hash, '#network');
+        assert.equal(location.search, '');
+        retry.dispatchEvent(new Event('click'));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(checks, 1);
+        context.setRoute('home');
+        assert.deepEqual(decisions, [false]);
+    });
+
     function harness({ booting = false, deferPreparation = false } = {}) {
         const source = read('docs/web/assets/js/app.js');
         const pending = [];

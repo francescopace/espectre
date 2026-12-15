@@ -10,16 +10,28 @@
 
 'use strict';
 
-    function applyConfigureMqttCredentialPolicy(presetName) {
-        const username = document.getElementById('cfg-mqtt-user');
-        const password = document.getElementById('cfg-mqtt-pass');
-        const isFlespi = presetName === 'flespi';
-        username.placeholder = isFlespi ? 'Enter a new token' : 'Keep saved username';
-        password.placeholder = isFlespi ? 'Flespi does not use one' : 'Keep saved password';
-        password.toggleAttribute('data-preset-locked', isFlespi);
-        password.title = isFlespi ? 'Flespi does not use a password' : '';
-        password.disabled = isFlespi;
-        if (isFlespi) password.value = '';
+    function isFlespiBroker(host) {
+        return host.trim().toLowerCase() === MQTT_PRESETS.flespi.configure.host;
+    }
+
+    // A clean form can still have a write pending. Each submission tracks only
+    // which fields have since changed, so a later save cannot lose an earlier acknowledgement.
+    let mqttDraft = { dirty: false, pending: new Set() };
+    const MQTT_CREDENTIAL_FIELDS = [['username', 'cfg-mqtt-user'], ['password', 'cfg-mqtt-pass']];
+
+    function applyConfigureMqttSnapshot(snapshot) {
+        const preset = document.getElementById('cfg-mqtt-preset');
+        if (!preset || mqttDraft.dirty || mqttDraft.pending.size || !snapshot.mqtt_host) return;
+        // Autofill can populate credentials before an input event is delivered.
+        if (cfgValue('cfg-mqtt-user') || cfgValue('cfg-mqtt-pass')) return;
+        const { mqtt_scheme: scheme, mqtt_host: host, mqtt_port: port } = snapshot;
+        preset.value = scheme ? configuredBrokerPreset(scheme, host, port) : 'cloud_broker';
+        if (scheme) document.getElementById('cfg-mqtt-scheme').value = scheme;
+        document.getElementById('cfg-mqtt-host').value = host;
+        if (port) document.getElementById('cfg-mqtt-port').value = port;
+        document.getElementById('cfg-topic-prefix').value =
+            snapshot.mqtt_topic_prefix || snapshot.topic_prefix || MQTT_FORM_DEFAULTS.topicPrefix;
+        applyMqttPresetFieldLocks('configure', MQTT_PRESETS[preset.value].configure);
         syncConfigureMqttCredentialMode();
     }
 
@@ -27,15 +39,15 @@
         const clear = document.getElementById('cfg-mqtt-credentials-clear').checked;
         const username = document.getElementById('cfg-mqtt-user');
         const password = document.getElementById('cfg-mqtt-pass');
-        const isFlespi = document.getElementById('cfg-mqtt-preset').value === 'flespi';
+        const isFlespi = isFlespiBroker(cfgValue('cfg-mqtt-host'));
+        password.toggleAttribute('data-preset-locked', isFlespi);
+        password.title = isFlespi ? 'Flespi does not use a password' : '';
         username.disabled = clear;
         password.disabled = clear || isFlespi;
-        username.placeholder = clear ? 'No username' : isFlespi ? 'Enter a new token' : 'Keep saved username';
-        password.placeholder = clear ? 'No password' : isFlespi ? 'Flespi does not use one' : 'Keep saved password';
-        if (clear) {
-            username.value = '';
-            password.value = '';
-        }
+        username.placeholder = clear ? 'No username' : isFlespi ? 'Enter a new token' : 'Enter a new username';
+        password.placeholder = clear ? 'No password' : isFlespi ? 'Flespi does not use one' : 'Enter a new password';
+        if (clear) username.value = '';
+        if (clear || isFlespi) password.value = '';
     }
 
     function applyMqttPresetFieldLocks(_target, preset) {
@@ -65,7 +77,7 @@
                 && Number(port) === Number(MQTT_PRESETS.home_assistant.configure.port)) {
             return 'home_assistant';
         }
-        if (normalizedHost === 'mqtt.flespi.io') return 'flespi';
+        if (isFlespiBroker(normalizedHost)) return 'flespi';
         if (normalizedHost.endsWith('.hivemq.cloud')) return 'hivemq_cloud';
         if (normalizedHost.endsWith('.emqxsl.com') || normalizedHost.endsWith('.emqx.cloud')) {
             return 'emqx_cloud';
@@ -88,7 +100,6 @@
         document.getElementById('cfg-mqtt-port').value = preset.configure.port;
         document.getElementById('cfg-topic-prefix').value = MQTT_FORM_DEFAULTS.topicPrefix;
         applyMqttPresetFieldLocks('configure', preset.configure);
-        applyConfigureMqttCredentialPolicy(resolvedName);
         if (clearCredentials) {
             document.getElementById('cfg-mqtt-user').value = '';
             document.getElementById('cfg-mqtt-pass').value = '';
@@ -261,7 +272,7 @@
         }
     }
 
-    async function cfgApply(action, successMessage, requestMethod, resource, params = {}, verification) {
+    async function cfgApply(action, successMessage, requestMethod, resource, params = {}, verification, current = () => true) {
         const resolvedSuccessMessage = (result = {}) => (
             typeof successMessage === 'function' ? successMessage(result) : successMessage
         );
@@ -276,12 +287,16 @@
         }
         try {
             const result = await directClient.request(requestMethod, resource, params);
-            toast(resolvedSuccessMessage(result?.data || result));
-            track('configure_change', { action, result: 'accepted' });
-            if (verification) beginConfigVerification(
-                action, verification, result?.data || result, resource.split('/')[0]);
+            // A superseded request can still have been accepted by the device.
+            if (current()) {
+                toast(resolvedSuccessMessage(result?.data || result));
+                track('configure_change', { action, result: 'accepted' });
+                if (verification) beginConfigVerification(
+                    action, verification, result?.data || result, resource.split('/')[0]);
+            }
             return true;
         } catch (error) {
+            if (!current()) return false;
             console.warn('Device setting update failed:', error);
             toast('The setting could not be saved. Check the values and try again.');
             track('configure_change', { action, result: 'failure', error_type: errorType(error) });
@@ -331,27 +346,25 @@
     }
 
     async function cfgRefreshWifiAccessPoints() {
-        if (conn.mode === 'demo') {
-            renderWifiAccessPoints({ scanning: true });
-            await new Promise((resolve) => setTimeout(resolve, 700));
-            if (conn.mode !== 'demo') return;
-            renderWifiAccessPoints({
-                scanning: false,
-                message: '2 access points found. (demo)',
-                access_points: [
-                    { bssid: 'E6:FA:C4:20:19:DE', channel: 6, rssi_dbm: -43 },
-                    { bssid: 'A2:11:7C:09:88:31', channel: 11, rssi_dbm: -67 }
-                ]
-            });
-            return;
-        }
+        if (wifiScanActive || document.hidden || route !== 'tool-configure') return;
+        const demo = conn.mode === 'demo';
         const client = directClient;
-        if (!client?.connected || !monitor.commands.has('scan_wifi') || wifiScanActive
-                || document.hidden || route !== 'tool-configure') return;
+        if (!demo && (!client?.connected || !monitor.commands.has('scan_wifi'))) return;
         const generation = ++wifiScanGeneration;
         wifiScanActive = true;
         renderWifiAccessPoints({ scanning: true, message: 'Scanning for nearby access points…' });
         try {
+            if (demo) {
+                await new Promise((resolve) => setTimeout(resolve, 700));
+                if (generation !== wifiScanGeneration || conn.mode !== 'demo') return;
+                renderWifiAccessPoints({
+                    access_points: [
+                        { bssid: 'E6:FA:C4:20:19:DE', channel: 6, rssi_dbm: -43 },
+                        { bssid: 'A2:11:7C:09:88:31', channel: 11, rssi_dbm: -67 }
+                    ]
+                });
+                return;
+            }
             await client.request('post', 'wifi/scans');
             const deadline = Date.now() + WIFI_SCAN_TIMEOUT_MS;
             let interval = WIFI_SCAN_POLL_INTERVAL_MS;
@@ -368,7 +381,7 @@
             if (directClient !== client || !client.connected) return;
             renderWifiAccessPoints({ scanning: false, message: 'The scan took too long. Try again.' });
         } catch (error) {
-            if (generation !== wifiScanGeneration || directClient !== client || !client.connected) return;
+            if (generation !== wifiScanGeneration || directClient !== client || !client?.connected) return;
             console.warn('Access point scan failed:', error);
             renderWifiAccessPoints({
                 scanning: false,
@@ -382,11 +395,12 @@
         }
     }
 
-    function cancelWifiScan() {
-        if (!wifiScanActive) return;
+    function cancelWifiScan({ clear = false } = {}) {
+        if (!wifiScanActive && !clear) return;
         wifiScanGeneration += 1;
         wifiScanActive = false;
-        renderWifiAccessPoints({ scanning: false, message: '' });
+        if (clear) currentWifiBssid = '';
+        renderWifiAccessPoints(clear ? { access_points: [] } : {});
     }
 
     async function cfgSaveWifi() {
@@ -467,6 +481,13 @@
             description: 'This removes the broker host, port, username, password, and topic prefix.',
             warning: 'Wi-Fi stays connected, but MQTT automations and Home Assistant discovery will stop.',
             confirm: 'Remove MQTT'
+        }),
+        mqttCredentials: Object.freeze({
+            kicker: 'MQTT integration',
+            title: 'Clear blank fields?',
+            description: 'This firmware may reuse saved credentials on a different broker. Cancel to enter any username or password you want to keep.',
+            warning: 'Saving clears the stored username or password for each field you left blank.',
+            confirm: 'Clear and save'
         })
     });
 
@@ -558,21 +579,115 @@
             return;
         }
         const mqttParams = { scheme, host, port, topic_prefix: topicPrefix };
+        const isFlespi = isFlespiBroker(host);
         if (username || clearCredentials) mqttParams.username = clearCredentials ? '' : username;
-        if (password || clearCredentials) mqttParams.password = clearCredentials ? '' : password;
-        const ok = await cfgApply('update_mqtt', 'MQTT settings saved.',
-            'patch', 'mqtt', mqttParams,
-            (snapshot) => snapshot.mqtt_scheme === scheme
-                && snapshot.mqtt_host === host && Number(snapshot.mqtt_port) === port);
-        if (ok) {
-            document.getElementById('cfg-mqtt-user').value = '';
-            document.getElementById('cfg-mqtt-pass').value = '';
-            document.getElementById('cfg-mqtt-credentials-clear').checked = false;
-            syncConfigureMqttCredentialMode();
+        if (isFlespi || clearCredentials) mqttParams.password = '';
+        else if (password) mqttParams.password = password;
+        await submitMqttDraft(mqttParams);
+    }
+
+    // A queued save can capture the form before a prior write clears its fields.
+    function omitPreviousMqttCredentials(params, previous) {
+        for (const [key, id] of MQTT_CREDENTIAL_FIELDS) {
+            if (!params[key] || previous.edits.has(id)) continue;
+            delete params[key];
+            // Clear fields from another broker even if the new save needs a retry.
+            // A pending removal clears the form only after it succeeds.
+            if (previous.broker) document.getElementById(id).value = '';
         }
     }
 
+    async function submitMqttDraft(params) {
+        const draft = mqttDraft;
+        const broker = params && `${params.scheme}://${params.host.toLowerCase()}:${params.port}`;
+        for (const previous of draft.pending) {
+            if (params && previous.broker !== broker) omitPreviousMqttCredentials(params, previous);
+        }
+        const edits = new Set();
+        const submission = { broker, edits };
+        draft.pending.add(submission);
+        try {
+            if (!await queueMqttChange(params) || mqttDraft !== draft) return;
+        } finally {
+            draft.pending.delete(submission);
+        }
+        draft.dirty = edits.size > 0;
+        if (!params && !draft.dirty && !draft.pending.size) return applyConfigureMqttDefaults();
+
+        for (const [, id] of MQTT_CREDENTIAL_FIELDS) {
+            if (!edits.has(id)) document.getElementById(id).value = '';
+        }
+        if (!edits.has('cfg-mqtt-credentials-clear')) {
+            document.getElementById('cfg-mqtt-credentials-clear').checked = false;
+        }
+        syncConfigureMqttCredentialMode();
+    }
+
+    async function queueMqttChange(params) {
+        const client = directClient;
+        if (!client?.connected) return applyMqttChange(params);
+        if (pendingConfigVerification?.resource === 'mqtt') {
+            finishConfigVerification('unconfirmed', 'Superseded');
+        }
+        const session = directResourceSession(client);
+        const deviceId = conn.deviceId;
+        const sameSession = () => directClient === client && client.connected && conn.deviceId === deviceId
+            && directResourceSessions.get(client) === session;
+        const current = () => sameSession() && session.mqttChange === pending;
+        // Only saves can supersede each other. A later save may rely on a confirmed deletion
+        // to clear omitted credentials, so it must also stop if that deletion fails.
+        const removal = session.mqttRemoval;
+        const apply = async () => {
+            if (params && removal && !await removal) return false;
+            const active = params ? current : sameSession;
+            if (!active() || !await applyMqttChange(params, session, active) || !sameSession()) return false;
+            // Neither a cached snapshot nor an in-flight settings refresh
+            // predating this write may seed the editor again.
+            session.pending.delete('mqtt');
+            session.snapshots.delete('mqtt');
+            return true;
+        };
+        const pending = (session.mqttChange || Promise.resolve()).then(apply, apply);
+        session.mqttChange = pending;
+        if (params) return pending;
+        session.mqttRemoval = pending;
+        try {
+            return await pending;
+        } finally {
+            if (session.mqttRemoval === pending) delete session.mqttRemoval;
+        }
+    }
+
+    function nativeBindsMqttCredentials(device) {
+        // Native 3.2.3 first clears omitted credentials on a broker change.
+        if (device?.frontend !== 'native') return false;
+        const version = /^(\d+)\.(\d+)\.(\d+)(?:-\d+-g[0-9a-f]+)?$/.exec(device.firmware);
+        if (!version) return false;
+        const [, major, minor, patch] = version.map(Number);
+        return major > 3 || (major === 3 && (minor > 2 || (minor === 2 && patch >= 3)));
+    }
+
+    async function applyMqttChange(mqttParams, session, current) {
+        if (!mqttParams) {
+            return cfgApply('clear_mqtt', 'MQTT settings cleared.', 'delete', 'mqtt', {},
+                (snapshot) => !snapshot.mqtt_host, current);
+        }
+        const { scheme, host, port } = mqttParams;
+        const omitted = mqttParams.username === undefined || mqttParams.password === undefined;
+        if (session && omitted && !nativeBindsMqttCredentials(session.snapshots.get('device'))) {
+            if (route !== 'tool-configure' || configClearResolve) return false;
+            if (!await openConfigClearDialog('mqttCredentials', document.activeElement) || !current()) return false;
+            mqttParams.username ??= '';
+            mqttParams.password ??= '';
+        }
+        return cfgApply('update_mqtt', 'MQTT settings saved.',
+            'patch', 'mqtt', mqttParams,
+            (snapshot) => snapshot.mqtt_scheme === scheme
+                && snapshot.mqtt_host === host && Number(snapshot.mqtt_port) === port, current);
+    }
+
     function applyConfigureMqttDefaults() {
+        mqttDraft = { dirty: false, pending: new Set() };
         if (!document.getElementById('cfg-mqtt-preset')) return;
         applyConfigureMqttPreset('home_assistant');
     }
@@ -585,11 +700,13 @@
             });
             return;
         }
+        const client = directClient;
+        const session = client && directResourceSession(client);
+        const deviceId = conn.deviceId;
         if (!await openConfigClearDialog('mqtt', document.activeElement)) return;
-        const ok = await cfgApply(
-            'clear_mqtt', 'MQTT settings cleared.', 'delete', 'mqtt', {},
-            (snapshot) => !snapshot.mqtt_host);
-        if (ok) applyConfigureMqttDefaults();
+        if (client !== directClient || conn.deviceId !== deviceId
+                || (session && directResourceSessions.get(client) !== session)) return;
+        await submitMqttDraft(null);
     }
 
     async function cfgSaveDeviceLabel(label) {
@@ -602,38 +719,85 @@
             (snapshot) => (snapshot.device_label || '') === label);
     }
 
+    // A check belongs to one Direct connection. An accepted installation can
+    // outlive it because Native stops Direct before downloading the image.
+    const otaInstallationErrors = new WeakMap();
+
     function finishOtaTracking(result, errorType, state) {
         if (!otaTracking) return;
-        clearTimeout(otaPollTimer);
-        const startedAt = otaTracking.startedAt;
+        const { startedAt, channel, timer } = otaTracking;
+        clearTimeout(timer);
         otaTracking = null;
-        otaPollTimer = null;
         track('ota_update_result', {
             result,
             ota_state: state || 'unknown',
             duration_ms: Math.max(0, Date.now() - startedAt),
-            channel: selectedOtaChannel(),
+            channel,
             ...(errorType ? { error_type: errorType } : {})
         });
     }
 
-    function beginOtaTracking() {
-        if (otaTracking) finishOtaTracking('unconfirmed', 'Superseded', otaTracking.lastState);
-        otaTracking = { startedAt: Date.now(), attempts: 0, lastState: 'starting' };
-        clearTimeout(otaPollTimer);
-        otaPollTimer = setTimeout(() => {
-            finishOtaTracking('unconfirmed', 'StatusTimeout', otaTracking?.lastState);
+    function rememberUnconfirmedInstallation(installation) {
+        const status = {
+            state: 'error', channel: installation.channel,
+            current_version: installation.ota.lastStatus?.current_version,
+            message: 'The update could not be confirmed. Check the installed version and try again.'
+        };
+        otaInstallationErrors.set(installation.client, status);
+        return status;
+    }
+
+    function beginOtaTracking(installation) {
+        otaTracking = installation;
+        installation.timer = setTimeout(() => {
+            if (otaTracking !== installation) return;
+            finishOtaTracking('unconfirmed', 'StatusTimeout', installation.lastState);
+            const { ota, lastState } = installation;
+            if (currentOtaSession()?.ota === ota && ['starting', 'checking'].includes(lastState)) {
+                ota.check = null;
+                renderOtaStatus(ota, rememberUnconfirmedInstallation(installation));
+                return;
+            }
+            syncOtaUpdateButton();
         }, OTA_TRACKING_TIMEOUT_MS);
     }
 
-    function evaluateOtaTracking(snapshot) {
-        if (!otaTracking || !snapshot.ota_state) return;
-        const state = String(snapshot.ota_state).toLowerCase();
-        otaTracking.lastState = state;
-        if (state === 'reboot_scheduled') {
-            finishOtaTracking('success', null, state);
+    function reconcileOtaInstallation(ota, status) {
+        const installation = otaTracking || ota.start;
+        if (!installation || installation.client !== directClient) return;
+        if (!otaTracking && installation.outcome) return;
+        const { state, channel } = status;
+        const version = status.current_version || currentOtaSession()?.snapshots.get('device')?.firmware;
+        const reconnected = installation.ota !== ota;
+        if (reconnected && version && version === installation.targetVersion) {
+            finishOtaTracking('success', null, 'reconnected');
+            otaClose();
+            toast('Device is back online on ' + version + '.');
+            return;
+        }
+        // A foreign snapshot can precede our first progress event. Once Native's
+        // single worker has started our check, a new channel replaces its result.
+        const superseded = channel && channel !== installation.channel;
+        if (superseded && !reconnected && installation.lastState !== 'checking') return;
+        if (!superseded) {
+            installation.lastState = state;
+            if (!['idle', 'up_to_date', 'update_available', 'error'].includes(state)) return;
+        }
+        if (!otaTracking) {
+            // Keep the first outcome until HTTP confirms this installation was accepted.
+            installation.outcome = status;
+            return;
+        }
+        if (superseded) {
+            if (!reconnected) rememberUnconfirmedInstallation(installation);
+            finishOtaTracking('unconfirmed', 'Superseded', state);
         } else if (state === 'error') {
+            otaInstallationErrors.set(directClient, { ...status, current_version: version });
             finishOtaTracking('failure', 'DeviceReportedError', state);
+        } else {
+            // The device is no longer installing. A new check cannot establish
+            // the outcome of an earlier installation on a different version.
+            finishOtaTracking('unconfirmed', 'VerificationMismatch', state);
         }
     }
 
@@ -650,7 +814,8 @@
     function syncOtaModalDescription() {
         const modal = $('.js-ota-modal');
         if (!modal || modal.hidden) return;
-        const state = String(otaState || '').toLowerCase();
+        const ota = currentOtaSession()?.ota;
+        const state = ota?.state;
         if (state === 'downloading') {
             setOtaModalDescription('Downloading firmware…');
         } else if (state === 'applying') {
@@ -658,38 +823,12 @@
         } else if (state === 'reboot_scheduled') {
             setOtaModalDescription('Update applied. Waiting for the device to come back online…');
         } else if (state === 'error') {
-            setOtaModalDescription(otaMessage && otaMessage !== '—' ? otaMessage : 'Update failed.');
+            setOtaModalDescription(ota.message || 'Update failed.');
+        } else if (state === 'checking') {
+            setOtaModalDescription('Checking for updates…');
+        } else {
+            setOtaModalDescription('Check the installed version and choose which type of update to install.');
         }
-    }
-
-    function completeOtaReconnect() {
-        if (!otaAwaitingReconnect) return;
-        const version = conn.firmwareVersion || '';
-        if (otaTargetVersion && version !== otaTargetVersion) {
-            setOtaModalDescription('Device is back online. Verifying the updated firmware version…');
-            return;
-        }
-        otaAwaitingReconnect = false;
-        otaBusy = false;
-        finishOtaTracking('success', null, 'reconnected');
-        applyOtaStatus({
-            state: 'idle',
-            busy: false,
-            current_version: version || undefined,
-            target_version: '',
-            update_available: false,
-            message: version ? ('Back online · firmware ' + version) : 'Back online after update'
-        });
-        setOtaModalDescription(version
-            ? 'Update applied. Device is back online on ' + version + '.'
-            : 'Update applied. Device is back online.');
-        otaClose();
-        toast(version
-            ? 'Device is back online on ' + version + '.'
-            : 'Device is back online after the update.');
-        otaTargetVersion = '';
-        otaCheckTransport = '';
-        maybeStartSilentOtaCheck();
     }
 
     function selectedOtaChannel() {
@@ -701,8 +840,14 @@
     function resetOtaChannelSelection() {
         otaDefaultChannel = '';
         otaChannelChanged = false;
+        otaInstallationErrors.delete(directClient);
+        const session = directResourceSessions.get(directClient);
+        if (session) delete session.ota;
         const el = document.getElementById('ota-channel');
-        if (el) el.value = 'release';
+        if (el) {
+            el.disabled = false;
+            el.value = 'release';
+        }
     }
 
     function applyOtaDefaultChannel(channel) {
@@ -734,24 +879,37 @@
         return channel ? { command, channel } : { command };
     }
 
+    function otaCanStart(ota) {
+        return !!ota?.offer && !ota.start && !ota.busy && !ota.check
+            && ota.offer.channel === selectedOtaChannel();
+    }
+
     function syncOtaUpdateButton() {
+        const ota = currentOtaSession()?.ota;
+        const installing = !!ota?.start || !!otaTracking || ota?.state === 'reboot_scheduled'
+            || (ota?.busy && ota.state !== 'checking');
+        const channel = document.getElementById('ota-channel');
+        if (channel) channel.disabled = !!installing;
+        const retry = $('.js-ota-retry');
+        const canRetry = ota?.state === 'error' && !installing;
+        if (retry) retry.hidden = !canRetry;
         const button = $('.js-ota-start');
         if (!button) return;
-        const otaTransportReady = conn.mode === 'direct' && directClient?.connected;
-        button.disabled = !otaTransportReady
-            || otaActionPending || otaBusy || !otaUpdateAvailable;
-        button.textContent = otaBusy ? 'Update in progress…' : 'Update device';
+        button.hidden = canRetry;
+        button.disabled = !otaCanStart(ota);
+        button.textContent = installing ? 'Update in progress…' : 'Update device';
     }
 
     function syncFirmwareUpdateNotice() {
-        const target = (document.getElementById('cfg-ota-target')?.textContent || '').trim();
-        const state = String(otaState || '').toLowerCase();
+        const ota = currentOtaSession()?.ota;
+        const target = ota?.offer?.targetVersion;
+        const state = ota?.state || '';
         let status = 'idle';
         let copy = 'Checking for updates…';
         if (state === 'checking' || state === 'idle' || state === '') {
             status = 'idle';
             copy = 'Checking for updates…';
-        } else if (otaBusy || state === 'downloading' || state === 'applying') {
+        } else if (ota?.busy || state === 'downloading' || state === 'applying') {
             status = 'busy';
             copy = 'Updating…';
         } else if (state === 'reboot_scheduled') {
@@ -759,8 +917,8 @@
             copy = 'Reboot scheduled';
         } else if (state === 'error') {
             status = 'error';
-            copy = otaMessage && otaMessage !== '—' ? otaMessage : 'Unable to check for updates';
-        } else if (otaUpdateAvailable || state === 'update_available') {
+            copy = ota.message || 'Unable to check for updates';
+        } else if (ota?.offer) {
             status = 'update';
             copy = target && target !== '—'
                 ? 'Update available · ' + target
@@ -776,100 +934,121 @@
         });
     }
 
-    function applyOtaStatus(status) {
-        if (!status || typeof status !== 'object') return;
-        applyOtaDefaultChannel(status.default_channel || (!otaDefaultChannel ? status.channel : ''));
+    function currentOtaSession() {
+        if (conn.mode !== 'direct' || !directClient?.connected || directClient.compatible === false) return null;
+        return directResourceSession(directClient);
+    }
+
+    function renderOtaStatus(ota, status) {
+        const { state, channel, target_version: target } = status;
+        ota.state = state;
+        ota.message = status.message || '';
+        ota.busy = sysinfoBoolean(status.busy);
+        ota.offer = state === 'update_available' && channel === ota.checkedChannel
+            ? { channel, targetVersion: target } : null;
         const write = (id, value) => {
             const el = document.getElementById(id);
-            if (el && value !== undefined && value !== '') el.textContent = value;
+            if (el) el.textContent = value || '—';
         };
-        const state = status.state;
-        if (state) {
-            write('cfg-ota-state', otaStateLabel(state));
-            otaState = String(state).toLowerCase();
-        }
-        if (status.current_version) write('cfg-ota-current', status.current_version);
-        if (status.target_version !== undefined) {
-            const targetVersion = String(status.target_version || '');
-            if (targetVersion || !otaBusy) otaTargetVersion = targetVersion;
-            write('cfg-ota-target', targetVersion || '—');
-        }
-        if (status.message !== undefined) {
-            otaMessage = status.message || '';
-            write('cfg-ota-message', otaMessage || '—');
-        }
-        const normalizedState = String(state || '').toLowerCase();
-        if (status.update_available !== undefined) {
-            otaUpdateAvailable = sysinfoBoolean(status.update_available) || normalizedState === 'update_available';
-            write('cfg-ota-available', otaUpdateAvailable ? 'Yes' : 'No');
-        } else if (normalizedState === 'update_available') {
-            otaUpdateAvailable = true;
-            write('cfg-ota-available', 'Yes');
-        } else if (normalizedState === 'up_to_date') {
-            otaUpdateAvailable = false;
-            write('cfg-ota-available', 'No');
-        }
-        if (status.busy !== undefined) otaBusy = sysinfoBoolean(status.busy);
-        if (normalizedState === 'reboot_scheduled') {
-            otaAwaitingReconnect = true;
-        } else if (otaAwaitingReconnect &&
-                (normalizedState === 'idle' || normalizedState === 'up_to_date' ||
-                    normalizedState === 'update_available' || normalizedState === 'checking')) {
-            completeOtaReconnect();
-            return;
-        }
-        evaluateOtaTracking({ ota_state: state });
+        write('cfg-ota-state', otaStateLabel(state));
+        write('cfg-ota-target', target);
+        write('cfg-ota-message', ota.message);
+        write('cfg-ota-available', state === 'checking' ? '—' : ota.offer ? 'Yes' : 'No');
         syncOtaUpdateButton();
         syncFirmwareUpdateNotice();
         syncOtaModalDescription();
-        maybeStartSilentOtaCheck();
     }
 
-    function reportOtaCheckFailure() {
-        applyOtaStatus({
-            state: 'error',
-            update_available: false,
-            busy: false,
-            message: 'Unable to check for updates'
-        });
+    function applyOtaStatus(status) {
+        const session = currentOtaSession();
+        if (!session || !status?.state) return;
+        const ota = session.ota ??= {};
+        const { state, channel } = status;
+        const terminal = ['update_available', 'up_to_date', 'error'].includes(state);
+        const receivedAt = Date.now();
+        const previous = ota.lastStatus;
+        // A signed delta orders wrapping 32-bit timestamps only within half a cycle.
+        // After a longer gap, let the next event establish a fresh baseline.
+        if (previous && (ota.check || ota.start || otaTracking) && receivedAt - ota.lastStatusAt < 2 ** 31) {
+            // A delayed snapshot must not finish a newer operation.
+            if (Number.isFinite(status.timestamp_ms) && Number.isFinite(previous.timestamp_ms)
+                    && ((status.timestamp_ms - previous.timestamp_ms) | 0) < 0) return;
+            // The previous result may be delivered again after it started a queued check.
+            if (terminal && channel === previous.channel && state === previous.state
+                    && status.timestamp_ms === previous.timestamp_ms
+                    && (Number.isFinite(status.timestamp_ms) || channel !== ota.check?.channel)) return;
+        }
+        ota.lastStatus = status;
+        ota.lastStatusAt = receivedAt;
+        applyOtaDefaultChannel(status.default_channel || (!otaDefaultChannel ? channel : ''));
+        const current = document.getElementById('cfg-ota-current');
+        if (current && status.current_version) current.textContent = status.current_version;
+
+        reconcileOtaInstallation(ota, status);
+        const selected = selectedOtaChannel();
+        const installation = ota.start || otaTracking;
+        const otherChannel = channel && channel !== selected;
+        // Native has one worker. A different channel can supersede a check
+        // even when its first visible event is the result. Retry a lost local check.
+        if ((state === 'checking' || terminal) && channel && ota.check && channel !== ota.check.channel) {
+            if (ota.check.channel === ota.checkedChannel) ota.checkedChannel = '';
+            ota.check = null;
+        }
+        if (state === 'checking' && channel && channel !== installation?.channel) ota.check ??= { channel };
+        if (terminal) ota.check = null;
+        // A second disconnect or another client's result must not acknowledge
+        // this failure on the user's behalf.
+        const failure = otaInstallationErrors.get(directClient);
+        if (failure) {
+            if (!status.current_version || !failure.current_version || status.current_version === failure.current_version) {
+                renderOtaStatus(ota, failure);
+                return;
+            }
+            otaInstallationErrors.delete(directClient);
+        }
+        if ((state === 'checking' || terminal) && otherChannel) {
+            if (!ota.state) renderOtaStatus(ota, { state: 'checking', busy: true });
+            else syncOtaUpdateButton();
+            if (terminal && !installation && ota.checkedChannel !== selected) runOtaCheck();
+            return;
+        }
+        renderOtaStatus(ota, status);
+        if (!ota.checkedChannel && !ota.busy && !installation
+                && state !== 'reboot_scheduled') runOtaCheck();
     }
 
-    function currentOtaCheckTransport() {
-        if (conn.mode === 'direct' && directClient?.connected) return 'direct';
-        return '';
-    }
-
-    function runOtaCheck({ manual = false } = {}) {
-        if (conn.mode === 'demo') return;
-        const transport = currentOtaCheckTransport();
-        if (!transport) return;
-        if (!manual && transport && otaCheckTransport === transport) return;
-        if (otaState === 'checking' && manual) return;
-        otaState = 'checking';
-        otaMessage = '';
-        syncFirmwareUpdateNotice();
-        if (!manual) otaCheckTransport = transport;
+    function runOtaCheck() {
+        const ota = currentOtaSession()?.ota;
+        const channel = selectedOtaChannel();
+        if (!ota || !channel || ota.start || otaTracking) return;
+        const checking = { state: 'checking', busy: true };
+        if (ota.check) {
+            // Coalesce selections while the device is busy and check the last
+            // selected channel once the current worker finishes.
+            ota.checkedChannel = '';
+            renderOtaStatus(ota, checking);
+            return;
+        }
+        if (ota.busy && ota.state !== 'checking') return;
+        const check = { channel };
+        ota.check = check;
+        ota.checkedChannel = channel;
+        renderOtaStatus(ota, checking);
         monitorPublishCommand(otaCommandFields('check_ota'), {
             pendingMessage: '',
             statusFn: () => {}
         }).catch((error) => {
-            console.warn('Silent OTA check failed:', error);
-            reportOtaCheckFailure();
+            if (ota.check !== check || currentOtaSession()?.ota !== ota) return;
+            console.warn('OTA check failed:', error);
+            applyOtaStatus({
+                state: 'error', channel, busy: false, message: 'Unable to check for updates'
+            });
         });
     }
 
-    function startSilentOtaCheck() {
-        runOtaCheck();
-    }
-
-    function maybeStartSilentOtaCheck() {
-        if (!otaDefaultChannel || otaBusy) return;
-        if (['checking', 'downloading', 'applying', 'reboot_scheduled'].includes(otaState)) return;
-        startSilentOtaCheck();
-    }
-
     function startManualOtaCheck() {
-        runOtaCheck({ manual: true });
+        otaInstallationErrors.delete(directClient);
+        runOtaCheck();
     }
 
     function otaOpen(returnFocus) {
@@ -877,6 +1056,7 @@
         const modal = $('.js-ota-modal');
         otaModalReturnFocus = returnFocus || document.activeElement;
         modal.hidden = false;
+        syncOtaModalDescription();
         syncModalOpenState();
         modal.querySelector('.modal-card').focus();
     }
@@ -893,8 +1073,10 @@
     }
 
     async function cfgOtaStart() {
-        if (!currentOtaCheckTransport()) return;
-        otaActionPending = true;
+        const ota = currentOtaSession()?.ota;
+        if (!otaCanStart(ota)) return;
+        const installation = { ...ota.offer, ota, client: directClient, startedAt: Date.now(), lastState: 'starting' };
+        ota.start = installation;
         syncOtaUpdateButton();
         const description = $('.js-ota-modal') && $('.js-ota-modal').querySelector('.modal-description');
         const analyticsParams = {
@@ -906,18 +1088,28 @@
                 pendingMessage: 'Starting firmware update…',
                 statusFn: (message) => { if (description) description.textContent = message; }
             });
+            if (currentOtaSession()?.ota !== ota) return;
             track('ota_update_attempt', { ...analyticsParams, result: 'accepted' });
-            otaBusy = true;
-            beginOtaTracking();
-            toast('Firmware update started.');
+            beginOtaTracking(installation);
+            if (installation.outcome) {
+                reconcileOtaInstallation(ota, installation.outcome);
+                const failure = otaInstallationErrors.get(directClient);
+                if (failure) renderOtaStatus(ota, failure);
+            } else if (installation.lastState === 'starting') {
+                ota.offer = null;
+                ota.busy = true;
+            }
+            if (ota.busy) toast('Firmware update started.');
         } catch (error) {
+            if (currentOtaSession()?.ota !== ota) return;
             console.warn('Firmware update failed to start:', error);
+            syncOtaModalDescription();
             track('ota_update_attempt', {
                 ...analyticsParams, result: 'failure', error_type: errorType(error)
             });
             toast('The firmware update could not start. Check the connection and try again.');
         }
-        otaActionPending = false;
+        ota.start = null;
         syncOtaUpdateButton();
         syncFirmwareUpdateNotice();
     }
@@ -925,7 +1117,15 @@
     function configureInit() {
         const presetName = document.getElementById('cfg-mqtt-preset').value;
         applyMqttPresetFieldLocks('configure', MQTT_PRESETS[presetName].configure);
-        applyConfigureMqttCredentialPolicy(presetName);
+        syncConfigureMqttCredentialMode();
+        for (const id of ['cfg-mqtt-scheme', 'cfg-mqtt-host', 'cfg-mqtt-port', 'cfg-topic-prefix',
+            'cfg-mqtt-user', 'cfg-mqtt-pass', 'cfg-mqtt-credentials-clear', 'cfg-mqtt-preset']) {
+            document.getElementById(id).addEventListener('input', () => {
+                mqttDraft.dirty = true;
+                for (const submission of mqttDraft.pending) submission.edits.add(id);
+            });
+        }
+        document.getElementById('cfg-mqtt-host').addEventListener('input', syncConfigureMqttCredentialMode);
         $('.js-wifi-save').addEventListener('click', cfgSaveWifi);
         $('.js-wifi-scan').addEventListener('click', cfgRefreshWifiAccessPoints);
         $('.js-wifi-clear').addEventListener('click', cfgClearWifi);

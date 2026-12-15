@@ -51,7 +51,7 @@
         <li><strong>Capability checks:</strong> after you pick a device, the website asks what it supports and hides everything else.</li>
         <li><strong>Discovery data:</strong> local discovery can reveal each device’s Wi-Fi station MAC address. The website does not scan your network, keep a list of devices, or send device IDs, addresses, names, discovery data, or raw CSI to analytics.</li>
         <li><strong>Host discovery:</strong> from a repository checkout, <code>./espectre devices</code> lists devices from your computer instead of the browser.</li>
-        <li><strong>Connection failures:</strong> allow Local network access in the site settings, check the device's IP, and close other ESPectre tabs (a device accepts two browser connections at a time), then retry. If mDNS does not work on your network, use the IPv4 address from USB setup or your router; names and IDs need mDNS. A protocol error means the website and firmware versions do not match. If nothing works, use a supported desktop browser.</li>
+        <li><strong>Connection failures:</strong> allow Local network access in the site settings, check the device's IP, and close other ESPectre tabs before retrying. Micro-ESPectre accepts one live event stream at a time. Native, ESPHome, and Matter accept up to two. If mDNS does not work on your network, use the IPv4 address from USB setup or your router. Names and IDs need mDNS. A protocol error means the website and firmware versions do not match. If nothing works, use a supported desktop browser.</li>
         <li><strong>No Internet exposure:</strong> never forward the device's port on your router or open it with UPnP. Direct HTTP has no login meant for remote access.</li>
       </ul>
     </div>
