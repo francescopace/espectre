@@ -9,6 +9,8 @@
 #include "espectre_services_sdk.h"
 #include "native_command_bindings.h"
 
+#include <algorithm>
+#include <cctype>
 #include <utility>
 
 #include "home_assistant_mqtt_frontend.h"
@@ -17,6 +19,17 @@
 #include "native_mqtt_frontend.h"
 
 namespace espectre {
+
+namespace {
+
+bool same_mqtt_broker(const EspectreDeviceConfig &saved, const EspectreCommand &command) {
+  return saved.mqtt_scheme == command.mqtt_scheme && saved.mqtt_port == command.mqtt_port &&
+         std::equal(saved.mqtt_host.begin(), saved.mqtt_host.end(),
+                    command.mqtt_host.begin(), command.mqtt_host.end(),
+                    [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+}
+
+}  // namespace
 
 FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &command, FrontendCommandOrigin origin,
                                                      bool allow_local_config, uint64_t connection_token) {
@@ -172,6 +185,10 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
         if (clear) {
           clear_espectre_mqtt_config(&updated);
         } else {
+          if (!same_mqtt_broker(updated, mqtt_command)) {
+            updated.mqtt_username.clear();
+            updated.mqtt_password.clear();
+          }
           updated.mqtt_scheme = mqtt_command.mqtt_scheme;
           updated.mqtt_host = mqtt_command.mqtt_host;
           updated.mqtt_port = mqtt_command.mqtt_port;

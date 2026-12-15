@@ -272,6 +272,49 @@ void test_native_frontend_direct_updates_bssid_and_mqtt_without_returning_secret
   TEST_ASSERT_EQUAL(1, mqtt_transport_mock::state.setup_calls);
 }
 
+void test_native_direct_reuses_omitted_mqtt_credentials_only_for_the_same_broker(void) {
+  MockMqttTransport mqtt;
+  MockDirectHttpService direct;
+  NativeFrontend frontend(&mqtt, nullptr, &direct);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  EspectreDeviceConfig persisted;
+  frontend.set_device_config_change_callback(
+      [&persisted](const EspectreDeviceConfig &updated, bool, std::string *) {
+        persisted = updated;
+        return true;
+      });
+  TEST_ASSERT_TRUE(frontend.setup());
+
+  const auto save = [&](const std::string &fields, const char *username, const char *password) {
+    const auto response = direct.emit_request({"save", "update_mqtt", "{" + fields + "}"});
+    TEST_ASSERT_TRUE(response.find(R"("accepted":true)") != std::string::npos);
+    TEST_ASSERT_EQUAL_STRING("lab", persisted.topic_prefix.c_str());
+    TEST_ASSERT_EQUAL_STRING(username, persisted.mqtt_username.c_str());
+    TEST_ASSERT_EQUAL_STRING(password, persisted.mqtt_password.c_str());
+    TEST_ASSERT_EQUAL_STRING(username, mqtt_transport_mock::state.last_config.mqtt_username.c_str());
+    TEST_ASSERT_EQUAL_STRING(password, mqtt_transport_mock::state.last_config.mqtt_password.c_str());
+  };
+  const std::string original = R"("scheme":"mqtt","host":"broker.local","port":1883)";
+  const std::string credentials = R"(,"username":"user","password":"secret")";
+  save(original + credentials + R"(,"topic_prefix":"lab")", "user", "secret");
+  save(R"("scheme":"mqtt","host":"Broker.LOCAL","port":1883)", "user", "secret");
+  save(original + R"(,"username":"new")", "new", "secret");
+  save(original + R"(,"password":"")", "new", "");
+
+  // A stale request for the original endpoint must never inherit another broker's credentials.
+  for (const char *other : {R"("scheme":"mqtts","host":"broker.local","port":1883)",
+                            R"("scheme":"mqtt","host":"other.local","port":1883)",
+                            R"("scheme":"mqtt","host":"broker.local","port":1884)"}) {
+    save(other + credentials, "user", "secret");
+    save(original, "", "");
+  }
+  save(original + credentials, "user", "secret");
+  save(R"("scheme":"mqtt","host":"other.local","port":1883,"username":"new")", "new", "");
+  save(original + R"(,"password":"new-secret")", "", "new-secret");
+}
+
 void test_native_frontend_does_not_publish_motion_without_ready_csi(void) {
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
   frontend_runtime_shim::state.snapshot.ready_to_publish = false;
@@ -869,6 +912,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_peer_discovery_is_capability_gated_correlated_and_bounded);
   RUN_TEST(test_native_frontend_peer_discovery_drops_completion_after_wifi_loss_and_shutdown);
   RUN_TEST(test_native_frontend_direct_updates_bssid_and_mqtt_without_returning_secrets);
+  RUN_TEST(test_native_direct_reuses_omitted_mqtt_credentials_only_for_the_same_broker);
   RUN_TEST(test_native_frontend_does_not_publish_motion_without_ready_csi);
   RUN_TEST(test_native_mqtt_tracks_the_associated_bssid_without_direct);
   RUN_TEST(test_native_frontend_direct_exposes_portal_reads_without_secrets);

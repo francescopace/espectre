@@ -33,6 +33,7 @@ Rebuild the SDK and your firmware together. The default motion hit range remains
 
 ### Fixes
 
+- **Native MQTT credentials.** Changing the scheme, host, or port clears any username or password omitted from the update. For the same broker, omitted credentials keep their saved values.
 - **SDK registry package.** The ESP-IDF component archive now includes its own `idf_component.yml` manifest.
 - **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields too few accepted CSI samples. Unrelated frames and isolated samples no longer prevent recovery. Capture stays on VHT20.
 - **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.

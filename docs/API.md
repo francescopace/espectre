@@ -289,7 +289,12 @@ If a Wi-Fi change is awaiting acknowledgement, a concurrent `GET /csi` returns H
 | `scheme` | Required. `mqtt` (plain TCP, for a trusted local broker) or `mqtts` (TLS, verified against the public certificate bundle and hostname) |
 | `host` | Required. Hostname, IPv4, or IPv6 without brackets. No scheme, credentials, port, path, or spaces |
 | `port` | Required. `1` to `65535` |
-| `username`, `password`, `topic_prefix` | Optional, single line, at most 128, 256, and 128 bytes. Omitted fields keep their saved value. An empty `topic_prefix` restores `espectre/v1/devices` |
+| `username`, `password` | Optional, single line, at most 128 and 256 bytes respectively. An empty string clears that credential |
+| `topic_prefix` | Optional, single line, at most 128 bytes. Omitting it keeps the saved prefix even when changing brokers. An empty string restores `espectre/v1/devices` |
+
+Starting with Native 3.2.3, the device compares the requested scheme, host (case-insensitive), and port with the saved broker when it applies the update. If all three match, omitted credentials keep their saved values. If any differs, Native clears each omitted credential. For example, sending only a username with a new host clears the old password.
+
+Earlier Native releases keep omitted credentials across broker changes. On those releases, send both fields explicitly and use an empty string for any credential you want to clear.
 
 Success returns HTTP `200`. `DELETE /mqtt` takes no parameters, clears the broker and credentials, and returns `200`. MQTT over WebSocket is not supported.
 

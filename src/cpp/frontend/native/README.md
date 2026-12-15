@@ -75,6 +75,8 @@ In Device settings, enter the scheme, host, and port separately:
 
 Put only the hostname in the host field, without `mqtt://`, credentials, port, or path. MQTT over WebSocket and private certificate authorities are not supported.
 
+When changing the scheme, host, or port, enter the credentials for the new broker. Native clears any credential you leave blank. For the same broker, blank fields keep their saved values. See [MQTT configuration](../../../../docs/API.md#mqtt-configuration) for the update rules.
+
 A broker saved by an older firmware without a scheme stays disconnected and reports `configured: false`. Save it again in Device settings with the right scheme.
 
 Home Assistant discovery is enabled in published firmware and can be disabled with `CONFIG_ESPECTRE_HA_DISCOVERY_ENABLED`. It exposes:
