@@ -54,7 +54,7 @@
     <h2 id="trouble-occupancy">Low CSI occupancy</h2>
     <p>Occupancy is the share of the detector window filled with usable measurements. Detection needs at least 70%. Measurements that arrive in bursts lower it even when the packet rate looks fine.</p>
     <p>For a <a href="/guides/placement/#placement-pair">two-device link</a>, check that the destination is the receiving board's station MAC, the receiver uses <em>External device</em>, and both boards remain on the same channel. Check accepted CSI and occupancy on each board; a shared SSID does not prevent them from roaming to different channels.</p>
-    <div class="mini-cards">
+    <div class="mini-cards two-columns">
       <article><h3>Bluetooth</h3><ul><li>Bluetooth and Wi-Fi share the same radio, so Bluetooth scanning pushes measurements into bursts.</li><li>Compare with Bluetooth turned off.</li><li>For an ESPHome Bluetooth proxy, use the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#bluetooth-proxy-and-csi-occupancy" target="_blank" rel="noopener">tested proxy settings</a>.</li></ul></article>
       <article><h3>Mesh Wi-Fi</h3><ul><li>Roaming between access points interrupts sensing.</li><li>In <a href="/tools/device-settings/">Device settings</a>, scan for access points, choose a <em>Preferred access point</em>, and save.</li><li>Choose <em>Automatic (strongest available)</em> to remove the pin.</li></ul></article>
       <article><h3>Weak or blocked link</h3><ul><li>Check <em>Wi-Fi RSSI</em> in Diagnostics.</li><li>Keep the sensor away from metal and from the edge of coverage.</li><li>Review the <a href="/guides/placement/">sensor placement</a>.</li></ul></article>
@@ -95,7 +95,7 @@
       <li><strong>Installation:</strong> no serial port, flashing errors, unsupported boards, Wi-Fi setup, recovery, and Matter pairing. See <a href="/guides/setup/#setup-troubleshooting">setup troubleshooting</a>.</li>
       <li><strong>Home Assistant over MQTT:</strong> for a device that Home Assistant does not find, see <a href="/guides/home-assistant/#ha-troubleshooting">Home Assistant troubleshooting</a>. For entity IDs ending in <code>_2</code>, see <a href="/guides/home-assistant/#ha-recreate-ids">recreate duplicate entity IDs</a>.</li>
       <li><strong>Home Assistant dashboard:</strong> unavailable entities or stale diagnostics. See <a href="/guides/home-assistant/#ha-troubleshooting">dashboard troubleshooting</a>.</li>
-      <li><strong>ESPectre Manager:</strong> missing CSI, VLANs, and other network issues. See the <a href="https://github.com/francescopace/espectre/blob/main/tools/home_assistant_addon/DOCS.md#troubleshooting" target="_blank" rel="noopener">app troubleshooting</a>.</li>
+      <li><strong>ESPectre Manager:</strong> for missing CSI, VLANs, and other network issues, open <em>Settings → Apps → ESPectre Manager → Documentation</em> in Home Assistant and see <em>Troubleshooting</em>.</li>
       <li><strong>ESPHome YAML builds:</strong> download mode and Bluetooth proxy settings. See <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#esphome-specific-troubleshooting" target="_blank" rel="noopener">ESPHome troubleshooting</a>.</li>
     </ul>
 

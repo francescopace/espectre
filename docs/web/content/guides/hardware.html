@@ -33,5 +33,6 @@
       <li><strong>The placement:</strong> keep the sensor out of metal cabinets and, if the room allows it, start 3–8&nbsp;m from the access point. See the <a href="/guides/placement/">placement guide</a>.</li>
       <li><strong>The programming connection:</strong> if the board has USB, flash it with a data cable. Some very small boards need a serial or JTAG adapter instead.</li>
     </ul>
-    
+    <p>The Olimex ESP32-POE and ESP32-POE-ISO can draw power over Ethernet while ESPectre uses Wi-Fi for motion detection. Follow <a href="https://github.com/OLIMEX/ESP32-POE/blob/master/SOFTWARE/ESPectre/README.md" target="_blank" rel="noopener noreferrer">Olimex’s illustrated guide</a> to set up either board with ESPHome and Home Assistant.</p>
+    <div class="note"><strong>On the ESP32-POE, unplug Ethernet before connecting USB.</strong> The board lacks electrical isolation, so using PoE and USB together can cause a short circuit. On the ESP32-POE-ISO, you can leave Ethernet connected.</div>
   </article>

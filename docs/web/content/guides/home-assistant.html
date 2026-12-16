@@ -83,7 +83,7 @@
 
     <h2 id="ha-check">Check reception and motion</h2>
     <p>Select the receiving sensor. <em>Received</em> counts incoming packets per second. <em>Accepted CSI</em> counts those with valid CSI. The card’s <em>Sensing</em> percentage shows how often usable samples cover the sensing window. The card flags coverage below 70%. Once calibration finishes, walk across the path and watch <em>Movement</em> in the details and <em>Motion</em> or <em>Motion Detected</em> in Home Assistant.</p>
-    <p>If <em>Accepted CSI</em> stays at zero, check the selected path. For external traffic, verify the recipient and protocol. For Wi-Fi Raw, check the peer’s band and channel. For more help, see the <a href="https://github.com/francescopace/espectre/blob/main/tools/home_assistant_addon/DOCS.md" target="_blank" rel="noopener">manager’s operator guide</a>.</p>
+    <p>If <em>Accepted CSI</em> stays at zero, check the selected path. For external traffic, verify the recipient and protocol. For Wi-Fi Raw, check the peer’s band and channel. For more help, open <em>Settings → Apps → ESPectre Manager → Documentation</em> in Home Assistant and see <em>Troubleshooting</em>.</p>
 
     <section aria-labelledby="ha-dashboard">
       <h2 id="ha-dashboard">Create a Home Assistant dashboard</h2>
@@ -108,7 +108,7 @@
       <p>Edit the cards in Home Assistant to rearrange them or add newly enabled entities. Choosing <em>Create dashboard</em> again preserves your changes.</p>
 
       <h3 id="ha-manual">Manual YAML setup</h3>
-      <p>You can use the <a href="https://github.com/francescopace/espectre/blob/main/tools/home_assistant_addon/home-assistant-dashboard.yaml" target="_blank" rel="noopener">same YAML template</a> without the manager. Sign in as a Home Assistant administrator and select <em>Raw</em> on GitHub to copy the file.</p>
+      <p>To set up the dashboard without the manager, open the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/examples/home-assistant-dashboard.yaml" target="_blank" rel="noopener">YAML template</a> on GitHub. If GitHub shows a link to another file, follow it. Select <em>Raw</em>, copy the YAML, and sign in to Home Assistant as an administrator.</p>
       <ol class="steps-list">
         <li id="ha-prefix"><strong>Find your sensor’s entity IDs</strong><p>In <em>Settings → Devices &amp; services → Entities</em>, filter by device and copy the full ID of <em>Movement Score</em> or <em>Motion</em>. Use the examples below to identify the prefix.</p></li>
         <li id="ha-create"><strong>Create an empty dashboard</strong><p>Go to <em>Settings → Dashboards → Add dashboard → New dashboard from scratch</em>. Name it, select <em>Create</em>, and open the new dashboard.</p></li>
@@ -145,7 +145,7 @@
     </section>
 
     <h2 id="ha-troubleshooting">Troubleshooting</h2>
-    <div class="mini-cards">
+    <div class="mini-cards two-columns">
       <article><h3>Home Assistant does not find the device (MQTT)</h3><ul><li>Check the broker address, port, and credentials in <a href="/tools/device-settings/">Device settings</a>.</li><li>Check that Home Assistant and the device use the same broker.</li><li>Connect with Motion detection and open its Diagnostics section to check the device. The discovery messages should also appear on the broker under <code>homeassistant/</code>.</li></ul></article>
       <article><h3>The dashboard button is missing</h3><ul><li>Update ESPectre Manager and select the receiving ESPectre sensor on the map.</li><li>Check that Home Assistant lists its traffic source selector and motion or movement entity.</li><li>If you use an older version, follow the <a href="#ha-manual">manual steps</a>.</li></ul></article>
       <article><h3>Cards show “Entity not available”</h3><ul><li>Compare each entity ID with <em>Settings → Devices &amp; services → Entities</em>.</li><li>Replace the prefix, including its final underscore, then fix any numbered IDs one by one.</li><li>Remove rows for entities your firmware does not have.</li></ul></article>

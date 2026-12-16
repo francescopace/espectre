@@ -236,6 +236,8 @@ A snapshot first checks that its commit is still the branch head. A release tag 
 
 `Publish Arduino Library` copies the CI's `arduino-library` archive to [francescopace/espectre-arduino](https://github.com/francescopace/espectre-arduino), the repository that the Arduino Library Manager indexes. It does not rebuild the library. The Library Manager reads `library.properties` from the repository root and indexes every tag, whatever its name. A stable release therefore becomes one commit on `main` and one tag named after the version. A `develop` snapshot becomes a commit on the mirror's `develop` branch and no tag, after checking that its commit is still the branch head, so it never reaches the Library Manager. Prereleases and `main` snapshots are not mirrored. The mirror README adds a line that points readers back to this repository.
 
+The publisher copies [`.github/FUNDING.yml`](../.github/FUNDING.yml) from the source commit to the mirror for both releases and snapshots. The library ZIP stays unchanged.
+
 A release version that the mirror already has must have the same contents, or the run fails; the same contents are a successful no-op. A snapshot with the same contents as the `develop` tip publishes nothing.
 
 Setup, once:

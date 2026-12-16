@@ -62,8 +62,17 @@
         <div class="guide-body">
           <span class="guide-tag">ESPHOME</span>
           <h3>Wi-Fi motion detection</h3>
-          <p>Starting with version 2026.10, ESPHome provides a native component that uses the ESPectre 3.x SDK to detect motion over Wi-Fi.</p>
-          <span class="guide-meta">Component reference · English ↗</span>
+          <p>ESPHome 2026.10.0 introduced the built-in ESPectre component for Wi-Fi motion detection on ESP32 boards.</p>
+          <span class="guide-meta">Official guide · English ↗</span>
+        </div>
+      </a>
+      <a class="guide-card" href="https://github.com/OLIMEX/ESP32-POE/blob/master/SOFTWARE/ESPectre/README.md" hreflang="en" target="_blank" rel="noopener">
+        <img src="/assets/images/media/olimex-esp32-poe-card.avif" alt="Red Olimex ESP32-POE board with an Ethernet port and a Wi-Fi antenna at opposite ends" width="534" height="300" loading="lazy">
+        <div class="guide-body">
+          <span class="guide-tag">OLIMEX</span>
+          <h3>ESP32-POE and<br> ESP32-POE-ISO</h3>
+          <p>Olimex tested ESPectre 3.2.2 with Home Assistant on the ESP32-POE-ISO. The guide includes YAML for ESPHome 2026.11.0 or later.</p>
+          <span class="guide-meta">Dec 16, 2026 · English ↗</span>
         </div>
       </a>
       <a class="guide-card" href="https://edwardtfn.github.io/NSPanel-Easy/addon_espectre.html" hreflang="en" target="_blank" rel="noopener">
@@ -71,36 +80,59 @@
         <div class="guide-body">
           <span class="guide-tag">NSPANEL EASY</span>
           <h3>ESPectre motion detection add-on</h3>
-          <p>With ESPectre 3.x built into ESPHome, a Sonoff NSPanel can report motion to Home Assistant and optionally wake its display.</p>
-          <span class="guide-meta">Add-on guide · English ↗</span>
+          <p>With ESPHome 2026.11.0 or later, a Sonoff NSPanel can report motion to Home Assistant and wake its display.</p>
+          <span class="guide-meta">Dec 1, 2026 · English ↗</span>
+        </div>
+      </a>
+      <a class="guide-card" href="https://github.com/chrisdunnname/esphome-s3-box-3-lvgl/blob/main/CONFIGURATION.md#espectre-wi-fi-motion-detection" hreflang="en" target="_blank" rel="noopener">
+        <img src="/assets/images/media/esp32-s3-box-3-card.avif" alt="ESP32-S3-BOX-3 touchscreen with its blue dock, sensor module, and accessories" width="534" height="300" loading="lazy">
+        <div class="guide-body">
+          <span class="guide-tag">ESP32-S3-BOX-3 LVGL</span>
+          <h3>Voice assistant with motion detection</h3>
+          <p>The LVGL firmware uses the built-in ESPectre component in ESPHome 2026.11.0 or later to detect motion without a radar module.</p>
+          <span class="guide-meta">Nov 19, 2026 · English ↗</span>
+        </div>
+      </a>
+      <a class="guide-card" href="https://github.com/n0bisuke/line-phantom-beacon" hreflang="ja" target="_blank" rel="noopener">
+        <img src="/assets/images/media/m5stack-atoms3-card.avif" alt="White M5Stack AtomS3 with a color display and a USB-C port" width="534" height="300" loading="lazy">
+        <div class="guide-body">
+          <span class="guide-tag">LINE PHANTOM BEACON</span>
+          <h3>Motion alerts on LINE</h3>
+          <p>Get LINE alerts for motion and prolonged inactivity with ESPectre 3.2.0 on an M5Stack AtomS3 or Seeed XIAO.</p>
+          <span class="guide-meta">Nov 18, 2026 · Japanese ↗</span>
         </div>
       </a>
       <article class="guide-card">
-        <a class="media-guide" href="https://wiki.rockbaseiot.com/docs/projects/espectre-nm-cyd-c5-usage/" hreflang="en" target="_blank" rel="noopener">
-          <img src="/assets/images/media/rockbase-nm-cyd-c5-card.avif" alt="RockBase touchscreen showing a motion graph and calibration controls" width="534" height="300" loading="lazy">
-          <div class="guide-body">
-            <span class="guide-tag">ROCKBASE IOT</span>
-            <h3>NM-CYD-C5 touchscreen</h3>
-            <p>View a live motion graph, adjust the threshold, and calibrate ESPectre on the ESP32-C5 touchscreen.</p>
-            <span class="guide-meta">ESPectre 2.8.0 guide · English ↗</span>
-          </div>
-        </a>
-        <a class="media-example" href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/examples/NM-CYD-C5/USAGE-NM-CYD-C5.md" hreflang="en" target="_blank" rel="noopener">ESPectre 3.x guide<span class="sr-only"> for NM-CYD-C5</span> ↗</a>
+        <img src="/assets/images/media/rockbase-nm-cyd-c5-card.avif" alt="RockBase touchscreen showing a motion graph and calibration controls" width="534" height="300" loading="lazy">
+        <div class="guide-body">
+          <span class="guide-tag">ROCKBASE IOT</span>
+          <h3><a class="media-guide" href="https://wiki.rockbaseiot.com/docs/projects/espectre-nm-cyd-c5-usage/" hreflang="en" target="_blank" rel="noopener">NM-CYD-C5 touchscreen</a></h3>
+          <p>RockBase’s example for ESPectre 2.8.0 adds a live motion graph, threshold controls, and calibration to the touchscreen.</p>
+          <a class="media-example" href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/examples/NM-CYD-C5/USAGE-NM-CYD-C5.md" hreflang="en" target="_blank" rel="noopener">ESPectre 3.x guide<span class="sr-only"> for NM-CYD-C5</span> ↗</a>
+          <span class="guide-meta">Sep 4, 2026 · English ↗</span>
+        </div>
       </article>
       <article class="guide-card">
-        <a class="media-guide" href="https://learn.adafruit.com/espectre-human-detector-for-feather" hreflang="en" target="_blank" rel="noopener">
-          <img src="/assets/images/media/adafruit-learn-card.avif" alt="Feather motion detector in a blue case with an external antenna and “MOTION” on the display" width="534" height="300" loading="lazy">
-          <div class="guide-body">
-            <span class="guide-tag">ADAFRUIT LEARN</span>
-            <h3>ESPectre Human Detector for Feather</h3>
-            <p>Build a standalone motion detector with Adafruit’s Arduino port of ESPectre for the Feather ESP32-S3 Reverse TFT.</p>
-            <span class="guide-meta">ESPectre 2.7.0 guide · English ↗</span>
-          </div>
-        </a>
-        <a class="media-example" href="https://github.com/francescopace/espectre/tree/main/src/cpp/frontend/arduino/examples/FeatherReverseTFT" hreflang="en" target="_blank" rel="noopener">ESPectre 3.x sketch<span class="sr-only"> for the Feather ESP32-S3 Reverse TFT</span> ↗</a>
+        <img src="/assets/images/media/adafruit-learn-card.avif" alt="Adafruit Feather ESP32-S3 Reverse TFT board with a color display and a USB-C port" width="534" height="300" loading="lazy">
+        <div class="guide-body">
+          <span class="guide-tag">ADAFRUIT LEARN</span>
+          <h3><a class="media-guide" href="https://learn.adafruit.com/espectre-human-detector-for-feather" hreflang="en" target="_blank" rel="noopener">ESPectre Human Detector for Feather</a></h3>
+          <p>Build a standalone motion detector with Adafruit’s Arduino port of ESPectre 2.7.0 for the Feather ESP32-S3 Reverse TFT.</p>
+          <a class="media-example" href="https://github.com/francescopace/espectre/tree/main/src/cpp/frontend/arduino/examples/FeatherReverseTFT" hreflang="en" target="_blank" rel="noopener">ESPectre 3.x sketch<span class="sr-only"> for the Feather ESP32-S3 Reverse TFT</span> ↗</a>
+          <span class="guide-meta">Mar 25, 2026 · English ↗</span>
+        </div>
+      </article>
+      <article class="guide-card">
+        <img src="/assets/images/media/seeed-studio-card.avif" alt="Seeed Studio XIAO ESP32C6 board with a USB-C port and a ceramic antenna" width="534" height="300" loading="lazy">
+        <div class="guide-body">
+          <span class="guide-tag">SEEED STUDIO</span>
+          <h3><a class="media-guide" href="https://wiki.seeedstudio.com/xiao-esp32--series-espresense/" hreflang="en" target="_blank" rel="noopener">XIAO ESP32 series</a></h3>
+          <p>Seeed shows ESPectre 2.2.0 in Home Assistant. Our ESPHome example covers the XIAO ESP32-C3, C5, C6, and S3.</p>
+          <a class="media-example" href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/examples/espectre-xiao.yaml" hreflang="en" target="_blank" rel="noopener">ESPectre 3.x YAML<span class="sr-only"> for the XIAO ESP32-C3, C5, C6, and S3</span> ↗</a>
+          <span class="guide-meta">Jan 26, 2026 · English ↗</span>
+        </div>
       </article>
     </div>
-    <p class="guide-meta">Device images from <a href="https://edwardtfn.github.io/NSPanel-Easy/nspanel_models.html" target="_blank" rel="noopener">NSPanel Easy</a> (<a href="/assets/images/media/nspanel-easy-license.txt">project license</a>), RockBase IoT, and <a href="https://learn.adafruit.com/espectre-human-detector-for-feather" target="_blank" rel="noopener">John Park’s Adafruit guide</a>.</p>
   </section>
 
   <section class="media-section" aria-labelledby="media-coverage">
@@ -152,15 +184,6 @@
           <h3>ESPectre Wi-Fi motion sensor</h3>
           <p>eDot Dev configures an ESP32-C6 Super Mini as a Wi-Fi motion sensor in ESPHome 2026.10.0 or later and shows how to check calibration and troubleshoot missed motion in Home Assistant. ESPHome 2026.10.0 includes ESPectre 3.0.0.</p>
           <span class="guide-meta">Oct 27, 2026 · English ↗</span>
-        </div>
-      </a>
-      <a class="guide-card" href="https://esphome.io/blog/2026/10/21/esphome-2026-10/" target="_blank" rel="noopener">
-        <img src="/assets/images/media/esphome-card.svg" alt="ESPHome" width="534" height="300" loading="lazy">
-        <div class="guide-body">
-          <span class="guide-tag">ESPHOME</span>
-          <h3>ESPHome 2026.10.0: Native ESP8266 builds and compressed updates</h3>
-          <p>The first ESPHome release with built-in motion detection powered by ESPectre 3.0.0.</p>
-          <span class="guide-meta">Oct 21, 2026 · English ↗</span>
         </div>
       </a>
       <a class="guide-card" href="https://www.frandroid.com/produits-android/maison-connectee/3266659_votre-box-wi-fi-peut-detecter-vos-mouvements-sans-camera-il-suffit-dun-esp32-a-10-euros" target="_blank" rel="noopener">
@@ -242,15 +265,6 @@
           <h3>Make Your Own ESP32-Based Person Sensor</h3>
           <p>An independent look at ESPectre 2.4 and low-cost CSI sensing.</p>
           <span class="guide-meta">Jan 28, 2026 · English ↗</span>
-        </div>
-      </a>
-      <a class="guide-card" href="https://wiki.seeedstudio.com/xiao-esp32--series-espresense/" target="_blank" rel="noopener">
-        <img src="/assets/images/media/seeed-studio-card.avif" alt="Seeed Studio logo" width="534" height="300" loading="lazy">
-        <div class="guide-body">
-          <span class="guide-tag">SEEED STUDIO WIKI</span>
-          <h3>Deploying ESPectre on XIAO ESP32 with ESPHome</h3>
-          <p>A XIAO ESP32 setup for ESPectre 2.4 on ESPHome.</p>
-          <span class="guide-meta">Jan 26, 2026 · English ↗</span>
         </div>
       </a>
       <a class="guide-card" href="https://www.teachmemicro.com/espectre-tutorial-motion-detection-using-wi-fi-signals-esp32-home-assistant/" target="_blank" rel="noopener">

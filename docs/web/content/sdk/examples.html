@@ -50,7 +50,7 @@ if (!espectre::set_log_sink(sink)) return false;</code></pre>
   <p>The enabled callback gets the level and tag, so you can skip messages before they are built. The write callback gets the source line, the format string, and a <code>va_list</code> that is valid only during the call. Both must be thread-safe, non-blocking, and must not log back into the SDK. Remove the sink only after shutdown.</p>
 
   <h2 id="own-the-runtime-from-one-task" data-toc-label="Runtime task">Own the runtime from one task</h2>
-  <p>This example uses the sensing settings from menuconfig, ignores events until sensing is ready, and publishes outside the listener callback:</p>
+  <p>This example uses the sensing settings from menuconfig. The callbacks flag changes so the application can publish the latest state once per loop, even when readiness and motion change together.</p>
   <pre class="code"><code>#include "espectre_sdk.h"
 
 class ProductFrontend : public espectre::IRuntimeListener {
@@ -63,19 +63,22 @@ class ProductFrontend : public espectre::IRuntimeListener {
 
   void loop() {
     runtime_.loop();
-    if (!motion_changed_) return;
-    motion_changed_ = false;
-    publish_motion(latest_motion_);  // product-owned, may queue more work
+    publish_if_changed();
   }
 
-  void shutdown() { runtime_.shutdown(); }
+  void shutdown() {
+    runtime_.shutdown();
+    publish_if_changed();
+  }
+
+  void on_sensing_readiness_changed(
+      const espectre::RuntimeSnapshot&amp;) override {
+    state_changed_ = true;
+  }
 
   void on_motion_state_changed(
-      const espectre::RuntimeSnapshot&amp; snapshot) override {
-    if (!snapshot.ready_to_publish) return;
-    latest_motion_ =
-        snapshot.motion_state == espectre::MotionState::MOTION;
-    motion_changed_ = true;
+      const espectre::RuntimeSnapshot&amp;) override {
+    state_changed_ = true;
   }
 
   void on_runtime_fault(const char* message) override {
@@ -83,13 +86,24 @@ class ProductFrontend : public espectre::IRuntimeListener {
   }
 
  private:
+  void publish_if_changed() {
+    if (!state_changed_) return;
+    state_changed_ = false;
+    const auto&amp; snapshot = runtime_.snapshot();
+    if (snapshot.ready_to_publish) {
+      publish_motion(snapshot.motion_state == espectre::MotionState::MOTION);
+    } else {
+      mark_unavailable();
+    }
+  }
+
+  void mark_unavailable();
   void publish_motion(bool motion);
   void record_runtime_fault(const char* message);
   espectre::RuntimeFrontendController runtime_;
-  bool latest_motion_{false};
-  bool motion_changed_{false};
+  bool state_changed_{false};
 };</code></pre>
-  <div class="note"><strong>You write the placeholder functions.</strong> <code>publish_motion()</code> should hand any blocking work to another task. <code>record_runtime_fault()</code> must copy the message if it keeps it, because the pointer is valid only during the call.</div>
+  <div class="note"><strong>You write the placeholder functions.</strong> <code>mark_unavailable()</code> tells consumers to stop using the last motion state. <code>publish_motion()</code> restores availability with the current reading. Hand any blocking work to another task. <code>record_runtime_fault()</code> must copy the message if it keeps it, because the pointer is valid only during the call.</div>
 
   <h2 id="handle-startup-steady-state-and-shutdown" data-toc-label="Lifecycle">Handle startup, steady state, and shutdown</h2>
   <ol class="steps-list compact-steps">

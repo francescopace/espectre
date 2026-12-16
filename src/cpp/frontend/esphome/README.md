@@ -224,6 +224,8 @@ The example YAML and normal Device Builder builds are not signed, and a device w
 
 Since ESPHome 2026.10, `espectre` is also built into ESPHome, so a YAML needs no `external_components` entry for sensing. See the [ESPHome documentation](https://esphome.io/components/espectre/) and the [website guide](https://espectre.dev/guides/esphome/), which compares the two components. Official images use the external component until ESPectre 3.3.
 
+For a Seeed Studio XIAO ESP32-C3, C5, C6, or S3, start with the [XIAO example](examples/espectre-xiao.yaml). Set `xiao_board` to your model and add your Wi-Fi credentials and API encryption key to `secrets.yaml`. In Home Assistant, you can check motion, calibration status, and movement score, adjust the threshold, and recalibrate the sensor.
+
 Add `espectre_direct` to an ESPHome configuration with Wi-Fi to use the [browser tools](https://espectre.dev/tools/) and CLI with built-in sensing. Leave `espectre` out of `external_components` so ESPHome keeps its built-in component.
 
 ```yaml

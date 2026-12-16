@@ -25,6 +25,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 LIBRARY_NAME = "ESPectre"
+FUNDING_FILE = Path(__file__).resolve().parents[1] / "FUNDING.yml"
 RELEASE_BRANCH = "main"
 SNAPSHOT_BRANCH = "develop"
 STABLE_VERSION = re.compile(r"\d+\.\d+\.\d+")
@@ -96,6 +97,8 @@ def sync_worktree(library: Path, worktree: Path, source_repository: str) -> None
         else:
             entry.unlink()
     shutil.copytree(library, worktree, dirs_exist_ok=True)
+    (worktree / ".github").mkdir(exist_ok=True)
+    shutil.copy2(FUNDING_FILE, worktree / ".github")
     readme = worktree / "README.md"
     readme.write_text(mirror_readme(readme.read_text(encoding="utf-8"), source_repository), encoding="utf-8")
 

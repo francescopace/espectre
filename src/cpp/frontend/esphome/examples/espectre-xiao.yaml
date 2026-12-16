@@ -1,0 +1,55 @@
+# Seeed Studio XIAO motion sensor for Home Assistant using ESPHome's built-in ESPectre component.
+# Copy this file into ESPHome Device Builder and choose your XIAO model below.
+# In secrets.yaml, set wifi_ssid, wifi_password, and xiao_api_key.
+# Use a unique base64-encoded 32-byte key for each device (openssl rand -base64 32).
+
+substitutions:
+  # For other models, use seeed_xiao_esp32c3, seeed_xiao_esp32c5, or seeed_xiao_esp32s3.
+  xiao_board: seeed_xiao_esp32c6
+
+esphome:
+  name: espectre-xiao
+  friendly_name: ESPectre XIAO
+  min_version: 2026.11.0
+
+esp32:
+  board: ${xiao_board}
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret xiao_api_key
+
+ota:
+  - platform: esphome
+    encryption:  # Use the API key for encrypted updates.
+
+espectre:
+
+binary_sensor:
+  - platform: espectre
+    motion:
+      name: Motion
+    calibrating:
+      name: Calibrating
+
+sensor:
+  - platform: espectre
+    movement:
+      name: Movement Score
+
+number:
+  - platform: espectre
+    threshold:
+      name: Threshold
+
+button:
+  - platform: espectre
+    name: Recalibrate

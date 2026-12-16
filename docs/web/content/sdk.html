@@ -33,7 +33,7 @@
     </div>
     <dl class="sdk-fit-grid">
       <div><dt>Toolchain</dt><dd>ESP-IDF 5.5.3 or later and C++17 or later. We recommend ESP-IDF 5.5.5 or later for ESP32-C5 to avoid a reset issue with the USB Serial/JTAG console. The Native and Matter toolchain uses ESP-IDF 6.1.1. CI builds the SDK as C++17, C++20, and C++23. The SDK example builds on all six targets with ESP-IDF 5.5.3 through 5.5.6, 6.0.3, and 6.1.</dd></div>
-      <div><dt>Hardware</dt><dd>ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6 with standard single-antenna Wi-Fi. We verified direct VHT20 traffic on 5 GHz with two ESP32-C5 boards running Native on ESP-IDF 6.1.1.</dd></div>
+      <div><dt>Hardware</dt><dd>ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6 with standard single-antenna Wi-Fi. We verified direct VHT20 traffic on 5 GHz with two ESP32-C5 boards running Native on ESP-IDF 6.1.1.</dd><dd>To test without a board, replay recorded CSI in <a href="https://github.com/espressif/esp-emulator/blob/main/docs/guides/NETWORKING.md#wi-fi-csi" target="_blank" rel="noopener">Espressif’s ESP-EMU ↗</a>. Its documentation reports tests with ESPectre Native on emulated ESP32-C3, ESP32-S3, ESP32-C6, and ESP32-C5 chips.</dd></div>
       <div><dt>Validated sensing</dt><dd>Detector results are measured on 2.4 GHz HT20 CSI. By default (<code>AUTO</code>), the runtime picks <code>lltf20</code> for its own raw Wi-Fi traffic, <code>vht20</code> on 5 GHz, and <code>ht20</code> otherwise; the <code>device</code> resource reports it as <code>csi_profile</code>. Detection quality on 5 GHz is not measured yet.</dd></div>
       <div><dt>Delivery model</dt><dd>A versioned C++ source component, installed with the ESP-IDF Component Manager and compiled with your firmware. Source archives are also available if you prefer to copy it into your project.</dd></div>
       <div><dt>Compatibility</dt><dd>Stable C++ APIs stay source-compatible within a major version. Patch releases can add opt-in features. Rebuild the SDK with your firmware on every upgrade. See the <a href="/sdk/api/#compatibility">compatibility rules</a> for the core-only detector exception.</dd></div>
@@ -83,6 +83,16 @@
   }
 
   <span class="k">void</span> loop() { runtime_.loop(); }
+  <span class="k">void</span> shutdown() { runtime_.shutdown(); }
+
+  <span class="k">void</span> on_sensing_readiness_changed(
+      <span class="k">const</span> espectre::RuntimeSnapshot&amp; snapshot) <span class="k">override</span> {
+    <span class="k">if</span> (snapshot.ready_to_publish) {
+      on_motion_state_changed(snapshot);
+    } <span class="k">else</span> {
+      enqueue_unavailable();
+    }
+  }
 
   <span class="k">void</span> on_motion_state_changed(
       <span class="k">const</span> espectre::RuntimeSnapshot&amp; snapshot) <span class="k">override</span> {
@@ -91,6 +101,7 @@
   }
 
  <span class="k">private</span>:
+  <span class="k">void</span> enqueue_unavailable();
   <span class="k">void</span> enqueue_motion(<span class="k">bool</span> motion);
   espectre::RuntimeFrontendController runtime_;
 };</pre></div>
@@ -102,7 +113,7 @@
         <div class="docs-step-body">
           <h3>3. Follow the runtime rules</h3>
           <ul class="checklist docs-contracts">
-            <li>Publish only when <code>snapshot.ready_to_publish</code> is true.</li>
+            <li>Mark the sensor unavailable when sensing stops. When <code>snapshot.ready_to_publish</code> becomes true, publish the current motion state without waiting for another movement.</li>
             <li>Run <code>setup()</code>, <code>loop()</code>, and <code>shutdown()</code> on one task.</li>
             <li>Keep listener callbacks short and non-blocking; do network and storage work elsewhere.</li>
             <li>Check <code>capabilities()</code> before offering optional controls.</li>

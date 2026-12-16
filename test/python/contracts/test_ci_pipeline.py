@@ -3066,10 +3066,12 @@ def test_arduino_mirror_publishes_the_library_at_its_root(tmp_path: Path, isolat
     def mirror(*args: str) -> str:
         return _git("--git-dir", str(isolated_git), *args)
 
+    funding = (REPO_ROOT / ".github" / "FUNDING.yml").read_text(encoding="utf-8").strip()
     snapshot = publish("3.1.0-6-gc300314", snapshot=True)
     assert mirror("rev-parse", "refs/heads/develop") == snapshot
     assert mirror("tag", "--list") == ""
     assert "version=3.1.0-6-gc300314" in mirror("show", "develop:library.properties").splitlines()
+    assert mirror("show", "develop:.github/FUNDING.yml") == funding
     assert mirror("log", "-1", "--format=%s", "develop") == "snapshot 3.1.0-6-gc300314"
     assert publish("3.1.0-6-gc300314", snapshot=True) == snapshot
     newer = publish("3.1.0-7-gdeadbee", snapshot=True)
@@ -3085,6 +3087,7 @@ def test_arduino_mirror_publishes_the_library_at_its_root(tmp_path: Path, isolat
     files = set(_git("--git-dir", str(isolated_git), "ls-tree", "--name-only", "3.2.0").splitlines())
     assert {"library.properties", "README.md", "src", "examples", "LICENSE"} <= files
     assert "ESPectre" not in files
+    assert mirror("show", "main:.github/FUNDING.yml") == funding
     properties = _git("--git-dir", str(isolated_git), "show", "3.2.0:library.properties")
     assert "version=3.2.0" in properties.splitlines()
     readme = _git("--git-dir", str(isolated_git), "show", "3.2.0:README.md").splitlines()

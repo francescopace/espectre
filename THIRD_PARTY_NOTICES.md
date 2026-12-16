@@ -71,3 +71,14 @@ On macOS, the CSI collector uses PyUSB (BSD-3-Clause) and the Apache-2.0 `libusb
 ## Trademarks, media, and external links
 
 Third-party product names, logos, article thumbnails, video thumbnails, screenshots, and linked media remain the property of their respective owners. ESPectre's GPL or commercial software license does not grant trademark, certification, publicity, or media-reuse rights in that material. In particular, use of Matter trademarks and claims of Matter certification require authorization from the Connectivity Standards Alliance.
+
+The hardware images in [Built with ESPectre](https://espectre.dev/media/#media-built-with-espectre) were resized and converted to AVIF, with cropping or padding as needed. The licenses below apply to the adapted images.
+
+| Image | Source | License |
+|---|---|---|
+| ESP32-POE | Olimex, [ESP32-POE and ESP32-POE-ISO User Manual](https://github.com/OLIMEX/ESP32-POE/blob/master/DOCUMENTS/ESP32-POE-user-manual.pdf), rev. 2.7 | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| NSPanel | [NSPanel Easy](https://edwardtfn.github.io/NSPanel-Easy/nspanel_models.html), © 2026 Edward Firmo | [MIT](docs/web/assets/images/media/nspanel-easy-license.txt) |
+| ESP32-S3-BOX-3 and M5Stack AtomS3 | Espressif Systems | [Apache 2.0 and image sources](docs/web/assets/images/media/espressif-images-license.txt) |
+| NM-CYD-C5 | [RockBase IoT](https://github.com/francescopace/espectre/blob/66c3a93356b4e0f52ffdae49e1fb6c73533f6538/docs/NM-CYD-C5/c5-espectre.png) | [GPLv3](LICENSE) |
+| Feather ESP32-S3 Reverse TFT | Liz Clark, Adafruit, [adafruit_products_5691-01.jpg](https://learn.adafruit.com/assets/123276) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| XIAO ESP32C6 | [Seeed Studio](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
