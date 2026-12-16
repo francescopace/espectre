@@ -33,6 +33,38 @@ class ReleaseLinks(Treeprocessor):
                 link.set("href", urljoin(self.base, href))
 
 
+def _website_notes(version: str, body: str) -> str:
+    """Keep the original release history in Git and direct migrations to the ESPHome guide."""
+    if version == "3.2.0":
+        # These bullets only announced the deprecation.
+        return "\n".join(
+            line for line in body.splitlines()
+            if not (line.startswith("- ") and "external component" in line and "deprecat" in line)
+        )
+    if version == "3.2.1":
+        return body.replace(" and load the ESPectre external component.", ".")
+    if version == "3.2.3":
+        # The official firmware and custom YAML had different controls and motion limits.
+        return (
+            body.replace(" and the external component.", ".")
+            .replace("external ESPHome builds", "official ESPHome builds")
+            .replace("the external ESPHome component", "the official ESPHome firmware")
+            .replace("The external component", "The ESPHome configuration in this release")
+        )
+    if version == "3.3.0":
+        body = re.sub(
+            r"^- \*\*Breaking:\*\* Removed the external `espectre` component,.*\n- Official images",
+            "- **Breaking:** Official images",
+            body,
+            flags=re.MULTILINE,
+        )
+        return body.replace("Remove `espectre` from `external_components`. ", "").replace(
+            "../src/cpp/frontend/esphome/README.md#moving-from-the-external-component",
+            "/guides/esphome/#esphome-migration",
+        )
+    return body
+
+
 def render_changelog() -> str:
     source = CHANGELOG_PATH.read_text(encoding="utf-8")
     releases = list(RELEASE_HEADING.finditer(source))
@@ -69,7 +101,7 @@ def render_changelog() -> str:
             "toc": {"slugify": lambda value, separator, prefix=release_id: f"{prefix}-{slugify(value, separator)}"},
         })
         md.treeprocessors.register(ReleaseLinks(md, "develop" if unreleased else version), "release_links", 5)
-        html = md.convert(body)
+        html = md.convert(_website_notes(version, body))
         # Release headings supply the boundary; keep any separators inside the notes.
         html = re.sub(r"\s*<hr\s*/?>\s*\Z", "", html)
         html = html.replace("<pre>", '<pre class="code">')
