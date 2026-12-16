@@ -1574,6 +1574,45 @@ describe('Direct connection lifecycle', () => {
         assert.equal(f.timers.size, 0);
     });
 
+    it('reconnects after three missed heartbeats and accepts the rebooted calibration counter', async () => {
+        const f = connection();
+        f.state.events = ['sensing'];
+        f.state.sensing = sensingState(false, cycle(45, 'success'));
+        await f.connect();
+        const client = f.run('directClient');
+        const closed = [];
+        client.on('close', event => closed.push(event.expected));
+        const first = f.state.stream;
+        const now = f.context.Date.now;
+        const start = now();
+        for (let i = 1; i <= 4; i++) {
+            f.context.setTimeout(() => first.enqueue(new TextEncoder().encode(': heartbeat\n\n')), 10000);
+            await f.nextTimer();
+            assert.equal(now() - start, i * 10000);
+            assert.equal(client.connected, true);
+            assert.equal(f.timers.size, 1);
+        }
+        f.state.sensing = sensingState(true, cycle(1, 'running', 'boot'));
+        await f.nextTimer();
+        assert.equal(now() - start, 70000);
+        assert.deepEqual(closed, [false]);
+        assert.equal(client.connected, false);
+        assert.equal(f.conn.status, 'connecting');
+        await f.nextTimer();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.notEqual(f.state.stream, first);
+        assert.equal(f.requests.filter(r => r.resource === 'device').length, 2);
+        assert.equal(f.conn.status, 'connected');
+        assert.equal(f.context.calibrationActive(), true);
+        f.sendEvent('sensing', sensingState(false, cycle(1, 'success', 'boot', 0.79)));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.context.calibrationActive(), false);
+        assert.equal(f.context.directResourceSession(client).snapshots.get('sensing').threshold, 0.79);
+        client.close();
+        assert.deepEqual(closed, [false]);
+        assert.equal(f.timers.size, 0);
+    });
+
     it('restarts the stream after a transient outage and rechecks the verified device before accepting events', async () => {
         const f = discovery();
         await f.connect();
@@ -1591,6 +1630,8 @@ describe('Direct connection lifecycle', () => {
         f.sendEvent('device', { ...peer(), label: 'New name' });
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(f.conn.deviceName, 'New name');
+        assert.deepEqual([...f.timers.values()].map(timer => timer.at - f.context.Date.now()), [30000]);
+        f.run('directClient.close()');
         assert.equal(f.timers.size, 0);
     });
 
@@ -1950,6 +1991,8 @@ describe('Direct connection lifecycle', () => {
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(f.conn.status, 'connected');
         assert.equal(f.run('monitor.calibrating'), false);
+        assert.deepEqual([...f.timers.values()].map(timer => timer.at - f.context.Date.now()), [30000]);
+        f.run('directClient.close()');
         assert.equal(f.timers.size, 0);
     });
 
@@ -2847,8 +2890,11 @@ describe('Direct connection lifecycle', () => {
         f.sendEvent('sensing', sensingState(false, { ready: false }));
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(f.context.calibrationActive(), false);
+        const lastEvent = f.context.Date.now();
         await f.nextTimer();
         assert.equal(attempts, 1);
+        assert.deepEqual([...f.timers.values()].map(timer => timer.at - lastEvent), [30000]);
+        f.run('directClient.close()');
         assert.equal(f.timers.size, 0);
     });
 
@@ -5692,7 +5738,17 @@ describe('Direct connection lifecycle', () => {
             const f = await otaConnection();
             await f.context.cfgOtaStart();
             if (progress) await f.sendOta({ state: 'checking', busy: true });
+            // The stream is still healthy, but no OTA result arrives.
+            const stream = f.state.stream;
+            const timeout = f.run('OTA_TRACKING_TIMEOUT_MS');
+            for (let elapsed = 10000; elapsed < timeout; elapsed += 10000) {
+                f.context.setTimeout(() => stream.enqueue(new TextEncoder().encode(': heartbeat\n\n')), 10000);
+                await f.nextTimer();
+                assert.deepEqual(f.results, []);
+            }
             await f.nextTimer();
+            assert.equal(f.state.stream, stream);
+            assert.equal(f.conn.status, 'connected');
             assert.deepEqual(f.results, ['unconfirmed']);
             assert.equal(f.channel.disabled, false);
             assert.equal(f.update.disabled, true);

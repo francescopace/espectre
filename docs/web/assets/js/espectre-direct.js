@@ -23,6 +23,8 @@
     const MAX_REQUEST_BYTES = 4096;
     const MAX_RESPONSE_BYTES = 8192;
     const DEFAULT_TIMEOUT_MS = 8000;
+    // Direct sends a heartbeat every 10 seconds when no events are pending.
+    const EVENT_IDLE_TIMEOUT_MS = 30000;
     const PEER_DISCOVERY_TIMEOUT_MS = 10000;
     const PEER_DISCOVERY_MAX_DEVICES = 8;
     const PEER_DISCOVERY_MAX_ADDRESSES = 2;
@@ -476,13 +478,23 @@
         async #pumpEvents(reader, controller) {
             const decoder = new TextDecoder();
             let buffer = '';
+            let idle;
+            const clearIdle = () => clearTimeout(idle);
+            const expire = async () => {
+                // A reboot may leave the old connection open without EOF.
+                // Cancel the reader, keeping this an unexpected stream end.
+                try { await reader.cancel('event stream idle'); } catch (_error) { /* already closed */ }
+            };
+            controller.signal.addEventListener('abort', clearIdle, { once: true });
             try {
                 while (!controller.signal.aborted) {
+                    idle = setTimeout(expire, EVENT_IDLE_TIMEOUT_MS);
                     const { value, done } = await reader.read();
-                    if (done) break;
+                    clearIdle();
+                    if (done || controller.signal.aborted) break;
                     buffer += decoder.decode(value, { stream: true });
                     let boundary;
-                    while ((boundary = buffer.match(/\r?\n\r?\n/))) {
+                    while (!controller.signal.aborted && (boundary = buffer.match(/\r?\n\r?\n/))) {
                         const block = buffer.slice(0, boundary.index);
                         buffer = buffer.slice(boundary.index + boundary[0].length);
                         this.#ingestSseBlock(block);
@@ -500,6 +512,8 @@
                     try { await reader.cancel?.('protocol error'); } catch (_error) { /* already closed */ }
                 }
             } finally {
+                clearIdle();
+                controller.signal.removeEventListener('abort', clearIdle);
                 try { reader.releaseLock(); } catch (_error) { /* already released */ }
                 if (this.#eventController === controller) {
                     this.#eventController = null;

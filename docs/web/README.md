@@ -91,6 +91,8 @@ Live tools share a Local or Demo connection. Remote access is planned and has no
 
 On devices that advertise `sensing` events, the browser checks calibration when it connects and follows live updates across tools. The same reminder appears for calibration started in Monitor, by another controller such as Home Assistant, or automatically after a settings change. If you are editing a field, the reminder stays in the connection bar so you can finish typing. Select **Show details** to open the reminder or **Hide** to keep working. If Auto-tune is already open, its dialog displays the reminder.
 
+If the Direct event stream receives no data for 30 seconds, the browser treats the connection as lost. This allows for three missed heartbeats. After a reboot, the browser verifies the device again and reads its current settings and calibration cycle.
+
 Connection setup, settings verification, Monitor, diagnostic reports, and Auto-tune share the latest `sensing` state for each connection. When reads overlap, the most recently started read takes precedence. Cancelling a diagnostic report withdraws its pending read and preserves any earlier calibration check.
 
 When `sensing` includes the calibration fields, the browser matches reads and events by cycle ID. A new ID reopens the reminder even if the traffic source stays the same. Late events cannot reopen a finished cycle, replace its result, or close a newer one. If the observed cycle fails, the browser shows one notice when the reminder closes. Cancelled cycles and failures that predate the connection do not trigger notices. A new connection starts with no remembered ID.
