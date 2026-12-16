@@ -1608,6 +1608,29 @@ def test_esphome_external_motion_hit_limit_reaches_runtime(tmp_path: Path) -> No
     assert "motion_off_hits" in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("enable_ipv4", [False, True])
+def test_esphome_external_requires_ipv4(tmp_path: Path, enable_ipv4: bool) -> None:
+    config = {
+        "esphome": {"name": "ip-test", "build_path": "build"},
+        "esp32": {"variant": "ESP32S3", "framework": {"type": "esp-idf"}},
+        "logger": {},
+        # A fallback AP would require IPv4 independently of ESPectre.
+        "wifi": {"ssid": "IP test"},
+        "network": {"enable_ipv4": enable_ipv4, "enable_ipv6": True},
+        "external_components": [{
+            "source": {"type": "local", "path": str(ESPHOME_COMPONENTS)},
+            "components": ["espectre"],
+        }],
+        "espectre": {"direct_api": False},
+    }
+    result = _generate_esphome(tmp_path, config)
+    if enable_ipv4:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert "enable_ipv4" in result.stdout + result.stderr
+
+
 def _esphome_s2_config(uart: str | None = None) -> dict:
     return {
         "esphome": {"name": "usb-test", "build_path": "build"},

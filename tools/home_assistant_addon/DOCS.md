@@ -137,6 +137,7 @@ To show live readings in the sensor details:
 - Name the diagnostic sensors Generator Rate, Traffic TX Rate, Traffic RX Rate, CSI Accepted Rate, and CSI Temporal Occupancy. The occupancy sensor can also be called CSI Occupancy, after its `csi_occupancy` key.
 - Add a template button named Refresh Diagnostics that runs `component.update` on the diagnostics, or set `update_interval` on them. The diagnostics publish nothing by themselves.
 - Add a `wifi_signal` sensor for the Wi-Fi signal reading.
+- On ESPHome 2026.12 or later, use `wifi_info` to show **WiFi Channel** and **WiFi BSSID** on the map. The channel helps you check Wi-Fi Raw paths. The BSSID groups sensors by access point.
 - Expose a sensor named Movement Score to show live movement on the map.
 
 ```yaml
@@ -158,6 +159,14 @@ sensor:
         name: CSI Temporal Occupancy
   - platform: wifi_signal
     name: WiFi Signal
+  - platform: wifi_info
+    channel:
+      name: WiFi Channel
+
+text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: WiFi BSSID
 
 button:
   - platform: template

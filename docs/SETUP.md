@@ -28,6 +28,8 @@ By default, the device pings the Wi-Fi gateway and uses the replies for sensing.
 
 ## Web flash (no coding required)
 
+Before updating an existing ESPHome device, check the [Home Assistant version requirement](../src/cpp/frontend/esphome/README.md#home-assistant-integration) to keep your entities and helpers.
+
 Use desktop Chrome or Edge. Firefox, Safari, and mobile browsers cannot flash over USB; use the [local workflow](CLI.md#local-build-prerequisites) instead.
 
 Pick a release channel: `Release` for official firmware, `Preview` for the latest build from `main`, or `Development` for the latest build from `develop`.

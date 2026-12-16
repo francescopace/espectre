@@ -18,6 +18,7 @@
 
   <h2 id="esphome-choose">Built-in or external component</h2>
   <p>Both components use the ESPectre SDK. The built-in component lets you choose which entities to add. Official ESPectre images still use the external component. This guide covers ESPHome 2026.12.</p>
+  <div class="note"><strong>Updating an existing device?</strong> Update Home Assistant to 2026.9.0 or later before installing ESPHome 2026.12. Older versions remove and recreate the device’s entities. See the <a href="https://esphome.io/blog/2026/12/16/esphome-2026-12/#upgrade-checklist" target="_blank" rel="noopener">ESPHome upgrade checklist</a>.</div>
   <div class="table-wrap"><table>
     <caption class="sr-only">Built-in component compared with the external component</caption>
     <thead><tr><th scope="col"></th><th scope="col">Built into ESPHome</th><th scope="col">External component</th></tr></thead>
@@ -33,7 +34,7 @@
 
   <h2 id="esphome-start">Your first configuration</h2>
   <p>Use ESP-IDF 5.5.3 or later on ESP32-C5 and ESP32-C6. On ESP32, ESP32-S2, ESP32-S3, and ESP32-C3, you can also use Arduino 3.3.7 or later.</p>
-  <p>Add the hub and a motion sensor to a configuration that already sets up Wi-Fi:</p>
+  <p>Both components need IPv4 on Wi-Fi. You can also enable IPv6. Add the hub and a motion sensor to your existing Wi-Fi configuration.</p>
   <pre class="code"><code>espectre:
 
 binary_sensor:
@@ -53,7 +54,7 @@ binary_sensor:
       <tr><td><code>traffic_generator_target_ip</code></td><td>A unicast IPv4 address for <code>ping</code>, <code>dns</code>, or <code>dns_tcp</code> traffic, instead of the gateway</td></tr>
       <tr><td><code>traffic_generator_target_mac</code></td><td>Default destination for <code>wifi_raw</code>. Set a peer's unicast MAC address or omit this option to use the connected access point.</td></tr>
       <tr><td><code>csi_traffic_multicast_group</code></td><td>The multicast group of an external traffic source, with <code>external</code> mode</td></tr>
-      <tr><td><code>motion_on_hits</code>, <code>motion_off_hits</code></td><td>Consecutive readings to detect motion (default 4) or clear it (default 3). The built-in component accepts 1 to 20 or 1 to 255, depending on the version.</td></tr>
+      <tr><td><code>motion_on_hits</code>, <code>motion_off_hits</code></td><td>Consecutive readings to detect motion (default 4) or clear it (default 3). The component built into ESPHome 2026.12.0 accepts 1 to 20.</td></tr>
       <tr><td><code>csi_target_pps</code></td><td>CSI packets per second to aim for, from 1 to 500</td></tr>
       <tr><td><code>csi_sample_spacing</code></td><td><code>half_slot</code> (default) or <code>distinct</code>. On a busy channel, <code>distinct</code> keeps packets that arrive in back-to-back pairs.</td></tr>
       <tr><td><code>window_size</code>, <code>evaluation_interval</code></td><td>The detection window, from 1 to 2 seconds, and how often it is evaluated, from 10&nbsp;ms to 10&nbsp;s</td></tr>
@@ -81,6 +82,14 @@ sensor:
         name: CSI Accepted Rate
       csi_occupancy:
         name: CSI Temporal Occupancy
+  - platform: wifi_info
+    channel:
+      name: WiFi Channel
+
+text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: WiFi BSSID
 
 number:
   - platform: espectre
@@ -119,7 +128,8 @@ text:
     <li><strong>WiFi Band Mode</strong> lets you choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em> in Home Assistant. On ESP32-C5 with ESPHome 2027.1 or later, uncomment the Wi-Fi selector above and leave <code>wifi.band_mode</code> unset or set it to <code>AUTO</code>. Changing bands reconnects Wi-Fi. Rebooting the device restores <em>Auto</em>.</li>
     <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>traffic_rx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
     <li><strong>ESPectre Manager</strong> uses <em>CSI Traffic Source</em> to show the sensor on its map. Select the sensor to <a href="/guides/home-assistant/#ha-dashboard">create a dashboard</a> or, with <em>CSI Traffic Target MAC</em> enabled, <a href="/guides/home-assistant/#ha-path">change the Wi-Fi Raw destination</a> at runtime under <em>Sensing path</em>.</li>
-    <li><strong>CSI Traffic Target MAC</strong> accepts a device’s Wi-Fi MAC address or <code>auto</code> to use the connected access point. Set it in Home Assistant or through the Direct API.</li>
+    <li><strong>WiFi Channel</strong> shows the current channel, and <strong>WiFi BSSID</strong> identifies the connected access point on the map. The external component examples already include both entities.</li>
+    <li><strong>CSI Traffic Target MAC</strong> accepts a device’s Wi-Fi MAC address or <code>auto</code> to use the connected access point. Set it in Home Assistant or through the Direct API. The external component calls this entity <strong>Wi-Fi Raw Destination</strong>.</li>
   </ul>
 
   <h2 id="esphome-radio">What the component changes in ESPHome</h2>

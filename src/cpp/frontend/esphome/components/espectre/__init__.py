@@ -20,7 +20,7 @@ import re
 from esphome import git
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import sensor, binary_sensor, button, number, select, switch, text, text_sensor, wifi
+from esphome.components import sensor, binary_sensor, button, network, number, select, switch, text, text_sensor, wifi
 from esphome.components.esp32 import (
     add_idf_component,
     add_idf_sdkconfig_option,
@@ -457,6 +457,10 @@ CONFIG_SCHEMA = cv.Schema({
         icon="mdi:tune-vertical",
     ),
 }).extend(cv.COMPONENT_SCHEMA)
+
+# Older ESPHome releases lack the IPv4 validator.
+if hasattr(network, "require_ipv4"):
+    CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, network.require_ipv4("espectre"))
 
 
 def _runtime_wifi_band_policy():

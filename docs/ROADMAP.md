@@ -15,8 +15,7 @@
 ## v3.2.3 - ESP32-C5 reception and ESPHome compatibility
 
 - [x] Restore ESP32-C5 sensing on 5 GHz when traffic starts but the sensor receives too few usable CSI samples.
-- [x] Keep the external component compatible with ESPHome 2026.12 beta on ESP32-S2 by letting ESPHome select the USB logger.
-- [x] Fix truncated Improv Serial responses over USB CDC on ESP32-S2. [ESPHome PR #24287](https://github.com/esphome/esphome/pull/24287) merged into `dev`.
+- [x] Let ESPHome select the USB logger on ESP32-S2 and use the [Improv Serial fix](https://github.com/esphome/esphome/pull/24287) included in ESPHome 2026.12.0.
 - [x] Verify ESP32-S2 startup and Improv Serial over ROM USB CDC on Native and the external ESPHome component. Both returned complete device information and provisioning URLs in frames longer than 64 bytes after flashing and after restarting.
 - [x] Publish the initial motion state in Home Assistant as soon as the external ESPHome component is ready, even in an empty room ([#237](https://github.com/francescopace/espectre/issues/237)).
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager so users can configure sensing paths and traffic sources on a map.
@@ -27,7 +26,8 @@
 - [x] Check [SDK source compatibility](SDK.md#versioning) in CI by compiling and running selected 3.2.2 tests against the candidate SDK.
 - [x] Check the ESPectre version in signed ESPHome images and show it in the web flasher.
 - [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
-- [ ] Pin a stable ESPHome 2026.12.x release in [requirements.txt](../requirements.txt). Run the [mDNS alignment test](../test/python/contracts/test_ci_pipeline.py) and verify all six examples with the external component.
+- [x] Pin ESPHome 2026.12.0 in [requirements.txt](../requirements.txt), check [mDNS and MQTT compatibility](../test/python/contracts/test_ci_pipeline.py), and generate sources for all six external component examples.
+- [x] Require IPv4 in the external component and support networks with both IPv4 and IPv6.
 
 ## v3.3.0 - Stationary presence detection
 

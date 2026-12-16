@@ -6,6 +6,8 @@ This guide describes the external component, the one a YAML loads from this repo
 
 ## Getting started
 
+ESPectre needs an IPv4 address on Wi-Fi. Leave IPv4 enabled even if you also use IPv6. This applies to both components, including when Direct is off.
+
 After flashing, configure Wi-Fi with one of these provisioning paths:
 
 | Method | How |
@@ -140,6 +142,8 @@ Use `internal: true` on `movement_sensor` when you want to keep the binary motio
 
 ## Home Assistant integration
 
+Before updating an existing device to ESPHome 2026.12, update Home Assistant to 2026.9.0 or later. Older versions remove and recreate the device's entities, which can delete helpers that use them. Rolling back to ESPHome 2026.11 or earlier can reset small ESPHome preferences such as switch states. See the [ESPHome upgrade checklist](https://esphome.io/blog/2026/12/16/esphome-2026-12/#upgrade-checklist).
+
 Once the device is flashed and connected to Wi-Fi:
 
 1. Home Assistant discovers it through ESPHome
@@ -273,7 +277,7 @@ The add-on serves the device and sensing resources, live events, CSI collection,
 | 2026.11 and later | Also threshold, motion hits, detection profile, packet spacing, and the sensing switch, each when its entity type is in the YAML |
 | 2026.12 and later | Also the Wi-Fi Raw destination when the target MAC entity is enabled |
 
-On ESPHome 2026.12 or later, Wi-Fi Raw senders using the built-in component can include the [optional target MAC entity](examples/espectre-traffic-target-mac.yaml) for Home Assistant.
+On ESPHome 2026.12 or later, add the [optional CSI Traffic Target MAC entity](examples/espectre-traffic-target-mac.yaml) to change the Wi-Fi Raw destination in Home Assistant or through Direct. Use it with the `auto` or `lltf` capture profile on ESP32, S2, S3, C3, and C5. Omit it on ESP32-C6 and with `ht_vht`.
 
 With SDK 3.2.3 or later, Direct reports the smaller of the built-in component’s `MOTION_HITS_MAX` and the active runtime limit in `capabilities.limits.motion_hits`. Upgrading the SDK alone leaves older components at 1 through 20. SDK 3.2.0 through 3.2.2 omit the range from [capabilities](../../../../docs/API.md#capabilities) and work only with components that require at most 20 hits.
 
@@ -294,10 +298,26 @@ Move when your ESPHome is 2026.11 or later; earlier versions take fewer changes 
 | `traffic_generator_target_mac_text` | ESPHome 2026.12: `text` platform, `traffic_generator_target_mac`, on Wi-Fi Raw senders |
 | `sensing_switch` | `switch` platform, `sensing` |
 | `recalibrate_button` | `button` platform |
-| The rate, occupancy, and Wi-Fi sensors | `sensor` platform, `diagnostics` |
+| The rate and occupancy sensors | `sensor` platform, `diagnostics` |
+| `wifi_channel_sensor` | ESPHome 2026.12 or later, `wifi_info` sensor, `channel` |
+| `wifi_rssi_sensor` | ESPHome's `wifi_signal` sensor |
 | `direct_api` | The `espectre_direct` add-on |
 
-Some sensing options change name: `segmentation_window_size_ms` becomes `window_size`, `evaluation_interval_ms` becomes `evaluation_interval`, and the filter options become the `lowpass_filter` and `hampel_filter` blocks. The built-in diagnostics have no admitted, filtered, stale, or out-of-order rate, and no Wi-Fi channel. The [ESPHome documentation](https://esphome.io/components/espectre/) lists every option and platform.
+On ESPHome 2026.12 or later, merge these entries into your YAML to show the current channel and connected access point in ESPectre Manager. The external component examples already expose both entities.
+
+```yaml
+sensor:
+  - platform: wifi_info
+    channel:
+      name: WiFi Channel
+
+text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: WiFi BSSID
+```
+
+In the built-in component, `segmentation_window_size_ms` becomes `window_size`, `evaluation_interval_ms` becomes `evaluation_interval`, and the filter options become the `lowpass_filter` and `hampel_filter` blocks. The built-in diagnostics omit the admitted, filtered, stale, and out-of-order rates. The [ESPHome documentation](https://esphome.io/components/espectre/) lists every option and platform.
 
 ### As an ESPHome external component
 
