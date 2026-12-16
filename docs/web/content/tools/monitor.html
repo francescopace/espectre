@@ -118,7 +118,8 @@
                 <strong id="auto-tune-title">Tune CSI occupancy</strong>
                 <p id="auto-tune-hint">Find the best traffic settings for your network and device.</p>
               </div>
-              <button type="button" class="btn-secondary btn-sm js-occ-start" disabled aria-haspopup="dialog" aria-controls="auto-tune-dialog" aria-describedby="auto-tune-hint">Auto-tune</button>
+              <button type="button" class="btn-secondary btn-sm js-occ-start" disabled aria-haspopup="dialog" aria-controls="auto-tune-dialog" aria-describedby="auto-tune-hint"
+                      data-progress="View progress" data-recovery="View recovery" data-results="View results">Auto-tune</button>
             </div>
           </section>
         </section>
@@ -180,15 +181,25 @@
     <li><span>Confirm a candidate, if found</span><small class="js-occ-confirm"></small></li>
     <li><span>Restore your original settings</span><small class="js-occ-recover"></small></li>
   </ol>
-  <p class="auto-tune-status js-occ-status" role="status"></p>
+  <p class="auto-tune-status js-occ-status" role="status"
+     data-disconnected="Device disconnected. Close this window to reconnect."
+     data-reconnect="Connection lost. Reconnect to the same device and choose Restore settings."
+     data-original="Measuring your original pair" data-trial="Testing pair"
+     data-keep="Keep the original settings. No clear improvement." data-unavailable="Baseline unavailable. No recommendation."
+     data-preferred="Preferred at comparable CSI occupancy" data-recommended="Recommended for CSI occupancy"
+     data-applying="Applying and verifying the recommended settings…" data-restoring="Restoring original settings…"></p>
   <div class="auto-tune-measure js-occ-measure" hidden>
-    <div class="auto-tune-metrics"><span class="js-occ-sample-count"></span><span class="js-occ-eta"></span></div>
+    <div class="auto-tune-metrics">
+      <span class="js-occ-sample-count" data-one="fresh sample" data-many="fresh samples"></span>
+      <span class="js-occ-eta" data-minutes="m" data-seconds="s"></span>
+    </div>
     <progress class="js-occ-progress" aria-label="Current measurement"></progress>
     <small class="js-occ-clock"></small>
   </div>
   <details class="config-advanced js-occ-detail" hidden>
     <summary>Measurement results</summary>
-    <pre class="diag-report-preview js-occ-results" tabindex="0" aria-label="Median and 10th percentile CSI occupancy"></pre>
+    <pre class="diag-report-preview js-occ-results" tabindex="0" aria-label="Median and 10th percentile CSI occupancy"
+         data-half-slot="Half slot" data-distinct="Distinct timestamps" data-confirmation="Confirmation"></pre>
   </details>
   <div class="modal-actions">
     <button type="button" class="btn-secondary btn-sm js-occ-cancel" hidden>Cancel and restore</button>

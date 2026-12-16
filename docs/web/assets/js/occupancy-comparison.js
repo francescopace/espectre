@@ -92,8 +92,10 @@ const occupancyComparison = (() => {
     }
 
     function matches(state, fields) {
+        // Compare the values read from the same device at its native precision.
+        // An absolute tolerance could treat a small positive threshold as zero.
         return Object.entries(fields).every(([k, v]) => k === 'threshold'
-            ? Number.isFinite(state[k]) && Math.abs(state[k] - v) < 0.00001 : state[k] === v);
+            ? Number.isFinite(state[k]) && Math.fround(state[k]) === Math.fround(v) : state[k] === v);
     }
 
     function config(state) {
@@ -116,10 +118,6 @@ const occupancyComparison = (() => {
         }
     }
 
-    function awaitingNewCycle(run, state) {
-        return run.previousCalibrationId !== undefined && state.calibration_id === run.previousCalibrationId;
-    }
-
     function observeSensing(run, state, { event = false } = {}) {
         // A change can revert before the final GET. Watch every accepted
         // snapshot, allowing the preceding pair's events to drain during setup.
@@ -129,19 +127,22 @@ const occupancyComparison = (() => {
             if (measurement.expected.traffic_generator_mode === 'wifi_raw' && state.traffic_generator_mode === 'wifi_raw'
                     && rawDestinations.get(run) !== state.traffic_generator_target_mac) {
                 run.destinationChanged = true;
+                measurement.interrupted = true;
             }
         }
-        // The stream can report both the completed calibration and another
-        // controller's edit before the next poll. Keep the first settled
-        // threshold as a conflict guard. Only a GET can authorize a write.
+        // Lightweight may publish its default before calibration starts.
+        // Only accept a threshold from the expected restoration cycle.
         const expected = run.pending ?? run.verified;
-        if (!run.restoring || expected?.detector !== 'lightweight' || 'threshold' in expected
-                || awaitingNewCycle(run, state) || !matches(state, expected)) return;
-        if (state.calibrating) run.sawCalibrationStart = true;
-        else if (Number.isFinite(state.threshold) && (run.sawCalibrationStart || state.ready === true
-                || state.calibration_result === 'success' || state.calibration_result === 'failure')) {
-            expected.threshold = state.threshold;
+        if (expected?.detector !== 'lightweight' || 'threshold' in expected || !matches(state, expected)) return;
+        const cycle = run.restoreCycle;
+        if (!cycle || (cycle.previous !== undefined && state.calibration_id === cycle.previous)) return;
+        if (state.calibrating) {
+            cycle.started = true;
+            return;
         }
+        if (!cycle.started && !state.ready && state.calibration_result !== 'success'
+                && state.calibration_result !== 'failure') return;
+        if (Number.isFinite(state.threshold)) expected.threshold = state.threshold;
     }
 
     function stableSettings(state, expected) {
@@ -155,7 +156,8 @@ const occupancyComparison = (() => {
 
     function label(fields) {
         const source = { ping: 'Ping', dns: 'DNS (UDP)', dns_tcp: 'DNS (TCP)', wifi_raw: 'Wi-Fi raw', external: 'External' };
-        return source[fields.traffic_generator_mode] + ' / ' + (fields.csi_sample_spacing === 'half_slot' ? 'Half slot' : 'Distinct timestamps');
+        const labels = $('.js-occ-results').dataset;
+        return source[fields.traffic_generator_mode] + ' / ' + (fields.csi_sample_spacing === 'half_slot' ? labels.halfSlot : labels.distinct);
     }
 
     async function change(run, fields, state) {
@@ -172,18 +174,34 @@ const occupancyComparison = (() => {
         }
         run.verified = stableSettings(before, prior);
         run.pending = null;
+        // Explicit recovery can reconnect in the middle of an existing
+        // calibration. Keep its identity until a write starts a replacement.
+        if (run.restoring && !run.restoreCycle && before.calibrating && run.original.detector === 'lightweight') {
+            run.restoreCycle = { id: before.calibration_id, reason: before.calibration_reason, started: true };
+        }
         if (matches(before, fields)) return;
         const expected = { ...run.verified, ...fields };
-        // Changing spacing alone leaves both the detector and its threshold intact.
-        if (fields.detector || (before.detector === 'lightweight'
+        if (fields.detector === 'high_accuracy') {
+            // The firmware resets to HIGH_ACCURACY_DEFAULT_THRESHOLD. Its first
+            // event can be stale, lost, or already include another controller's edit.
+            expected.threshold = 0.5;
+        } else if (fields.detector || (before.detector === 'lightweight'
                 && expected.traffic_generator_mode !== before.traffic_generator_mode)) {
             delete expected.threshold;
-            // ESPHome and Matter can publish the detector default with the
-            // previous cycle's result before Lightweight starts calibrating.
-            if (run.restoring) {
-                run.previousCalibrationId = before.enabled && expected.detector === 'lightweight' ? before.calibration_id : undefined;
-                run.sawCalibrationStart = false;
+            if (run.restoring && before.enabled && expected.detector === 'lightweight') {
+                // Only the immediate successor can be our settings change,
+                // including when the stream skipped the entire calibration.
+                const previous = before.calibration_id;
+                const id = previous === undefined ? undefined : previous === 0xffffffff ? 1 : previous + 1;
+                run.restoreCycle = { previous, id, reason: 'settings_change', started: false };
             }
+        }
+        // A run that only observed settings has nothing to restore. Another
+        // tab may have started a comparison while we measured the first pair.
+        if (!run.restoring && !run.checkpoint) {
+            if (saved(run.id)) throw failure('settings_changed', 'Another comparison needs recovery.');
+            localStorage.setItem(key(run.id), JSON.stringify(run.original));
+            run.checkpoint = true;
         }
         let writeError;
         const previouslyChanged = run.changed;
@@ -203,6 +221,9 @@ const occupancyComparison = (() => {
         // Repeat the GET once, never the PATCH. A second displaced GET cannot
         // verify the write or establish that a rollback would be safe.
         let actual = await read(run);
+        // A source change can publish its configuration and reset readiness
+        // in separate events. Let that burst drain before the independent GET.
+        if (!actual) await pause(500);
         if (writeError || !actual || !matches(actual, expected)) actual = await read(run);
         if (!actual) throw failure('settings_changed', 'Could not confirm the current sensing settings.');
         run.pending = null;
@@ -215,6 +236,18 @@ const occupancyComparison = (() => {
         run.changed = true;
     }
 
+    function restoredIdle(run, state) {
+        if (!state || state.calibrating || calibrationActive()) return false;
+        const cycle = run.restoreCycle;
+        if (cycle?.id === undefined) return true;
+        if (state.calibration_id === cycle.previous) return false;
+        if (state.calibration_id !== cycle.id || state.calibration_reason !== cycle.reason
+                || !['success', 'failure'].includes(state.calibration_result)) {
+            throw failure('settings_changed', 'Calibration changed during restoration.');
+        }
+        return true;
+    }
+
     async function restore(run) {
         run.restoring = true;
         const original = run.original;
@@ -223,16 +256,15 @@ const occupancyComparison = (() => {
         // Detector and threshold events can both report idle just before Lightweight
         // starts calibrating. Only an uninterrupted GET can confirm restoration.
         const deadline = Date.now() + 90000;
-        const idle = state => state && !state.calibrating && !calibrationActive() && !awaitingNewCycle(run, state);
         let verified;
         for (;;) {
             const state = await read(run);
-            if (idle(state)) {
+            if (restoredIdle(run, state)) {
                 if (!matches(state, { ...pair(original), detector: original.detector }))
                     throw failure('settings_changed', 'Sensing settings changed during restoration.');
                 await change(run, { threshold: original.threshold }, state);
                 verified = await confirmedRead(run);
-                if (idle(verified)) break;
+                if (restoredIdle(run, verified)) break;
             }
             status(run, calibrationHint);
             if (Date.now() >= deadline) throw failure('calibration_timeout', 'Calibration still running. Retry restoration.');
@@ -247,7 +279,8 @@ const occupancyComparison = (() => {
 
     function duration(ms) {
         const seconds = Math.max(0, Math.ceil(ms / 1000));
-        return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's';
+        const units = $('.js-occ-eta').dataset;
+        return seconds < 60 ? seconds + units.seconds : Math.floor(seconds / 60) + units.minutes + ' ' + seconds % 60 + units.seconds;
     }
 
     function renderMeasurement(measurement) {
@@ -259,7 +292,8 @@ const occupancyComparison = (() => {
         progress.max = sampleMs;
         if (end == null) progress.removeAttribute('value');
         else progress.value = sampleMs - left;
-        $('.js-occ-sample-count').textContent = end == null ? 'Waiting for the device' : samples + (samples === 1 ? ' fresh sample' : ' fresh samples');
+        const count = $('.js-occ-sample-count');
+        count.textContent = end == null ? 'Waiting for the device' : samples + ' ' + (samples === 1 ? count.dataset.one : count.dataset.many);
         $('.js-occ-clock').textContent = end == null ? 'Applying settings and waiting for fresh CSI.'
             : duration(left) + ' left in this 30-second measurement';
         const remaining = left + remainingPairs * (sampleMs + settleMs);
@@ -282,9 +316,11 @@ const occupancyComparison = (() => {
         if (controls) controls.inert = busy && same(active);
         const dialog = $('.js-occ-dialog');
         const opener = $('.js-occ-start');
+        const actions = opener.dataset;
+        actions.start ??= opener.textContent;
         if (demo) {
             if (dialog?.open) dialog.close();
-            opener.textContent = 'Auto-tune';
+            opener.textContent = actions.start;
             opener.disabled = true;
             return;
         }
@@ -298,7 +334,7 @@ const occupancyComparison = (() => {
         const calibrating = live && calibrationActive();
         const blocked = !!monitorReportSampling || calibrating;
         const hasResults = current && !current.deferred;
-        opener.textContent = busy && same(active) ? 'View progress' : pending ? 'View recovery' : hasResults ? 'View results' : 'Auto-tune';
+        opener.textContent = busy && same(active) ? actions.progress : pending ? actions.recovery : hasResults ? actions.results : actions.start;
         opener.disabled = (busy && !same(active)) || (blocked && !hasResults && !pending);
         $('.js-occ-again').hidden = !live || busy || !!pending || !current;
         $('.js-occ-again').disabled = blocked;
@@ -310,10 +346,9 @@ const occupancyComparison = (() => {
         $('.js-occ-restore').disabled = !!monitorReportSampling;
         let message = current?.status || (pending ? 'A previous comparison needs restoration.' : '');
         if (calibrating) message = pending && !busy ? message + ' ' + calibrationHint : calibrationHint;
-        if (!live) message = current && saved(current.id)
-            ? 'Connection lost. Reconnect to the same device and choose Restore settings.'
-            : 'Device disconnected. Close this window to reconnect.';
-        if ($('.js-occ-status').textContent !== message) $('.js-occ-status').textContent = message;
+        const notice = $('.js-occ-status');
+        if (!live) message = current && saved(current.id) ? notice.dataset.reconnect : notice.dataset.disconnected;
+        if (notice.textContent !== message) notice.textContent = message;
         $('.js-occ-steps').hidden = !current?.steps;
         for (const [step, state] of Object.entries(current?.steps || {})) {
             const badge = $('.js-occ-' + step);
@@ -322,8 +357,9 @@ const occupancyComparison = (() => {
         }
         renderMeasurement(live && !current?.cancelled ? current?.measurement : null);
         $('.js-occ-detail').hidden = !current?.rows.length;
-        $('.js-occ-results').textContent = (current?.rows || []).map(row =>
-            (row.repeat ? 'Confirmation · ' : '') + label(row) + (row.samples ? ' — median ' + percent(row.median) + ', P10 ' + percent(row.p10)
+        const results = $('.js-occ-results');
+        results.textContent = (current?.rows || []).map(row =>
+            (row.repeat ? results.dataset.confirmation + ' · ' : '') + label(row) + (row.samples ? ' — median ' + percent(row.median) + ', P10 ' + percent(row.p10)
                 + ' (' + row.samples + ' samples)' : ' — ' + row.reason)
         ).join('\n');
     }
@@ -386,24 +422,32 @@ const occupancyComparison = (() => {
                 return { ...settings, reason: 'Unsupported on this device' };
             throw error;
         }
-        const expected = { ...run.verified, csi_target_pps: run.target };
+        // High Accuracy never starts a Lightweight cycle. A new ID exposes
+        // an intervening detector switch even when the stream skipped it.
+        const expected = { ...run.verified, csi_target_pps: run.target, calibration_id: run.samplingCycle };
         run.measurement.expected = expected;
         // The longest supported CSI window is 2 s. Allow one more diagnostic tick for the cache.
         await pause(settleMs);
         const readyDeadline = Date.now() + 15000;
-        while (!(await read(run, { readiness: true }))?.ready && Date.now() < readyDeadline) {
+        let state = await read(run, { readiness: true });
+        while (!run.measurement.interrupted && !state?.ready && Date.now() < readyDeadline) {
             await pause(1000);
+            state = await read(run, { readiness: true });
         }
+        // A weak source may never be ready. A displaced GET, however, cannot
+        // establish which source is about to be sampled, even at the deadline.
+        if (!state && !run.measurement.interrupted) observeSensing(run, await confirmedRead(run));
         const values = [];
         let previous;
         const end = Date.now() + sampleMs;
         run.measurement.end = end;
         renderMeasurement(run.measurement);
-        do {
+        while (!run.measurement.interrupted && Date.now() < end) {
             const started = Date.now();
             let d = {};
             try { d = await request(run, 'get', 'diagnostics', { fields: ['csi_occupancy'] }); }
             catch (error) { if (!transient(error)) throw error; }
+            if (run.measurement.interrupted) break;
             if (Number.isFinite(d.timestamp_ms) && previous !== d.timestamp_ms
                     && Number.isFinite(d.csi_occupancy) && d.csi_occupancy >= 0 && d.csi_occupancy <= 1) {
                 previous = d.timestamp_ms;
@@ -412,7 +456,7 @@ const occupancyComparison = (() => {
             run.measurement.samples = values.length;
             renderMeasurement(run.measurement);
             await pause(Math.max(0, Math.min(1000 - (Date.now() - started), end - Date.now())));
-        } while (Date.now() < end);
+        }
         const final = await confirmedRead(run);
         const unchanged = matches(final, expected);
         if (!unchanged || run.measurement.interrupted) {
@@ -451,8 +495,8 @@ const occupancyComparison = (() => {
             || !spacings.includes(state.csi_sample_spacing) || !(state.csi_target_pps > 0))
             throw failure('sensing_unavailable', 'Check that sensing is enabled and supports Auto-tune.');
         run.original = config(state);
+        run.samplingCycle = state.calibration_id;
         run.target = state.csi_target_pps;
-        localStorage.setItem(key(run.id), JSON.stringify(run.original));
         await change(run, { detector: 'high_accuracy' }, state);
         const initial = pair(state);
         const modes = generators.filter(mode => mode !== 'wifi_raw' || !/esp32-?c6/i.test(conn.chip));
@@ -461,9 +505,10 @@ const occupancyComparison = (() => {
             ({ traffic_generator_mode: mode, csi_sample_spacing: spacing }))).filter(item => !matches(initial, item))];
         run.steps.prepare = 'done';
         run.steps.test = 'active';
+        const messages = $('.js-occ-status').dataset;
         for (const [index, settings] of pairs.entries()) {
-            const phase = index === 0 ? 'Measuring your original pair (1 of ' + pairs.length + ')'
-                : 'Testing pair ' + (index + 1) + ' of ' + pairs.length;
+            const phase = index === 0 ? messages.original + ' (1 of ' + pairs.length + ')'
+                : messages.trial + ' ' + (index + 1) + ' of ' + pairs.length;
             run.rows.push(await measure(run, settings, phase, pairs.length - index - 1));
             sync();
         }
@@ -471,7 +516,7 @@ const occupancyComparison = (() => {
         const baseline = run.rows[0];
         const best = chooseCandidate(run.rows);
         run.steps.confirm = best ? 'active' : 'skipped';
-        if (!best) return baseline.samples ? 'Keep the original settings. No clear improvement.' : 'Baseline unavailable. No recommendation.';
+        if (!best) return baseline.samples ? messages.keep : messages.unavailable;
         const repeatBase = await measure(run, initial, 'Rechecking original settings (1 of 2)', 1);
         const repeatBest = await measure(run, pair(best), 'Confirming candidate (2 of 2)', 0);
         run.steps.confirm = 'done';
@@ -491,8 +536,8 @@ const occupancyComparison = (() => {
             original_csi_sample_spacing: initial.csi_sample_spacing
         };
         const reason = comparableRaw(repeatBest, repeatBase) && !improves(repeatBest, repeatBase)
-            ? 'Preferred at comparable CSI occupancy: ' : 'Recommended for CSI occupancy: ';
-        return reason + label(best) + '. Confirmed median '
+            ? messages.preferred : messages.recommended;
+        return reason + ': ' + label(best) + '. Confirmed median '
             + percent(repeatBest.median) + ' vs ' + percent(repeatBase.median) + ' originally. P10 '
             + percent(repeatBest.p10) + ' vs ' + percent(repeatBase.p10) + '.';
     }
@@ -537,7 +582,8 @@ const occupancyComparison = (() => {
             run.steps = { prepare: 'active', test: 'waiting', confirm: 'waiting', recover: 'waiting' };
             run.status = 'Checking the device and saving your current settings.';
         } else {
-            run.status = action === 'apply' ? 'Applying and verifying the recommended settings…' : 'Restoring original settings…';
+            const messages = $('.js-occ-status')?.dataset || {};
+            run.status = action === 'apply' ? messages.applying : messages.restoring;
         }
         active = view = run;
         run.session.sensing.onSnapshot = (state, options) => observeSensing(run, state, options);
@@ -576,10 +622,9 @@ const occupancyComparison = (() => {
                 run.target = previous.target;
                 run.complete = previous.complete;
                 run.original = previous.original;
-                localStorage.setItem(key(run.id), JSON.stringify(run.original));
                 await change(run, previous.winner, state);
                 check(run);
-                localStorage.removeItem(key(run.id));
+                if (run.checkpoint) localStorage.removeItem(key(run.id));
                 run.applied = previous.winner;
                 run.status = 'Applied and verified: ' + label(previous.winner) + '.';
             } else {
@@ -606,7 +651,7 @@ const occupancyComparison = (() => {
                 }
                 run.steps.recover = 'skipped';
             }
-            if (action !== 'restore' && run.original && saved(run.id)) {
+            if (run.checkpoint && saved(run.id)) {
                 let result = run.status;
                 try {
                     if (run.conflict) {

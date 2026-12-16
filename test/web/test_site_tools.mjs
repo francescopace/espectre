@@ -7281,7 +7281,8 @@ describe('High Accuracy occupancy comparison', () => {
                 removeItem: k => storage.delete(k) },
             $: sel => {
                 if (!elements.has(sel)) elements.set(sel, {
-                    dataset: {}, addEventListener(type, fn) { this[type === 'close' ? 'onclose' : type] = fn; },
+                    dataset: monitorLabels(sel), textContent: sel === '.js-occ-start' ? '<start>' : '',
+                    addEventListener(type, fn) { this[type === 'close' ? 'onclose' : type] = fn; },
                     removeAttribute(name) { delete this[name]; },
                     showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); }
                 });
@@ -7303,6 +7304,574 @@ describe('High Accuracy occupancy comparison', () => {
         f.context.writeSensing = runtime.context.writeSensing;
         return runtime.context;
     }
+
+    function watchSensing(f) {
+        const reader = connectSensingReader(f);
+        f.context.directResourceSession = reader.directResourceSession;
+        return fields => {
+            Object.assign(f.state, fields);
+            reader.ingestDirectEvent('sensing', { ...f.state });
+        };
+    }
+
+    it('shows the correct phase, sample units, and time range through confirmation', async () => {
+        const readings = [];
+        const f = fixture({ chip: 'ESP32-C5', onSample(state, context) {
+            const read = name => context.$('.js-occ-' + name).textContent;
+            readings.push({ status: read('status'), count: read('sample-count'), eta: read('eta'), clock: read('clock'),
+                confirming: context.$('.js-occ-confirm').dataset.state === 'active' });
+            return state.traffic_generator_mode === 'dns' && state.csi_sample_spacing === 'distinct' ? 0.96 : 0.72;
+        } });
+        const get = name => f.context.$('.js-occ-' + name);
+        assert.equal(get('start').textContent, '<start>');
+        await get('start').click();
+        const report = f.api.report();
+        const firstRepeat = readings.findIndex(sample => sample.confirming);
+        const seconds = report.sample_duration_seconds;
+        assert.ok(firstRepeat > seconds);
+        assert.ok(readings[0].status.includes('<original>'));
+        assert.ok(readings[seconds].status.includes('<trial>'));
+        assert.ok(readings[0].count.includes('<many>'));
+        assert.ok(readings[1].count.includes('<one>'));
+        assert.ok(readings[2].count.includes('<many>'));
+        // 8 pairs, plus up to 2 confirmations. The current pair has already settled.
+        assert.ok(readings[0].eta.includes('4<minutes> 21<seconds>'));
+        assert.ok(readings[0].eta.includes('5<minutes> 27<seconds>'));
+        assert.ok(readings[0].clock.includes(seconds + '<seconds>'));
+        assert.ok(!readings[0].clock.includes('<minutes>'));
+        assert.ok(readings[firstRepeat].eta.includes('1<minutes> 3<seconds>'));
+        const countdown = readings.slice(firstRepeat).map(sample => sample.eta);
+        const minute = countdown.findIndex(eta => eta.includes('1<minutes> 0<seconds>'));
+        assert.ok(minute >= 0);
+        assert.ok(countdown[minute + 1].includes('59<seconds>'));
+        assert.ok(!countdown[minute + 1].includes('<minutes>'));
+        assert.equal(readings[firstRepeat].eta.split('<seconds>').length, 2);
+        assert.equal(get('start').textContent, '<results>');
+        const rows = get('results').textContent.split('\n');
+        assert.equal(rows.length, report.measurements.length);
+        for (const [index, row] of report.measurements.entries()) {
+            assert.ok(rows[index].includes(row.csi_sample_spacing === 'half_slot' ? '<half-slot>' : '<distinct>'));
+            assert.equal(rows[index].includes('<confirmation>'), !!row.repeat);
+            assert.ok(rows[index].includes((row.median * 100).toFixed(1) + '%'));
+        }
+        assert.ok(get('status').textContent.includes('<recommended>'));
+        assert.ok(get('status').textContent.includes('<distinct>'));
+        const applying = get('apply').click();
+        assert.equal(get('status').textContent, '<applying>');
+        await applying;
+        assert.equal(f.state.csi_sample_spacing, 'distinct');
+    });
+
+    for (const [outcome, sample] of [
+        ['keep', () => 0.72],
+        ['unavailable', () => undefined],
+        ['preferred', state => state.traffic_generator_mode === 'wifi_raw' ? 0.89 : 0.9]
+    ]) {
+        it('distinguishes the Auto-tune outcome ' + outcome, async () => {
+            const f = fixture({ chip: outcome === 'preferred' ? 'ESP32-C5' : 'ESP32-C6', onSample: sample });
+            await f.api.start('compare');
+            assert.ok(f.context.$('.js-occ-status').textContent.includes('<' + outcome + '>'));
+            assert.equal(f.context.$('.js-occ-apply').hidden, outcome !== 'preferred');
+            if (outcome === 'unavailable') {
+                const rows = f.context.$('.js-occ-results').textContent.split('\n');
+                for (const [index, row] of f.api.report().measurements.entries()) {
+                    assert.ok(row.reason && rows[index].includes(row.reason));
+                }
+            }
+        });
+    }
+
+    it('directs a disconnected user to restore only when this device has a checkpoint', async () => {
+        const f = fixture();
+        const get = name => f.context.$('.js-occ-' + name);
+        await get('start').click();
+        f.client.connected = false;
+        f.api.sync();
+        assert.equal(get('status').textContent, '<disconnected>');
+        f.storage.set('espectre.occupancy.restore.device-A', JSON.stringify(f.before));
+        f.api.sync();
+        assert.equal(get('status').textContent, '<reconnect>');
+        f.client.connected = true;
+        f.api.sync();
+        assert.equal(get('start').textContent, '<recovery>');
+        const restoring = get('restore').click();
+        assert.equal(get('status').textContent, '<restoring>');
+        await restoring;
+        assert.equal(f.storage.size, 0);
+    });
+
+    // The device model advances independently of which snapshots reach the
+    // browser. Only the settings change belongs to this recovery transaction.
+    for (const [before, own, next] of [[0, 1, 2], [6, 7, 8], [0xffffffff, 1, 2]]) {
+        for (const seenStart of [false, true]) {
+            it('ties recovery to the settings change after cycle ' + before + ', observed start ' + seenStart, async () => {
+                for (const [id, reason, result, restore] of [
+                    [own, 'settings_change', 'success', true],
+                    [own, 'settings_change', 'failure', true],
+                    [own, 'settings_change', 'cancelled', false],
+                    [next, 'manual', 'success', false],
+                    [next, 'settings_change', 'success', false],
+                    ...(!seenStart ? [[own, 'manual', 'success', false], [own, 'automatic', 'success', false]] : [])
+                ]) {
+                    const initial = { calibration_id: before, calibration_reason: before ? 'manual' : 'none',
+                        calibration_result: before ? 'success' : 'none' };
+                    const f = fixture({ initial, onSample() { f.context.$('.js-occ-cancel').click(); } });
+                    const publish = watchSensing(f);
+                    const request = f.client.request;
+                    let polls = 0;
+                    f.client.request = async (method, resource, data, options) => {
+                        if (method === 'get' && resource === 'sensing' && f.api.restoring() && f.state.detector === 'lightweight') {
+                            polls++;
+                            if (polls === 1 && seenStart) publish({ calibration_id: own, calibration_reason: 'settings_change',
+                                calibration_result: 'running', calibrating: true, ready: false });
+                            if (polls === 2 && seenStart && id !== own) {
+                                Object.assign(f.state, { calibration_id: id, calibration_reason: reason });
+                            }
+                            if (polls === (seenStart ? 3 : 1)) Object.assign(f.state, { calibration_id: id,
+                                calibration_reason: reason, calibration_result: result, calibrating: false, ready: true, threshold: 0.79 });
+                        }
+                        return request(method, resource, data, options);
+                    };
+                    const run = await f.api.start('compare');
+                    const label = [before, seenStart, id, reason, result].join(' ');
+                    assert.ok(polls, label);
+                    assert.equal(run.steps.recover, restore ? 'done' : 'pending', label);
+                    assert.equal(f.writes.filter(data => 'threshold' in data).length, restore ? 1 : 0, label);
+                    assert.equal(f.storage.size, restore ? 0 : 1, label);
+                    if (restore || !f.state.calibrating) assert.equal(f.state.threshold, restore ? f.before.threshold : 0.79, label);
+                }
+            });
+        }
+    }
+
+    it('preserves a user edit following an unobserved, failed Lightweight calibration before readiness', async () => {
+        const f = fixture({ initial: { calibration_id: 6, calibration_reason: 'manual', calibration_result: 'success' } });
+        const publish = watchSensing(f);
+        const request = f.client.request;
+        f.client.request = async (method, resource, data, options) => {
+            const response = await request(method, resource, data, options);
+            if (method === 'patch' && data.detector === 'lightweight') {
+                publish({ calibration_id: 7, calibration_reason: 'settings_change', calibration_result: 'failure',
+                    ready: false, threshold: 0.48 });
+                publish({ ready: true, threshold: 0.79 });
+            }
+            return response;
+        };
+        const run = await f.api.start('compare');
+        assert.equal(run.steps.recover, 'pending');
+        assert.equal(f.state.threshold, 0.79);
+        assert.equal(f.writes.some(data => 'threshold' in data), false);
+        assert.equal(f.storage.size, 1);
+        await f.api.start('restore');
+        assert.equal(f.state.threshold, f.before.threshold);
+        assert.equal(f.storage.size, 0);
+    });
+
+    it('isolates sensing reads and locks controls during comparison, recovery, and Apply', async () => {
+        const f = fixture();
+        watchSensing(f);
+        const session = f.context.directResourceSession(f.client);
+        const get = f.context.$;
+        const request = f.client.request;
+        const writes = [];
+        f.client.request = async (method, resource, data, options) => {
+            const response = await request(method, resource, data, options);
+            if (method === 'patch') {
+                writes.push({
+                    pending: session.sensing.writes.size, cached: session.snapshots.has('sensing'),
+                    locked: get('.live-sensing-controls').inert, cancellable: !get('.js-occ-cancel').hidden,
+                    restoring: f.api.restoring()
+                });
+            }
+            return response;
+        };
+        const compare = await f.api.start('compare');
+        assert.equal(get('.live-sensing-controls').inert, false);
+        assert.ok(compare.winner);
+        const apply = await get('.js-occ-apply').click();
+        assert.deepEqual(apply.applied, compare.winner);
+        assert.equal(get('.live-sensing-controls').inert, false);
+        assert.equal(session.sensing.writes.size, 0);
+        assert.ok(writes.some(write => write.restoring));
+        assert.equal(writes.length, f.writes.length);
+        for (const [index, write] of writes.entries()) {
+            assert.equal(write.pending, 1);
+            assert.equal(write.cached, false);
+            assert.equal(write.locked, true);
+            assert.equal(write.cancellable, !write.restoring && index !== writes.length - 1);
+        }
+    });
+
+    for (const code of ['timeout', 'http_429', 'http_503', 'connection_failed', 'invalid_envelope']) {
+        it('recovers the original settings after a diagnostic sample error, ' + code, async () => {
+            let samples = 0;
+            const f = fixture({ onSample() {
+                if (++samples === 2) throw Object.assign(new Error(code), { code });
+                return 0.8;
+            } });
+            const run = await f.api.start('compare');
+            assert.equal(run.steps.recover, 'done');
+            assert.deepEqual(f.state, f.before);
+            assert.equal(f.storage.size, 0);
+            if (code === 'invalid_envelope') {
+                assert.equal(samples, 2);
+                assert.equal(run.rows.length, 0);
+                assert.deepEqual(f.events.at(-1), ['autotune_end', { result: 'failure', stage: 'test', error_type: code }]);
+            } else {
+                assert.equal(run.complete, true);
+                assert.equal(run.rows[0].samples, 29);
+                assert.equal(run.rows[1].samples, 30);
+                assert.equal(run.rows[0].median, 0.8);
+            }
+        });
+    }
+
+    for (const stop of ['cancel', 'disconnect']) {
+        it('hides live measurements immediately on ' + stop + ' and releases controls', async () => {
+            const observations = [];
+            const capture = () => observations.push({
+                visible: !get('.js-occ-measure').hidden, locked: get('.live-sensing-controls').inert
+            });
+            const f = fixture({ onSample() {
+                capture();
+                if (stop === 'cancel') get('.js-occ-cancel').click();
+                else {
+                    f.client.connected = false;
+                    f.api.sync();
+                }
+                capture();
+            } });
+            const get = f.context.$;
+            const run = await get('.js-occ-start').click();
+            assert.deepEqual(observations, [{ visible: true, locked: true }, { visible: false, locked: stop === 'cancel' }]);
+            assert.equal(run.steps.test, 'stopped');
+            assert.equal(run.steps.recover, stop === 'cancel' ? 'done' : 'pending');
+            assert.equal(get('.live-sensing-controls').inert, false);
+            if (stop === 'disconnect') {
+                f.client.connected = true;
+                f.api.sync();
+                assert.equal(get('.js-occ-restore').hidden, false);
+                await get('.js-occ-restore').click();
+            }
+            assert.deepEqual(f.state, f.before);
+            assert.equal(f.storage.size, 0);
+        });
+    }
+
+    it('keeps recovery visible through a calibration and distinguishes it from a new comparison', async () => {
+        const f = fixture();
+        const get = f.context.$;
+        const opener = get('.js-occ-start');
+        const status = get('.js-occ-status');
+        const initial = opener.textContent;
+        f.context.calibrationActive = () => true;
+        f.api.sync();
+        assert.equal(opener.disabled, true);
+        const calibration = status.textContent;
+        assert.ok(calibration);
+        f.storage.set('espectre.occupancy.restore.device-A', JSON.stringify(f.before));
+        f.api.sync();
+        assert.equal(opener.disabled, false);
+        await opener.click();
+        assert.notEqual(opener.textContent, initial);
+        assert.equal(get('.js-occ-restore').hidden, false);
+        const waiting = status.textContent;
+        assert.notEqual(waiting, calibration);
+        assert.ok(waiting.includes(calibration));
+        f.context.calibrationActive = () => false;
+        f.api.sync();
+        assert.ok(status.textContent);
+        assert.notEqual(status.textContent, waiting);
+        assert.ok(waiting.includes(status.textContent));
+        assert.equal(get('.js-occ-restore').disabled, false);
+        assert.deepEqual(f.writes, []);
+        await get('.js-occ-restore').click();
+        assert.equal(f.storage.size, 0);
+        assert.equal(get('.js-occ-restore').hidden, true);
+    });
+
+    it('distinguishes a new comparison, results, and recovery after losing the device', async () => {
+        const f = fixture();
+        const opener = f.context.$('.js-occ-start');
+        const status = f.context.$('.js-occ-status');
+        f.api.sync();
+        const initial = opener.textContent;
+        await opener.click();
+        assert.equal(f.storage.size, 0);
+        assert.notEqual(opener.textContent, initial);
+        f.client.connected = false;
+        f.api.sync();
+        const disconnected = status.textContent;
+        f.storage.set('espectre.occupancy.restore.device-A', JSON.stringify(f.before));
+        f.api.sync();
+        assert.notEqual(status.textContent, disconnected);
+        f.client.connected = true;
+        f.api.sync();
+        assert.equal(f.context.$('.js-occ-restore').hidden, false);
+    });
+
+    for (const outcome of ['same cycle', 'next cycle', 'external edit']) {
+        it('recovers after reconnecting during an active calibration, ' + outcome, async () => {
+            const f = fixture({ onSample() { f.client.connected = false; } });
+            await f.api.start('compare');
+            assert.equal(f.storage.size, 1);
+            f.client.connected = true;
+            const publish = watchSensing(f);
+            Object.assign(f.state, { detector: 'lightweight', calibration_id: 6, calibration_reason: 'manual',
+                calibration_result: 'running', calibrating: true, ready: false });
+            const request = f.client.request;
+            let polls = 0;
+            f.client.request = async (method, resource, data, options) => {
+                if (method === 'get' && resource === 'sensing' && ++polls === 3) {
+                    publish({ calibration_id: outcome === 'next cycle' ? 7 : 6,
+                        calibration_result: 'success', threshold: 0.48, calibrating: false, ready: true });
+                    if (outcome === 'external edit') publish({ threshold: 0.79 });
+                }
+                return request(method, resource, data, options);
+            };
+            await f.api.start('restore');
+            const restore = outcome === 'same cycle';
+            assert.equal(f.writes.filter(data => 'threshold' in data).length, restore ? 1 : 0);
+            assert.equal(f.storage.size, restore ? 0 : 1);
+            assert.equal(f.state.threshold, restore ? f.before.threshold : outcome === 'external edit' ? 0.79 : 0.48);
+        });
+    }
+
+    it('retains the checkpoint if a new cycle overtakes final threshold verification', async () => {
+        const f = fixture({ initial: { calibration_id: 6, calibration_reason: 'manual', calibration_result: 'success' } });
+        const publish = watchSensing(f);
+        const request = f.client.request;
+        f.client.request = async (method, resource, data, options) => {
+            const response = await request(method, resource, data, options);
+            if (method === 'patch' && data.detector === 'lightweight')
+                publish({ calibration_id: 7, calibration_reason: 'settings_change', threshold: 0.42 });
+            if (method === 'patch' && data.threshold !== undefined)
+                publish({ calibration_id: 8, calibration_reason: 'manual' });
+            return response;
+        };
+        const run = await f.api.start('compare');
+        assert.equal(run.steps.recover, 'pending');
+        assert.equal(f.storage.size, 1);
+    });
+
+    for (const numbered of [false, true]) {
+        for (const first of ['stale event', 'external event', 'external GET']) {
+            it('checks the detector reset independently of its first ' + first + ', IDs ' + numbered, async () => {
+                const initial = numbered ? { calibration_id: 6, calibration_reason: 'manual', calibration_result: 'success' } : {};
+                const f = fixture({ initial });
+                const publish = watchSensing(f);
+                const request = f.client.request;
+                f.client.request = async (method, resource, data, options) => {
+                    const response = await request(method, resource, data, options);
+                    if (method === 'patch' && data.detector === 'high_accuracy') {
+                        // The switch's own notification never arrived.
+                        const reset = f.state.threshold;
+                        if (first === 'external GET') f.state.threshold = 0.79;
+                        else publish({ threshold: 0.79 });
+                        if (first === 'stale event') f.state.threshold = reset;
+                    }
+                    if (numbered && method === 'patch' && data.detector === 'lightweight') {
+                        publish({ calibration_id: 7, calibration_reason: 'settings_change', threshold: 0.45 });
+                    }
+                    return response;
+                };
+                const run = await f.api.start('compare');
+                if (first === 'stale event') {
+                    assert.equal(run.steps.recover, 'done');
+                    assert.equal(f.state.detector, f.before.detector);
+                    assert.equal(f.state.threshold, f.before.threshold);
+                    assert.equal(f.storage.size, 0);
+                    assert.equal(f.events.at(-1)[1].result, 'success');
+                } else {
+                    assert.deepEqual(f.writes, [{ detector: 'high_accuracy' }]);
+                    assert.equal(f.state.threshold, 0.79);
+                    assert.equal(f.storage.size, 1);
+                    assert.equal(run.steps.recover, 'pending');
+                    assert.equal(f.events.at(-1)[1].error_type, 'settings_changed');
+                }
+            });
+        }
+    }
+
+    for (const update of ['event', 'verification GET']) {
+        it('preserves a concurrent High Accuracy threshold from a second ' + update, async () => {
+            const f = fixture();
+            const publish = watchSensing(f);
+            const request = f.client.request;
+            f.client.request = async (method, resource, data, options) => {
+                const response = await request(method, resource, data, options);
+                if (method === 'patch' && data.detector === 'high_accuracy') {
+                    publish({});
+                    if (update === 'event') publish({ threshold: 0.79 });
+                    else f.state.threshold = 0.79;
+                }
+                return response;
+            };
+            const run = await f.api.start('compare');
+            assert.equal(run.steps.recover, 'pending');
+            assert.deepEqual(f.writes, [{ detector: 'high_accuracy' }]);
+            assert.equal(f.state.threshold, 0.79);
+            assert.equal(f.storage.size, 1);
+        });
+    }
+
+    for (const [saved, reported, matches] of [
+        [4e-7, 0, false], [0, 4e-7, false], [4e-7, Math.fround(4e-7), true],
+        [0.123456, Math.fround(0.123456), true], [0.620001, 0.62, false]
+    ]) {
+        it('checks a restored threshold of ' + saved + ' reported as ' + reported, async () => {
+            const f = fixture({ initial: { threshold: saved } });
+            const request = f.client.request;
+            f.client.request = async (method, resource, data, options) => {
+                const response = await request(method, resource, data, options);
+                if (method === 'patch' && data.threshold !== undefined) f.state.threshold = reported;
+                return response;
+            };
+            const run = await f.api.start('compare');
+            assert.equal(run.steps.recover, matches ? 'done' : 'pending');
+            assert.equal(f.storage.size, matches ? 0 : 1);
+            assert.equal(f.writes.filter(data => data.threshold === saved).length, 1);
+        });
+    }
+
+    for (const phase of ['test', 'confirm']) {
+        for (const outcome of ['delayed event', 'changed target', 'lost verification']) {
+            it('requires a current GET at the readiness deadline during ' + phase + ' after ' + outcome, async () => {
+                const f = fixture({ chip: 'ESP32-C5', initial: { traffic_generator_target_mac: 'auto' },
+                    onSample: s => s.traffic_generator_mode === 'wifi_raw' && s.csi_sample_spacing === 'distinct' ? 0.97 : 0.61 });
+                f.client.capabilities.features.traffic_generator_target_mac = true;
+                const publish = watchSensing(f);
+                const request = f.client.request;
+                let reads = 0, samples = 0, testingRaw = false, confirmed = false;
+                f.client.request = async (method, resource, data, options) => {
+                    if (method === 'patch' && data.traffic_generator_mode === 'wifi_raw'
+                            && data.csi_sample_spacing === 'distinct' && f.context.$('.js-occ-' + phase).dataset.state === 'active') {
+                        testingRaw = true;
+                    }
+                    if (testingRaw && !f.api.restoring() && !samples) {
+                        if (method === 'get' && resource === 'sensing') {
+                            // First read verifies the write. A live update displaces
+                            // the final readiness poll after fifteen seconds.
+                            if (++reads > 1) {
+                                if (reads === 17 || (reads > 17 && outcome === 'lost verification')) {
+                                    if (outcome === 'changed target') publish({ traffic_generator_target_mac: '02:00:00:00:00:02' });
+                                    else publish({});
+                                } else if (reads > 17) confirmed = true;
+                                return { ...f.state, ready: false };
+                            }
+                        }
+                    }
+                    if (testingRaw && resource === 'diagnostics' && ++samples === 30) {
+                        publish({ traffic_generator_target_mac: 'auto' });
+                    }
+                    return request(method, resource, data, options);
+                };
+                const run = await f.api.start('compare');
+                assert.ok(reads >= 17);
+                assert.equal(confirmed, outcome !== 'lost verification');
+                assert.equal(!!run.winner, outcome === 'delayed event');
+                if (outcome !== 'delayed event') {
+                    assert.equal(await f.api.start('apply'), undefined);
+                    assert.equal(f.events.at(-1)[1].error_type, 'settings_changed');
+                    assert.equal(samples, 0);
+                }
+            });
+        }
+    }
+
+    for (const ready of [true, false]) {
+        it('stops before requesting diagnostics on a conflicting readiness GET, ready ' + ready, async () => {
+            for (const changed of [{ enabled: false }, { detector: 'lightweight' }, { calibration_id: 7 },
+                { traffic_generator_mode: 'dns' }, { csi_sample_spacing: 'distinct' }, { threshold: 0.79 }]) {
+                const f = fixture({ initial: { detector: 'high_accuracy', calibration_id: 6,
+                    calibration_reason: 'manual', calibration_result: 'success' } });
+                watchSensing(f);
+                const request = f.client.request;
+                let samples = 0, checks = 0;
+                f.client.request = async (method, resource, data, options) => {
+                    if (resource === 'sensing' && method === 'get' && f.context.$('.js-occ-measure').hidden === false) {
+                        assert.ok(++checks <= 3, 'Readiness polling continued after a conflict');
+                        if (checks === 2) Object.assign(f.state, changed, { ready });
+                    }
+                    if (resource === 'diagnostics' && data.fields) samples++;
+                    return request(method, resource, data, options);
+                };
+                const run = await f.api.start('compare');
+                const label = JSON.stringify(changed);
+                assert.equal(samples, 0, label);
+                assert.ok(checks >= 2 && checks <= 3, label);
+                assert.deepEqual(f.writes, [], label);
+                assert.equal(f.storage.size, 0, label);
+                assert.equal(run.steps.recover, 'skipped', label);
+                assert.equal(f.context.$('.js-occ-restore').hidden, true, label);
+                assert.equal(f.context.$('.js-occ-again').hidden, false, label);
+                assert.equal(f.events.at(-1)[1].error_type, 'settings_changed', label);
+            }
+        });
+    }
+
+    it('lets a source change and readiness events drain before retrying a displaced verification', async () => {
+        for (const external of [false, true]) {
+            const f = fixture({ chip: 'ESP32-C5', initial: { traffic_generator_mode: 'wifi_raw', csi_sample_spacing: 'distinct' } });
+            const publish = watchSensing(f);
+            const request = f.client.request;
+            let changedAt, checks = 0;
+            const now = f.context.Date.now;
+            f.client.request = async (method, resource, data) => {
+                const state = await request(method, resource, data);
+                if (method === 'patch' && data.traffic_generator_mode === 'ping' && changedAt === undefined) {
+                    changedAt = now();
+                } else if (method === 'get' && resource === 'sensing' && changedAt !== undefined && checks < 2) {
+                    // The configuration and subsequent readiness change can
+                    // each displace a fast GET on the same connection.
+                    if (++checks === 1 || now() - changedAt < 200) publish({ ready: checks === 1 });
+                    if (checks === 2 && external) {
+                        f.state.threshold = 0.79;
+                        return { ...f.state };
+                    }
+                }
+                return state;
+            };
+            const run = await f.api.start('compare');
+            assert.equal(checks, 2);
+            assert.equal(!!run.complete, !external);
+            assert.equal(f.storage.size, external ? 1 : 0);
+            if (external) {
+                assert.equal(f.state.threshold, 0.79);
+                assert.equal(f.writes.length, 2);
+            } else assert.deepEqual(f.state, f.before);
+        }
+    });
+
+    it('preserves a checkpoint created by another tab before the first write', async () => {
+        const key = 'espectre.occupancy.restore.device-A';
+        const other = JSON.stringify({ detector: 'lightweight', threshold: 0.78,
+            traffic_generator_mode: 'dns', csi_sample_spacing: 'distinct' });
+        const f = fixture({ initial: { detector: 'high_accuracy' }, onSample() {
+            if (!f.storage.size) f.storage.set(key, other);
+            return 0.65;
+        } });
+        await f.api.start('compare');
+        assert.deepEqual(f.writes, []);
+        assert.equal(f.storage.get(key), other);
+        assert.equal(f.events.at(-1)[1].error_type, 'settings_changed');
+    });
+
+    it('rejects measurements spanning a hidden detector change even if the original settings return', async () => {
+        const f = fixture({ initial: { detector: 'high_accuracy', calibration_id: 6,
+            calibration_reason: 'manual', calibration_result: 'success' }, onSample(state) {
+            if (state.traffic_generator_mode !== 'dns' || state.csi_sample_spacing !== 'distinct') return 0.61;
+            // Another controller switched to Lightweight and back. The
+            // intermediate events were lost but the next GET carries a new ID.
+            Object.assign(state, { calibration_id: 7, calibration_reason: 'settings_change', calibration_result: 'cancelled' });
+            return 0.97;
+        } });
+        watchSensing(f);
+        const run = await f.api.start('compare');
+        assert.equal(run.winner, null);
+        assert.equal(f.events.at(-1)[1].error_type, 'settings_changed');
+        assert.equal(await f.api.start('apply'), undefined);
+    });
 
     it('shows both actions disabled in Demo and restores device-specific availability on reconnect', () => {
         const { api, client, context } = fixture();
@@ -7745,13 +8314,15 @@ describe('High Accuracy occupancy comparison', () => {
 
     it('restores High Accuracy despite a delayed Lightweight idle event during detector verification', async () => {
         const f = fixture({ initial: { detector: 'high_accuracy' }, onSample() {
-            f.client.connected = false;
+            if (f.writes.length) f.client.connected = false;
             return 0.75;
         } });
         await f.api.start('compare');
+        const writes = f.writes.length;
+        assert.equal(writes, 1);
         assert.equal(f.storage.size, 1);
         f.client.connected = true;
-        Object.assign(f.state, { detector: 'lightweight', calibrating: true, ready: false, threshold: 0.31 });
+        Object.assign(f.state, f.before, { detector: 'lightweight', calibrating: true, ready: false, threshold: 0.31 });
         const reader = connectSensingReader(f);
         const request = f.client.request;
         const idle = { ...f.state, calibrating: false };
@@ -7767,7 +8338,7 @@ describe('High Accuracy occupancy comparison', () => {
         };
         await f.api.start('restore');
         assert.equal(delayed, false);
-        assert.deepEqual(f.writes, [{ detector: 'high_accuracy' }, { threshold: f.before.threshold }]);
+        assert.deepEqual(f.writes.slice(writes), [{ detector: 'high_accuracy' }, { threshold: f.before.threshold }]);
         assert.deepEqual(f.state, f.before);
         assert.equal(f.storage.size, 0);
     });
@@ -8180,6 +8751,7 @@ describe('High Accuracy occupancy comparison', () => {
 
     for (const [phase, update, detector] of [
         ['while measuring', { threshold: 0.79 }, 'high_accuracy'],
+        ['while measuring', { threshold: 0.79 }, 'lightweight'],
         ['between measurements', { traffic_generator_mode: 'external' }, 'lightweight'],
         ['between measurements', { threshold: 0.79 }, 'lightweight'],
         ['between measurements', { detector: 'lightweight', calibrating: true }, 'lightweight'],
@@ -8188,7 +8760,7 @@ describe('High Accuracy occupancy comparison', () => {
         ['at automatic recovery', { traffic_generator_mode: 'external' }, 'lightweight'],
         ['at automatic recovery', { csi_sample_spacing: 'half_slot' }, 'lightweight']
     ]) {
-        it('preserves a concurrent change to ' + Object.keys(update)[0] + ' ' + phase, async () => {
+        it('preserves a concurrent change to ' + Object.keys(update)[0] + ' ' + phase + ' from ' + detector, async () => {
             let measuring = false;
             const f = fixture({ initial: { detector }, onSample() { measuring = true; return 0.75; } });
             const reader = connectSensingReader(f);
@@ -8210,13 +8782,18 @@ describe('High Accuracy occupancy comparison', () => {
             assert.deepEqual(f.state, external);
             assert.equal(f.writes.length, writes);
             if (phase === 'while measuring') assert.equal(run.rows.length, 0);
-            assert.equal(run.steps.recover, 'pending');
-            assert.equal(f.storage.size, 1);
+            assert.equal(writes === 0, detector === 'high_accuracy');
+            assert.equal(run.steps.recover, writes ? 'pending' : 'skipped');
+            assert.equal(f.storage.size, writes ? 1 : 0);
             assert.deepEqual(f.events.at(-1), ['autotune_end', {
                 result: 'failure', stage: phase === 'at automatic recovery' ? 'restore' : 'test',
                 error_type: 'settings_changed'
             }]);
-            if (update.threshold !== undefined) {
+            if (!writes) {
+                assert.equal(await f.api.start('restore'), undefined);
+                assert.deepEqual(f.state, external);
+                assert.deepEqual(f.writes, []);
+            } else if (update.threshold !== undefined) {
                 await f.api.start('restore');
                 assert.deepEqual(f.state, f.before);
                 assert.equal(f.storage.size, 0);
@@ -8391,6 +8968,9 @@ describe('High Accuracy occupancy comparison', () => {
     it('opens live progress, resumes the same run after closing, and keeps its result available', async () => {
         const progress = [];
         const estimates = new Set();
+        const clocks = new Set();
+        const counts = new Set();
+        const progressActions = new Set();
         const f = fixture({ onSample() {
             const get = f.context.$;
             const dialog = get('.js-occ-dialog');
@@ -8398,6 +8978,9 @@ describe('High Accuracy occupancy comparison', () => {
             assert.equal(get('.js-occ-test').dataset.state, 'active');
             progress.push(get('.js-occ-progress').value);
             estimates.add(get('.js-occ-eta').textContent);
+            clocks.add(get('.js-occ-clock').textContent);
+            counts.add(get('.js-occ-sample-count').textContent);
+            progressActions.add(get('.js-occ-start').textContent);
             if (progress.length === 2) {
                 dialog.close();
                 assert.equal(dialog.open, false);
@@ -8407,9 +8990,14 @@ describe('High Accuracy occupancy comparison', () => {
             return 0.8;
         } });
         const get = f.context.$;
+        const initialAction = get('.js-occ-start').textContent;
         await get('.js-occ-start').click();
         assert.ok(progress.some(value => value > 0 && value < get('.js-occ-progress').max));
-        assert.ok(estimates.size > 1);
+        assert.equal(progressActions.size, 1);
+        assert.equal(new Set([initialAction, ...progressActions, get('.js-occ-start').textContent]).size, 3);
+        assert.ok(estimates.size > clocks.size);
+        assert.equal(clocks.size, new Set(progress).size);
+        assert.equal(counts.size, 30);
         assert.equal(get('.js-occ-test').dataset.state, 'done');
         assert.equal(get('.js-occ-confirm').dataset.state, 'skipped');
         assert.equal(get('.js-occ-recover').dataset.state, 'done');
@@ -8448,6 +9036,7 @@ describe('High Accuracy occupancy comparison', () => {
     for (const [scenario, original, rawMedian, rawP10, expected] of [
         ['switches from ping at the raw preference limits', 'ping', 0.97, 0.91, 'wifi_raw'],
         ['keeps raw at comparable occupancy', 'wifi_raw', 0.97, 0.91, null],
+        ['keeps original raw despite a P10 gain within the preference limits', 'wifi_raw', 0.98, 0.92, null],
         ['chooses ping when raw falls behind on median', 'dns', 0.969, 0.96, 'ping'],
         ['chooses ping when raw falls behind on P10', 'wifi_raw', 0.98, 0.909, 'ping'],
     ]) {
@@ -8531,24 +9120,26 @@ describe('High Accuracy occupancy comparison', () => {
         });
     }
 
-    for (const phase of ['test', 'confirm']) {
-        it('discards a raw measurement when the destination changes and returns during ' + phase, async () => {
+    for (const [phase, atSample] of [['test', 1], ['test', 30], ['confirm', 1], ['confirm', 30]]) {
+        it('discards raw data when the destination changes and returns during ' + phase + ' sample ' + atSample, async () => {
             const first = '02:00:00:00:00:01', second = '02:00:00:00:00:02';
             let samples = 0;
             const f = fixture({ chip: 'ESP32-C3', initial: { traffic_generator_target_mac: first }, onSample: state => {
                 if (state.traffic_generator_mode !== 'wifi_raw' || state.csi_sample_spacing !== 'distinct') return 0.65;
                 if (f.context.$('.js-occ-' + phase).dataset.state !== 'active') return 0.96;
-                if (++samples === 1 || samples === 30) {
-                    state.traffic_generator_target_mac = samples === 1 ? second : first;
-                    reader.ingestDirectEvent('sensing', { ...state });
+                if (++samples === atSample) {
+                    for (const target of [second, first]) {
+                        state.traffic_generator_target_mac = target;
+                        reader.ingestDirectEvent('sensing', { ...state });
+                    }
                 }
-                return state.traffic_generator_target_mac === second ? 0.98 : 0.31;
+                return 0.98;
             } });
             f.client.capabilities.features.traffic_generator_target_mac = true;
             const reader = connectSensingReader(f);
             f.context.directResourceSession = reader.directResourceSession;
             const run = await f.api.start('compare');
-            assert.equal(samples, 30);
+            assert.equal(samples, atSample);
             assert.equal(run.steps.recover, 'done');
             assert.equal(f.api.report().recommended, null);
             assert.equal(f.api.report().complete, false);
@@ -8610,17 +9201,18 @@ describe('High Accuracy occupancy comparison', () => {
                             && data.csi_sample_spacing === 'distinct' && !measured) {
                         measured = { ...f.state, ...data };
                     }
-                    if (measured && !f.api.restoring() && samples < 30) {
+                    if (measured && !f.api.restoring()) {
                         // The first GET verifies the PATCH. The next one checks readiness.
                         if (resource === 'sensing' && method === 'get' && ++reads === 2 && readiness) {
                             f.state[field] = other;
+                            const snapshot = await request(method, resource, data, options);
+                            f.state[field] = measured[field];
+                            return snapshot;
                         }
                         if (resource === 'diagnostics' && ++samples === 1 && !readiness) {
                             f.state[field] = other;
                             if (source === 'event') reader.ingestDirectEvent('sensing', { ...f.state });
                             else await reader.readSensing(f.client);
-                        }
-                        if (samples === 30) {
                             f.state[field] = measured[field];
                             if (source === 'event') reader.ingestDirectEvent('sensing', { ...f.state });
                         }
@@ -8629,6 +9221,7 @@ describe('High Accuracy occupancy comparison', () => {
                 };
                 const run = await f.api.start('compare');
                 assert.ok(measured && reads >= 2);
+                assert.equal(samples, readiness ? 0 : 1);
                 assert.equal(run.steps.recover, 'done');
                 assert.equal(f.api.report().complete, false);
                 assert.equal(f.api.report().recommended, null);
