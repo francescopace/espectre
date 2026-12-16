@@ -3,22 +3,52 @@
   Commercial licensing available under separate agreement; see LICENSING.md.
 -->
 <article class="article" data-page-toc data-page-path="sdk">
-  <h1>Run the Wi-Fi motion detection example</h1>
-  <p class="article-lead">Create a complete ESP-IDF project from the registry, set up Wi-Fi, and see motion events on your board. Then reuse its code in your own firmware.</p>
+  <h1>Run the ESP-IDF examples</h1>
+  <p class="article-lead">Choose a standalone project from the Component Registry. Use <code>wifi_motion_detection</code> to handle motion events or <code>wifi_diagnostics</code> to check what reaches the detector.</p>
 
   <h2 id="registry-example" data-toc-label="Registry example">Create, build, and flash</h2>
   <p>Activate ESP-IDF 5.5.3 or later. Pick a version, including release candidates, from the <a href="https://components.espressif.com/components/francescopace/espectre" target="_blank" rel="noopener">production registry</a> and replace <code>VERSION_FROM_REGISTRY</code> below. For a branch snapshot, or an older prerelease, use the <a href="https://components-staging.espressif.com/components/francescopace/espectre" target="_blank" rel="noopener">staging registry</a> and change the URL to <code>https://components-staging.espressif.com</code>.</p>
+  <p>For diagnostics, choose SDK 3.2.3 or later and set <code>ESPECTRE_EXAMPLE=wifi_diagnostics</code> in the commands below.</p>
   <pre class="code"><code>ESPECTRE_VERSION="VERSION_FROM_REGISTRY"
 ESPECTRE_REGISTRY_URL="https://components.espressif.com"
-idf.py create-project-from-example --registry-url "$ESPECTRE_REGISTRY_URL" "francescopace/espectre=$ESPECTRE_VERSION:wifi_motion_detection"
-cd wifi_motion_detection</code></pre>
+ESPECTRE_EXAMPLE=wifi_motion_detection
+idf.py create-project-from-example --registry-url "$ESPECTRE_REGISTRY_URL" "francescopace/espectre=$ESPECTRE_VERSION:$ESPECTRE_EXAMPLE"
+cd "$ESPECTRE_EXAMPLE"</code></pre>
   <p>The example records its SDK version and registry in <code>main/idf_component.yml</code>. Older staging examples list only the version: add <code>registry_url: https://components-staging.espressif.com</code> under <code>francescopace/espectre</code> before building.</p>
   <p>Set your board's chip and serial port. Enter your Wi-Fi name and password under <strong>ESPectre example</strong> in menuconfig; they stay in your local configuration.</p>
   <pre class="code"><code>idf.py set-target esp32c3
 idf.py menuconfig
 idf.py build
 idf.py -p YOUR_PORT flash monitor</code></pre>
-  <p>The example turns on CSI, starts Wi-Fi and logging, and reports motion once calibration is done. Its <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/examples/wifi_motion_detection/README.md" target="_blank" rel="noopener">guide</a> explains what to check on the board; the <a href="/sdk/#docs-quick-start-title">installation steps</a> explain the registry channels.</p>
+  <p>The <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/examples/wifi_motion_detection/README.md" target="_blank" rel="noopener">motion detection example</a> logs changes once sensing is ready. See the <a href="/sdk/#docs-quick-start-title">installation steps</a> for the registry channels.</p>
+
+  <h2 id="wifi-diagnostics" data-toc-label="Diagnostics">Read a diagnostics report</h2>
+  <p>The <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/examples/wifi_diagnostics/README.md" target="_blank" rel="noopener">diagnostics example</a> prints Wi-Fi status, calibration, motion, and CSI measurements once a second. If sensing is unavailable, the motion fields show <code>n/a</code>. Keep the board in place and compare several reports.</p>
+  <p>Read <code>runtime.diagnostics_sample()</code> for rates and window occupancy. Check whether CSI reaches the callback, passes capture checks, and fills detector slots. Use <code>runtime.diagnostics()</code> for cumulative counters. A positive drop rate means the queue is still losing frames, even if the latest queue depth is zero.</p>
+
+  <h2 id="example-build-results" data-toc-label="Build results">Check app partition space</h2>
+  <p>Both examples now use <code>partitions.csv</code> for a single <strong>2 MiB factory app</strong> on 4 MiB of flash, with no OTA slots. Adding the SDK to your own project leaves its partition table unchanged. CI requires at least 256 KiB free in each ESP-IDF example it builds.</p>
+  <p>All 52 builds of the 3.2.3 development packages compiled and linked on December 16, 2026. The 24 ESP-IDF 6.1.1 builds covered all six chips using the previous 1,536,000-byte app partition. The checks also covered <a href="/guides/arduino/#arduino-build-results">28 Arduino builds</a>. They did not run the examples on hardware.</p>
+  <p>The table shows <strong>estimated bytes free</strong> in the 2 MiB partition using the recorded image sizes. The examples have not yet been rebuilt with the new layout. The <code>all</code> profile links every optional service group, including mDNS 1.15.1 and MQTT 1.2.0.</p>
+  <div class="table-wrap"><table>
+    <caption class="sr-only">Estimated bytes free in the 2 MiB app partition with all optional services enabled</caption>
+    <thead><tr><th scope="col">Chip</th><th scope="col">Motion</th><th scope="col">Diagnostics</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">ESP32</th><td>768,736</td><td>767,072</td></tr>
+      <tr><th scope="row">ESP32-S2</th><td>794,816</td><td>793,136</td></tr>
+      <tr><th scope="row">ESP32-S3</th><td>770,896</td><td>769,216</td></tr>
+      <tr><th scope="row">ESP32-C3</th><td>676,272</td><td>674,384</td></tr>
+      <tr><th scope="row">ESP32-C5</th><td>574,080</td><td>572,192</td></tr>
+      <tr><th scope="row">ESP32-C6</th><td>580,800</td><td>578,912</td></tr>
+    </tbody>
+  </table></div>
+  <p>With the previous layout, both <code>all</code> builds triggered size warnings on <strong>ESP32-C5 and ESP32-C6</strong>. Run <code>idf.py partition-table</code> to check your layout and <code>idf.py build</code> to see how much space your app leaves free. Compare the <a href="https://github.com/francescopace/espectre/blob/main/docs/SDK.md#example-build-results" target="_blank" rel="noopener">estimates for the minimal and full builds</a>.</p>
+
+  <h2 id="motion-hit-limits" data-toc-label="Motion hit limits">Set the number of consecutive readings</h2>
+  <p>The motion detection project uses <code>make_runtime_sensing_config_from_kconfig()</code>, which accepts 1 through 20 readings to report or clear motion. If you enter a higher count in menuconfig, the SDK uses the default for that setting (4 to report motion or 3 to clear it).</p>
+  <p>The diagnostics project accepts up to 255 readings. To use the same limit for motion detection with SDK 3.2.3 or later, replace the <code>sensing</code> declaration in <code>main/app_main.cpp</code> with this one.</p>
+  <pre class="code"><code>const auto sensing = espectre::make_runtime_sensing_config_from_kconfig_with_hit_limit(
+    espectre::RUNTIME_MOTION_HITS_EXTENDED_MAX);</code></pre>
 
   <h2 id="add-sensing-to-your-application" data-toc-label="Product integration">Add sensing to your application</h2>
   <p>In an existing project, add the SDK with <code>idf.py add-dependency</code> as shown in the <a href="/sdk/#docs-quick-start-title">installation steps</a>. The Component Manager keeps it in <code>managed_components/</code>. Put your own ESPectre code in your application component:</p>
@@ -50,7 +80,7 @@ if (!espectre::set_log_sink(sink)) return false;</code></pre>
   <p>The enabled callback gets the level and tag, so you can skip messages before they are built. The write callback gets the source line, the format string, and a <code>va_list</code> that is valid only during the call. Both must be thread-safe, non-blocking, and must not log back into the SDK. Remove the sink only after shutdown.</p>
 
   <h2 id="own-the-runtime-from-one-task" data-toc-label="Runtime task">Own the runtime from one task</h2>
-  <p>This example uses the sensing settings from menuconfig. The callbacks flag changes so the application can publish the latest state once per loop, even when readiness and motion change together.</p>
+  <p>Sensing can resume in an idle room without another motion event. Listen for both readiness and motion changes so your application can publish the current state as soon as sensing resumes. This example uses the sensing settings from menuconfig and publishes at most once per loop.</p>
   <pre class="code"><code>#include "espectre_sdk.h"
 
 class ProductFrontend : public espectre::IRuntimeListener {

@@ -20,7 +20,7 @@ namespace espectre {
  *
  * Subclass it, override only what your product reacts to, and install it with
  * `RuntimeFrontendController::setup(listener)`. Every callback has an empty
- * default, so an integration that only cares about motion overrides one method.
+ * default. To publish motion, handle both motion and readiness changes.
  *
  * @par Threading and reentrancy
  * Sensing events are dispatched from `loop()`; control-driven events, such as
@@ -51,9 +51,10 @@ class IRuntimeListener {
    * Public sensing readiness changed, including warm-up and input expiry.
    *
    * RuntimeFrontendController emits this from loop(), after caching the current
-   * snapshot, and once from an explicit shutdown() when sensing was ready; the
-   * controller destructor does not call the listener. Publish the sensing
-   * resource on both availability transitions.
+   * snapshot, and once from an explicit shutdown() when sensing was ready.
+   * The controller destructor does not call the listener. Mark sensing
+   * unavailable when readiness clears. Publish the current motion state when
+   * readiness returns, even if the detector state has stayed the same.
    *
    * @param snapshot Current sensing state, including public readiness.
    */
@@ -63,13 +64,14 @@ class IRuntimeListener {
    * The debounced motion state changed.
    *
    * Edge-triggered and already filtered by `motion_on_hits` / `motion_off_hits`,
-   * so this is the hook for occupancy, relays, and notifications.
+   * so this is the hook for occupancy, relays, and notifications. If a batch
+   * of queued frames contains several transitions, only the last is reported.
+   * Its `movement_metric` and `threshold` come from the same evaluation,
+   * even when live telemetry is disabled.
    *
-   * It also fires with `MotionState::IDLE` when the Wi-Fi link drops, and that
-   * call carries `ready_to_publish == false`. A frontend that gates on that
-   * flag leaves its last published value in place across a disconnect; if
-   * your product would rather fail open, handle the
-   * not-ready edge explicitly instead of returning early.
+   * A Wi-Fi disconnect also reports `MotionState::IDLE` with
+   * `ready_to_publish == false`. Only publish motion or idle while ready.
+   * Use on_sensing_readiness_changed() to handle loss and recovery of sensing.
    *
    * @param snapshot Sensing state at the moment of the change.
    */
@@ -104,25 +106,27 @@ class IRuntimeListener {
    */
   virtual void on_detector_changed(const RuntimeSnapshot &snapshot) {}
   /**
-   * Startup calibration began; detection results are not valid yet.
+   * A Lightweight calibration cycle began. Detection results are not valid yet.
    *
-   * Lightweight only. High Accuracy keeps a fixed threshold, so it skips this
-   * callback and reports `on_calibration_finished()` with `success` true at
-   * once.
+   * Use `snapshot.calibration_id` to identify the cycle. A change of traffic
+   * source can replace a running cycle without a separate finish event.
+   * High Accuracy skips this callback and reports immediate success when
+   * resetting its threshold.
    */
   virtual void on_calibration_started(const RuntimeSnapshot &snapshot) {}
   /**
-   * Startup calibration finished.
+   * Calibration finished or was cancelled.
    *
-   * The runtime releases completed threshold calibration resources before
-   * notifying the listener.
+   * The runtime releases calibration resources before notifying the listener.
+   * Another callback may already have started a new cycle. Use the event's
+   * `calibration_id` to match a Lightweight result to its start. Check the
+   * current `ready_to_publish` separately before publishing motion.
    *
-   * @param snapshot Sensing state at completion, carrying the applied threshold.
-   * @param success false when calibration was cancelled or could not settle on
-   *        a threshold. The runtime keeps sensing with the threshold in force
-   *        before this calibration, which after a failed startup calibration
-   *        is the configured value. Treat this as a signal to surface, not a
-   *        fatal error.
+   * @param snapshot Sensing state at completion. The calibration fields
+   *        describe the current or most recent Lightweight cycle.
+   * @param success false for `CalibrationResult::FAILURE` (the previous
+   *        threshold stays in force) or `CalibrationResult::CANCELLED`
+   *        (sensing may have stopped or the detector may be changing).
    */
   virtual void on_calibration_finished(const RuntimeSnapshot &snapshot, bool success) {}
   /**

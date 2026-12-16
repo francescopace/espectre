@@ -55,35 +55,40 @@ Hardware Secure Boot, flash encryption, and hardware anti-rollback require a sep
 
 ### Package and validate
 
-Install the packaging dependencies from `requirements.txt` and Doxygen 1.18.0, and use an empty component output directory. Build the GitHub/web bundles and registry artifact from the same source revision:
+Install the packaging dependencies from `requirements.txt` and Doxygen 1.18.0, and use an empty component output directory. Set `SDK_VERSION` to the intended release tag. The following example builds the GitHub/web bundles and registry artifact from the same source revision.
 
 ```sh
 python .github/scripts/build_sdk_package.py \
-  --channel release --version 3.2.0 --release-tag 3.2.0 \
+  --channel release --version "${SDK_VERSION:?Set SDK_VERSION to the release tag}" --release-tag "$SDK_VERSION" \
   --commit "$(git rev-parse HEAD)" --output-dir .cache/sdk \
   --component-output-dir .cache/registry/espectre
 ```
 
-The packager copies an explicit set of SDK files and stamps the same version into the manifest, SDK macros, and example dependency. It also sets the version and registry in both READMEs' installation commands and the example dependency: production for the `release` channel, including prereleases, and staging for the `preview` and `develop` snapshot channels. It records the component name, version, and source commit in `sdk-metadata.json`, validates both manifests with Component Manager's Python validator, and creates the registry archive with `compote component pack`. The manifest links to the project homepage and repository root; source provenance is kept in the metadata file so the registry does not rewrite the repository link to a commit or subdirectory.
+The packager copies an explicit set of SDK files and two independent registry projects, `wifi_motion_detection` and `wifi_diagnostics`. It stamps the same version into the component manifest, SDK macros, and each project's dependency. The component and example READMEs use that version and the same registry as the dependencies. Releases and prereleases use production. The `preview` and `develop` snapshot channels use staging. It records the component name, version, and source commit in `sdk-metadata.json`, validates every manifest with Component Manager's Python validator, and creates the registry archive with `compote component pack`. The manifest links to the project homepage and repository root; source provenance is kept in the metadata file so the registry does not rewrite the repository link to a commit or subdirectory.
 
 It writes `espectre-component-<version>.tgz` and `component-inventory.json` beside the component directory. The inventory records the archive SHA-256 and every file hash. Existing GitHub/web SDK archives retain their directory layout and manifest format. Repeating a build with the same source, version, and source timestamp produces identical archives.
 
 The registry component includes an `API.md` generated from the packaged public headers and integration guide through Doxygen XML. It carries the component version and source commit, including the registry suffix for snapshots. Protocol documentation links in the README remain pinned to GitHub at the packaged source revision. The SDK guide contains its integration instructions directly and requires no website pages. The website generates its HTML API reference from its own source build and includes those pages directly in the verified Pages artifact.
 
-The verifier checks the local archive and inventory byte for byte before contacting a registry. For registry downloads and installed components, it compares every value in the root `idf_component.yml` after parsing YAML: Component Manager can reorder keys or change line wrapping when packaging an upload. Scalar types, list order, and all manifest fields must match the verified local archive. All other files retain exact SHA-256 checks, including the example manifests; added or missing files fail verification.
+The verifier checks the SHA-256 digests of the local archive and every file against the inventory before contacting a registry. For registry downloads and installed components, it compares the parsed YAML of every `idf_component.yml`, including both example manifests. Component Manager may reorder keys or change line wrapping. Scalar types, list order, and all manifest fields must match the local archive. Other packaged files require exact SHA-256 matches. The verifier ignores the installer's `.component_hash` and `CHECKSUMS.json` files and rejects other extra or missing files.
 
-To check an extracted artifact with ESP-IDF 6.1.1 in the current shell:
+To check either packaged project with the release toolchain in Docker, set `example` to `wifi_motion_detection` or `wifi_diagnostics` and run both steps from the repository root.
 
 ```sh
+consumer="$(mktemp -d)"
+target=esp32c3
+example=wifi_motion_detection
 python .github/scripts/verify_sdk_component.py prepare \
   --inventory .cache/registry/component-inventory.json \
-  --destination /tmp/espectre-sdk-check --target esp32c3 --profile all
-python .github/scripts/verify_sdk_component.py build \
+  --destination "$consumer" --example "$example" --target "$target" --profile all
+python .github/scripts/verify_sdk_component.py build --docker \
   --inventory .cache/registry/component-inventory.json \
-  --destination /tmp/espectre-sdk-check --target esp32c3
+  --destination "$consumer" --example "$example" --target "$target"
 ```
 
-Use an empty destination outside the checkout. The verifier appends the selected profile's options to the extracted example's `sdkconfig.defaults`. It also sets a dummy SSID so the linker retains the sensing startup. Configure real credentials before a hardware test. CI uses `--docker` with the pinned ESP-IDF images in the [SDK build matrix](../.github/workflows/sdk-component.yml) and mounts only the extracted consumer directory. The Native and ESPHome S2 images use the ESP-IDF ROM USB CDC console. Check Improv Serial on both images with a response longer than 64 bytes.
+Use a fresh, empty destination outside the checkout for each example, target, and ESP-IDF version. The verifier appends the selected profile's options to the extracted example's `sdkconfig.defaults` and sets a dummy SSID so the linker retains the sensing startup. The `all` profile also links a check for every optional service group. Configure real credentials before a hardware test.
+
+The verifier's `--docker` option mounts only the extracted consumer directory. To select another [pinned image](../.github/scripts/verify_sdk_component.py), add `--idf-version` to `build --docker`, for example `--idf-version 5.5.3`. For other versions, run both steps in the matching ESP-IDF environment, such as a shell inside the corresponding Docker image, and omit `--docker` and `--idf-version`.
 
 The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.16.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions. The range includes the mDNS versions that ESPHome pins: 1.14.0 in 2026.10 and 1.15.0 in 2026.11. Before raising the upper bound, build Direct with the new version and confirm that `mdns_priv_receive_action` is still called from another source file, so `--wrap` intercepts it.
 
@@ -95,11 +100,17 @@ After a final release, update `sdk_compat_commit` in the [CMake test configurati
 
 ### ESP-IDF compatibility checks
 
-Before a release, build the example with every optional service group on all six targets. Use the Docker images in the [SDK compatibility table](SDK.md#esp-idf-compatibility-validation) and any newer image in the [SDK build matrix](../.github/workflows/sdk-component.yml), then record the results in the table.
+Before a release, repeat the [packaged example check](#package-and-validate) with `--example wifi_motion_detection --profile all` for all six targets on each ESP-IDF version in the [SDK compatibility table](SDK.md#esp-idf-compatibility-validation) and any newer version in the [CI build matrix](../.github/workflows/sdk-component.yml). Use the corresponding Docker images and check the resolved ESP-IDF version in each example's `dependencies.lock`. Record the date, SDK version, and build and link results in the table. The smaller CI matrix covers selected combinations on each push.
 
-Check that resolved MQTT and mDNS versions fall within the [SDK manifest ranges](../src/cpp/idf_component.yml). Build Native and the SDK profiles `direct_mqtt_no_bundle` and `all` on ESP32-C5 when changing the MQTT dependency. Check the remaining app partition space before publishing. With ESP-IDF 6.1.1 and mDNS 1.15.1, the full SDK example on C5 left 16,864 bytes free with MQTT 1.1.0 and 15,712 bytes with MQTT 1.2.0.
+Check that resolved MQTT and mDNS versions fall within the [SDK manifest ranges](../src/cpp/idf_component.yml). Build Native and the SDK profiles `direct_mqtt_no_bundle` and `all` on ESP32-C5 when changing the MQTT dependency. Check the remaining app partition space before publishing.
+
+Each packaged example includes its own `partitions.csv` for a 2 MiB factory app on 4 MiB of flash, with no OTA slots. The SDK verifier checks each built app image and fails CI if fewer than 256 KiB (262,144 bytes) remain in the app partition. This allows an image of up to 1,835,008 bytes.
+
+The [3.2.3 example builds](SDK.md#example-build-results) passed all 24 ESP-IDF 6.1.1 combinations on 2026-12-16 with the previous 1,536,000-byte app partition. Both projects triggered size warnings on ESP32-C5 and ESP32-C6 with `--profile all`. The `minimal` builds had no size warnings. The ESP32-S2 builds also passed the Log V2 configuration check. The 2 MiB figures are estimates until both examples are rebuilt. Replace them with measured results for the release revision.
 
 These are build checks only. Before publishing, verify on hardware that the device ID stays the same after upgrading to 6.x, and check boot, Wi-Fi reconnection, sensing readiness, MQTT, and Direct on 5.5.3, on both C5 bands, and on C6. Host tests cover both SHA-256 identity backends, but not ESP-IDF's crypto drivers.
+
+The Native and ESPHome S2 images use the ESP-IDF ROM USB CDC console. Check Improv Serial on both images with a response longer than 64 bytes.
 
 ### Review workarounds when dependencies change
 
@@ -133,7 +144,7 @@ Before the first upload, the repository owner must complete these steps:
 
 1. `Prepare Build`, `Website Unit Tests`, `C++ Unit Tests`, and `Python Unit Tests` run in parallel. Preparation chooses the version, artifact names, signing mode, and publication channel.
 2. When all four pass, the ESPHome, Matter, Native, and Arduino builds, `Build SDK Package`, and `Build Traffic Generator Image` start in parallel. The image job builds the image, checks its web UI in a container, and builds the `amd64` and `arm64` OCI archive.
-3. Each firmware build then runs its dependency audit. The SDK verification builds cover the minimal package on ESP32 and ESP32-C5, each optional service alone and all of them on ESP32-C3, and the full package on the toolchains listed in [SDK compatibility validation](SDK.md#esp-idf-compatibility-validation).
+3. Each firmware build then runs its dependency audit. The [SDK build matrix](../.github/workflows/sdk-component.yml) checks minimal motion builds on ESP32, ESP32-S2 with Log V2, and ESP32-C5, and minimal diagnostics builds on ESP32-S3 and ESP32-C6. It tests individual service profiles on ESP32-C3 and Direct and MQTT together without a CA bundle on ESP32-C5. The `all` profile covers the motion example on ESP32-C3 and both examples on ESP32-C5 and ESP32-C6. Entries without an explicit ESP-IDF version use the [release toolchain](../src/python/espectre_cli/idf_container.py).
 4. When all three audits pass, the [emulator CSI replay](../tools/README.md#emulator-csi-replay) runs the ESPHome and Native images in esp-emu.
 5. `Dispatch Publication` waits for the replay, SDK verification, the Arduino builds, and the image build, then starts `cd.yml` (`workflow_dispatch`) on the same branch or tag and links it in the CI summary.
 
@@ -152,7 +163,7 @@ Registry packaging uses Component Manager 3.1.2, matching the ESP-IDF 6.1.1 cont
 
 Release tag candidates must pass the existing semantic-version and finalized-changelog checks, and their commits must be reachable from `main`, before CI can use publication signing keys. The tag run supplies the required CI checks and artifacts for both stable releases and prereleases.
 
-After `Publish SDK` succeeds, `verify-sdk` runs the same twelve-build matrix for every publication: release tags, including prereleases, use production, while branch snapshots use staging. Each build prepares the example from the validated CI package with `--package-example`, resolves the exact SDK version from the selected registry during compilation, and compares the installed version and files against the CI package. CI uses the same example with a local SDK override. A failed verification build fails the CD run.
+After `Publish SDK` succeeds, `verify-sdk` repeats the [SDK build matrix](../.github/workflows/sdk-component.yml) against production for release tags, including prereleases, and against staging for branch snapshots. One build per project downloads its standalone registry example and verifies its contents against the CI archive. The other builds use `--package-example`. All builds resolve the exact SDK version from the selected registry and compare the installed files with the CI package. Before publication, CI uses the packaged projects with a local SDK override. A failed verification build fails the CD run.
 
 ### Snapshot workflow
 
@@ -169,12 +180,12 @@ Snapshot versions:
 
 - The registry version is the `git describe` version plus `.main` or `.develop`, for example `3.0.0-rc2-4-g0150604.main`. The `preview` channel is `.main`.
 - A branch push exactly on a stable tag becomes `<tag>-0-g<short-sha>.<branch>` (such as `3.0.0-0-g0150604.main`), so it stays a prerelease; tag publication keeps the exact tag.
-- The manifest, SDK version macros, example dependency, and inventory all carry this version; the full commit is in the metadata and inventory. GitHub and website bundles keep their `git describe` version and rolling file names.
+- The manifest, SDK version macros, example dependencies, and inventory all carry this version; the full commit is in the metadata and inventory. GitHub and website bundles keep their `git describe` version and rolling file names.
 - Uploading the same version again succeeds only if the registry contents match the CI artifact.
 
 The publish job ends after the upload action confirms processing, then the shared SDK verification matrix runs against staging. Website and coverage badge publication run alongside the registry jobs after the GitHub snapshot release succeeds. A publication or registry verification failure fails that run; the originating CI retains its check results. Snapshots never upload to the production registry.
 
-To consume a snapshot, take its exact version from `component-inventory.json` in the `registry-component` artifact, and set that version and `registry_url: https://components-staging.espressif.com` on the `francescopace/espectre` dependency in your project's `idf_component.yml`. Scope this URL to the SDK dependency. The SDK manifest explicitly sets the production registry for mDNS; without that field, staging can associate transitive dependencies with its own registry, where the required versions may be unavailable. Each build checks that enabled external dependencies resolve from production.
+To consume a snapshot, take its exact version from `component-inventory.json` in the `registry-component` artifact, and set that version and `registry_url: https://components-staging.espressif.com` on the `francescopace/espectre` dependency in your project's `idf_component.yml`. Scope this URL to the SDK dependency. The SDK manifest explicitly sets the production registry for mDNS and MQTT, since staging may lack the required versions. Each build checks that enabled external dependencies resolve from production.
 
 Registry builds disable the HTTP cache inside the build container and retry for up to ten minutes if the resolver cannot yet find the exact SDK version. This covers index propagation differences between runners after the upload succeeds. Other dependency errors, compiler failures, and installed-content mismatches fail immediately.
 
@@ -206,7 +217,7 @@ For a release tag (prereleases such as `3.0.0-rc3` included):
 2. `Validate Source Run` checks the CI attempt, SDK package, and dispatch job, and checks again that the tag is on `main`.
 3. `Create Release` publishes the artifacts, signed firmware manifests, compliance bundles, registry archive, and changelog notes on GitHub. Prerelease tags stay marked as prereleases.
 4. Then, in parallel: `Publish SDK` uploads the archive built by tag CI to the **production** registry (environment `sdk-registry-production`, official Espressif action, OIDC), the website is published, the coverage badges are attached to the release, the traffic generator image is pushed, and a stable release publishes the Arduino library.
-5. The SDK verification builds all twelve consumers against production, using the published registry and the original CI artifacts.
+5. The SDK verification builds both examples against production and checks the published files against the original CI artifacts.
 
 Notes:
 
@@ -233,6 +244,10 @@ After publication, confirm that public installation succeeds and that the C3 har
 A snapshot first checks that its commit is still the branch head. A release tag that already exists must have the same index digest, or the run fails; the same digest is a successful no-op. The job uses `GITHUB_TOKEN` with `packages: write`. It runs in the same environment as the SDK upload, `sdk-registry-staging` for snapshots and `sdk-registry-production` for releases, so the same ref rules and release approval apply. The first push creates the package as private: in the package settings on GitHub, make it public and confirm that it is linked to the repository.
 
 ### Arduino library
+
+CI installs the library from its ZIP and compiles `MotionDetection` and `Diagnostics` for every supported chip and Arduino core in the [build matrix](../.github/workflows/ci.yml). The ESP32-S3 jobs also compile the two display examples.
+
+All 28 builds of the 3.2.3 development ZIP passed on 2026-12-16. Compare [flash usage](../src/cpp/frontend/arduino/README.md#example-builds-and-flash-usage) on ESP32-C5 in particular. Only `FeatherReverseTFT` produced compiler warnings, from the partition macro in the Arduino board definition.
 
 `Publish Arduino Library` copies the CI's `arduino-library` archive to [francescopace/espectre-arduino](https://github.com/francescopace/espectre-arduino), the repository that the Arduino Library Manager indexes. It does not rebuild the library. The Library Manager reads `library.properties` from the repository root and indexes every tag, whatever its name. A stable release therefore becomes one commit on `main` and one tag named after the version. A `develop` snapshot becomes a commit on the mirror's `develop` branch and no tag, after checking that its commit is still the branch head, so it never reaches the Library Manager. Prereleases and `main` snapshots are not mirrored. The mirror README adds a line that points readers back to this repository.
 

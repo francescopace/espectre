@@ -59,9 +59,9 @@ const char *runtime_config_error_message(RuntimeConfigError error);
 /**
  * A partial change to the live sensing controls.
  *
- * Each `has_*` flag marks a field to change; the others keep their value.
- * Validate the whole change before applying any field, so a request either
- * applies completely or not at all.
+ * Each `has_*` flag marks a field to change. Validate the entire update
+ * before calling any setter. If a later setter fails, earlier changes remain
+ * in effect.
  */
 struct RuntimeControlUpdate {
   bool has_detection_algorithm{false};

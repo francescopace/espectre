@@ -8,7 +8,7 @@ ESPectre adds Wi-Fi motion detection to ESP-IDF firmware. It reads Channel State
 
 | Requirement | Supported configuration |
 |-------------|-------------------------|
-| ESP-IDF | `>=5.5.3`; the repository toolchain uses 6.1.1 |
+| ESP-IDF | `>=5.5.3`. Native and Matter use 6.1.1 |
 | C++ | C++17 or later; CI builds use C++17, C++20, and C++23 |
 | Target | ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, or ESP32-C6 |
 | License | `GPL-3.0-only`, or a separate commercial license; see [Licensing](#licensing) |
@@ -19,18 +19,19 @@ For **ESP32-C5**, we recommend ESP-IDF 5.5.5 or later. On C5 revision 1.0 with U
 
 ### ESP-IDF compatibility validation
 
-On 2026-10-21 the `wifi_motion_detection` example, with all optional services enabled, built and linked with these ESP-IDF versions:
+This table tracks the packaged `wifi_motion_detection` example with all optional services enabled. The [3.2.3 example builds](#example-build-results) used ESP-IDF 6.1.1. The 5.5.3 row covers an earlier 3.2.3 development build from the same day. The October checks used an older SDK revision. A pass means the example compiled and linked. These checks predate the change to a 2 MiB app partition.
 
-| ESP-IDF image | ESP32 | ESP32-S2 | ESP32-S3 | ESP32-C3 | ESP32-C5 | ESP32-C6 |
-|---------------|-------|----------|----------|----------|----------|----------|
-| `v5.5.3` | Pass | Pass | Pass | Pass | Pass | Pass |
-| `v5.5.4` | Pass | Pass | Pass | Pass | Pass | Pass |
-| `v5.5.5` | Pass | Pass | Pass | Pass | Pass | Pass |
-| `v5.5.6` | Pass | Pass | Pass | Pass | Pass | Pass |
-| `v6.0.3` | Pass | Pass | Pass | Pass | Pass | Pass |
-| `v6.1` | Pass | Pass | Pass | Pass | Pass | Pass |
+| ESP-IDF image | Last checked | ESP32 | ESP32-S2 | ESP32-S3 | ESP32-C3 | ESP32-C5 | ESP32-C6 |
+|---------------|--------------|-------|----------|----------|----------|----------|----------|
+| `v5.5.3` | 2026-12-16 | Pass | Pass | Pass | Pass | Pass | Pass |
+| `v5.5.4` | 2026-10-21 | Pass | Pass | Pass | Pass | Pass | Pass |
+| `v5.5.5` | 2026-10-21 | Pass | Pass | Pass | Pass | Pass | Pass |
+| `v5.5.6` | 2026-10-21 | Pass | Pass | Pass | Pass | Pass | Pass |
+| `v6.0.3` | 2026-10-21 | Pass | Pass | Pass | Pass | Pass | Pass |
+| `v6.1` | 2026-10-21 | Pass | Pass | Pass | Pass | Pass | Pass |
+| `v6.1.1` | 2026-12-16 | Pass | Pass | Pass | Pass | Pass | Pass |
 
-On every push, CI builds the SDK with all optional services on ESP32-C5 with ESP-IDF 5.5.3 and on ESP32-C6 with ESP-IDF 6.1 and 6.1.1. CI also compiles the Arduino library's `MotionDetection` example on all six targets with Arduino-ESP32 3.3.13 and 4.0.0. See the [ESP-IDF compatibility checks](RELEASING.md#esp-idf-compatibility-checks).
+On each push, [CI](../.github/workflows/sdk-component.yml) builds both examples with all optional services on ESP32-C5 and ESP32-C6 using ESP-IDF 6.1.1. It also checks the motion example with all services on ESP32-C3 with 6.1.1, ESP32-C5 with 5.5.3, and ESP32-C6 with 6.1. The minimal diagnostics builds cover ESP32-S3 and ESP32-C6. See the [release checks](RELEASING.md#esp-idf-compatibility-checks) for the full matrix.
 
 On ESP32-C5 hardware, Native verified [direct VHT20 traffic on 5 GHz](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-raw-vht20-driver-compatibility) with ESP-IDF 5.5.3 through 5.5.6 and 6.1.1. Broader hardware validation of ESP-IDF 6.x is pending.
 
@@ -63,20 +64,46 @@ idf.py add-dependency --registry-url "$ESPECTRE_REGISTRY_URL" "francescopace/esp
 
 The dependency is saved in `main/idf_component.yml` and the resolved version in `dependencies.lock`. Run `idf.py update-dependencies` to move to a newer compatible version.
 
-### Try the example
+### Try the examples
 
-The registry package includes a complete project that connects to Wi-Fi and logs motion. With the same two values set:
+Choose one standalone project from the registry. Keep the version and registry URL from the previous step.
+
+- [`wifi_motion_detection`](../src/cpp/examples/wifi_motion_detection/README.md) connects to Wi-Fi and logs motion and readiness changes.
+- [`wifi_diagnostics`](../src/cpp/examples/wifi_diagnostics/README.md), available from 3.2.3, reports link quality, calibration, CSI rates, window occupancy, and queue drops every second. Start here if the station connects but sensing stays unavailable.
 
 ```sh
-idf.py create-project-from-example --registry-url "$ESPECTRE_REGISTRY_URL" "francescopace/espectre=$ESPECTRE_VERSION:wifi_motion_detection"
-cd wifi_motion_detection
+ESPECTRE_EXAMPLE=wifi_motion_detection  # or wifi_diagnostics
+idf.py create-project-from-example --registry-url "$ESPECTRE_REGISTRY_URL" "francescopace/espectre=$ESPECTRE_VERSION:$ESPECTRE_EXAMPLE"
+cd "$ESPECTRE_EXAMPLE"
 idf.py set-target esp32c3
 idf.py menuconfig
 idf.py build
 idf.py -p YOUR_PORT flash monitor
 ```
 
-Set your SSID and password under **ESPectre example** in menuconfig. The [example guide](../src/cpp/examples/wifi_motion_detection/README.md) explains how it works and what to check on the board.
+Set your SSID and password under **ESPectre example** in menuconfig. Both projects use the public SDK directly. In the diagnostics example, compare the one-second rates from `runtime.diagnostics_sample()` with the cumulative counters from `runtime.diagnostics()`. A nonzero drop count can come from an earlier interruption. Check the current drop rate before changing your loop.
+
+### Example build results
+
+Both ESP-IDF examples now use `partitions.csv` for a single **2 MiB factory app** on 4 MiB of flash, with no OTA slots. Adding the SDK as a component leaves your project's partition table unchanged. CI requires at least 256 KiB free in each ESP-IDF example it builds.
+
+All 52 builds of the 3.2.3 development packages compiled and linked on 2026-12-16. The ESP-IDF builds used the previous 1,536,000-byte app partition. These checks did not run the examples on hardware.
+
+- **ESP-IDF 6.1.1** passed all 24 builds. Both `wifi_motion_detection` and `wifi_diagnostics` built on all six chips. The `minimal` profile builds only the components the example needs. The `all` profile also links every optional service group, including mDNS 1.15.1 and MQTT 1.2.0.
+- **Arduino-ESP32 3.3.13 and 4.0.0** passed all 28 builds. On each core, `MotionDetection` and `Diagnostics` built on all six chips, and `FeatherReverseTFT` and `WaveshareTouchLCD147` built for their respective ESP32-S3 boards. See [Arduino flash usage](../src/cpp/frontend/arduino/README.md#example-builds-and-flash-usage).
+
+The table **estimates free space in bytes** by subtracting each recorded app image size from 2,097,152 bytes. The examples have not yet been rebuilt with the new layout.
+
+| Chip | Motion, `minimal` | Motion, `all` | Diagnostics, `minimal` | Diagnostics, `all` |
+|------|------------------:|--------------:|-----------------------:|-------------------:|
+| ESP32 | 1,239,920 | 768,736 | 1,238,144 | 767,072 |
+| ESP32-S2 | 1,270,080 | 794,816 | 1,268,320 | 793,136 |
+| ESP32-S3 | 1,245,632 | 770,896 | 1,243,872 | 769,216 |
+| ESP32-C3 | 1,186,192 | 676,272 | 1,184,224 | 674,384 |
+| ESP32-C5 | 1,090,688 | 574,080 | 1,088,720 | 572,192 |
+| ESP32-C6 | 1,099,280 | 580,800 | 1,097,296 | 578,912 |
+
+With the previous layout, both `all` builds triggered size warnings on **ESP32-C5 and ESP32-C6**. Run `idf.py partition-table` to check your layout and `idf.py build` to see how much space your app leaves free.
 
 ## Add sensing to your firmware
 
@@ -84,7 +111,7 @@ Set your SSID and password under **ESPectre example** in menuconfig. The [exampl
 2. Register a [log sink](#logging) if you want SDK messages. The SDK has no default logger.
 3. Initialize NVS, ESP-NETIF, and the default event loop, and create the station interface. Set up the runtime before you start the station, so it can apply its radio settings.
 4. Build a `RuntimeConfig`, call `setup()`, and keep calling `loop()` from the same task.
-5. Publish motion only while `ready_to_publish` is true. It is false during calibration and while Wi-Fi recovers.
+5. Mark the sensor unavailable when `ready_to_publish` becomes false. Publish the current motion state when it becomes true again. The state may stay the same across a gap, so waiting for the next motion change can leave the sensor unavailable.
 
 ```cpp
 #include "espectre_sdk.h"
@@ -97,25 +124,41 @@ class MotionSensor : public espectre::IRuntimeListener {
     return runtime_.set_config(config) && runtime_.setup(this);
   }
 
-  void loop() { runtime_.loop(); }
-  void shutdown() { runtime_.shutdown(); }
-
-  void on_motion_state_changed(const espectre::RuntimeSnapshot &snapshot) override {
-    if (snapshot.ready_to_publish) {
-      publish_motion(snapshot.motion_state == espectre::MotionState::MOTION);
-    }
+  void loop() {
+    runtime_.loop();
+    publish_if_changed();
   }
 
-  void on_sensing_readiness_changed(const espectre::RuntimeSnapshot &snapshot) override {
-    if (!snapshot.ready_to_publish) {
-      mark_unavailable();  // Otherwise the last published value stays in place.
-    }
+  void shutdown() {
+    runtime_.shutdown();
+    publish_if_changed();
+  }
+
+  void on_sensing_readiness_changed(const espectre::RuntimeSnapshot &) override {
+    state_changed_ = true;
+  }
+
+  void on_motion_state_changed(const espectre::RuntimeSnapshot &) override {
+    state_changed_ = true;
   }
 
  private:
-  void publish_motion(bool motion);  // Hand off to another task; do not block.
+  void publish_if_changed() {
+    // Both callbacks can fire in one loop. Publish the final state once.
+    if (!state_changed_) return;
+    state_changed_ = false;
+    const auto &snapshot = runtime_.snapshot();
+    if (snapshot.ready_to_publish) {
+      publish_motion(snapshot.motion_state == espectre::MotionState::MOTION);
+    } else {
+      mark_unavailable();
+    }
+  }
+
+  void publish_motion(bool motion);  // Hand blocking work to another task.
   void mark_unavailable();
   espectre::RuntimeFrontendController runtime_;
+  bool state_changed_{false};
 };
 ```
 
@@ -125,7 +168,7 @@ class MotionSensor : public espectre::IRuntimeListener {
 
 If your firmware already manages Wi-Fi, keep it, and check `traffic_allows_radio_work()` before reconfiguring the station and `wifi_scan_allowed()` before scanning. While such work waits, call `hold_pending_traffic_restart(true)`, and call it with `false` once the work has reached the driver. Set `wifi_scan_results_managed_externally` if your code consumes every scan result itself.
 
-If you have no Wi-Fi code yet, use `StandaloneWifiService` from `espectre_services_sdk.h`, as the example does. It needs no optional group.
+If you have no Wi-Fi code yet, use `StandaloneWifiService` from `espectre_services_sdk.h`, as both registry examples do. It needs no optional group.
 
 - Initialize NVS first. The service creates the netif and event loop and starts the driver.
 - Call `setup()` on the service, then on the runtime, then `start()` on the service. Call both `loop()` methods from one task.
@@ -155,11 +198,15 @@ Turning off A-MPDU lowers Wi-Fi throughput for the whole firmware, so OTA update
 
 Register a `LogSink` with `set_log_sink()` before setup, and check the result. It has two callbacks: `enabled(context, level, tag)` decides whether a message is formatted, and `write(context, level, tag, line, format, args)` writes it. The arguments are valid only during the call.
 
-Both callbacks must be thread-safe and must not block: they can run on your task, on service tasks, or in the CSI capture path. Do not log through ESPectre from inside a sink. Keep the sink's context alive, and replace or clear the sink only after the runtime has stopped. The example forwards to ESP-IDF logging through `esp_log_va`.
+Both callbacks must be thread-safe and nonblocking. They can run on your task, on service tasks, or in the CSI capture path. Do not log through ESPectre from inside a sink. Keep the sink's context alive, and replace or clear the sink only after the runtime has stopped. The motion detection example forwards to ESP-IDF logging through `esp_log_va`. The diagnostics example prints its own reports from the main loop.
 
 ### Arduino-style sensor
 
 `espectre::ESPectre`, from `espectre_sdk.h`, wraps `RuntimeFrontendController` in `begin()`, `loop()`, `ready()`, `motion()`, and the `onMotion()`, `onReady()`, and `onFault()` callbacks. `runtime()` returns the controller for everything else.
+
+Check `ready()` before interpreting `motion() == false` as idle. The [MotionDetection example](../src/cpp/frontend/arduino/examples/MotionDetection/MotionDetection.ino) combines both callbacks and prints the current state once after `loop()`. If a motion callback starts a new operation, the following `onReady()` still reports the original readiness change. Read `ready()` for the latest state.
+
+The [Diagnostics sketch](../src/cpp/frontend/arduino/examples/Diagnostics/Diagnostics.ino) accesses the same diagnostics through `sensor.runtime()`. It shows where to change the detector, traffic source, sample spacing, and hit counts before `begin()`.
 
 It suits Arduino-style code, including ESP-IDF projects that use Arduino as a component. Its configuration starts from the SDK defaults and does not restore saved controls. Register a [log sink](#logging) before `begin()` as usual. Without one, `begin()` uses the Arduino core's log output when the build can see it.
 
@@ -191,30 +238,31 @@ Only what these headers expose is public. Optional services also need their [cap
 
 ## Optional capability groups
 
-All groups are off by default, so the base SDK pulls in no network stack. Enable what you need under **ESPectre SDK** in menuconfig:
+The sensing runtime uses ESP-IDF Wi-Fi, ESP-NETIF, and lwIP. All optional groups are off by default. Enable the services you need under **ESPectre SDK** in menuconfig.
 
 | Menuconfig option | Adds | Pulls in |
 |-------------------|------|----------|
 | `ESPECTRE_SDK_ENABLE_MQTT` | `EspIdfMqttTransport` | Bundled `mqtt` on ESP-IDF 5.5, `espressif/mqtt` `>=1.0.0,<2.0.0` on ESP-IDF 6 |
-| `ESPECTRE_SDK_ENABLE_DIRECT` | Direct HTTP, SSE, raw CSI streaming, peer discovery, and mDNS | `esp_http_server` and `espressif/mdns` 1.12 to 1.15 |
+| `ESPECTRE_SDK_ENABLE_DIRECT` | Direct HTTP, SSE, raw CSI streaming, peer discovery, and mDNS | `esp_http_server` and `espressif/mdns` `>=1.12.0,<1.16.0` |
 | `ESPECTRE_SDK_ENABLE_PROVISIONING` | Device configuration store and Wi-Fi provisioning | Nothing extra |
 | `ESPECTRE_SDK_ENABLE_FRONTEND_SUPPORT` | Shared bootstrap, control, sysinfo, and MQTT payload helpers | Turns on provisioning |
 
-Raw CSI streaming is off by default in the Direct bridge. To offer `GET /espectre/v1/csi`, set `RuntimeDirectHttpBridgeConfig::raw_csi` to `true` before bridge setup and supply a nonzero `device_id`. Clients can check `capabilities.features.csi` for runtime support. On a target with a dedicated native USB Serial/JTAG port, `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` adds optional USB delivery to the shared Direct service. Clients select it as described in [CSI collection](API.md#csi-collection).
+Raw CSI streaming is off by default in the Direct bridge. To offer `GET /espectre/v1/csi`, set `RuntimeDirectHttpBridgeConfig::raw_csi` to `true` before bridge setup and supply a nonzero `device_id`. Clients can check `capabilities.features.csi` for runtime support. HTTP is the default delivery method.
+
+For optional USB delivery, use a chip with native USB Serial/JTAG. Select UART as the primary console, disable the secondary console, and enable `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG`. You can then enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG`. Leave the USB driver free for Direct to install when a client requests a stream. Clients check `capabilities.csi.usb_serial_jtag` and select USB as described in [CSI collection](API.md#csi-collection).
 
 Plaintext MQTT (`mqtt://`) works with the ESP-IDF certificate bundle disabled. For `mqtts://`, enable `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y` so the transport can verify the broker certificate. If the bundle is disabled, `EspIdfMqttTransport::setup()` logs an error and returns `false` for `mqtts://`.
 
-The mDNS version is pinned because discovery uses private mDNS functions. Component Manager reads these options from Kconfig (ESP-IDF 5.5 and Component Manager 2.2 or newer), so:
+The SDK limits the mDNS version range because discovery uses private mDNS functions. Component Manager 2.2 or newer reads the service selections from Kconfig on supported ESP-IDF versions.
 
 - Declare ESPectre as a direct dependency of your project.
 - Run `idf.py update-dependencies` after turning MQTT or Direct on or off.
-- If you use `COMPONENTS` or `MINIMAL_BUILD`, add `mqtt` (ESP-IDF 5) and `esp_http_server` yourself.
+- If you use `COMPONENTS` or `MINIMAL_BUILD`, include `mqtt` for MQTT on ESP-IDF 5, `esp_http_server` for Direct, and `esp_driver_usb_serial_jtag` for USB delivery.
 
 The registry page lists every optional dependency, even those a minimal build does not use.
 
 Keep these integration details in mind.
 
-- Your application owns the console. With `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` enabled, Direct installs the USB Serial/JTAG driver only when a client requests a USB stream. It rejects the stream if the driver is already in use.
 - Provisioning stores the credentials you give it, but the onboarding flow is yours; Improv Serial is not included.
 - `DirectHttpServiceConfig` allows no browser origins by default. `for_first_party_portals()` allows the official ESPectre web tools.
 - `IMqttTransport` and `IDirectHttpService` are header-only, so you can implement your own without enabling a group.
@@ -293,7 +341,11 @@ Raw CSI packet callbacks are the exception. They run in the Wi-Fi capture contex
 
 ### Errors and capabilities
 
-Check `capabilities()` after setup before you offer a control. A control method returns `false` when the value is out of range, the capability is missing, or the backend refuses, and the runtime stays unchanged. Later faults arrive through `on_runtime_fault()`. A failed calibration is not fatal: sensing continues with the current threshold.
+Check `capabilities()` after setup before you offer a control. A setter can return `false` for an invalid value, an unavailable capability, or a backend failure. Check `effective_config()` and `snapshot()` after a failure. Restoring a traffic source can restart calibration. Later faults arrive through `on_runtime_fault()`.
+
+For multi-field commands, `validate_control_update()` checks the requested values before any setter runs. If a later setter fails, earlier changes can remain in effect. Republish the resulting state when `FrontendCommandResult::changes` includes `SENSING`, even if `accepted` is false.
+
+For Lightweight, use `RuntimeSnapshot::calibration_id` to match a cycle with its completion. Check `calibration_reason` for the trigger and `calibration_result` for the outcome. A false `success` in `on_calibration_finished()` can mean `FAILURE` or `CANCELLED`. A failed calibration keeps the previous threshold. A cancellation can occur during shutdown or a detector switch. Always check `ready_to_publish` separately. See [calibration status](API.md#sensing) for the corresponding protocol fields.
 
 ### Diagnostics
 
@@ -332,7 +384,7 @@ Component Manager configures everything for you. To vendor the SDK, use the dire
 | Group | Source list | Also needs |
 |-------|-------------|------------|
 | MQTT | `ESPECTRE_RUNTIME_ESP_IDF_MQTT_SOURCES` | `mqtt` |
-| Direct | `ESPECTRE_RUNTIME_ESP_IDF_DIRECT_SOURCES` | `esp_http_server`, `mdns` and its `private_include` directory, and `ESPECTRE_RUNTIME_ESP_IDF_DIRECT_LINK_OPTIONS` |
+| Direct | `ESPECTRE_RUNTIME_ESP_IDF_DIRECT_SOURCES` | `esp_http_server`, `mdns` and its `private_include` directory, and `ESPECTRE_RUNTIME_ESP_IDF_DIRECT_LINK_OPTIONS`. Add `esp_driver_usb_serial_jtag` to `PRIV_REQUIRES` for USB delivery. |
 | Provisioning | `ESPECTRE_RUNTIME_ESP_IDF_PROVISIONING_SOURCES` | Nothing extra |
 | Frontend support | `ESPECTRE_RUNTIME_FRONTEND_SUPPORT_SOURCES` | The provisioning sources |
 
@@ -375,7 +427,7 @@ Test any change under your real workload: a higher-priority task can starve sens
 
 To vendor the sources without Component Manager, download the `.tar.gz` or `.zip` SDK assets from [GitHub Releases](https://github.com/francescopace/espectre/releases). Tagged releases are named `espectre-sdk-<version>`. The rolling [snapshot](https://github.com/francescopace/espectre/releases/tag/snapshot) release carries `espectre-sdk-preview` from `main`, and [snapshot-dev](https://github.com/francescopace/espectre/releases/tag/snapshot-dev) carries `espectre-sdk-develop` from `develop`. Each comes with an `sdk-manifest-*.json` that records the source commit and SHA-256 digests.
 
-Bundles place the SDK under `src/cpp/`; registry packages place it at the root and add the example. Both are built with your application and contain no precompiled libraries.
+Bundles place the SDK under `src/cpp/`. Registry packages place it at the root and include the [two standalone examples](#try-the-examples). Both are built with your application and contain no precompiled libraries.
 
 Registry packages also include a generated `API.md` with the full C++ reference for that version. Bundles include the header comments, `src/cpp/sdk_integration.dox`, and a stamped `src/cpp/Doxyfile`: run `doxygen src/cpp/Doxyfile` with Doxygen 1.18.0 from the bundle root to generate the reference XML in `output/xml/`.
 

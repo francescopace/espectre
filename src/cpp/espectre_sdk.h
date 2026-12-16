@@ -48,17 +48,41 @@
  *            runtime_.setup(this);
  *   }
  *
- *   void loop() { runtime_.loop(); }
- *   void shutdown() { runtime_.shutdown(); }
+ *   void loop() {
+ *     runtime_.loop();
+ *     publish_if_changed();
+ *   }
  *
- *   void on_motion_state_changed(const espectre::RuntimeSnapshot &snapshot) override {
- *     if (!snapshot.ready_to_publish) return;
- *     publish_motion(snapshot.motion_state == espectre::MotionState::MOTION);
+ *   void shutdown() {
+ *     runtime_.shutdown();
+ *     publish_if_changed();
+ *   }
+ *
+ *   void on_sensing_readiness_changed(const espectre::RuntimeSnapshot &) override {
+ *     state_changed_ = true;
+ *   }
+ *
+ *   void on_motion_state_changed(const espectre::RuntimeSnapshot &) override {
+ *     state_changed_ = true;
  *   }
  *
  *  private:
- *   void publish_motion(bool motion);  // Queue work for the application.
+ *   void publish_if_changed() {
+ *     // Both callbacks can fire in one loop. Publish the final state once.
+ *     if (!state_changed_) return;
+ *     state_changed_ = false;
+ *     const auto &snapshot = runtime_.snapshot();
+ *     if (snapshot.ready_to_publish) {
+ *       publish_motion(snapshot.motion_state == espectre::MotionState::MOTION);
+ *     } else {
+ *       mark_unavailable();
+ *     }
+ *   }
+ *
+ *   void publish_motion(bool motion);  // Hand blocking work to another task.
+ *   void mark_unavailable();
  *   espectre::RuntimeFrontendController runtime_;
+ *   bool state_changed_{false};
  * };
  * @endcode
  *

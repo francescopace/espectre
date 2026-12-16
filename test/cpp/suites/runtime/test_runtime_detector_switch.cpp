@@ -30,6 +30,7 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "csi_format.h"
+#include "core/lightweight_detector.h"
 #include "csi_traffic_fakes.h"
 #include "nvs.h"
 #include "runtime_detector_store.h"
@@ -908,6 +909,171 @@ void test_runtime_detector_switch_updates_pipeline_threshold_and_calibration(voi
   // High Accuracy resets the threshold synchronously and never starts a new
   // Lightweight calibration.
   assert_calibration(runtime.get_snapshot(), 1U, "settings_change", "cancelled");
+}
+
+namespace {
+
+struct MotionListener : DetectorListener {
+  void on_motion_state_changed(const RuntimeSnapshot &snapshot) override {
+    if (snapshot.ready_to_publish) {
+      ++changes;
+      last = snapshot;
+    }
+  }
+  unsigned changes{0};
+  RuntimeSnapshot last{};
+};
+
+void feed_motion_frame(EspIdfRuntime &runtime, bool moving, unsigned index, uint32_t spacing_us = 10000U) {
+  int8_t payload[HT20_CSI_LEN]{};
+  const float swing = moving ? 10.0f * (1.0f + std::sin(0.15f * index)) : 0.0f;
+  for (size_t j = 0; j < sizeof(payload); j += 2) {
+    payload[j] = static_cast<int8_t>(40.0f + ((j / 2) % 2 ? swing : -swing));
+  }
+  for (uint8_t bin : HT20_CENTERED_ONLY_NULL_BINS) {
+    payload[bin * 2] = 0;
+  }
+  wifi_csi_info_t info{};
+  info.buf = payload;
+  info.len = sizeof(payload);
+  set_ht20_metadata(info);
+  info.rx_ctrl.channel = 1;
+  info.rx_ctrl.rssi = -40;
+  esp_timer_mock::advance(spacing_us);
+  info.rx_ctrl.timestamp = static_cast<uint32_t>(esp_timer_mock::time_us);
+  runtime.csi_pipeline_.capture_service_.process_packet(&info);
+  runtime.loop();
+}
+
+}  // namespace
+
+void test_runtime_motion_callback_includes_the_transition_score(void) {
+  for (bool telemetry : {false, true}) {
+    esp_timer_mock::reset(10000000, 0);
+    esp_event_mock_reset();
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+    config.motion_on_hits = config.motion_off_hits = 1U;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    MotionListener listener;
+    EspIdfRuntime runtime(config, generator, ingress);
+    runtime.set_listener(&listener);
+    runtime.set_live_telemetry_enabled(telemetry);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_netif_ip_info_t ip{};
+    ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+    runtime.on_wifi_connected_(ip);
+    runtime.csi_pipeline_.traffic_filter_configured_ = false;
+
+    const auto feed_until_ready_state = [&](bool moving) {
+      const auto expected = moving ? MotionState::MOTION : MotionState::IDLE;
+      for (unsigned i = 0; i < 250; ++i) {
+        feed_motion_frame(runtime, moving, i);
+        const auto snapshot = runtime.get_snapshot();
+        if (snapshot.ready_to_publish && snapshot.motion_state == expected) {
+          return;
+        }
+      }
+    };
+    feed_until_ready_state(false);
+    TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+    TEST_ASSERT_EQUAL(0U, listener.changes);
+    // One hit makes a stale score observable on both edges.
+    for (bool moving : {true, false}) {
+      const unsigned before = listener.changes;
+      feed_until_ready_state(moving);
+      TEST_ASSERT_EQUAL(before + 1U, listener.changes);
+      TEST_ASSERT_EQUAL(moving, listener.last.motion_state == MotionState::MOTION);
+      TEST_ASSERT_EQUAL(moving, listener.last.movement_metric > listener.last.threshold);
+      TEST_ASSERT_EQUAL_FLOAT(runtime.detector_->get_motion_metric(), listener.last.movement_metric);
+    }
+    runtime.shutdown();
+  }
+}
+
+void test_runtime_motion_callback_uses_the_threshold_that_just_settled(void) {
+  for (bool telemetry : {false, true}) {
+    esp_timer_mock::reset(10000000, 0);
+    esp_event_mock_reset();
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.detection_algorithm = DetectionAlgorithm::LIGHTWEIGHT;
+    config.threshold = LIGHTWEIGHT_MAX_THRESHOLD;
+    config.motion_on_hits = 1U;
+    config.evaluation_interval_ms = 50U;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    MotionListener listener;
+    EspIdfRuntime runtime(config, generator, ingress);
+    runtime.set_listener(&listener);
+    runtime.set_live_telemetry_enabled(telemetry);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_netif_ip_info_t ip{};
+    ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+    runtime.on_wifi_connected_(ip);
+    runtime.csi_pipeline_.traffic_filter_configured_ = false;
+    // A rejected startup keeps the configured threshold and allows it to settle.
+    runtime.finish_threshold_calibration_(false);
+    const int before = listener.threshold_changes;
+    const unsigned block_packets =
+        LIGHTWEIGHT_SETTLE_BLOCK_EVALUATIONS * config.evaluation_interval_ms * config.csi_target_pps / 1000U;
+    const unsigned warmup = temporal_window_slots(config.csi_target_pps, config.window_size_ms);
+    for (unsigned i = 0; i < warmup + (LIGHTWEIGHT_SETTLE_BLOCKS - 2U) * block_packets; ++i) {
+      feed_motion_frame(runtime, false, i);
+    }
+    TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+    TEST_ASSERT_EQUAL_FLOAT(config.threshold, runtime.get_snapshot().threshold);
+    // Movement in the last two blocks can cross only the lowered threshold.
+    for (unsigned i = 0; i < 3U * block_packets && listener.changes == 0U; ++i) {
+      feed_motion_frame(runtime, true, i);
+    }
+    TEST_ASSERT_EQUAL(1U, listener.changes);
+    TEST_ASSERT_EQUAL(MotionState::MOTION, listener.last.motion_state);
+    TEST_ASSERT_TRUE(listener.last.movement_metric > listener.last.threshold);
+    TEST_ASSERT_EQUAL_FLOAT(runtime.get_snapshot().threshold, listener.last.threshold);
+    TEST_ASSERT_EQUAL_FLOAT(listener.last.threshold, listener.last_threshold);
+    TEST_ASSERT_EQUAL(before + 1, listener.threshold_changes);
+    runtime.shutdown();
+  }
+}
+
+void test_runtime_two_packets_per_second_stay_ready_until_input_expires(void) {
+  esp_timer_mock::reset(10000000, 0);
+  RuntimeConfig config;
+  config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+  config.csi_target_pps = 2U;
+  config.window_size_ms = 1000U;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  runtime.csi_pipeline_.traffic_filter_configured_ = false;
+  const uint32_t spacing_us = 1000000U / config.csi_target_pps;
+  for (unsigned i = 0; i < 3U; ++i) {
+    feed_motion_frame(runtime, false, i, spacing_us);
+  }
+  runtime.loop();
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  for (unsigned i = 0; i < 6U; ++i) {
+    // The arriving packet commits the previous one just as the older input expires.
+    feed_motion_frame(runtime, false, i, spacing_us);
+    TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+    TEST_ASSERT_EQUAL(2U, runtime.get_diagnostics().csi.occupancy_slots);
+  }
+  // The last committed sample arrived one packet interval ago.
+  esp_timer_mock::advance(spacing_us - 1U);
+  runtime.loop();
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  esp_timer_mock::advance(1);
+  runtime.loop();
+  TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(0U, runtime.get_diagnostics().csi.occupancy_slots);
+  runtime.shutdown();
 }
 
 void test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality_gap(void) {
@@ -2906,6 +3072,133 @@ void test_raw_reassociation_without_disconnect_blocks_the_old_worker(void) {
   check_raw_station_transition(WIFI_EVENT_STA_CONNECTED);
 }
 
+void test_runtime_stop_retires_diagnostics_before_notifying(void) {
+  enum class Stop { DISARM, DISCONNECT, RAW };
+  for (const Stop stop : {Stop::DISARM, Stop::DISCONNECT, Stop::RAW}) {
+    const bool disconnect = stop == Stop::DISCONNECT;
+    esp_timer_mock::reset(10000000, 0);
+    esp_event_mock_reset();
+    esp_netif_mock_reset();
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+    config.traffic_generator_mode = kSupportsWifiRaw ? TrafficGeneratorMode::WIFI_RAW : TrafficGeneratorMode::DNS;
+    DeferredTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    struct StopListener : DetectorListener {
+      explicit StopListener(EspIdfRuntime &owner) : runtime(owner) {}
+      void on_motion_state_changed(const RuntimeSnapshot &snapshot) override {
+        if (snapshot.ready_to_publish) {
+          return;
+        }
+        notified = true;
+        sample = *runtime.get_diagnostics_sample();
+        occupied = runtime.get_diagnostics().csi.occupancy_slots;
+      }
+      EspIdfRuntime &runtime;
+      RuntimeDiagnosticsSample sample{};
+      uint32_t occupied{0U};
+      bool notified{false};
+    } listener(runtime);
+    runtime.set_listener(&listener);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+    emit_station_ip();
+    runtime.loop();
+
+    // Supply a full detector window and a heartbeat without synthesizing network headers.
+    runtime.csi_pipeline_.traffic_filter_configured_ = false;
+    int8_t payload[HT20_CSI_LEN];
+    std::fill_n(payload, sizeof(payload), int8_t{20});
+    for (uint8_t bin : HT20_CENTERED_ONLY_NULL_BINS) {
+      payload[bin * 2] = payload[bin * 2 + 1] = 0;
+    }
+    wifi_csi_info_t info{};
+    info.buf = payload;
+    info.len = sizeof(payload);
+    if (!kSupportsWifiRaw) {
+      set_ht20_metadata(info);
+    }
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    info.rx_ctrl.rx_channel_estimate_info_vld = 1;
+#endif
+    info.rx_ctrl.channel = 1;
+    info.rx_ctrl.rssi = -40;
+    for (unsigned i = 0; i < 125U; ++i) {
+      esp_timer_mock::advance(10000);
+      ++generator.send_successes;
+      info.rx_ctrl.timestamp = static_cast<uint32_t>(esp_timer_mock::time_us);
+      g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
+      runtime.loop();
+    }
+    TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+    const auto accepted = runtime.get_diagnostics().csi.accepted_total;
+    const auto *sample = runtime.get_diagnostics_sample();
+    TEST_ASSERT_TRUE(sample->csi_occupancy_ratio > 0.9f);
+    TEST_ASSERT_TRUE(sample->csi_admitted_pps > 90.0f);
+    TEST_ASSERT_TRUE(sample->generator_pps > 90.0f);
+    TEST_ASSERT_EQUAL_INT8(-40, sample->wifi_rssi_dbm);
+    TEST_ASSERT_EQUAL_UINT8(1U, sample->wifi_channel);
+
+    if (stop == Stop::RAW) {
+      TEST_ASSERT_TRUE(runtime.start_raw_collection(accept_raw_packet, nullptr));
+      const auto at_start = *runtime.get_diagnostics_sample();
+      esp_timer_mock::advance(5000000);
+      runtime.loop();
+      TEST_ASSERT_EQUAL(RuntimeOperationState::RAW_COLLECTION, runtime.operation_state());
+      TEST_ASSERT_EQUAL(0U, runtime.get_diagnostics().csi.occupancy_slots);
+      for (const auto &raw : {at_start, *runtime.get_diagnostics_sample()}) {
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, raw.generator_pps);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, raw.csi_accepted_pps);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, raw.csi_admitted_pps);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, raw.csi_occupancy_ratio);
+        TEST_ASSERT_EQUAL_INT8(-40, raw.wifi_rssi_dbm);
+        TEST_ASSERT_EQUAL_UINT8(1U, raw.wifi_channel);
+      }
+      runtime.shutdown();
+      continue;
+    }
+
+    // On disconnect, the sender can keep physical capture alive past the stop notification.
+    generator.stopping = disconnect;
+    if (disconnect) {
+      emit_station_disconnect();
+    } else {
+      runtime.set_services_armed(false);
+    }
+    runtime.loop();
+    TEST_ASSERT_EQUAL(!disconnect, generator.is_quiescent());
+    TEST_ASSERT_TRUE(listener.notified);
+    TEST_ASSERT_EQUAL(0U, listener.occupied);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+    generator.stopping = false;
+    esp_timer_mock::advance(5000000);
+    runtime.loop();
+    for (const auto &stopped : {listener.sample, *runtime.get_diagnostics_sample()}) {
+      TEST_ASSERT_EQUAL_FLOAT(0.0f, stopped.generator_pps);
+      TEST_ASSERT_EQUAL_FLOAT(0.0f, stopped.csi_accepted_pps);
+      TEST_ASSERT_EQUAL_FLOAT(0.0f, stopped.csi_admitted_pps);
+      TEST_ASSERT_EQUAL_FLOAT(0.0f, stopped.csi_occupancy_ratio);
+      TEST_ASSERT_EQUAL_INT8(disconnect ? INT8_MIN : -40, stopped.wifi_rssi_dbm);
+      TEST_ASSERT_EQUAL_UINT8(disconnect ? 0U : 1U, stopped.wifi_channel);
+    }
+    TEST_ASSERT_EQUAL(accepted, runtime.get_diagnostics().csi.accepted_total);
+    if (disconnect) {
+      runtime.set_services_armed(false);
+      emit_station_ip();
+      runtime.loop();
+      TEST_ASSERT_EQUAL_INT8(g_esp_wifi_mock.current_ap_info.rssi, sample->wifi_rssi_dbm);
+      TEST_ASSERT_EQUAL_UINT8(g_esp_wifi_mock.current_ap_info.primary, sample->wifi_channel);
+    }
+    runtime.set_services_armed(true);
+    runtime.loop();
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, runtime.get_diagnostics_sample()->csi_admitted_pps);
+    TEST_ASSERT_TRUE(generator.is_running());
+    runtime.shutdown();
+  }
+}
+
 void test_runtime_reassociation_restarts_traffic_without_ip_or_channel_change(void) {
   for (const bool reports_disconnect : {false, true}) {
     esp_event_mock_reset();
@@ -3207,6 +3500,9 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_calibration_id_wrap_skips_the_uninitialized_value);
   RUN_TEST(test_traffic_source_target_support_applies_to_config_controls_persistence_and_discovery);
   RUN_TEST(test_runtime_traffic_destination_tracks_config_across_restarts_and_gateway_changes);
+  RUN_TEST(test_runtime_motion_callback_includes_the_transition_score);
+  RUN_TEST(test_runtime_motion_callback_uses_the_threshold_that_just_settled);
+  RUN_TEST(test_runtime_two_packets_per_second_stay_ready_until_input_expires);
   RUN_TEST(test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality_gap);
   RUN_TEST(test_runtime_readiness_holds_brief_coverage_dips_and_drops_on_real_loss);
   RUN_TEST(test_duplicate_ip_overflow_preserves_external_raw_collection);
@@ -3221,6 +3517,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_raw_disconnect_preserves_an_in_flight_error_and_blocks_retries);
     RUN_TEST(test_raw_reassociation_without_disconnect_blocks_the_old_worker);
   }
+  RUN_TEST(test_runtime_stop_retires_diagnostics_before_notifying);
   RUN_TEST(test_runtime_reassociation_restarts_traffic_without_ip_or_channel_change);
   RUN_TEST(test_wifi_raw_switch_preserves_ml_threshold_and_recalibrates_lightweight_only);
   RUN_TEST(test_runtime_calibration_consumes_evaluations_resets_on_gaps_and_finishes);

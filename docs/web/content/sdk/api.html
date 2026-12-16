@@ -57,10 +57,12 @@
   <p>On ESP-IDF, start from <code>make_runtime_sensing_config_from_kconfig()</code> unless you set every sensing option yourself. Call the lifecycle and control methods from one task.</p>
 
   <h2 id="optional-logging-sink">Optional logging sink</h2>
-  <p><code>LogSink</code> sends SDK messages to your own logger. Register it before setup and keep it until shutdown. Without a sink, the SDK logs nothing and skips building the messages. The sink can be called from more than one task, so its callbacks must be thread-safe, quick, non-blocking, and must not log back into the SDK. On ESP-IDF, the simplest sink passes each message to <code>esp_log_va</code>, as the SDK example and the Native and Matter firmware do.</p>
+  <p><code>LogSink</code> sends SDK messages to your own logger. Register it before setup and keep it until shutdown. Without a sink, the SDK logs nothing and skips building the messages. Callbacks can run on multiple tasks. Keep them thread-safe and nonblocking. Do not log through the SDK from a sink callback.</p>
+  <p>The <code>wifi_motion_detection</code> example forwards SDK messages to <code>esp_log_va</code>. The <code>wifi_diagnostics</code> example prints its own reports from the main loop.</p>
 
   <h2 id="errors-and-optional-controls">Errors and optional controls</h2>
-  <p>Control methods return <code>false</code> when a value is out of range, the feature is not available, the change is refused, or setup cannot allocate its memory. A rejected call changes nothing. Allocation failures are reported to the listener right away; errors that happen later arrive through <code>on_runtime_fault()</code>.</p>
+  <p>Control methods return <code>false</code> for invalid values, unavailable features, or backend failures. If validation fails, no settings change. If a later write fails, earlier changes can remain in effect. Check <code>effective_config()</code> and <code>snapshot()</code> before retrying.</p>
+  <p>Restoring the previous traffic source can restart Lightweight calibration. A failed call to <code>start_raw_collection()</code> can also cancel a calibration already in progress. The listener receives setup allocation failures and later faults through <code>on_runtime_fault()</code>.</p>
   <p>Every <code>RuntimeCapabilities</code> flag starts as false. Read <code>capabilities()</code> after setup, and offer only the controls it reports.</p>
 
   <div class="note"><strong>Raw CSI callbacks have stricter rules.</strong> Listener events arrive on your task, but the callback passed to <code>start_raw_collection()</code> runs inside the Wi-Fi driver. Keep it quick, non-blocking, and free of allocations: copy packets into a queue you allocated in advance, and process them later.</div>

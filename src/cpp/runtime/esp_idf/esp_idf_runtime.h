@@ -149,6 +149,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   void notify_calibration_finished_(bool success, bool threshold_changed);
   void refresh_csi_local_identity_(uint32_t local_ip_addr);
   void update_sensing_readiness_();
+  void clear_sensing_diagnostics_();
   void log_periodic_status_(uint32_t packets_received);
   void reset_periodic_status_logger_();
   void initialize_runtime_state_();

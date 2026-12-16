@@ -13,7 +13,7 @@
 
   <details class="page-toc">
     <summary>Sections</summary>
-    <nav aria-label="Guide sections"><strong>On this page</strong><a href="#arduino-runtime">On-device runtime</a><a href="#arduino-requirements">Requirements</a><a href="#arduino-install">Installation</a><a href="#arduino-start">First sketch</a><a href="#arduino-wifi">Wi-Fi</a><a href="#arduino-limits">Current limits</a></nav>
+    <nav aria-label="Guide sections"><strong>On this page</strong><a href="#arduino-runtime">On-device runtime</a><a href="#arduino-requirements">Requirements</a><a href="#arduino-install">Installation</a><a href="#arduino-start">First sketch</a><a href="#arduino-diagnostics">Diagnostics</a><a href="#arduino-wifi">Wi-Fi</a><a href="#arduino-build-results">Build results</a><a href="#arduino-limits">Current limits</a></nav>
   </details>
 
   <h2 id="arduino-runtime">The full runtime, in a library</h2>
@@ -21,7 +21,7 @@
   <div class="pipeline">
     <div><strong>Wi-Fi traffic</strong><span>pings to the gateway</span></div>
     <div><strong>CSI capture</strong><span>ESP-IDF runtime</span></div>
-    <div><strong>Calibration</strong><span>after each connection</span></div>
+    <div><strong>Calibration</strong><span>after each connection with Lightweight</span></div>
     <div><strong>Detection</strong><span>shared C++ detector</span></div>
     <div><strong>Callbacks</strong><span>your sketch</span></div>
   </div>
@@ -32,7 +32,7 @@
     <thead><tr><th scope="col">Requirement</th><th scope="col">Current support</th></tr></thead>
     <tbody>
       <tr><td>Board</td><td>ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, or ESP32-C6</td></tr>
-      <tr><td>Core</td><td>Arduino-ESP32 3.3 or later</td></tr>
+      <tr><td>Core</td><td>CI compiles <code>MotionDetection</code> and <code>Diagnostics</code> on all six chips with Arduino-ESP32 3.3.13 and 4.0.0. For ESP32-C5, choose a core built on ESP-IDF 5.5.3 or later so the CSI configuration includes <code>lltf_bit_mode</code>.</td></tr>
       <tr><td>Tools</td><td>Arduino IDE or Arduino CLI</td></tr>
       <tr><td>Network</td><td>A 2.4&nbsp;GHz access point that the board stays connected to, or a 5&nbsp;GHz one on ESP32-C5</td></tr>
     </tbody>
@@ -47,43 +47,76 @@ arduino-cli lib install --git-url https://github.com/francescopace/espectre-ardu
   <div class="note">ESP-IDF projects that use Arduino as a component do not need this library. Add the SDK from the ESP Component Registry and use <code>espectre::ESPectre</code>; see the <a href="/sdk/">SDK guide</a>.</div>
 
   <h2 id="arduino-start">Your first sketch</h2>
-  <p>Open <strong>File &gt; Examples &gt; ESPectre &gt; MotionDetection</strong>, set your network in <code>arduino_secrets.h</code>, and upload it. The core of the example is short:</p>
+  <p>Open <strong>File &gt; Examples &gt; ESPectre &gt; MotionDetection</strong>, set your network in <code>arduino_secrets.h</code>, and upload it. This shorter version shows how to combine motion and readiness changes.</p>
   <pre class="code"><code>#include &lt;WiFi.h&gt;
 #include &lt;ESPectre.h&gt;
+#include "arduino_secrets.h"
 
 ESPectre sensor;
+bool reportPending = false;
 
 void setup() {
   Serial.begin(115200);
   WiFi.mode(WIFI_STA);
-  WiFi.begin("your-network", "your-password");
-  sensor.onMotion([](bool motion) { Serial.println(motion ? "Motion" : "Idle"); });
-  sensor.begin();
+  WiFi.begin(SECRET_SSID, SECRET_PASSWORD);
+  sensor.onReady([](bool) { reportPending = true; });
+  sensor.onMotion([](bool) { reportPending = true; });
+  if (!sensor.begin()) Serial.println("Unable to start ESPectre");
 }
 
 void loop() {
   sensor.loop();
+  if (reportPending) {
+    reportPending = false;
+    if (!sensor.ready()) Serial.println("Sensing unavailable");
+    else Serial.println(sensor.motion() ? "Motion" : "Idle");
+  }
   delay(10);
 }</code></pre>
   <ol class="steps-list">
     <li><h3>Start Wi-Fi, then the sensor</h3><p>Call <code>begin()</code> after <code>WiFi.begin()</code>. The connection does not have to be up yet.</p></li>
     <li><h3>Call <code>loop()</code> every time</h3><p>Callbacks run inside <code>begin()</code>, <code>loop()</code>, and <code>end()</code>, so keep them short.</p></li>
-    <li><h3>Wait for calibration</h3><p>The sensor calibrates after each connection, while the room is quiet. Until then, <code>ready()</code> is false and no motion is reported.</p></li>
+    <li><h3>Wait for fresh CSI</h3><p>Keep the room quiet while the default Lightweight detector calibrates. High Accuracy skips startup calibration. Both need a valid window of recent CSI before <code>ready()</code> becomes true.</p></li>
+    <li><h3>Check readiness before reporting idle</h3><p>Losing CSI during motion can trigger <code>onMotion(false)</code> before <code>onReady(false)</code>. Read the state once after <code>sensor.loop()</code>. Motion reported again on recovery can be the same movement.</p></li>
   </ol>
+  <p>At 115200 baud, the full example shows when it is waiting for Wi-Fi, calibrating, or waiting for CSI. Once ready, it prints the current movement score and threshold with each state change. To capture the values that triggered a detector transition, read <code>sensor.movement()</code> and <code>sensor.threshold()</code> inside <code>onMotion()</code>.</p>
   <p>Two more examples show the result on a board with a display: <strong>FeatherReverseTFT</strong> for the Adafruit Feather ESP32-S3 Reverse TFT, and <strong>WaveshareTouchLCD147</strong> for the Waveshare ESP32-S3-Touch-LCD-1.47. See the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md#display-demos" target="_blank" rel="noopener">display demos</a>.</p>
+
+  <h2 id="arduino-diagnostics">Check the CSI signal</h2>
+  <p>If the board stays connected but sensing never becomes ready, open <strong>File &gt; Examples &gt; ESPectre &gt; Diagnostics</strong> in library 3.2.3 or later. Set the network in the sketch's own <code>arduino_secrets.h</code>, upload it, and open Serial Monitor at 115200 baud. Wait for a few one-second reports.</p>
+  <ul class="checklist">
+    <li>If <code>generator_pps</code> is positive but <code>callback_pps</code> stays at zero, check that the destination replies.</li>
+    <li>Compare <code>accepted_pps</code> with <code>admitted_pps</code>. Packets that pass capture checks can still arrive too close together to fill separate detector slots.</li>
+    <li>If <code>drop_pps</code> stays positive, move slow work out of the sensing loop. <code>drops_total</code> includes past drops.</li>
+  </ul>
+  <p>The <a href="https://github.com/francescopace/espectre-arduino/tree/main/examples/Diagnostics" target="_blank" rel="noopener">Diagnostics sketch</a> shows how to read the SDK through <code>sensor.runtime()</code>. Change one setting at a time before <code>begin()</code> and compare the reports with the board in the same position.</p>
 
   <h2 id="arduino-wifi">Wi-Fi</h2>
   <ul class="checklist">
+    <li>If a hotspot limits ping replies, check the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md#wi-fi" target="_blank" rel="noopener">CSI rates and traffic options</a>. Keep slow network requests out of the sensing loop.</li>
     <li>ESPectre turns Wi-Fi power save off at every connection. Do not call <code>WiFi.setSleep(true)</code> while sensing.</li>
     <li>On a mesh network, pass the BSSID and channel of the nearest access point to <code>WiFi.begin()</code>. A board joined to a distant node gets weak CSI.</li>
     <li>Arduino-ESP32 does not reconnect after some failures, such as a refused authentication. Reconnect from your sketch when <code>WiFi.status()</code> stays disconnected.</li>
   </ul>
 
+  <h2 id="arduino-build-results" data-toc-label="Build results">Check sketch size</h2>
+  <p>All 28 builds of the 3.2.3 development library compiled and linked on December 16, 2026, with Arduino CLI 1.6.0. Both sketches below built without warnings on all six chips with Arduino-ESP32 3.3.13 and 4.0.0. These checks did not run the sketches on hardware.</p>
+  <p>The default app partition held 1,310,720 bytes. Both sketches used the most space on ESP32-C5 with core 4.0.0.</p>
+  <div class="table-wrap"><table>
+    <caption class="sr-only">App partition usage across six chips and both Arduino cores</caption>
+    <thead><tr><th scope="col">Sketch</th><th scope="col">Used</th><th scope="col">Min. free</th></tr></thead>
+    <tbody>
+      <tr><td><code>Motion<wbr>Detection</code></td><td>72.21–94.25%</td><td>75,349 bytes</td></tr>
+      <tr><td><code>Diagnostics</code></td><td>72.37–94.45%</td><td>72,739 bytes</td></tr>
+    </tbody>
+  </table></div>
+  <p>Check how much space remains after adding libraries. If your sketch no longer fits, choose a larger app partition under <strong>Tools &gt; Partition Scheme</strong>.</p>
+  <p>Both <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md#example-builds-and-flash-usage" target="_blank" rel="noopener">display examples</a> also built for their respective ESP32-S3 boards on both cores. Only <code>FeatherReverseTFT</code> produced a warning, from the partition macro in the Arduino board definition.</p>
+
   <h2 id="arduino-limits">Current limits</h2>
   <ul class="checklist">
     <li>The library covers sensing only. MQTT, Direct HTTP, and provisioning are not included, so the browser tools cannot reach the board.</li>
     <li>On ESP32, the fixed transmit rate does not apply, because Arduino builds ESP-IDF with A-MPDU enabled.</li>
-    <li>The example uses most of the default 1.2&nbsp;MB app partition. Choose a larger partition scheme when your sketch adds other libraries.</li>
   </ul>
   <p>For the full API, configuration, logging, and board notes, see the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md" target="_blank" rel="noopener">Arduino library reference</a>.</p>
 

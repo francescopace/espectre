@@ -24,6 +24,8 @@
 - [x] Declare Wi-Fi CSI as RF sensing (`kRFSensing`) on the Matter occupancy sensor. Keep reporting motion through `OccupancySensing.Occupancy`.
 - [x] Report the manufacturer, model, and chip name in Matter Basic Information for community builds.
 - [x] Check [SDK source compatibility](SDK.md#versioning) in CI by compiling and running selected 3.2.2 tests against the candidate SDK.
+- [x] Help users diagnose missing CSI samples and dropped frames with the [ESP-IDF](../src/cpp/examples/wifi_diagnostics/README.md) and [Arduino](../src/cpp/frontend/arduino/README.md#diagnostics) examples.
+- [x] Check [free app space](SDK.md#example-build-results) in CI for both ESP-IDF examples, including builds with all optional services on ESP32-C5 and ESP32-C6.
 - [x] Check the ESPectre version in signed ESPHome images and show it in the web flasher.
 - [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
 - [x] Pin ESPHome 2026.12.0 in [requirements.txt](../requirements.txt), check [mDNS and MQTT compatibility](../test/python/contracts/test_ci_pipeline.py), and generate sources for all six external component examples.

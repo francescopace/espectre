@@ -168,6 +168,39 @@ void test_arduino_sensor_reports_held_motion_when_coverage_recovers(void) {
   TEST_ASSERT_EQUAL(3U, motions.size());
 }
 
+void test_arduino_sensor_preserves_ready_edge_when_motion_callback_starts_raw_collection(void) {
+  auto &backend = frontend_runtime_shim::state;
+  backend.capabilities.supports_raw_csi = true;
+  ESPectre sensor;
+  std::vector<std::string> events;
+  int motion_starts = 0;
+  sensor.onReady([&](bool ready) { events.push_back(ready ? "ready" : "not ready"); });
+  sensor.onMotion([&](bool motion) {
+    events.push_back(motion ? "motion" : "idle");
+    if (motion && ++motion_starts == 2) {
+      TEST_ASSERT_TRUE(sensor.runtime().start_raw_collection(
+          [](void *, const RawCsiPacketView &) { return true; }, nullptr));
+    }
+  });
+  TEST_ASSERT_TRUE(sensor.begin());
+  make_ready(sensor);
+  backend.last_listener->on_motion_state_changed(make_snapshot(true, true));
+
+  // Recover with motion held, then deliver the loss of readiness caused by raw collection.
+  for (bool ready : {false, true}) {
+    backend.snapshot = make_snapshot(ready, true);
+    backend.apply_snapshot_on_next_loop = true;
+    sensor.loop();
+  }
+  sensor.loop();
+  const std::vector<std::string> expected = {
+      "ready", "motion", "idle", "not ready", "motion", "ready", "idle", "not ready"};
+  TEST_ASSERT_EQUAL(expected.size(), events.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    TEST_ASSERT_EQUAL_STRING(expected[i].c_str(), events[i].c_str());
+  }
+}
+
 void test_arduino_sensor_sends_logs_to_the_core_without_a_sink(void) {
   ESPectre sensor;
   TEST_ASSERT_TRUE(sensor.begin());
@@ -240,6 +273,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_arduino_sensor_reports_motion_only_while_ready);
   RUN_TEST(test_arduino_sensor_reports_idle_when_readiness_drops_during_motion);
   RUN_TEST(test_arduino_sensor_reports_held_motion_when_coverage_recovers);
+  RUN_TEST(test_arduino_sensor_preserves_ready_edge_when_motion_callback_starts_raw_collection);
   RUN_TEST(test_arduino_sensor_sends_logs_to_the_core_without_a_sink);
   RUN_TEST(test_arduino_sensor_keeps_a_sink_registered_by_the_sketch);
   RUN_TEST(test_arduino_sensor_forwards_readiness_and_faults);

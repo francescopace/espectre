@@ -33,14 +33,19 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      SDK_EXAMPLE: ${{ matrix.example || 'wifi_motion_detection' }}
     outputs:
       publication: ${{ inputs.publication }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {name: Core ESP32, target: esp32, profile: minimal}
+          # After publication, build each standalone registry download once.
+          - {name: Core ESP32, target: esp32, profile: minimal, download_example: true}
           - {name: Core ESP32-C5, target: esp32c5, profile: minimal}
+          - {name: Diagnostics ESP32-S3, target: esp32s3, profile: minimal, example: wifi_diagnostics, download_example: true}
+          - {name: Diagnostics ESP32-C6 IDF 5.5.3, target: esp32c6, profile: minimal, example: wifi_diagnostics, idf: '5.5.3'}
           - {name: Log V2 ESP32-S2 IDF 6.1.1, target: esp32s2, profile: minimal, idf: '6.1.1'}
           - {name: Frontend ESP32-C3, target: esp32c3, profile: frontend_support}
           - {name: MQTT ESP32-C3, target: esp32c3, profile: mqtt}
@@ -51,6 +56,10 @@ jobs:
           - {name: Full ESP32-C5 IDF 5.5.3, target: esp32c5, profile: all, idf: '5.5.3'}
           - {name: Full ESP32-C6 IDF 6.1, target: esp32c6, profile: all, idf: '6.1'}
           - {name: Full ESP32-C6 IDF 6.1.1, target: esp32c6, profile: all, idf: '6.1.1'}
+          # Check both examples with every service on the two chips with the least free flash.
+          - {name: Full ESP32-C5, target: esp32c5, profile: all}
+          - {name: Full diagnostics ESP32-C5, target: esp32c5, profile: all, example: wifi_diagnostics}
+          - {name: Full diagnostics ESP32-C6, target: esp32c6, profile: all, example: wifi_diagnostics}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -67,13 +76,18 @@ jobs:
           REGISTRY_URL: ${{ inputs.registry_url }}
           SDK_TARGET: ${{ matrix.target }}
           SDK_PROFILE: ${{ matrix.profile }}
+          DOWNLOAD_EXAMPLE: ${{ matrix.download_example && inputs.registry_url != '' }}
         run: |
+          source_args=(--registry-url "$REGISTRY_URL" --package-example)
+          if [[ "$DOWNLOAD_EXAMPLE" == true ]]; then
+            source_args=(--registry-url "$REGISTRY_URL")
+          fi
           python .github/scripts/verify_sdk_component.py prepare \
             --inventory .cache/registry/component-inventory.json \
             --destination "$RUNNER_TEMP/sdk-consumer" \
-            --target "$SDK_TARGET" --profile "$SDK_PROFILE" \
-            --registry-url "$REGISTRY_URL" --package-example
-      - name: Build with ESP-IDF ${{ matrix.idf || 'release toolchain' }} and verify installation
+            --example "$SDK_EXAMPLE" --target "$SDK_TARGET" --profile "$SDK_PROFILE" \
+            "${source_args[@]}"
+      - name: Build with ESP-IDF ${{ matrix.idf || 'release toolchain' }} and verify flash space and installation
         env:
           REGISTRY_URL: ${{ inputs.registry_url }}
           SDK_TARGET: ${{ matrix.target }}
@@ -82,7 +96,7 @@ jobs:
           python .github/scripts/verify_sdk_component.py build --docker \
             --inventory .cache/registry/component-inventory.json \
             --destination "$RUNNER_TEMP/sdk-consumer" \
-            --target "$SDK_TARGET" --registry-url "$REGISTRY_URL" \
+            --example "$SDK_EXAMPLE" --target "$SDK_TARGET" --registry-url "$REGISTRY_URL" \
             ${SDK_IDF:+--idf-version "$SDK_IDF"} \
             > "$RUNNER_TEMP/sdk-build.log" 2>&1 \
             || { tail -n 100 "$RUNNER_TEMP/sdk-build.log"; exit 1; }
@@ -91,6 +105,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: registry-build-${{ inputs.registry_url != '' && 'registry' || 'local' }}-${{ matrix.target }}-${{ matrix.profile }}-${{ matrix.idf || 'release' }}-${{ github.run_attempt }}
+          name: registry-build-${{ inputs.registry_url != '' && 'registry' || 'local' }}-${{ env.SDK_EXAMPLE }}-${{ matrix.target }}-${{ matrix.profile }}-${{ matrix.idf || 'release' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk-build.log
           retention-days: 7

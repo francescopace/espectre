@@ -8,7 +8,7 @@ Your sketch keeps control of Wi-Fi and of everything else it does.
 
 ## Requirements
 
-- Arduino-ESP32 core 3.3 or later.
+- Arduino-ESP32 core. CI compiles `MotionDetection` and `Diagnostics` on all six chips with 3.3.13 and 4.0.0. For ESP32-C5, choose a core built on ESP-IDF 5.5.3 or later so the CSI configuration includes `lltf_bit_mode`.
 - ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, or ESP32-C6.
 - A 2.4 GHz access point that the board stays connected to, or a 5 GHz one on ESP32-C5.
 
@@ -29,28 +29,52 @@ Open **File > Examples > ESPectre > MotionDetection**, set your network in `ardu
 ```cpp
 #include <WiFi.h>
 #include <ESPectre.h>
+#include "arduino_secrets.h"
 
 ESPectre sensor;
+bool reportPending = false;
 
 void setup() {
   Serial.begin(115200);
   WiFi.mode(WIFI_STA);
-  WiFi.begin("your-network", "your-password");
-  sensor.onMotion([](bool motion) { Serial.println(motion ? "Motion" : "Idle"); });
-  sensor.begin();
+  WiFi.begin(SECRET_SSID, SECRET_PASSWORD);
+  sensor.onReady([](bool) { reportPending = true; });
+  sensor.onMotion([](bool) { reportPending = true; });
+  if (!sensor.begin()) Serial.println("Unable to start ESPectre");
 }
 
 void loop() {
   sensor.loop();
+  if (reportPending) {
+    reportPending = false;
+    if (!sensor.ready()) Serial.println("Sensing unavailable");
+    else Serial.println(sensor.motion() ? "Motion" : "Idle");
+  }
   delay(10);
 }
 ```
 
-Call `begin()` after `WiFi.begin()`. The connection does not have to be up yet. Call `loop()` from every Arduino loop. Callbacks run inside `begin()`, `loop()`, and `end()`, so keep them short.
+Call `begin()` after `WiFi.begin()`. The connection does not have to be up yet. Call `loop()` from every Arduino loop. Callbacks run on the sketch's task. Keep them short and send slow requests, such as HTTP notifications, from a separate task so CSI processing can keep up.
 
-The sensor calibrates after each connection. `ready()` is false until then, and `motion()` stays false while sensing is not ready. If motion is detected when sensing stops being ready, `onMotion()` reports idle first.
+The default Lightweight detector calibrates after each connection. Keep the room quiet during calibration, then move. High Accuracy skips startup calibration. Both detectors need a valid window of recent CSI before `ready()` becomes true. See the [placement guide](https://espectre.dev/guides/placement/) for where to put the board.
 
-Keep the room quiet while the sensor calibrates, then move. See the [placement guide](https://espectre.dev/guides/placement/) for where to put the board.
+During motion, losing readiness triggers `onMotion(false)` before `onReady(false)`. Treat that interval as unavailable. If motion continues, `onMotion(true)` can fire again when sensing recovers. Read both values after `sensor.loop()`. When counting arrivals or starting an idle timer, require both the previous state and the current state to be ready.
+
+The full [MotionDetection sketch](examples/MotionDetection/MotionDetection.ino) also shows whether the board is waiting for Wi-Fi, calibrating, or waiting for CSI. Once ready, it prints the current movement score and threshold on each change. For the values that triggered a detector transition, read `sensor.movement()` and `sensor.threshold()` inside `onMotion()`. If you start another operation there, `onReady()` still receives the original readiness change.
+
+## Diagnostics
+
+If the board connects but keeps waiting for CSI, open **File > Examples > ESPectre > Diagnostics** (3.2.3 or later). Set the network in this sketch's own `arduino_secrets.h`, upload it, and open Serial Monitor at 115200 baud. The [sketch](examples/Diagnostics/Diagnostics.ino) reads `sensor.runtime().diagnostics_sample()` once per second and calls `diagnostics()` for cumulative counters. Allow a few reports for rates to settle.
+
+| What you see | What to check |
+|---|---|
+| `ready=no` | Check Wi-Fi and calibration first. The sketch shows `state=n/a` until the detector has usable CSI. |
+| `generator_pps` is positive but `callback_pps` stays at zero | The board is sending traffic. Check that the destination replies. See [Wi-Fi](#wi-fi) for alternatives. |
+| `callback_pps` is high but `accepted_pps` is low | Check filtering, hardware errors, and whether the frames match the selected source. |
+| `admitted_pps` is low or `occupancy` fluctuates | Check missing slots, excess packets, and late packets. Occupancy measures how much of the detector window has usable data. |
+| `drop_pps` stays positive | Move slow work out of callbacks and the sensing loop. `drops_total` also includes past drops. |
+
+Change one setting at a time in `setup()` before `sensor.begin()`. The sketch shows how to select the detector, traffic source, sample spacing, and motion hit counts. Compare several reports at the same board position. The example leaves settings in the sketch and makes no automatic changes.
 
 ## Display demos
 
@@ -77,7 +101,7 @@ Open the example from **File > Examples > ESPectre**, set your network in `ardui
 
 The **FeatherReverseTFT** example uses the display and NeoPixel of the [Adafruit Feather ESP32-S3 Reverse TFT](https://www.adafruit.com/product/5691). It was inspired by [John Edgar Park's demo](https://github.com/jedgarpark/espectre/tree/995601b30953441531b4e90217bca990013a6036/arduino_espectre) for the same board. Choose **Tools > Board > Adafruit Feather ESP32-S3 Reverse TFT**. The NeoPixel uses the Arduino-ESP32 core.
 
-CI compiles this example, but it has not been tested on the board yet. The Waveshare example below runs the same display code and has been.
+The Feather board definition generates a partition macro containing hyphens (`ARDUINO_PARTITION_tinyuf2-partitions-4MB-noota`). Both tested cores warn about whitespace after the macro name. The sketch compiled and linked on both cores. Hardware testing on the Feather is still pending. The Waveshare example below uses the same display code and has been tested on its board.
 
 ### Waveshare ESP32-S3-Touch-LCD-1.47
 
@@ -105,6 +129,10 @@ ESPectre turns Wi-Fi power save off at every connection, because it reduces the 
 
 ESPectre sends a small stream of ping packets to the gateway to keep CSI flowing. See [traffic destination](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#traffic-destination) to choose another target.
 
+If a hotspot limits ping replies, check `sensor.runtime().diagnostics_sample()` after a few seconds. Low `csi_admitted_pps` and `csi_occupancy_ratio` indicate sparse detector input. A rising `csi_pending_frame_drop_pps` means the sketch is falling behind. The Arduino library does not count station TX or RX packets.
+
+If the gateway rarely replies, try `sensor.config().traffic_generator_mode = espectre::TrafficGeneratorMode::WIFI_RAW;` before `begin()` with `AUTO` or `LLTF` capture. ESP32-C6 does not support this mode. On any board, `DNS` is an option if a local resolver answers at the configured destination.
+
 On a mesh network, pass the BSSID and channel of the nearest access point to `WiFi.begin()`. A board joined to a distant node gets weak CSI, and detection becomes unreliable.
 
 Arduino-ESP32 retries the first connection once, and later does not reconnect after some failures, such as a refused authentication. Reconnect from your sketch when `WiFi.status()` stays disconnected. ESPectre reconnects the board on its own only after it restarts the connection to apply its radio settings.
@@ -122,7 +150,19 @@ These apply to the Arduino library, not to the ESP-IDF component.
 - The library includes sensing only. MQTT, Direct HTTP, and provisioning are not included.
 - The `traffic.tx_packets_total` and `traffic.rx_packets_total` diagnostics stay at zero.
 - On ESP32, the fixed transmit rate does not apply, because Arduino builds ESP-IDF with A-MPDU enabled.
-- The MotionDetection example uses 70–88% of the default 1.2 MB app partition, the most on ESP32-C5 and ESP32-C6. Choose a larger **Partition Scheme** when your sketch adds other libraries.
+
+## Example builds and flash usage
+
+All 28 builds of the 3.2.3 development library compiled and linked on 2026-12-16 with Arduino CLI 1.6.0. We tested Arduino-ESP32 3.3.13 and 4.0.0. On each core, `MotionDetection` and `Diagnostics` built without warnings for all six chips. We built the two display sketches for their respective ESP32-S3 boards. These checks did not run the sketches on hardware.
+
+| Sketch | App partition | Space used | Least space left |
+|--------|--------------:|-----------:|-----------------:|
+| `MotionDetection` | 1,310,720 bytes | 72.21–94.25% | 75,349 bytes |
+| `Diagnostics` | 1,310,720 bytes | 72.37–94.45% | 72,739 bytes |
+| `FeatherReverseTFT` | 2,883,584 bytes | 37.97–40.33% | 1,720,702 bytes |
+| `WaveshareTouchLCD147` | 1,310,720 bytes | 78.54–83.62% | 214,676 bytes |
+
+Both general-purpose sketches used the least space on ESP32-S2 with core 3.3.13 and the most on ESP32-C5 with core 4.0.0. Check the space left after adding libraries. If your sketch no longer fits, choose a larger app partition under **Tools > Partition Scheme**.
 
 ## Other ways to install
 

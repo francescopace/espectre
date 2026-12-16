@@ -61,7 +61,7 @@ The shared runtime defines these priorities:
 |----------------|---------|-------|
 | `CONFIG_ESPECTRE_DIRECT_HTTPD_TASK_PRIORITY` | `1` | Direct HTTP server |
 | `CONFIG_ESPECTRE_DIRECT_WORKER_TASK_PRIORITY` | `2` | Direct control responses and SSE delivery |
-| `CONFIG_ESPECTRE_RAW_WORKER_TASK_PRIORITY` | `3` | Raw CSI HTTP delivery |
+| `CONFIG_ESPECTRE_RAW_WORKER_TASK_PRIORITY` | `3` | Raw CSI delivery over HTTP or native USB |
 | `CONFIG_ESPECTRE_TRAFFIC_TASK_PRIORITY` | `1` | Managed PING or DNS traffic |
 
 Your application owns the task that calls `RuntimeFrontendController::loop()`. Select its priority as part of your scheduling policy; the SDK's task settings do not set that priority.
@@ -74,7 +74,9 @@ The Direct HTTP server defaults to priority `1` on every target. Custom integrat
 
 The built-in capture pipeline normalizes LLTF, HT, and VHT samples to `HT20_CSI_LEN`: 128 bytes containing 64 complex subcarriers. `RawCsiPacketView` exposes this normalized view. Size capture queues for the normalized payload. `RAW_CSI_MAX_PAYLOAD_BYTES` defines the separate 512-byte payload limit for stored and transmitted records.
 
-`EspIdfDirectHttpService` uses a 16-slot raw queue with 128 payload bytes per slot and sizes its send buffer for four normalized records with up to 128 payload bytes each. Using the normalized 128-byte payload in place of the 512-byte format limit saves 1,536 bytes per four-record send buffer. The service allocates raw buffers when a session starts and releases them when it stops. When a client selects USB, the service also installs the Serial/JTAG driver with a 16,384-byte TX buffer and a 256-byte RX buffer on the first batch and uninstalls it at session close.
+`EspIdfDirectHttpService` allocates raw buffers at session start and releases them at session close. The queue holds 16 samples (`ESPECTRE_RAW_CSI_QUEUE_DEPTH`) with 128 payload bytes each. The send buffer holds four normalized records (`ESPECTRE_RAW_CSI_BATCH_RECORDS`) with up to 128 payload bytes each.
+
+Direct uses HTTP by default. To offer native USB delivery on a chip with USB Serial/JTAG, select the UART console, disable the secondary console, and enable `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` and `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG`. Leave the driver free. When a client selects USB, the service installs the driver on the first batch with a 16,384-byte TX buffer and a 256-byte RX buffer, then uninstalls it at session close. See [CSI collection](https://github.com/francescopace/espectre/blob/main/docs/API.md#csi-collection) for capability checks and stream selection.
 
 The queue can overflow during a stalled send, regardless of each slot's payload capacity. Inspect `raw_csi.raw_drop_total` separately from capture-quality rejections; see [CSI.md](https://github.com/francescopace/espectre/blob/main/docs/CSI.md#capture-quality).
 
@@ -86,9 +88,11 @@ By default the config you pass is the only source of truth, and the runtime neit
 
 The runtime saves these controls under the `ESPECTRE_NVS_NAMESPACE` namespace (`espectre`) with the keys `traffic_gen`, `traffic_mac`, `csi_spacing`, `motion_on`, `motion_off`, and `detector`. The optional services keep their own settings in the same namespace. `RuntimeFrontendController::clear_persisted_overrides()` erases only the saved sensing controls, for example on a factory reset; erase the whole namespace to remove every saved ESPectre setting.
 
-The ESP-IDF runtime starts capture, traffic, and calibration immediately after connection or rearming. It observes startup traffic and attempts a receive-path refresh only if traffic continues for one second without any CSI callback. One second without observed traffic progress resets that observation. A callback suppresses recovery even when the packet is rejected by the detector; an absent or stopped external sender does not trigger recovery. This startup check is not a continuous watchdog for later traffic loss.
+The ESP-IDF runtime checks CSI reception when sensing starts or resumes, including after raw collection. It compares the CSI callback rate with traffic over one detector window of at least one second. A few stray callbacks can still leave the rate too low. A second without traffic progress resets the observation. The check ends once reception is sufficient.
 
-Recovery uses at most one asynchronous scan per sensing activation. Busy scan or connection state, or unconsumed scan results, defer the request in 500-ms intervals within a 15-second observation window. An accepted scan has a 30-second timeout. Success, failure, and timeout resume capture without repeating recovery in that activation. Disconnection, shutdown, and disarming cancel pending recovery; raw collection is not interrupted by it. Keep calling `loop()` throughout recovery.
+On ESP32-C5 at 5 GHz with `CsiCapturePolicy::AUTO` and VHT20, the runtime compares accepted CSI samples with matching replies or external UDP markers. Even with frequent callbacks, too few accepted samples over two windows can trigger recovery. Custom generators can implement `ICsiTrafficGenerator::track_csi_traffic_replies()` and `csi_traffic_reply_count()` to support this check. Generators without reply tracking keep the callback check. See [Wi-Fi and capture lifecycle](https://github.com/francescopace/espectre/blob/main/docs/CSI.md#wi-fi-and-capture-lifecycle).
+
+Recovery uses at most one asynchronous scan per check. A busy scanner, an ongoing connection, or unconsumed scan results defer the request in 500-ms intervals within a 15-second observation window. An accepted scan has a 30-second timeout. After success, failure, or timeout, the runtime resumes capture and checks reception again. If reception still falls short under sustained traffic, it reports a fault through `on_runtime_fault()` without requesting a second scan. Disconnection, shutdown, and disarming cancel pending recovery. Keep calling `loop()` throughout recovery.
 
 The SDK reserves its scanner across recovery and result cleanup; `StandaloneWifiService::request_scan()` refuses overlapping requests. By default, the runtime releases its remaining scan results on the next loop turn after completion. Independent scanners must wait until `RuntimeFrontendController::wifi_scan_allowed()` returns true before starting a scan. An idle driver does not prove result ownership: a subsequent scan can finish while its completion event is still queued.
 
@@ -116,19 +120,29 @@ Stopping managed traffic never blocks `loop()`. The generator's task leaves its 
 
 Register an optional `LogSink` before `setup()`. Do not replace or clear it until every runtime and callback source using it has shut down.
 
-High Accuracy preserves the configured or live threshold when sensing starts, Wi-Fi reconnects, or raw collection ends. Explicit recalibration and switching detectors restore the detector's default threshold. Lightweight continues to derive its threshold through startup calibration.
+@subsection integration_calibration Calibration and readiness
+
+Switching detectors restores the new detector's default threshold. High Accuracy preserves the configured or live threshold when sensing starts, Wi-Fi reconnects, or raw collection ends. Explicit recalibration restores its default threshold and calls `on_calibration_finished(snapshot, true)` inline. Only Lightweight starts a calibration cycle.
+
+Use `RuntimeSnapshot::calibration_id` to match Lightweight events. Each cycle has a new nonzero ID, a trigger in `calibration_reason`, and an outcome in `calibration_result`. A traffic change can replace a running cycle without a separate finish event. A listener can also start a new cycle before the previous completion reaches you. Read the callback snapshot for that event and `controller.snapshot()` for the latest state.
 
 Every calibration guards itself against motion. An evaluation above `BaseDetector::calibration_motion_ceiling()` restarts the calibration window and returns `calibration_packets` to zero. A recalibration on the channel, capture profile, and traffic generator mode of the last successful calibration also restarts above the live threshold when it is lower. If no full window fits within three calibration budgets, the calibration ends with `on_calibration_finished(snapshot, false)` and the threshold in force stays; after a rejected startup calibration, that is the configured threshold.
 
-A calibration spends at least its base packet budget. While `BaseDetector::startup_calibration_conclusive()` returns false once the budget is spent, the calibration continues in steps of half that budget, up to three budgets, and `calibration_target_packets` grows with each step. Lightweight's rules and bounds are in [startup threshold calibration](https://github.com/francescopace/espectre/blob/main/docs/ALGORITHMS.md#startup-threshold-calibration).
+If `BaseDetector::startup_calibration_conclusive()` returns false after the base packet budget, calibration continues in steps of half that budget, up to three budgets. Each step increases `calibration_target_packets` and keeps the same cycle ID. See [startup threshold calibration](https://github.com/francescopace/espectre/blob/main/docs/ALGORITHMS.md#startup-threshold-calibration).
+
+When `on_calibration_finished(snapshot, false)` fires, inspect `snapshot.calibration_result`. A `FAILURE` leaves the previous threshold in force. A `CANCELLED` cycle can mean sensing stopped, raw collection started, or the detector changed. Check readiness separately after either outcome.
 
 `RuntimeSnapshot::ready_to_publish` clears at once while calibrating, when sensing services or the link stop, when the newest detector input is one detector window old, and while the window refills after a history reset. Temporal admission leaves some slots empty even at the nominal packet rate, so window coverage can briefly fall under the detector's valid-slot floor while input keeps arriving. Once sensing is ready, such a dip clears readiness only if it lasts one detector window; shorter dips never reach `on_sensing_readiness_changed()` or `snapshot()`. The runtime logs every readiness transition with its reason.
 
-See [ALGORITHMS.md](https://github.com/francescopace/espectre/blob/main/docs/ALGORITHMS.md#motion-hit-filtering) for how evaluation cadence and hit filtering determine publish delay.
+The runtime measures input age from the Wi-Fi callback that received the admitted sample. Each `loop()` processes the queued frames before checking readiness, so a new sample can keep sensing ready as the previous one expires. Delayed processing cannot make an old sample fresh.
+
+If several detector transitions occur in one batch of queued frames, `on_motion_state_changed()` reports only the last one. Read `movement_metric` and `threshold` from the callback snapshot for the values used in that evaluation, even with live telemetry disabled. Later evaluations can change both values before `loop()` returns. See [motion hit filtering](https://github.com/francescopace/espectre/blob/main/docs/ALGORITHMS.md#motion-hit-filtering) for how evaluation cadence and hit filtering determine publish delay.
+
+Handle both transitions in `on_sensing_readiness_changed()`. Mark sensing unavailable when readiness clears and publish the current motion state when readiness returns. The detector can stay in the same state throughout an interruption, so `on_motion_state_changed()` alone can miss the recovery. To publish once when both callbacks fire, set a flag in each callback and read `controller.snapshot()` after `loop()` or `shutdown()` returns.
 
 @subsection integration_errors Errors
 
-The control surface reports failure through `bool` returns and never throws. Runtime-backend, temporal-sampler, and detector storage allocations are non-throwing; an allocation failure makes `setup()` return false and reports the fault synchronously to the listener. A `false` means the call was rejected or could not be applied, and the runtime is unchanged. A call returns false for one of these reasons:
+Control calls report failure by returning `false` without throwing. Check each result. The following conditions can cause a call to fail.
 
 1. The value is outside the range published in `runtime_sensing_schema.h`.
 2. The active runtime does not advertise the matching capability.
@@ -136,9 +150,9 @@ The control surface reports failure through `bool` returns and never throws. Run
 4. The backend refused the change.
 5. `setup()` could not allocate the runtime's bounded working storage.
 
-Each method's documentation lists the cases that apply to it.
+Even when manual recalibration is supported, Lightweight can refuse a request while sensing is disarmed, the traffic source is unavailable or restarting, or a previous calibration is being cancelled. Wait for sensing to resume before retrying.
 
-Asynchronous failures arrive instead through `IRuntimeListener::on_runtime_fault()`. Calibration outcome is reported by `on_calibration_finished(snapshot, success)`; a `false` there is not fatal, the runtime keeps sensing with the threshold that was in force before the calibration.
+After a failed traffic mode or active raw destination change, the runtime tries to restore the previous source. This can restart Lightweight calibration. Check `effective_config()` for settings and `snapshot()` for calibration and readiness. Handle `IRuntimeListener::on_runtime_fault()` for asynchronous failures and synchronous faults such as a failed allocation during setup.
 
 @subsection integration_capabilities Capabilities
 
@@ -146,7 +160,9 @@ Asynchronous failures arrive instead through `IRuntimeListener::on_runtime_fault
 
 @subsection integration_diagnostics Diagnostics
 
-Read `RuntimeFrontendController::diagnostics_sample()` for diagnostics. It returns the runtime's shared one-second `RuntimeDiagnosticsSample`: traffic and CSI rates plus the current link. Read the same sample across your transport adapters so their observation windows agree. It is `nullptr` before `setup()`.
+Read `RuntimeFrontendController::diagnostics_sample()` for diagnostics. It returns the runtime's shared one-second `RuntimeDiagnosticsSample` with traffic and CSI rates and the current link. Read the same sample across your transport adapters so their observation windows agree. It is `nullptr` before `setup()`.
+
+Disarming sensing, losing Wi-Fi, or starting raw CSI collection clears the sample's rates and window occupancy before listeners are notified. These values stay at zero during raw collection. The sample retains the Wi-Fi link while connected. On disconnect, `wifi_rssi_dbm` becomes `INT8_MIN` and `wifi_channel` becomes zero.
 
 `RuntimeDiagnosticsSample::csi_admitted_pps` is the detector input rate after temporal admission. `csi_accepted_pps` is the rate accepted by capture validation, before admission. Compare admitted PPS with `RuntimeConfig::csi_target_pps` together with `csi_occupancy_ratio`, callback-queue overflow, same-slot excess, missing-slot, stale, and out-of-order rates when a deployment underperforms. Occupancy is diagnostic telemetry and does not change the device send rate. [API.md](https://github.com/francescopace/espectre/blob/main/docs/API.md#diagnostics) owns the corresponding wire field names, units, and optionality.
 
@@ -174,7 +190,9 @@ When one `loop()` iteration, or the wait since the previous one, reaches 100 ms,
 
 @section integration_transport_adapters Transport adapters
 
-SDK transport adapters should pass parsed requests through `FrontendCommandEngine` and preserve the canonical distinction between requester-scoped query results and state changes published to active transports. [API.md](https://github.com/francescopace/espectre/blob/main/docs/API.md#contract-principles) owns the message fields and cross-transport semantics; [ARCHITECTURE.md](https://github.com/francescopace/espectre/blob/main/docs/ARCHITECTURE.md#shared-protocol-and-transport-services) owns command-engine and adapter placement. Pass `RuntimeFrontendController::validate_control_update()` as the engine's sensing preflight, so an `update_sensing` request applies completely or not at all.
+Pass parsed requests through `FrontendCommandEngine`. Return query results to the requester and publish state changes to active transports. See the [protocol contract](https://github.com/francescopace/espectre/blob/main/docs/API.md#contract-principles) and [transport architecture](https://github.com/francescopace/espectre/blob/main/docs/ARCHITECTURE.md#shared-protocol-and-transport-services).
+
+Pass `RuntimeFrontendController::validate_control_update()` as the engine's sensing preflight. If validation fails, the engine rejects the whole `update_sensing` request before calling any setter. After validation, the engine applies fields in order. If a setter fails, earlier changes remain in effect. Check `FrontendCommandResult::changes` even on failure.
 
 `RuntimeDirectHttpBridgeConfig::loop_time_ms_getter` optionally supplies the latest complete application loop duration in milliseconds. Measure the loop body that calls the runtime and processes application events; exclude work on other tasks and time between loop calls. If you omit the callback, selecting `loop_time_ms` returns `null`. This measurement is independent of the runtime performance-window average exposed as `loop_avg_us`.
 
@@ -270,6 +288,7 @@ Component Manager configures the registered component automatically. The followi
 
 - **Core-only CMake**: include `espectre_sources.cmake` from the SDK root, compile `ESPECTRE_CORE_SOURCES`, and add `ESPECTRE_SHARED_INCLUDE_DIRS`. No ESP-IDF runtime sources are required.
 - **Full-runtime CMake / ESP-IDF**: compile `ESPECTRE_CORE_SOURCES` and `ESPECTRE_RUNTIME_ESP_IDF_SOURCES`, then add `ESPECTRE_RUNTIME_FRONTEND_SUPPORT_SOURCES` or the per-capability Direct HTTP, MQTT, and provisioning lists only when the integration uses them. Add `ESPECTRE_SHARED_INCLUDE_DIRS` and the dependencies listed under [Optional capability groups](https://github.com/francescopace/espectre/blob/main/docs/SDK.md#optional-capability-groups). Link the target with `ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS`, and with `ESPECTRE_RUNTIME_ESP_IDF_DIRECT_LINK_OPTIONS` when it compiles the Direct sources, which also need the `private_include` directory of the `espressif__mdns` component. See @ref integration_link_wrappers for what these options change in your application.
+- For **native USB delivery** when building Direct from source lists with `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG`, add `esp_driver_usb_serial_jtag` to the component's private requirements. Include it in the component list for minimal builds as well.
 - **Vendored ESP-IDF component**: copy the SDK root to your project's `components/espectre/` directory and add `espectre` to your own component's `REQUIRES`. The sensing runtime is always built; the optional groups are opt-in under the "ESPectre SDK" menuconfig menu.
 - **Toolchain**: C++17 or later (CI builds use C++17, C++20, and C++23), ESP-IDF `>=5.5.3` for the `runtime/esp_idf` services. Native and Matter repository builds use ESP-IDF `6.1.1`.
 

@@ -310,12 +310,14 @@ void EspIdfRuntime::loop() {
     finish_threshold_calibration_(calibration_success);
   }
   loop_step_timer_.mark("calibration");
-  // Settle readiness before dispatching pipeline events, so their snapshots
-  // agree with the one the frontend controller caches after this loop.
+  // A queued frame can commit the next sample just as the previous one
+  // expires. Check freshness after admission and before notifying listeners.
+  csi_pipeline_.process_capture();
+  loop_step_timer_.mark("pipeline");
   update_sensing_readiness_();
   loop_step_timer_.mark("readiness");
-  csi_pipeline_.loop();
-  loop_step_timer_.mark("pipeline");
+  csi_pipeline_.dispatch_detector_events();
+  loop_step_timer_.mark("detector_events");
   refresh_wifi_association_from_csi_();
   // Detector-owned adaptation is a control-plane change, so keep the runtime
   // snapshot and listener event current even when high-rate live telemetry is
@@ -417,8 +419,10 @@ RuntimeDiagnosticsSnapshot EspIdfRuntime::get_diagnostics() const {
   diagnostics.csi.excess_total = csi_pipeline_.detector_excess_packets_total();
   diagnostics.csi.stale_total = csi_pipeline_.detector_stale_packets_total();
   diagnostics.csi.out_of_order_total = csi_pipeline_.detector_out_of_order_packets_total();
-  diagnostics.csi.occupancy_slots =
-      csi_pipeline_.current_detector_window_occupancy_slots(static_cast<int64_t>(monotonic_now_us()));
+  if (!capture_updates_suppressed_) {
+    diagnostics.csi.occupancy_slots =
+        csi_pipeline_.current_detector_window_occupancy_slots(static_cast<int64_t>(monotonic_now_us()));
+  }
   diagnostics.csi.window_slots = csi_pipeline_.detector_window_slots();
   diagnostics.csi.pending_frames = static_cast<uint32_t>(csi_pipeline_.pending_frame_count());
   diagnostics.csi.pending_frame_capacity =
@@ -709,6 +713,7 @@ bool EspIdfRuntime::start_raw_collection(raw_csi_packet_callback_t callback, voi
   }
 
   operation_state_.store(RuntimeOperationState::RAW_COLLECTION, std::memory_order_release);
+  clear_sensing_diagnostics_();
   cancel_calibration_(true);
   snapshot_.ready_to_publish = false;
   snapshot_.motion_state = MotionState::IDLE;
@@ -954,6 +959,9 @@ void EspIdfRuntime::on_wifi_connected_(const esp_netif_ip_info_t &ip_info) {
     wifi_rssi_dbm_ = INT8_MIN;
     wifi_channel_ = 0U;
   }
+  // The station may reconnect while sensing is disarmed or still stopping.
+  latest_diagnostics_.wifi_rssi_dbm = wifi_rssi_dbm_;
+  latest_diagnostics_.wifi_channel = wifi_channel_;
   if (!services_armed_) {
     ESPECTRE_LOGI(RUNTIME_TAG, "Wi-Fi connected, CSI services not ready to resume");
     return;
@@ -1156,7 +1164,7 @@ void EspIdfRuntime::finish_csi_receive_path_refresh_(esp_err_t result) {
 }
 
 void EspIdfRuntime::refresh_wifi_association_from_csi_() {
-  if (!wifi_ready_) return;
+  if (!wifi_ready_ || capture_updates_suppressed_) return;
   const int8_t rssi_dbm = csi_pipeline_.last_rssi_dbm();
   const uint8_t channel = csi_pipeline_.last_channel();
   if (rssi_dbm != INT8_MIN) wifi_rssi_dbm_ = rssi_dbm;
@@ -1195,10 +1203,15 @@ void EspIdfRuntime::start_sensing_services_(const esp_netif_ip_info_t &ip_info) 
   snapshot_.motion_state = MotionState::IDLE;
   snapshot_.ready_to_publish = false;
 
-  csi_pipeline_.set_motion_state_callback([this](MotionState state) {
+  csi_pipeline_.set_motion_state_callback([this](MotionState state, float movement, float threshold) {
     snapshot_.motion_state = state;
+    snapshot_.movement_metric = movement;
     if (snapshot_.ready_to_publish && listener_ != nullptr) {
-      listener_->on_motion_state_changed(get_snapshot());
+      // The threshold can settle on this very evaluation. Keep the cached
+      // threshold for the separate change notification after the batch.
+      RuntimeSnapshot event = get_snapshot();
+      event.threshold = threshold;
+      listener_->on_motion_state_changed(event);
     }
   });
   refresh_csi_local_identity_(ip_info.ip.addr);
@@ -1286,7 +1299,16 @@ void EspIdfRuntime::begin_capture_shutdown_(bool notify_listener) {
   csi_traffic_service_.stop();
   snapshot_.ready_to_publish = false;
   snapshot_.motion_state = MotionState::IDLE;
+  clear_sensing_diagnostics_();
   if (notify_listener) notify_capture_stopped_();
+}
+
+void EspIdfRuntime::clear_sensing_diagnostics_() {
+  // Heartbeats pause during raw collection and while sensing is stopped.
+  // Keep the current association, but retire the old rates and occupancy.
+  latest_diagnostics_ = {};
+  latest_diagnostics_.wifi_rssi_dbm = wifi_rssi_dbm_;
+  latest_diagnostics_.wifi_channel = wifi_channel_;
 }
 
 void EspIdfRuntime::notify_capture_stopped_() {

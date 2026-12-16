@@ -260,7 +260,7 @@
       "group": "guides",
       "pathLabel": "Arduino",
       "title": "Add ESPectre to an Arduino sketch",
-      "description": "Detect motion from Wi-Fi CSI in an Arduino-ESP32 sketch with the ESPectre library, while the sketch keeps control of Wi-Fi.",
+      "description": "Detect motion and troubleshoot Wi-Fi CSI reception with the MotionDetection and Diagnostics examples for Arduino-ESP32.",
       "staticPath": "/guides/arduino/"
     },
     {
@@ -341,7 +341,7 @@
       "group": "sdk",
       "pathLabel": "Examples",
       "title": "Examples | ESPectre",
-      "description": "Create the Wi-Fi motion detection example with idf.py, configure your board, and adapt the ESPectre runtime to your ESP-IDF application.",
+      "description": "Create the Wi-Fi motion detection or diagnostics project with idf.py, check CSI reception, and adapt the ESPectre runtime to your ESP-IDF application.",
       "staticPath": "/sdk/examples/"
     },
     {

@@ -80,10 +80,7 @@ void CsiPipeline::clear_detector_buffer() {
   pending_frames_.clear();
   live_telemetry_event_.clear();
   clear_detector_state_();
-  MotionState motion_state = MotionState::IDLE;
-  if (motion_state_event_.take(motion_state) && motion_state_callback_) {
-    motion_state_callback_(motion_state);
-  }
+  dispatch_motion_state_();
 }
 
 bool CsiPipeline::start_raw_capture(raw_csi_packet_callback_t callback, void *context) {
@@ -140,16 +137,26 @@ void CsiPipeline::request_motion_state_callback_(MotionState previous_state, Mot
   if (previous_state == current_state) {
     return;
   }
-  motion_state_event_.post(current_state);
+  // Later evaluations in this batch can change both values before dispatch.
+  motion_state_event_.post(current_state, detector_->get_motion_metric(), detector_->get_threshold());
 }
 
-void CsiPipeline::loop() {
+void CsiPipeline::dispatch_motion_state_() {
+  MotionState motion_state = MotionState::IDLE;
+  float movement = 0.0f;
+  float threshold = 0.0f;
+  if (motion_state_event_.take(motion_state, movement, threshold) && motion_state_callback_) {
+    motion_state_callback_(motion_state, movement, threshold);
+  }
+}
+
+void CsiPipeline::process_capture() {
   drain_pending_frames_();
   capture_service_.loop();
-  MotionState motion_state = MotionState::IDLE;
-  if (motion_state_event_.take(motion_state) && motion_state_callback_) {
-    motion_state_callback_(motion_state);
-  }
+}
+
+void CsiPipeline::dispatch_detector_events() {
+  dispatch_motion_state_();
   float movement = 0.0f;
   float threshold = 0.0f;
   if (live_telemetry_event_.take(movement, threshold) && live_telemetry_callback_) {
@@ -246,9 +253,8 @@ void CsiPipeline::process_pending_frame_(const PendingCsiFrame &frame) {
   // The Wi-Fi RX timestamp belongs to the MAC clock, not the esp_timer clock.
   // Measure only callback-to-loop queue age with esp_timer, then translate that
   // duration into the RX timestamp domain for the sampler's unsigned age check.
-  const uint32_t processing_time_us =
-      static_cast<uint32_t>(static_cast<uint64_t>(esp_timer_get_time()));
-  const uint32_t queue_age_us = processing_time_us - frame.callback_time_us;
+  const int64_t processing_time_us = esp_timer_get_time();
+  const uint32_t queue_age_us = static_cast<uint32_t>(processing_time_us) - frame.callback_time_us;
   const uint32_t sampler_now_us = frame.rx_ctrl.timestamp + queue_age_us;
   const bool emitted = sampler_.admit(
       frame.rx_ctrl.timestamp, true, sampler_now_us, true);
@@ -259,10 +265,14 @@ void CsiPipeline::process_pending_frame_(const PendingCsiFrame &frame) {
     apply_gap_history_reset_();
   }
   if (sampler_.selected_current()) {
-    wifi_csi_info_t info{};
-    info.rx_ctrl = frame.rx_ctrl;
-    const NormalizedCSIPayload normalized{frame.csi.data(), frame.len};
-    store_candidate_(&info, normalized);
+    // Reconstruct the selected frame's full arrival time across low-word wrap.
+    // A later frame or flush can commit it long after this loop iteration.
+    pending_candidate_.callback_time_us = processing_time_us - queue_age_us;
+    pending_candidate_.timestamp_us = frame.rx_ctrl.timestamp;
+    pending_candidate_.rssi_dbm = rssi_dbm;
+    pending_candidate_.len = frame.len;
+    std::copy_n(frame.csi.begin(), frame.len, pending_candidate_.csi.begin());
+    pending_candidate_valid_ = true;
   }
 }
 
@@ -292,26 +302,12 @@ void CsiPipeline::apply_gap_history_reset_() {
   request_motion_state_callback_(previous_state, effective_motion_state_);
 }
 
-void CsiPipeline::store_candidate_(const wifi_csi_info_t *data,
-                                   const NormalizedCSIPayload &normalized) {
-  if (data == nullptr || normalized.data == nullptr ||
-      normalized.len == 0U || normalized.len > pending_candidate_.csi.size()) {
-    pending_candidate_valid_ = false;
-    return;
-  }
-  std::copy_n(normalized.data, normalized.len, pending_candidate_.csi.begin());
-  pending_candidate_.len = normalized.len;
-  pending_candidate_.timestamp_us = data->rx_ctrl.timestamp;
-  pending_candidate_.rssi_dbm = data->rx_ctrl.rssi;
-  pending_candidate_valid_ = true;
-}
-
 void CsiPipeline::process_admitted_candidate_() {
   if (!pending_candidate_valid_ || detector_ == nullptr) {
     return;
   }
   pending_candidate_valid_ = false;
-  last_detector_input_us_ = esp_timer_get_time();
+  last_detector_input_us_ = pending_candidate_.callback_time_us;
   has_detector_input_ = true;
   const int8_t *csi_data = pending_candidate_.csi.data();
   const size_t csi_len = pending_candidate_.len;

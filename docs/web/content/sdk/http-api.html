@@ -34,7 +34,7 @@
   </table></div>
   <p>Add <code>/espectre/v1</code> before each path. The <a href="https://github.com/francescopace/espectre/blob/main/docs/API.md#resources" target="_blank" rel="noopener">API reference</a> defines every field and which firmware supports each resource.</p>
 
-  <p>When <code>/sensing</code> includes <code>calibration_id</code>, match reads and events by that ID within the current connection. <code>calibration_reason</code> explains what started the cycle. Check <code>calibration_result</code> for success and <code>ready</code> before using detector output. Older firmware reports only <code>calibrating</code> for the cycle.</p>
+  <p>When <code>/sensing</code> includes <code>calibration_id</code>, match Lightweight reads and events by that ID within the current connection. <code>calibration_reason</code> explains what started the cycle. <code>calibration_result</code> distinguishes success, failure, and cancellation. Check <code>ready</code> separately before using detector output. Older firmware reports only <code>calibrating</code> for the cycle.</p>
 
   <p>Without <code>fields</code>, diagnostics lists the available values with their types and units. Pass a URL-encoded JSON array in the <code>fields</code> query parameter to select values, or use <code>["*"]</code> for all. The response includes <code>timestamp_ms</code> and <code>uptime</code>. Missing values are <code>null</code>.</p>
   <pre class="code"><code>curl -G -H 'Origin: https://espectre.dev' \
@@ -50,6 +50,7 @@
   http://192.168.1.42:62587/espectre/v1/sensing</code></pre>
   <p>Check <code>accepted</code> and <code>code</code> in the JSON result. A successful change returns HTTP <code>200</code> for immediate work or <code>202</code> for background work or a disconnect. Either status can also carry <code>accepted: false</code> with <code>unavailable</code> or <code>internal_error</code>. Some operations return extra output in <code>data</code>.</p>
   <pre class="code"><code>{"accepted":true,"code":"ok","message":"threshold updated"}</code></pre>
+  <p>If <code>PATCH /sensing</code> fails validation, no fields change. If a write fails after validation, earlier changes can remain in effect. Read <code>GET /sensing</code> before retrying.</p>
   <p>To change motion hit counts, send <code>motion_on_hits</code> and <code>motion_off_hits</code> together. Use the inclusive range in <code>capabilities.limits.motion_hits</code>. If the device supports both fields and omits the range, use 1 through 20.</p>
   <div class="table-wrap"><table>
     <thead><tr><th>Method and path</th><th>Operation</th></tr></thead>

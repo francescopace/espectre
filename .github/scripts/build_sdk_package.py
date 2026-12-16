@@ -42,6 +42,7 @@ RUNTIME_PROTOCOL_HEADER = CPP_ROOT / "runtime" / "espectre_protocol.h"
 SDK_VERSION_HEADER = CPP_ROOT / "runtime" / "espectre_sdk_version.h"
 IDF_COMPONENT_MANIFEST = CPP_ROOT / "idf_component.yml"
 COMPONENT_NAME = "francescopace/espectre"
+SDK_EXAMPLES = ("wifi_motion_detection", "wifi_diagnostics")
 SDK_SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cpp", ".cmake"}
 OPTIONAL_SOURCE_GROUPS = (
     "ESPECTRE_RUNTIME_FRONTEND_SUPPORT_SOURCES",
@@ -523,29 +524,36 @@ def stage_registry_component(bundle_root: Path, destination: Path, version: str,
         shutil.copy2(bundle_root / name, destination / name)
     shutil.copy2(bundle_root / "docs" / "SDK.md", destination / "README.md")
     generate_registry_api(bundle_root, destination, version, source_ref)
-    example_root = CPP_ROOT / "examples" / "wifi_motion_detection"
+    # Only ship project sources. Local sdkconfig, credentials, and build
+    # directories must stay out of both the archive and the Registry examples.
     example_files = (
-        "CMakeLists.txt", "README.md", "sdkconfig.defaults",
+        "CMakeLists.txt", "README.md", "sdkconfig.defaults", "partitions.csv",
         "main/CMakeLists.txt", "main/Kconfig.projbuild", "main/idf_component.yml",
         "main/app_main.cpp",
     )
-    for relative in example_files:
-        target = destination / "examples" / "wifi_motion_detection" / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(example_root / relative, target)
     registry_url = ("https://components.espressif.com" if channel == "release"
                     else "https://components-staging.espressif.com")
-    for readme_path in (destination / "README.md", destination / "examples/wifi_motion_detection/README.md"):
+    readmes = [destination / "README.md"]
+    for project in SDK_EXAMPLES:
+        example_root = destination / "examples" / project
+        for relative in example_files:
+            target = example_root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(CPP_ROOT / "examples" / project / relative, target)
+        readmes.append(example_root / "README.md")
+        example_manifest = example_root / "main" / "idf_component.yml"
+        example = yaml.safe_load(example_manifest.read_text())
+        example["dependencies"][COMPONENT_NAME] = {"version": version, "registry_url": registry_url}
+        example_manifest.write_text(yaml.safe_dump(example, sort_keys=False), encoding="utf-8")
+        ManifestManager(example_manifest, name="main").load()
+
+    for readme_path in readmes:
         readme = readme_path.read_text(encoding="utf-8")
         for name, value in (("ESPECTRE_VERSION", version), ("ESPECTRE_REGISTRY_URL", registry_url)):
             readme, count = re.subn(rf'(?m)^{name}="[^"]+"$', f'{name}="{value}"', readme)
             if count != 1:
                 raise ValueError(f"Expected one {name} setting in {readme_path}")
         readme_path.write_text(readme, encoding="utf-8")
-    example_manifest = destination / "examples" / "wifi_motion_detection" / "main" / "idf_component.yml"
-    example = yaml.safe_load(example_manifest.read_text())
-    example["dependencies"][COMPONENT_NAME] = {"version": version, "registry_url": registry_url}
-    example_manifest.write_text(yaml.safe_dump(example, sort_keys=False), encoding="utf-8")
 
     manifest_path = destination / "idf_component.yml"
     stamp_idf_component_manifest(manifest_path, version)
@@ -561,7 +569,6 @@ def stage_registry_component(bundle_root: Path, destination: Path, version: str,
         rewrite_packaged_document(destination / name, original, destination, source_ref)
 
     ManifestManager(manifest_path, name="espectre").load()
-    ManifestManager(example_manifest, name="main").load()
     compote = [sys.executable, "-m", "idf_component_manager"]
     with tempfile.TemporaryDirectory(prefix="espectre-component-pack-") as tmp:
         subprocess.run([*compote, "component", "pack", "--name", "espectre",

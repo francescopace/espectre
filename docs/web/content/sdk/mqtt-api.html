@@ -31,6 +31,7 @@
     </tbody>
   </table></div>
   <p>Each detector evaluation produces a motion event. If delivery falls behind, the device can replace a pending event with a newer one. Use the timestamps to track decisions over time.</p>
+  <p>Check <code>ready</code> in <code>sensing</code> before using detector output. When available, <code>calibration_id</code>, <code>calibration_reason</code>, and <code>calibration_result</code> identify the current or last Lightweight cycle, its trigger, and its outcome. Discard the previous ID on reconnect. See <a href="https://github.com/francescopace/espectre/blob/main/docs/API.md#sensing" target="_blank" rel="noopener">calibration status</a>.</p>
   <p>Home Assistant uses <code>health</code> to check availability. If the device disconnects unexpectedly, the broker publishes its offline message (MQTT Last Will). There is no separate heartbeat besides MQTT keepalive.</p>
   <pre class="code"><code>mosquitto_sub -h broker.local \
   -t 'espectre/v1/devices/0123456789abcdef/#' -v</code></pre>
@@ -61,6 +62,7 @@
     </tbody>
   </table></div>
   <p>For <code>update_sensing</code>, check the advertised <code>fields</code>. Send <code>motion_on_hits</code> and <code>motion_off_hits</code> together, within <code>capabilities.limits.motion_hits</code>. If the device accepts both fields and omits the range, use 1 through 20.</p>
+  <p>If validation fails, no fields change. If a write fails after validation, earlier changes can remain in effect. Check the latest <code>sensing</code> message before retrying.</p>
   <p>A command can be at most 2,048 bytes. A command outside the MQTT list returns <code>accepted: false</code> with code <code>forbidden</code>. An operation this firmware leaves out of its capabilities returns <code>unsupported</code>. Other errors use the same codes as HTTP.</p>
 
   <h2 id="what-needs-direct-http" data-toc-label="HTTP only">What needs Direct HTTP</h2>

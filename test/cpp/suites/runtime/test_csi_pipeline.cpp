@@ -285,7 +285,7 @@ void test_csi_pipeline_disable_preserves_stable_callbacks_for_reenable(void) {
 
     int motion_callback_count = 0;
     int live_telemetry_callback_count = 0;
-    manager.set_motion_state_callback([&](MotionState) {
+    manager.set_motion_state_callback([&](MotionState, float, float) {
         motion_callback_count++;
     });
     manager.set_live_telemetry_callback([&](float, float) {
@@ -516,7 +516,7 @@ void test_csi_pipeline_motion_state_callback_fires_before_periodic_publish(void)
     MotionState last_motion_state = MotionState::IDLE;
     int periodic_callback_count = 0;
     manager.set_live_telemetry_callback([](float, float) {});
-    manager.set_motion_state_callback([&](MotionState state) {
+    manager.set_motion_state_callback([&](MotionState state, float, float) {
         motion_callback_count++;
         last_motion_state = state;
     });
@@ -550,7 +550,7 @@ void test_csi_pipeline_motion_state_callback_does_not_repeat_without_new_edge(vo
 
     int motion_callback_count = 0;
     manager.set_live_telemetry_callback([](float, float) {});
-    manager.set_motion_state_callback([&](MotionState) {
+    manager.set_motion_state_callback([&](MotionState, float, float) {
         motion_callback_count++;
     });
 
@@ -565,6 +565,52 @@ void test_csi_pipeline_motion_state_callback_does_not_repeat_without_new_edge(vo
     TEST_ASSERT_EQUAL(1, motion_callback_count);
 }
 
+void test_csi_pipeline_reports_the_last_transition_with_its_own_score_and_threshold(void) {
+    struct BatchDetector : TransitionDetectorMock {
+        bool is_ready() const override { return true; }
+        void update_state() override {
+            ++evaluations;
+            // MOTION, then IDLE, then a different score and threshold while still IDLE.
+            current_metric_ = evaluations == 1 ? 0.75f : 0.0625f * evaluations;
+            set_threshold(0.125f * evaluations);
+            state_ = current_metric_ > get_threshold() ? MotionState::MOTION : MotionState::IDLE;
+        }
+        int evaluations{0};
+    } detector;
+    CsiPipeline manager;
+    manager.init(&detector, &g_wifi_mock);
+    manager.set_evaluation_interval_ms(10);
+    manager.set_motion_hit_thresholds(1, 1);
+    int calls = 0;
+    MotionState reported_state = MotionState::MOTION;
+    float reported_score = 0.0f;
+    float reported_threshold = 0.0f;
+    manager.set_motion_state_callback([&](MotionState state, float score, float threshold) {
+        ++calls;
+        reported_state = state;
+        reported_score = score;
+        reported_threshold = threshold;
+    });
+    TEST_ASSERT_EQUAL(ESP_OK, manager.enable());
+
+    // Queue one batch. The first admitted sample starts the clock and the last frame
+    // closes the preceding slot, so three evaluations run before callback delivery.
+    int8_t csi_buf[128];
+    wifi_csi_info_t info{};
+    fill_valid_csi_info_(&info, csi_buf);
+    for (uint32_t i = 0; i < 5U; ++i) {
+        info.rx_ctrl.timestamp = 1000000U + i * 10000U;
+        g_wifi_mock.trigger_callback(&info);
+    }
+    manager.loop();
+
+    TEST_ASSERT_EQUAL(3, detector.evaluations);
+    TEST_ASSERT_EQUAL(1, calls);
+    TEST_ASSERT_EQUAL(MotionState::IDLE, reported_state);
+    TEST_ASSERT_EQUAL_FLOAT(0.125f, reported_score);
+    TEST_ASSERT_EQUAL_FLOAT(0.25f, reported_threshold);
+}
+
 void test_csi_pipeline_clear_detector_buffer_publishes_idle_edge(void) {
     TransitionDetectorMock detector;
     CsiPipeline manager;
@@ -575,7 +621,7 @@ void test_csi_pipeline_clear_detector_buffer_publishes_idle_edge(void) {
     int motion_callback_count = 0;
     MotionState last_motion_state = MotionState::IDLE;
     manager.set_live_telemetry_callback([](float, float) {});
-    manager.set_motion_state_callback([&](MotionState state) {
+    manager.set_motion_state_callback([&](MotionState state, float, float) {
         motion_callback_count++;
         last_motion_state = state;
     });
@@ -602,7 +648,7 @@ void test_csi_pipeline_motion_state_callback_honors_motion_on_hits(void) {
     int motion_callback_count = 0;
     MotionState last_motion_state = MotionState::IDLE;
     manager.set_live_telemetry_callback([](float, float) {});
-    manager.set_motion_state_callback([&](MotionState state) {
+    manager.set_motion_state_callback([&](MotionState state, float, float) {
         motion_callback_count++;
         last_motion_state = state;
     });
@@ -636,7 +682,7 @@ void test_csi_pipeline_motion_state_callback_honors_motion_off_hits(void) {
     int motion_callback_count = 0;
     MotionState last_motion_state = MotionState::IDLE;
     manager.set_live_telemetry_callback([](float, float) {});
-    manager.set_motion_state_callback([&](MotionState state) {
+    manager.set_motion_state_callback([&](MotionState state, float, float) {
         motion_callback_count++;
         last_motion_state = state;
     });
@@ -669,7 +715,7 @@ void test_csi_pipeline_not_ready_evaluations_hold_the_motion_state(void) {
         telemetry_count++;
         last_metric = metric;
     });
-    manager.set_motion_state_callback([&](MotionState state) {
+    manager.set_motion_state_callback([&](MotionState state, float, float) {
         motion_callback_count++;
         last_motion_state = state;
     });
@@ -940,7 +986,7 @@ void test_csi_pipeline_live_telemetry_callback_does_not_force_every_packet_evalu
     manager.set_live_telemetry_callback([&](float, float) {
         live_telemetry_callback_count++;
     });
-    manager.set_motion_state_callback([&](MotionState) {
+    manager.set_motion_state_callback([&](MotionState, float, float) {
         motion_callback_count++;
     });
 
@@ -1552,6 +1598,44 @@ void test_csi_pipeline_measures_queue_age_in_the_callback_clock_domain(void) {
     }
 }
 
+void test_csi_pipeline_freshness_follows_the_selected_frame_across_a_loop_stall(void) {
+    LightweightDetector detector(50, 1.0f);
+    CsiPipeline manager;
+    manager.init(&detector, &g_wifi_mock);
+    TEST_ASSERT_TRUE(manager.set_segmentation_window_size_ms(1000U));
+    TEST_ASSERT_EQUAL(ESP_OK, manager.enable(nullptr));
+
+    int8_t csi_buf[128] = {0};
+    wifi_csi_info_t info{};
+    fill_valid_csi_info_(&info, csi_buf);
+    // The low word of esp_timer wraps during the stall. The MAC clock has an unrelated origin.
+    esp_timer_mock::reset(static_cast<int64_t>(UINT32_MAX) - 100000, 0);
+    info.rx_ctrl.timestamp = 3000000000U;
+    g_wifi_mock.trigger_callback(&info);
+    for (uint32_t delta_us : {7000U, 3000U, 10000U}) {
+        esp_timer_mock::advance(delta_us);
+        info.rx_ctrl.timestamp += delta_us;
+        g_wifi_mock.trigger_callback(&info);
+    }
+    esp_timer_mock::advance(880000);
+    manager.loop();
+
+    // The 10 ms candidate replaced the 7 ms one. Its age starts at 10 ms,
+    // not when the 20 ms frame closed its slot or the loop resumed at 900 ms.
+    TEST_ASSERT_EQUAL(2U, manager.detector_admitted_packets_total());
+    esp_timer_mock::advance(109999);
+    TEST_ASSERT_TRUE(manager.has_current_detector_input(esp_timer_mock::time_us));
+    esp_timer_mock::advance(1);
+    TEST_ASSERT_FALSE(manager.has_current_detector_input(esp_timer_mock::time_us));
+    TEST_ASSERT_EQUAL(0U, manager.current_detector_window_occupancy_slots(esp_timer_mock::time_us));
+
+    TEST_ASSERT_TRUE(manager.flush_pending_candidate());
+    TEST_ASSERT_TRUE(manager.has_current_detector_input(esp_timer_mock::time_us));
+    esp_timer_mock::advance(10000);
+    TEST_ASSERT_FALSE(manager.has_current_detector_input(esp_timer_mock::time_us));
+    manager.disable();
+}
+
 namespace {
 
 struct CallbackRefillProbe {
@@ -1666,7 +1750,12 @@ void test_csi_pipeline_reports_an_empty_window_once_input_goes_stale(void) {
     TEST_ASSERT_EQUAL(1U, manager.detector_window_occupancy_slots());
     TEST_ASSERT_EQUAL(0U, manager.current_detector_window_occupancy_slots(esp_timer_mock::time_us));
 
+    // The first new frame only commits the stale candidate. Its own slot
+    // must close before a fresh input can restore occupancy.
     csi_info.rx_ctrl.timestamp = 1020000U;
+    manager.process_packet(&csi_info);
+    TEST_ASSERT_EQUAL(0U, manager.current_detector_window_occupancy_slots(esp_timer_mock::time_us));
+    csi_info.rx_ctrl.timestamp = 1030000U;
     manager.process_packet(&csi_info);
     TEST_ASSERT_TRUE(manager.current_detector_window_occupancy_slots(esp_timer_mock::time_us) > 0U);
 
@@ -1885,6 +1974,7 @@ int process(void) {
     RUN_TEST(test_csi_pipeline_filters_non_ht20_phy);
     RUN_TEST(test_csi_pipeline_motion_state_callback_fires_before_periodic_publish);
     RUN_TEST(test_csi_pipeline_motion_state_callback_does_not_repeat_without_new_edge);
+    RUN_TEST(test_csi_pipeline_reports_the_last_transition_with_its_own_score_and_threshold);
     RUN_TEST(test_csi_pipeline_clear_detector_buffer_publishes_idle_edge);
     RUN_TEST(test_csi_pipeline_motion_state_callback_honors_motion_on_hits);
     RUN_TEST(test_csi_pipeline_not_ready_evaluations_hold_the_motion_state);
@@ -1924,6 +2014,7 @@ int process(void) {
     RUN_TEST(test_csi_pipeline_lltf20_normalizes_all_ht_layouts_before_detector);
     RUN_TEST(test_csi_pipeline_imputes_invalid_classic_tone_only_for_detector);
     RUN_TEST(test_csi_pipeline_measures_queue_age_in_the_callback_clock_domain);
+    RUN_TEST(test_csi_pipeline_freshness_follows_the_selected_frame_across_a_loop_stall);
     RUN_TEST(test_csi_pipeline_loop_defers_callback_refill_to_next_iteration);
     
     // Clear buffer test

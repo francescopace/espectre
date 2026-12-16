@@ -103,6 +103,9 @@ class RuntimeFrontendController : private IRuntimeListener {
    *
    * The recommended way to read diagnostics. The sample is owned by the
    * runtime and shared by every reader. Returns `nullptr` before `setup()`.
+   * Disarming sensing, losing Wi-Fi, or starting raw CSI collection clears
+   * the rates and window occupancy immediately.
+   * Link information remains available while the station stays connected.
    */
   const RuntimeDiagnosticsSample *diagnostics_sample() const;
   /**
@@ -242,26 +245,29 @@ class RuntimeFrontendController : private IRuntimeListener {
    * @param motion_on_hits Consecutive above-threshold evaluations to report
    *        motion. Higher trades latency for fewer false positives.
    * @param motion_off_hits Consecutive below-threshold evaluations to clear it.
-   * @return false when either value is out of range, or when the runtime is up
-   *         and does not advertise
-   *         `RuntimeCapabilities::supports_runtime_motion_hits_updates`.
+   * @return false if either count is outside 1 through
+   *         `effective_config().motion_hits_max`, live updates are unavailable,
+   *         raw collection is active, or persistence fails.
    */
   bool set_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_hits);
   /**
    * Change how the device gets CSI traffic: one of the internal generator
    * modes, or `TrafficGeneratorMode::EXTERNAL_HOST` to listen for another host.
    *
-   * @return false when the mode is invalid or unsupported on this target, or
-   *         when the runtime is up and does not advertise
-   *         `RuntimeCapabilities::supports_traffic_control`.
+   * If applying or saving the mode fails, the runtime tries to restore
+   * the previous traffic source. This can restart Lightweight calibration.
+   *
+   * @return false if the mode is invalid, the target or capture profile
+   *         does not support it, or the backend cannot apply or save it.
    */
   bool set_traffic_generator_mode(TrafficGeneratorMode mode);
   /**
    * Set auto or a unicast raw destination, stored with lower-case hex digits.
    * While the runtime runs, rejects this station's MAC, restarts active raw
-   * traffic, and persists when enabled. Before setup, the MAC is only checked
-   * for format; if it names this station, raw traffic logs an error and does
-   * not start.
+   * traffic, and persists when enabled. Restoring the previous destination
+   * after a failed change can restart Lightweight calibration. Before setup,
+   * only the MAC format is checked. If it names this station, raw traffic
+   * logs an error and does not start.
    */
   bool set_traffic_generator_target_mac(const std::string &target);
   /**
@@ -269,8 +275,8 @@ class RuntimeFrontendController : private IRuntimeListener {
    * It applies to later packets from every traffic source, without clearing
    * the detector window. Persists when enabled.
    *
-   * @return false when the rule is invalid, or when the runtime is up and
-   *         does not advertise `RuntimeCapabilities::supports_csi_sample_spacing`.
+   * @return false if the rule is invalid, live updates are unavailable,
+   *         raw collection is active, or persistence fails.
    */
   bool set_csi_sample_spacing(TemporalCsiSpacing spacing);
   /**
@@ -279,9 +285,9 @@ class RuntimeFrontendController : private IRuntimeListener {
    * The threshold follows the detector: the controller adopts the new
    * detector's threshold rather than carrying the old value across scales.
    *
-   * @return false for an unknown algorithm, or when the runtime is up and does
-   *         not advertise
-   *         `RuntimeCapabilities::supports_runtime_detector_selection`.
+   * @return false for an unknown algorithm, when live selection is unavailable,
+   *         during raw collection or a cancellation callback, or if allocation
+   *         or persistence fails.
    */
   bool set_detection_algorithm(DetectionAlgorithm algorithm);
   /**
@@ -291,23 +297,27 @@ class RuntimeFrontendController : private IRuntimeListener {
    * result, so a threshold is checked against the detector the same update
    * selects, and a traffic generator mode against this chip and the CSI
    * capture policy. Once the runtime is up, it also rejects fields whose
-   * capability is not advertised and any change during raw collection. Call
-   * it before the individual setters to apply a request completely or not at
-   * all; a setter can still fail afterwards when the backend refuses, for
-   * example on an allocation or NVS failure.
+   * capability is not advertised and any change during raw collection.
+   * This check does not change the runtime. Check each subsequent setter
+   * too. An allocation or NVS failure can stop a sequence of changes
+   * without undoing earlier successful setters.
    *
    * @param update Fields to change.
    * @param message Receives the reason on failure. May be `nullptr`.
-   * @return true when every setter in `update` is expected to succeed.
+   * @return true when the combined update passes validation.
    */
   bool validate_control_update(const RuntimeControlUpdate &update, std::string *message = nullptr) const;
   /**
-   * Restart startup calibration.
+   * Request a Lightweight calibration or reset the High Accuracy threshold.
    *
-   * @return false before setup, or when the backend does not advertise
-   *         `RuntimeCapabilities::supports_manual_recalibration`. Success only
-   *         means calibration started; the outcome arrives through
-   *         `IRuntimeListener::on_calibration_finished()`.
+   * High Accuracy reports success inline. For Lightweight, track the cycle
+   * through `IRuntimeListener::on_calibration_started()` and
+   * `IRuntimeListener::on_calibration_finished()`.
+   *
+   * @return false before setup, without manual recalibration support, during
+   *         raw collection, or while a calibration is running or being cancelled.
+   *         Lightweight also refuses when sensing is disarmed, the traffic
+   *         source is unavailable or restarting, or allocation fails.
    */
   bool trigger_recalibration();
   /** True while the backend is calibrating. False before setup. */
@@ -334,8 +344,10 @@ class RuntimeFrontendController : private IRuntimeListener {
    * @param callback Capture-context packet consumer. Must not be `nullptr`.
    * @param context Opaque caller-owned value passed to every callback. The
    *        caller must keep it valid until collection stops.
-   * @return false before setup, without raw-CSI capability, with no Wi-Fi link,
-   *         or when another transient operation is active.
+   * @return false before setup, without raw-CSI capability, with a null callback,
+   *         while disarmed or disconnected, during a Wi-Fi update, recovery,
+   *         or another capture transition, or if capture fails to start.
+   *         A failed start can already have cancelled a calibration.
    */
   bool start_raw_collection(raw_csi_packet_callback_t callback, void *context);
   /** Leave transient raw collection and restore the prior armed state. */

@@ -48,16 +48,16 @@ class ESPectre : private IRuntimeListener {
   /** Stop sensing. `begin()` can start it again. */
   void end() { runtime_.shutdown(); }
 
-  /** True when calibration has finished and results can be published. */
+  /** True when the detector has a usable window of recent CSI and can publish results. */
   bool ready() const { return runtime_.snapshot().ready_to_publish; }
   /** True while motion is detected. Always false before `ready()`. */
   bool motion() const;
-  /** Latest movement score, compared against `threshold()`. */
+  /** Latest movement score. On a detector transition, `onMotion()` sees the score that triggered it. */
   float movement() const { return runtime_.snapshot().movement_metric; }
-  /** Current detection threshold. */
+  /** Current threshold. During a detector transition, `onMotion()` sees the threshold used for that score. */
   float threshold() const { return runtime_.snapshot().threshold; }
 
-  /** Call `callback` when `motion()` changes. */
+  /** Call `callback` when `motion()` changes. Check `ready()` before interpreting false as idle. */
   void onMotion(MotionCallback callback) { motion_callback_ = std::move(callback); }
   /** Call `callback` when sensing becomes ready or stops being ready. */
   void onReady(ReadyCallback callback) { ready_callback_ = std::move(callback); }

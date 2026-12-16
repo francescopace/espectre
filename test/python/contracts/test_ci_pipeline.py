@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -518,19 +519,30 @@ def test_sdk_staging_cleanup_fails_without_unsafe_deletions(
 
 def assert_sdk_registry_installation(files: dict[str, bytes], version: str,
                                      registry_url: str, tmp_path: Path) -> None:
-    example = yaml.safe_load(files["examples/wifi_motion_detection/main/idf_component.yml"])
-    assert example["dependencies"] == {
-        "francescopace/espectre": {"version": version, "registry_url": registry_url}
-    }
+    examples = load_script("build_sdk_package").SDK_EXAMPLES
+    assert {"wifi_motion_detection", "wifi_diagnostics"} <= set(examples)
+    for project_name in examples:
+        prefix = f"examples/{project_name}/"
+        manifest = yaml.safe_load(files[prefix + "main/idf_component.yml"])
+        assert manifest["dependencies"] == {
+            "francescopace/espectre": {"version": version, "registry_url": registry_url}
+        }
+        source = REPO_ROOT / "src/cpp" / prefix
+        for relative in ("CMakeLists.txt", "sdkconfig.defaults", "partitions.csv", "main/app_main.cpp",
+                         "main/CMakeLists.txt", "main/Kconfig.projbuild"):
+            assert files[prefix + relative] == (source / relative).read_bytes()
+        assert prefix + "sdkconfig" not in files
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     recorder = bin_dir / "idf.py"
     recorder.write_text("""#!/bin/sh
 printf '%s\\t' "$@"; printf '\\n'
-if [ "$1" = create-project-from-example ]; then mkdir wifi_motion_detection; fi
+if [ "$1" = create-project-from-example ]; then mkdir "${4##*:}"; fi
 """)
     recorder.chmod(0o755)
-    for name in ("README.md", "examples/wifi_motion_detection/README.md"):
+    guides = {"README.md": "wifi_motion_detection"}
+    guides.update({f"examples/{project_name}/README.md": project_name for project_name in examples})
+    for name, project_name in guides.items():
         blocks = re.findall(r"```sh\n(.*?)\n```", files[name].decode(), re.DOTALL)
         commands = "\n".join(block for block in blocks if any(token in block for token in (
             "ESPECTRE_VERSION=", "idf.py add-dependency ", "idf.py create-project-from-example ",
@@ -545,9 +557,72 @@ if [ "$1" = create-project-from-example ]; then mkdir wifi_motion_detection; fi
         calls = [line.rstrip("\t").split("\t") for line in result.stdout.splitlines()]
         dependency = f"francescopace/espectre={version}"
         assert ["create-project-from-example", "--registry-url", registry_url,
-                f"{dependency}:wifi_motion_detection"] in calls
+                f"{dependency}:{project_name}"] in calls
         if name == "README.md":
             assert ["add-dependency", "--registry-url", registry_url, dependency] in calls
+
+
+def test_registry_download_selects_and_verifies_each_independent_example(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verifier = load_script("verify_sdk_component")
+    files = {}
+    metadata = {"examples": []}
+    for project in verifier.SDK_EXAMPLES:
+        archive = tmp_path / f"{project}.zip"
+        metadata["examples"].append({"name": project, "url": archive.as_uri()})
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for relative in ("CMakeLists.txt", "sdkconfig.defaults", "partitions.csv", "main/app_main.cpp",
+                             "main/CMakeLists.txt", "main/Kconfig.projbuild", "main/idf_component.yml"):
+                data = (REPO_ROOT / "src/cpp/examples" / project / relative).read_bytes()
+                files[f"examples/{project}/{relative}"] = data
+                bundle.writestr(relative, data)
+    monkeypatch.setattr(verifier, "registry_files", lambda *args: metadata)
+    monkeypatch.setattr(verifier, "download", lambda url: (tmp_path / Path(url).name).read_bytes())
+
+    for project in verifier.SDK_EXAMPLES:
+        args = argparse.Namespace(destination=tmp_path / f"consumer-{project}", example=project,
+                                  registry_url="https://registry.example", package_example=False,
+                                  example_dir=None, wait_seconds=0, profile="minimal", target="esp32s3")
+        verifier.prepare(args, {}, files)
+        main = args.destination / project / "main"
+        assert (main.parent / "partitions.csv").read_bytes() == files[f"examples/{project}/partitions.csv"]
+        assert (main / "app_main.cpp").read_bytes() == files[f"examples/{project}/main/app_main.cpp"]
+        dependency = yaml.safe_load((main / "idf_component.yml").read_text())["dependencies"][verifier.COMPONENT_NAME]
+        assert dependency["registry_url"] == args.registry_url
+
+    # A registry entry pointing at the motion example must not pass for diagnostics.
+    by_name = {item["name"]: item for item in metadata["examples"]}
+    by_name["wifi_diagnostics"]["url"] = by_name["wifi_motion_detection"]["url"]
+    with pytest.raises(ValueError, match="Component contents differ"):
+        verifier.registry_example("https://registry.example", {}, files, 0, "wifi_diagnostics")
+
+
+@pytest.mark.parametrize(("capacity", "image_bytes", "error"), [
+    (2_097_152, 1_835_008, None),  # Exactly 256 KiB free.
+    (2_097_152, 1_835_009, "262143 bytes free"),
+    (2_097_152, 0, "empty"),
+    (1_536_000, 1_000_000, "2 MiB factory app"),  # Enough free space, wrong layout.
+])
+def test_sdk_example_flash_budget(tmp_path: Path, capacity: int, image_bytes: int, error: str | None) -> None:
+    verifier = load_script("verify_sdk_component")
+    # ESP-IDF emits fixed-width entries followed by the checksum or erased padding.
+    nvs = struct.pack("<HBBII16sI", 0x50AA, 1, 2, 0x9000, 0x6000, b"nvs", 0)
+    factory = struct.pack("<HBBII16sI", 0x50AA, 0, 0, 0x10000, capacity, b"factory", 0)
+    verifier.write_files(tmp_path, {
+        "sdkconfig.defaults": b"",
+        "dependencies.lock": b"dependencies: {idf: {version: 6.1.1}}",
+        "build/config/sdkconfig.json": b'{"IDF_TARGET":"esp32c5"}',
+        "build/project_description.json": b'{"app_bin":"diagnostics.bin","build_components":["main"]}',
+        "build/partition_table/partition-table.bin": (nvs + factory).ljust(0xC00, b"\xff"),
+    })
+    with (tmp_path / "build/diagnostics.bin").open("wb") as image:
+        image.truncate(image_bytes)
+    if error is None:
+        verifier.verify_build_configuration(tmp_path)
+    else:
+        with pytest.raises(ValueError, match=error):
+            verifier.verify_build_configuration(tmp_path)
 
 
 @pytest.mark.parametrize("version", ["3.0.0", "3.0.0-rc3"])
@@ -2589,6 +2664,19 @@ def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
     sdk_steps = sdk_build["steps"]
     consumer = next(step for step in sdk_steps if "verify_sdk_component.py prepare" in step.get("run", ""))
     assert '--registry-url "$REGISTRY_URL" --package-example' in consumer["run"]
+    matrix = sdk_build["strategy"]["matrix"]["include"]
+    downloads = {entry.get("example", "wifi_motion_detection")
+                 for entry in matrix if entry.get("download_example") == "true"}
+    examples = set(load_script("build_sdk_package").SDK_EXAMPLES)
+    assert downloads == examples
+    for chip in ("esp32c5", "esp32c6"):
+        full = {entry.get("example", "wifi_motion_detection") for entry in matrix
+                if entry["target"] == chip and entry["profile"] == "all"
+                and entry.get("idf", IDF_VERSION) == IDF_VERSION}
+        assert examples <= full
+    for step in sdk_steps:
+        if any(f"verify_sdk_component.py {command}" in step.get("run", "") for command in ("prepare", "build")):
+            assert '--example "$SDK_EXAMPLE"' in step["run"]
     # Compatibility builds use digest-pinned images and include the manifest's minimum ESP-IDF.
     compatibility = load_script("verify_sdk_component").IDF_COMPATIBILITY_IMAGES
     assert all(re.fullmatch(rf"espressif/idf:v{re.escape(version)}@sha256:[0-9a-f]{{64}}", image)
@@ -3005,12 +3093,16 @@ def test_arduino_library_ships_only_the_sensing_sources_it_can_compile(tmp_path:
         assert (src / include).is_file()
     examples_root = builder.ARDUINO_ROOT / "examples"
     sketches = sorted(examples_root.glob("*/*.ino"))
-    assert sketches
+    assert {"MotionDetection", "Diagnostics"} <= {sketch.stem for sketch in sketches}
     for sketch in sketches:
         # Arduino opens a sketch only when its folder and main file share a name.
         assert sketch.stem == sketch.parent.name
         for source in sketch.parent.iterdir():
             assert (library / "examples" / source.relative_to(examples_root)).is_file()
+        packaged = library / "examples" / sketch.relative_to(examples_root)
+        assert packaged.read_bytes() == sketch.read_bytes()
+        for include in re.findall(r'^\s*#include\s+"([^"]+)"', packaged.read_text(), re.MULTILINE):
+            assert (packaged.parent / include).is_file() or (src / include).is_file()
     assert sdk_builder.detect_sdk_version(src / "runtime" / "espectre_sdk_version.h") == "3.2.0-rc1"
 
     groups = builder.cmake_source_groups()

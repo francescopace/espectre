@@ -32,7 +32,7 @@
       <p>The SDK is for ESP-IDF products that compile its sources together with their own firmware.</p>
     </div>
     <dl class="sdk-fit-grid">
-      <div><dt>Toolchain</dt><dd>ESP-IDF 5.5.3 or later and C++17 or later. We recommend ESP-IDF 5.5.5 or later for ESP32-C5 to avoid a reset issue with the USB Serial/JTAG console. The Native and Matter toolchain uses ESP-IDF 6.1.1. CI builds the SDK as C++17, C++20, and C++23. The SDK example builds on all six targets with ESP-IDF 5.5.3 through 5.5.6, 6.0.3, and 6.1.</dd></div>
+      <div><dt>Toolchain</dt><dd>ESP-IDF 5.5.3 or later and C++17 or later. We recommend ESP-IDF 5.5.5 or later for ESP32-C5 to avoid a USB Serial/JTAG console reset issue. Native and Matter use ESP-IDF 6.1.1. CI builds the SDK as C++17, C++20, and C++23.</dd><dd>Both 3.2.3 examples compiled and linked on all six chips with ESP-IDF 6.1.1 before the move to a 2 MiB app partition. See <a href="/sdk/examples/#example-build-results">estimated free space by chip</a> and the <a href="https://github.com/francescopace/espectre/blob/main/docs/SDK.md#esp-idf-compatibility-validation" target="_blank" rel="noopener">compatibility matrix</a> for earlier ESP-IDF versions.</dd></div>
       <div><dt>Hardware</dt><dd>ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6 with standard single-antenna Wi-Fi. We verified direct VHT20 traffic on 5 GHz with two ESP32-C5 boards running Native on ESP-IDF 6.1.1.</dd><dd>To test without a board, replay recorded CSI in <a href="https://github.com/espressif/esp-emulator/blob/main/docs/guides/NETWORKING.md#wi-fi-csi" target="_blank" rel="noopener">Espressif’s ESP-EMU ↗</a>. Its documentation reports tests with ESPectre Native on emulated ESP32-C3, ESP32-S3, ESP32-C6, and ESP32-C5 chips.</dd></div>
       <div><dt>Validated sensing</dt><dd>Detector results are measured on 2.4 GHz HT20 CSI. By default (<code>AUTO</code>), the runtime picks <code>lltf20</code> for its own raw Wi-Fi traffic, <code>vht20</code> on 5 GHz, and <code>ht20</code> otherwise; the <code>device</code> resource reports it as <code>csi_profile</code>. Detection quality on 5 GHz is not measured yet.</dd></div>
       <div><dt>Delivery model</dt><dd>A versioned C++ source component, installed with the ESP-IDF Component Manager and compiled with your firmware. Source archives are also available if you prefer to copy it into your project.</dd></div>
@@ -45,7 +45,7 @@
     <div class="docs-section-head">
       <span class="guide-tag">QUICK START</span>
       <h2 id="docs-quick-start-title" data-toc-label="Quick start">Install from the ESP Component Registry.</h2>
-      <p>Add <code>francescopace/espectre</code> to an existing ESP-IDF project, or <a href="/sdk/examples/">create the complete Wi-Fi example</a> to try sensing on a board.</p>
+      <p>Add <code>francescopace/espectre</code> to an existing ESP-IDF project, or <a href="/sdk/examples/">create a standalone project</a> to detect motion or diagnose CSI reception.</p>
     </div>
     <div class="article table-wrap"><table>
       <thead><tr><th>Registry</th><th>Versions</th><th>Website channel</th></tr></thead>
@@ -71,7 +71,7 @@
       <section class="docs-step">
         <div class="docs-step-body">
           <h3>2. Drive the runtime</h3>
-          <p>Call <code>setup()</code> after creating the Wi-Fi station and the default event loop, ideally before connecting to Wi-Fi; an existing connection is also picked up. Then call <code>loop()</code> continuously, and queue the events your product needs:</p>
+          <p>Initialize NVS, ESP-NETIF, and the default event loop, then create the Wi-Fi station. Call <code>setup()</code> before connecting if possible. The runtime also recognizes an existing connection. Keep calling <code>loop()</code> and implement the two queue functions below. Readiness and motion can change in the same loop, so the example queues the final state once.</p>
           <div class="code-block"><pre><span class="k">#include</span> <span class="s">"espectre_sdk.h"</span>
 
 <span class="k">class</span> <span class="nc">ProductFrontend</span> : <span class="k">public</span> espectre::IRuntimeListener {
@@ -82,30 +82,45 @@
            runtime_.setup(<span class="k">this</span>);
   }
 
-  <span class="k">void</span> loop() { runtime_.loop(); }
-  <span class="k">void</span> shutdown() { runtime_.shutdown(); }
+  <span class="k">void</span> loop() {
+    runtime_.loop();
+    publish_if_changed();
+  }
+
+  <span class="k">void</span> shutdown() {
+    runtime_.shutdown();
+    publish_if_changed();
+  }
 
   <span class="k">void</span> on_sensing_readiness_changed(
-      <span class="k">const</span> espectre::RuntimeSnapshot&amp; snapshot) <span class="k">override</span> {
+      <span class="k">const</span> espectre::RuntimeSnapshot&amp;) <span class="k">override</span> {
+    state_changed_ = <span class="k">true</span>;
+  }
+
+  <span class="k">void</span> on_motion_state_changed(
+      <span class="k">const</span> espectre::RuntimeSnapshot&amp;) <span class="k">override</span> {
+    state_changed_ = <span class="k">true</span>;
+  }
+
+ <span class="k">private</span>:
+  <span class="k">void</span> publish_if_changed() {
+    <span class="k">if</span> (!state_changed_) <span class="k">return</span>;
+    state_changed_ = <span class="k">false</span>;
+    <span class="k">const auto</span>&amp; snapshot = runtime_.snapshot();
     <span class="k">if</span> (snapshot.ready_to_publish) {
-      on_motion_state_changed(snapshot);
+      enqueue_motion(snapshot.motion_state == espectre::MotionState::MOTION);
     } <span class="k">else</span> {
       enqueue_unavailable();
     }
   }
 
-  <span class="k">void</span> on_motion_state_changed(
-      <span class="k">const</span> espectre::RuntimeSnapshot&amp; snapshot) <span class="k">override</span> {
-    <span class="k">if</span> (!snapshot.ready_to_publish) <span class="k">return</span>;
-    enqueue_motion(snapshot.motion_state == espectre::MotionState::MOTION);
-  }
-
- <span class="k">private</span>:
   <span class="k">void</span> enqueue_unavailable();
   <span class="k">void</span> enqueue_motion(<span class="k">bool</span> motion);
   espectre::RuntimeFrontendController runtime_;
+  <span class="k">bool</span> state_changed_{<span class="k">false</span>};
 };</pre></div>
-          <p>Logging is optional. To see SDK messages, register an <code>espectre::LogSink</code> before <code>runtime_.setup()</code>; otherwise the SDK logs nothing.</p>
+          <p>This example accepts 1 through 20 readings to report or clear motion. See the <a href="/sdk/examples/#motion-hit-limits">menuconfig example</a> to allow up to 255 with SDK 3.2.3 or later.</p>
+          <p>To see SDK messages, register an <code>espectre::LogSink</code> before <code>runtime_.setup()</code>. Without one, this example logs nothing.</p>
         </div>
       </section>
 
@@ -155,7 +170,7 @@
     <div class="docs-start-copy">
       <span class="guide-tag">ARDUINO LIBRARY</span>
       <h2 id="docs-arduino-title" data-toc-label="Arduino">The same runtime in an Arduino-ESP32 sketch.</h2>
-      <p>From v3.2.0, the ESPectre library brings the full runtime to the Arduino IDE and Arduino CLI, on every supported chip. Your sketch keeps control of Wi-Fi and calls <code>begin()</code>, <code>loop()</code>, and the motion callbacks. The library covers sensing only, without MQTT, Direct HTTP, or provisioning.</p>
+      <p>Since v3.2.0, you can use the ESPectre library in the Arduino IDE and Arduino CLI. Your sketch controls Wi-Fi, registers motion callbacks, and calls <code>begin()</code> and <code>loop()</code>. The library covers sensing only, without MQTT, Direct HTTP, or provisioning. The 3.2.3 examples passed all <a href="/guides/arduino/#arduino-build-results">28 Arduino builds</a> across cores 3.3.13 and 4.0.0.</p>
     </div>
     <div class="docs-start-actions">
       <a href="/guides/arduino/" class="btn-primary">Open Arduino guide</a>
@@ -186,7 +201,7 @@
       <a href="/sdk/api/" class="doc-link"><div class="doc-link-title">C++ API →</div><div class="doc-link-sub">Public SDK types, lifecycle methods, errors, and compatibility rules.</div></a>
       <a href="/sdk/http-api/" class="doc-link"><div class="doc-link-title">HTTP API →</div><div class="doc-link-sub">Read and configure a device, follow live events, or collect raw CSI.</div></a>
       <a href="/sdk/mqtt-api/" class="doc-link"><div class="doc-link-title">MQTT API →</div><div class="doc-link-sub">Follow device state and motion, and send commands through a broker.</div></a>
-      <a href="/sdk/examples/" class="doc-link"><div class="doc-link-title">Integration examples →</div><div class="doc-link-sub">Run the Wi-Fi motion detection example, then adapt it to your firmware.</div></a>
+      <a href="/sdk/examples/" class="doc-link"><div class="doc-link-title">Integration examples →</div><div class="doc-link-sub">Detect motion, inspect CSI reception, and adapt the examples to your firmware.</div></a>
     </div>
   </section>
 

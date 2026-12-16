@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -21,11 +22,18 @@ import zipfile
 
 import yaml
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from build_sdk_package import COMPONENT_NAME, SDK_EXAMPLES
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LINK_CHECK_SOURCE = REPO_ROOT / ".github" / "sdk" / "optional_services_link_check.cpp"
-COMPONENT_NAME = "francescopace/espectre"
 SDK_SERVICE_PROFILES = ("frontend_support", "mqtt", "provisioning", "direct")
+EXAMPLE_APP_BYTES = 2 * 1024 * 1024
+MIN_FREE_APP_BYTES = 256 * 1024
 # Compatibility builds beside the release toolchain pinned in espectre_cli.idf_container:
 # the minimum version the SDK manifest accepts and the 6.x versions in CI.
 IDF_COMPATIBILITY_IMAGES = {
@@ -95,11 +103,13 @@ def load_package(path: Path) -> tuple[dict, dict[str, bytes]]:
     require_same_files(hashes(files), inventory["files"])
     manifest = yaml.safe_load(files["idf_component.yml"])
     metadata = json.loads(files["sdk-metadata.json"])
-    example = yaml.safe_load(files["examples/wifi_motion_detection/main/idf_component.yml"])
     if (manifest["version"] != inventory["version"]
-            or metadata != {"component": COMPONENT_NAME, "version": inventory["version"], "commit": inventory["commit"]}
-            or example["dependencies"][COMPONENT_NAME]["version"] != inventory["version"]):
-        raise ValueError("Component, metadata, example, and inventory identities differ")
+            or metadata != {"component": COMPONENT_NAME, "version": inventory["version"], "commit": inventory["commit"]}):
+        raise ValueError("Component, metadata, and inventory identities differ")
+    for name in SDK_EXAMPLES:
+        example = yaml.safe_load(files[f"examples/{name}/main/idf_component.yml"])
+        if example["dependencies"][COMPONENT_NAME]["version"] != inventory["version"]:
+            raise ValueError(f"{name} requires a different SDK version")
     return inventory, files
 
 
@@ -146,13 +156,19 @@ def write_files(destination: Path, files: dict[str, bytes]) -> None:
         target.write_bytes(data)
 
 
+def example_files(files: dict[str, bytes], example_name: str) -> dict[str, bytes]:
+    prefix = f"examples/{example_name}/"
+    return {name.removeprefix(prefix): data for name, data in files.items() if name.startswith(prefix)}
+
+
 def registry_example(registry: str, inventory: dict, files: dict[str, bytes],
-                     wait_seconds: int) -> dict[str, bytes]:
+                     wait_seconds: int, example_name: str) -> dict[str, bytes]:
     metadata = registry_files(registry, inventory, files, wait_seconds)
-    example_url = next(item["url"] for item in metadata["examples"] if item["name"] == "wifi_motion_detection")
+    example_url = next((item["url"] for item in metadata["examples"] if item["name"] == example_name), None)
+    if not example_url:
+        raise ValueError(f"Registry is missing the {example_name} example")
     example = archive_files(download(example_url))
-    prefix = "examples/wifi_motion_detection/"
-    expected = {name.removeprefix(prefix): data for name, data in files.items() if name.startswith(prefix)}
+    expected = example_files(files, example_name)
     require_same_files(hashes(example, normalize_manifest=True), hashes(expected, normalize_manifest=True))
     return example
 
@@ -163,10 +179,8 @@ def prepare(args: argparse.Namespace, inventory: dict, files: dict[str, bytes]) 
         raise ValueError("The verification project must be outside the checkout")
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Verification destination must be empty: {destination}")
-    project = destination / "wifi_motion_detection"
-    example_prefix = "examples/wifi_motion_detection/"
-    expected_example = {name.removeprefix(example_prefix): data for name, data in files.items()
-                        if name.startswith(example_prefix)}
+    project = destination / args.example
+    expected_example = example_files(files, args.example)
     if args.registry_url and not args.package_example:
         if args.example_dir:
             downloaded_example = {str(path.relative_to(args.example_dir)): path.read_bytes()
@@ -174,7 +188,7 @@ def prepare(args: argparse.Namespace, inventory: dict, files: dict[str, bytes]) 
             require_same_files(hashes(downloaded_example, normalize_manifest=True),
                                hashes(expected_example, normalize_manifest=True))
         else:
-            downloaded_example = registry_example(args.registry_url, inventory, files, args.wait_seconds)
+            downloaded_example = registry_example(args.registry_url, inventory, files, args.wait_seconds, args.example)
         write_files(project, downloaded_example)
     else:
         if not args.registry_url:
@@ -254,6 +268,31 @@ def verify_s2_log_v2(project: Path, config: dict) -> None:
         raise ValueError("The ESP32-S2 Log V2 fix must stay private to the ESP-IDF log component")
 
 
+def verify_app_partition(build_dir: Path, app_bin: str) -> None:
+    """Measure the flashed app against the partition table generated by ESP-IDF."""
+    table = (build_dir / "partition_table/partition-table.bin").read_bytes()
+    # ESP-IDF gen_esp32part.py records end at the checksum or erased padding.
+    entry = struct.Struct("<2sBBII20x")
+    if len(table) % entry.size:
+        raise ValueError("Truncated ESP-IDF partition table")
+    apps = []
+    for magic, kind, subtype, offset, size in entry.iter_unpack(table):
+        if magic != b"\xaa\x50":
+            break
+        if kind == 0:
+            apps.append((subtype, offset, size))
+    if apps != [(0, 0x10000, EXAMPLE_APP_BYTES)]:
+        raise ValueError(f"Expected one 2 MiB factory app at 0x10000, got {apps}")
+
+    image = build_dir / app_bin
+    if not image.is_file() or not (used := image.stat().st_size):
+        raise ValueError(f"Missing or empty SDK example image: {image}")
+    free = EXAMPLE_APP_BYTES - used
+    print(f"{app_bin}: {used} of {EXAMPLE_APP_BYTES} bytes used, {free} bytes free")
+    if free < MIN_FREE_APP_BYTES:
+        raise ValueError(f"{app_bin}: {free} bytes free, at least {MIN_FREE_APP_BYTES} required")
+
+
 def verify_build_configuration(project: Path) -> None:
     """Check the isolated example's effective configuration and resolved stacks."""
     config = json.loads((project / "build/config/sdkconfig.json").read_text(encoding="utf-8"))
@@ -274,8 +313,9 @@ def verify_build_configuration(project: Path) -> None:
     actual = set(lock["dependencies"]) - {COMPONENT_NAME, "idf"}
     if actual != expected:
         raise ValueError(f"Unexpected SDK dependencies: expected {sorted(expected)}, got {sorted(actual)}")
+    description = json.loads((project / "build/project_description.json").read_text(encoding="utf-8"))
+    verify_app_partition(project / "build", description["app_bin"])
     if not any(config.get(f"ESPECTRE_SDK_ENABLE_{profile.upper()}") for profile in SDK_SERVICE_PROFILES):
-        description = json.loads((project / "build/project_description.json").read_text(encoding="utf-8"))
         unused_stacks = set(description["build_components"]) & {
             "mqtt", "espressif__mqtt", "esp_http_server", "mdns", "espressif__mdns",
         }
@@ -290,7 +330,7 @@ def verify_build_configuration(project: Path) -> None:
 
 
 def build(args: argparse.Namespace, inventory: dict, files: dict[str, bytes]) -> None:
-    project = args.destination.resolve() / "wifi_motion_detection"
+    project = args.destination.resolve() / args.example
     if project.is_relative_to(REPO_ROOT):
         raise ValueError("The build must run outside the checkout")
     if args.docker:
@@ -299,7 +339,7 @@ def build(args: argparse.Namespace, inventory: dict, files: dict[str, bytes]) ->
         from espectre_cli.idf_container import IDF_DOCKER_IMAGE
 
         command = ["docker", "run", "--rm", "-v", f"{project.parent}:/consumer",
-                   "-w", "/consumer/wifi_motion_detection"]
+                   "-w", f"/consumer/{args.example}"]
         if args.registry_url:
             command.extend(["-e", "IDF_COMPONENT_CACHE_HTTP_REQUESTS=0"])
         image = IDF_COMPATIBILITY_IMAGES[args.idf_version] if args.idf_version else IDF_DOCKER_IMAGE
@@ -348,6 +388,8 @@ def main() -> None:
     parser.add_argument("--wait-seconds", type=int, default=600)
     parser.add_argument("--allow-missing", action="store_true")
     parser.add_argument("--destination", type=Path)
+    parser.add_argument("--example", choices=SDK_EXAMPLES, default="wifi_motion_detection",
+                        help="Select the SDK example to download, prepare, build, or verify.")
     parser.add_argument("--example-dir", type=Path,
                         help="Use the registry example already downloaded and verified by this workflow.")
     parser.add_argument("--package-example", action="store_true",
@@ -392,7 +434,8 @@ def main() -> None:
     elif args.command == "fetch-example":
         if args.destination.exists() and any(args.destination.iterdir()):
             raise ValueError("Example destination must be empty")
-        write_files(args.destination, registry_example(args.registry_url, inventory, files, args.wait_seconds))
+        write_files(args.destination, registry_example(args.registry_url, inventory, files,
+                                                      args.wait_seconds, args.example))
     elif args.command == "extract":
         if args.destination.exists() and any(args.destination.iterdir()):
             raise ValueError("Extraction destination must be empty")
@@ -402,7 +445,7 @@ def main() -> None:
     elif args.command == "build":
         build(args, inventory, files)
     else:
-        verify_install(args.destination / "wifi_motion_detection", inventory, files, args.target)
+        verify_install(args.destination / args.example, inventory, files, args.target)
 
 
 if __name__ == "__main__":

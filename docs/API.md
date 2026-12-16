@@ -246,7 +246,7 @@ Operations reject unknown fields. Routes described as taking no parameters accep
 
 A device accepts only the fields that its `update_sensing` operation lists in `capabilities`, and refuses any other as `unsupported`. Firmware before 3.2.0 does not list them; it accepts every field except the two that need a feature flag.
 
-All fields are checked before anything changes: either the whole request applies or none of it does. If the device itself fails while applying, for example when it cannot save a setting, the fields applied so far stay applied and the device publishes `sensing` with the resulting state. Success returns HTTP `200` and publishes `sensing`.
+The device validates all fields before applying any changes. If validation fails, the whole request is rejected. If a later write fails, for example when saving a setting, earlier changes remain in effect. The device publishes `sensing` with the resulting state. Success returns HTTP `200` and publishes `sensing`.
 
 The raw destination is independent of `traffic_generator_mode`: it can be saved before enabling `wifi_raw`, and other traffic sources ignore it. Hex digits are case-insensitive and are reported in lower case. The device's own MAC is rejected as `invalid_params` before anything changes. An explicit destination remains fixed across AP changes; `auto` resolves the actual associated AP after reconnecting, including a changed or cleared BSSID pin. Updates restart active raw traffic and recalibrate Lightweight detection. Saving this field does not disable sensing or change the receiver's capture profile. See [traffic destination](SDK.md#traffic-destination) for persistence and radio behavior.
 

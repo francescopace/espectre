@@ -77,8 +77,8 @@ class PendingDetectionTiming {
 // Callback type for processed CSI data
 using csi_processed_callback_t = std::function<void(MotionState, uint32_t)>;
 
-// Callback type for immediate motion-state changes
-using motion_state_callback_t = std::function<void(MotionState)>;
+// Keep the score and threshold from the evaluation that changed the state.
+using motion_state_callback_t = std::function<void(MotionState, float movement, float threshold)>;
 
 // Callback type for live telemetry updates emitted on evaluation ticks.
 using live_telemetry_callback_t = std::function<void(float movement, float threshold)>;
@@ -173,8 +173,14 @@ class CsiPipeline {
     return capture_service_.capture_profile();
   }
 
-  /** Drain diagnostics and frontend notifications from the runtime loop. */
-  void loop();
+  /** Process one capture batch before the runtime checks sensing readiness. */
+  void process_capture();
+  /** Deliver motion and telemetry after the readiness check. */
+  void dispatch_detector_events();
+  void loop() {
+    process_capture();
+    dispatch_detector_events();
+  }
 
   /** Emit the periodic heartbeat when its monotonic deadline is due. */
   void heartbeat_if_due(uint32_t now_ms);
@@ -213,7 +219,7 @@ class CsiPipeline {
    * Check if CSI is currently enabled
    */
   bool is_enabled() const { return enabled_; }
-  /** Whether an admitted detector input was processed within the current window. */
+  /** Whether an admitted detector input arrived within the current window. */
   bool has_current_detector_input(int64_t now_us) const {
     return enabled_ && has_detector_input_ && now_us >= last_detector_input_us_ &&
            static_cast<uint64_t>(now_us - last_detector_input_us_) <
@@ -289,7 +295,7 @@ class CsiPipeline {
   }
   
   /**
-   * Set callback for immediate motion-state changes.
+   * Report the last motion transition in each batch of queued frames.
    */
   void set_motion_state_callback(motion_state_callback_t callback) {
     motion_state_callback_ = callback;
@@ -317,8 +323,9 @@ class CsiPipeline {
 
   struct PendingCsiCandidate {
     std::array<int8_t, HT20_CSI_LEN> csi{};
-    size_t len{0U};
+    int64_t callback_time_us{0};
     uint32_t timestamp_us{0U};
+    uint16_t len{0U};
     int8_t rssi_dbm{INT8_MIN};
   };
 
@@ -326,8 +333,6 @@ class CsiPipeline {
   void drain_pending_frames_();
   void process_admitted_candidate_();
   void apply_gap_history_reset_();
-  void store_candidate_(const wifi_csi_info_t *data,
-                        const NormalizedCSIPayload &normalized);
   static void capture_packet_callback_(void *context,
                                        const wifi_csi_info_t *data,
                                        const NormalizedCSIPayload &normalized);
@@ -336,6 +341,7 @@ class CsiPipeline {
                                                uint8_t current_channel);
   void clear_detector_state_();
   void request_motion_state_callback_(MotionState previous_state, MotionState current_state);
+  void dispatch_motion_state_();
   MotionState update_effective_motion_state_(MotionState detector_state);
   void reset_motion_state_filter_(MotionState state = MotionState::IDLE);
   
@@ -383,7 +389,7 @@ class CsiPipeline {
   void *raw_packet_context_{nullptr};
   // Notifications are produced while the owning loop evaluates detector state
   // and are consumed after the pending CSI batch has been drained.
-  PendingEvent<MotionState> motion_state_event_;
+  PendingEvent<MotionState, float, float> motion_state_event_;
   PendingEvent<float, float> live_telemetry_event_;
   PendingDetectionTiming detection_timing_;
   CsiCaptureService capture_service_;

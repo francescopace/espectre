@@ -829,11 +829,14 @@ jobs:
             --output-dir .cache/arduino-library
           arduino-cli lib install --zip-path .cache/arduino-library/espectre-arduino-*.zip
 
-      - name: Compile the MotionDetection example
+      - name: Compile the Arduino sensing examples
         run: |
-          arduino-cli compile --warnings default \
-            --fqbn "esp32:esp32:${{ matrix.target.board }}" \
-            "${ARDUINO_DIRECTORIES_USER}/libraries/ESPectre/examples/MotionDetection"
+          for example in MotionDetection Diagnostics; do
+            echo "Compiling $example"
+            arduino-cli compile --warnings default \
+              --fqbn "esp32:esp32:${{ matrix.target.board }}" \
+              "${ARDUINO_DIRECTORIES_USER}/libraries/ESPectre/examples/$example"
+          done
 
       - name: Compile the display examples
         if: matrix.target.board == 'esp32s3'
