@@ -93,6 +93,11 @@ select:
     traffic_generator_mode:
       name: Traffic Mode
 
+  # ESPHome 2027.1+ on ESP32-C5 only. Uncomment the next three lines.
+  # - platform: wifi
+  #   band_mode:
+  #     name: WiFi Band Mode
+
 switch:
   - platform: espectre
     sensing:
@@ -100,17 +105,21 @@ switch:
 
 button:
   - platform: espectre
-    name: Recalibrate</code></pre>
-  <ul class="checklist">
-    <li><strong>Controls</strong> apply at runtime, without a new build. Numbers also cover <code>motion_on_hits</code> and <code>motion_off_hits</code>, and the selects also cover <code>csi_sample_spacing</code>. The <strong>Sensing</strong> switch pauses sensing and is restored after a reboot.</li>
-    <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>traffic_rx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
-    <li><strong>ESPectre Manager</strong> uses <em>Traffic Mode</em> to show the sensor on its map. Select the sensor to <a href="/guides/home-assistant/#ha-dashboard">create a dashboard</a> or, with <em>CSI Traffic Target MAC</em> enabled, <a href="/guides/home-assistant/#ha-path">change the Wi-Fi Raw destination</a> at runtime under <em>Sensing path</em>.</li>
-  </ul>
-  <p>On ESPHome 2026.12 or later, add this text entity to a <code>wifi_raw</code> sender to change the destination from Home Assistant or the Direct API. Enter a peer's MAC address or <code>auto</code> to follow the connected access point.</p>
-  <pre class="code"><code>text:
+    name: Recalibrate
+
+# ESPHome 2026.12+ only. Use this entity on Wi-Fi Raw senders.
+# Omit this block on ESP32-C6 or with the ht_vht capture profile.
+text:
   - platform: espectre
     traffic_generator_target_mac:
       name: CSI Traffic Target MAC</code></pre>
+  <ul class="checklist">
+    <li><strong>Controls</strong> apply at runtime, without a new build. Numbers also cover <code>motion_on_hits</code> and <code>motion_off_hits</code>, and the selects also cover <code>csi_sample_spacing</code>. The <strong>Sensing</strong> switch pauses sensing and is restored after a reboot.</li>
+    <li><strong>WiFi Band Mode</strong> lets you choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em> in Home Assistant. On ESP32-C5 with ESPHome 2027.1 or later, uncomment the Wi-Fi selector above and leave <code>wifi.band_mode</code> unset or set it to <code>AUTO</code>. Changing bands reconnects Wi-Fi. Rebooting the device restores <em>Auto</em>.</li>
+    <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>traffic_rx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
+    <li><strong>ESPectre Manager</strong> uses <em>Traffic Mode</em> to show the sensor on its map. Select the sensor to <a href="/guides/home-assistant/#ha-dashboard">create a dashboard</a> or, with <em>CSI Traffic Target MAC</em> enabled, <a href="/guides/home-assistant/#ha-path">change the Wi-Fi Raw destination</a> at runtime under <em>Sensing path</em>.</li>
+    <li><strong>CSI Traffic Target MAC</strong> accepts a device’s Wi-Fi MAC address or <code>auto</code> to use the connected access point. Set it in Home Assistant or through the Direct API.</li>
+  </ul>
 
   <h2 id="esphome-radio">What the component changes in ESPHome</h2>
   <p>CSI needs a steady stream of received packets, so the component adjusts the radio:</p>
