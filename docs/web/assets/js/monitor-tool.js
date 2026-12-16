@@ -296,7 +296,7 @@
             if (command === 'start_ota') {
                 return directClient.request('post', 'ota/updates', params, { timeoutMs });
             }
-            return directClient.request('patch', 'sensing', params, { timeoutMs });
+            return writeSensing(directClient, params, { timeoutMs });
         }
         const error = new Error('Connect to the device before changing its settings.');
         statusFn(error.message);
@@ -401,21 +401,76 @@
     }
 
     async function beginCalibration() {
-        if (conn.mode === 'demo' || monitor.calibrating) return;
+        if (conn.mode === 'demo' || monitor.calibrating || directClient?.compatible === false) return;
+        const client = directClient;
+        const session = calibrationSessionFor(client);
+        const current = () => client === directClient
+            && (!session || calibrationSessionFor(client) === session);
+        const state = session?.calibration;
+        if (session) state.starting = true;
         setCalibrationBusy(true);
+        let posted = false;
         try {
+            if (session) {
+                // Another controller or an automatic settings change may have started it.
+                const options = { refreshControls: true, requireResponse: true };
+                let snapshot = await readSensing(client, options);
+                if (!current()) return;
+                // A delayed idle event is useful for display but cannot authorize a POST.
+                const latest = session.snapshots.get('sensing');
+                if (!snapshot && latest?.calibrating === false && supportsRoomCalibration(latest)) {
+                    snapshot = await readSensing(client, options);
+                }
+                if (!current() || state.active) return;
+                if (snapshot?.mode === 'csi_collection') {
+                    toast('Stop raw CSI collection before starting calibration.');
+                    return;
+                }
+                if (snapshot?.mode !== 'sensing' || typeof snapshot.calibrating !== 'boolean') {
+                    toast('Could not confirm the sensing state. Try again.');
+                    return;
+                }
+                if (!supportsRoomCalibration(snapshot)) {
+                    toast('Enable sensing and select Lightweight before starting calibration.');
+                    return;
+                }
+                if (snapshot.calibrating) return;
+            }
+            if (session) state.request = { excludeThreshold: false };
+            posted = true;
             const result = await monitorPublishCommand({ command: 'recalibrate' }, {
                 pendingMessage: 'Starting calibration…',
                 statusFn: toast
             });
+            if (!current()) return;
             reportSensingChange('recalibrate', 'accepted');
-            toast(result.message || 'Calibration started. Keep the room still.');
-            scheduleCalibrationIdle(MONITOR_CALIBRATION_FALLBACK_MS);
+            if (!session) {
+                toast(result.message || 'Calibration started. Keep the room still.');
+                scheduleCalibrationIdle(MONITOR_CALIBRATION_FALLBACK_MS);
+            } else if (state.request) {
+                // An unrelated idle event may arrive before the first calibration event.
+                scheduleCalibrationCheck(client, CALIBRATION_RETRY_MS);
+            }
         } catch (error) {
+            if (!current()) return;
+            if (posted) reportSensingChange('recalibrate', 'failure', error);
+            if (session && posted && !state.active) {
+                try {
+                    await readSensing(client, { refreshControls: true });
+                } catch { /* The original request error is still actionable. */ }
+            }
+            if (!current() || state?.active) return;
             console.warn('Calibration failed:', error);
-            reportSensingChange('recalibrate', 'failure', error);
             toast('Calibration could not start. Check the connection and try again.');
-            setCalibrationBusy(false);
+            if (!session) setCalibrationBusy(false);
+        } finally {
+            if (session) {
+                state.starting = false;
+                if (current() && !state.active && !monitor.calibrationTimer) {
+                    state.request = null;
+                    setCalibrationBusy(false);
+                }
+            }
         }
     }
 
@@ -423,16 +478,18 @@
         if (conn.mode === 'demo') {
             if (demoUpdate) demoUpdate();
             toast(successMessage + ' (demo)');
-            return;
+            return true;
         }
         try {
             const result = await monitorPublishCommand(fields, { pendingMessage, statusFn: toast });
             reportSensingChange(fields.command, 'accepted');
             toast(result.message || successMessage);
+            return true;
         } catch (error) {
             console.warn('Sensing setting update failed:', error);
             reportSensingChange(fields.command, 'failure', error);
             toast('The setting could not be saved. Check the connection and try again.');
+            return false;
         }
     }
 
@@ -573,7 +630,6 @@
             select.dataset.dirty = '';
         }
         syncRawTrafficTargetControls();
-        evaluateConfigVerification({ traffic_generator_target_mac: target });
     }
 
     async function monitorChangeRawTarget() {
@@ -604,9 +660,11 @@
         // Preserve edit order when a previous autosave is still in flight.
         const saving = (monitor.rawTargetSavePending || Promise.resolve()).then(async () => {
             if (!sameSession()) return false;
-            const ok = await cfgApply('update_sensing', 'Raw Wi-Fi destination saved.',
-                'patch', 'sensing', { traffic_generator_target_mac: target },
-                (snapshot) => String(snapshot.traffic_generator_target_mac).toLowerCase() === target);
+            const ok = await cfgApply('update_sensing', 'Raw Wi-Fi destination update accepted.',
+                'patch', 'sensing', { traffic_generator_target_mac: target }, {
+                    verify: snapshot => String(snapshot.traffic_generator_target_mac).toLowerCase() === target,
+                    timeoutMessage: 'Could not verify the raw Wi-Fi destination. Check the current selection.'
+                });
             if (!sameSession()) return false;
             if (ok && mode === 'demo') demoSysinfoSnapshot.traffic_generator_target_mac = target;
             if (ok) select.dataset.configuredTarget = target;
@@ -877,10 +935,9 @@
             let sampleFields = Object.keys(samples);
             const readResource = async (name, params = {}) => {
                 try {
-                    return await client.request('get', name, params, {
-                        timeoutMs: 5000,
-                        signal: controller.signal
-                    });
+                    const options = { timeoutMs: 5000, signal: controller.signal };
+                    if (name === 'sensing') return await readSensing(client, { ...options, refreshControls: true });
+                    return await client.request('get', name, params, options);
                 } catch {
                     return { error: 'unavailable' };
                 }
@@ -1099,6 +1156,98 @@
         }
     }
 
+    function saveMotionHits(counts) {
+        return runSensingCommand(
+            { command: 'update_sensing', ...counts },
+            'Saving advanced motion settings…',
+            'Advanced motion settings updated.',
+            () => setDemoMotionHits(counts.motion_on_hits, counts.motion_off_hits)
+        );
+    }
+
+    function sameMotionHits(counts, snapshot) {
+        return counts.motion_on_hits === snapshot?.motion_on_hits && counts.motion_off_hits === snapshot?.motion_off_hits;
+    }
+
+    function validMotionHit(count) {
+        if (!Number.isInteger(count)) return false;
+        const { min, max } = motionHitLimits();
+        return count >= min && count <= max;
+    }
+
+    function renderMotionHits(snapshot, pending) {
+        for (const key of ['on', 'off']) {
+            const field = 'motion_' + key + '_hits';
+            const input = document.getElementById('sense-motion-' + key);
+            const count = snapshot[field];
+            if (input && pending?.[field] === undefined && validMotionHit(count)
+                    && !deferSensingNumber(input, count)) input.value = count;
+        }
+    }
+
+    function applyMotionHitSnapshot(snapshot) {
+        const session = directClient && directResourceSessions.get(directClient);
+        const edits = session?.motionEdits;
+        if (edits?.reading) return;
+        if ((edits?.awaiting || edits?.unconfirmed) && validMotionHit(snapshot.motion_on_hits)
+                && validMotionHit(snapshot.motion_off_hits)) {
+            if (!edits.awaiting || !sameMotionHits(edits.awaiting, snapshot)) {
+                void reconcileMotionHits(directClient, session);
+                return;
+            }
+            session.motionEdits = null;
+        }
+        renderMotionHits(snapshot, session?.motionEdits?.values);
+    }
+
+    // Discard the old pair. Only fields edited during this GET may override
+    // the verified device counts, even when a second late event arrives.
+    async function reconcileMotionHits(client, session, values = {}) {
+        const edits = { reading: true, values };
+        session.motionEdits = edits;
+        let snapshot;
+        try {
+            snapshot = await readConfirmedSensing(client, { refreshControls: true });
+        } catch { /* Leave the pair unconfirmed until a later read succeeds. */ }
+        if (client !== directClient || !client.connected || directResourceSessions.get(client) !== session) return;
+        const changed = Object.keys(values).length > 0;
+        if (!validMotionHit(snapshot?.motion_on_hits) || !validMotionHit(snapshot?.motion_off_hits)) {
+            session.motionEdits = { unconfirmed: true, values: {} };
+            if (changed) toast('Could not verify the motion counts. Check the connection and try again.');
+            return;
+        }
+        renderMotionHits(snapshot, values);
+        if (!changed) {
+            session.motionEdits = null;
+            return;
+        }
+        edits.reading = false;
+        edits.next = { motion_on_hits: snapshot.motion_on_hits, motion_off_hits: snapshot.motion_off_hits, ...values };
+        await flushMotionHits(client, session);
+    }
+
+    // The device requires both counts in one PATCH. Keep explicit changes
+    // together until all writes finish, even after focus moves to the other field.
+    async function flushMotionHits(client, session) {
+        const edits = session.motionEdits;
+        const current = () => client === directClient && client.connected && directResourceSessions.get(client) === session;
+        while (edits.next && current()) {
+            const counts = edits.next;
+            edits.next = null;
+            if (!await saveMotionHits(counts)) {
+                // Replaying the next pair could also repeat the rejected setting.
+                if (current()) await reconcileMotionHits(client, session);
+                return;
+            }
+            if (!edits.next && client.capabilities?.events?.includes('sensing')
+                    && !sameMotionHits(counts, session.snapshots.get('sensing'))) {
+                edits.awaiting = counts;
+                return;
+            }
+        }
+        session.motionEdits = null;
+    }
+
     function monitorInit() {
         occupancyComparison.init();
         const diagnostics = $('.device-live-diagnostics');
@@ -1120,24 +1269,46 @@
         const motionOnInput = document.getElementById('sense-motion-on');
         const motionOffInput = document.getElementById('sense-motion-off');
         syncMotionHitLimits();
-        const applyMotionHits = () => {
-            const min = Number(motionOnInput.min);
-            const max = Number(motionOnInput.max);
-            const motionOnHits = Number(motionOnInput.value);
-            const motionOffHits = Number(motionOffInput.value);
-            if (![motionOnHits, motionOffHits].every((value) => Number.isInteger(value) && value >= min && value <= max)) {
+        const applyMotionHits = changed => {
+            const session = conn.mode === 'direct' && directClient?.connected ? directResourceSession(directClient) : null;
+            const pending = session?.motionEdits;
+            const field = changed === motionOnInput ? 'motion_on_hits' : 'motion_off_hits';
+            const value = Number(changed.value);
+            const verifying = pending?.reading || pending?.unconfirmed;
+            // Both counts are required. Never include a draft from the other input.
+            const count = (input, field) => {
+                if (input === changed) return value;
+                const edit = sensingNumberEdits.get(input);
+                return Number(pending?.values[field] ?? edit?.latest ?? edit?.committed ?? edit?.initial ?? input.value);
+            };
+            const counts = verifying ? { [field]: value } : {
+                motion_on_hits: count(motionOnInput, 'motion_on_hits'),
+                motion_off_hits: count(motionOffInput, 'motion_off_hits')
+            };
+            if (!Object.values(counts).every(validMotionHit)) {
+                const { min, max } = motionHitLimits();
                 toast(`Enter a whole number from ${min} to ${max} for each reading count.`);
+                return false;
+            }
+            if (!session) {
+                void saveMotionHits(counts);
                 return;
             }
-            runSensingCommand(
-                { command: 'update_sensing', motion_on_hits: motionOnHits, motion_off_hits: motionOffHits },
-                'Saving advanced motion settings…',
-                'Advanced motion settings updated.',
-                () => setDemoMotionHits(motionOnHits, motionOffHits)
-            );
+            const edits = pending || { values: {} };
+            edits.values[field] = value;
+            if (verifying) {
+                if (pending.unconfirmed) void reconcileMotionHits(directClient, session, edits.values);
+                return;
+            }
+            edits.next = counts;
+            if (!pending || edits.awaiting) {
+                edits.awaiting = null;
+                session.motionEdits = edits;
+                void flushMotionHits(directClient, session);
+            }
         };
         for (const input of [motionOnInput, motionOffInput]) {
-            input.addEventListener('change', applyMotionHits);
+            bindSensingNumber(input, applyMotionHits, count => { input.value = count; });
         }
         $('.js-sense-recalibrate').addEventListener('click', beginCalibration);
         document.getElementById('sense-generator-mode').addEventListener('change', () => {

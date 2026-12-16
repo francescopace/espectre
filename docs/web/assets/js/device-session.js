@@ -14,6 +14,9 @@
 
     const EVALUATION_INTERVAL_MS_DEFAULT = 250;
     const DIAGNOSTICS_POLL_INTERVAL_MS = 1000;
+    const CALIBRATION_RECHECK_MS = 15000;
+    const CALIBRATION_READY_CHECK_MS = 3000;
+    const CALIBRATION_RETRY_MS = 1500;
     const CSI_TARGET_PPS_DEFAULT = 100;
     const CONFIG_VERIFICATION_INITIAL_DELAY_MS = 250;
     const CONFIG_VERIFICATION_RETRY_MS = 1500;
@@ -270,22 +273,16 @@
         const detector = snapshot.detector || detection.algorithm;
         const threshold = Number(snapshot.threshold ?? detection.threshold);
         const detectorSelect = document.getElementById('sense-detector');
-        const motionOnInput = document.getElementById('sense-motion-on');
-        const motionOffInput = document.getElementById('sense-motion-off');
         const trafficGeneratorSelect = document.getElementById('sense-generator-mode');
         const sampleSpacingSelect = document.getElementById('sense-sample-spacing');
-        if (Number.isFinite(threshold)) {
+        if (Number.isFinite(threshold) && threshold >= 0 && threshold <= 1
+                && !deferSensingNumber(document.getElementById('sense-threshold'), threshold)) {
             applyRemoteThreshold(threshold);
         }
         if (detector && detectorSelect) {
             detectorSelect.value = detector;
         }
-        if (snapshot.motion_on_hits !== undefined && motionOnInput) {
-            motionOnInput.value = snapshot.motion_on_hits;
-        }
-        if (snapshot.motion_off_hits !== undefined && motionOffInput) {
-            motionOffInput.value = snapshot.motion_off_hits;
-        }
+        applyMotionHitSnapshot(snapshot);
         if (snapshot.csi_sample_spacing !== undefined && sampleSpacingSelect) {
             sampleSpacingSelect.value = snapshot.csi_sample_spacing;
         }
@@ -366,18 +363,256 @@
         syncRawTrafficTargetControls();
     }
 
+    // A readable sensing resource alone does not guarantee live calibration updates.
+    function calibrationSessionFor(client) {
+        const events = client?.capabilities?.events;
+        if (!client?.connected || client !== directClient || conn.mode !== 'direct'
+                || client.compatible === false || !Array.isArray(events) || !events.includes('sensing')) return null;
+        return directResourceSession(client);
+    }
+
+    function calibrationActive() {
+        return !!calibrationSessionFor(directClient) && monitor.calibrating;
+    }
+
+    function supportsRoomCalibration(snapshot) {
+        return snapshot.enabled === true && snapshot.mode === 'sensing' && snapshot.detector === 'lightweight';
+    }
+
+    function currentCalibration() {
+        return conn.status === 'connected' && calibrationSessionFor(directClient)?.calibration.active;
+    }
+
+    function syncCalibrationDialog() {
+        const dialog = document.getElementById('calibration-dialog');
+        if (!dialog) return;
+        const active = currentCalibration();
+        const show = active && !active.hidden && !$('.js-occ-dialog')?.open
+            && !document.body.classList.contains('modal-open');
+        if (show && !dialog.open) {
+            // Moving focus can commit an unfinished edit. Keep the callout available instead.
+            if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) active.hidden = true;
+            else dialog.showModal();
+        }
+        if (!show && dialog.open) dialog.close();
+        if (active) $('.js-calibration-delay').hidden = !active.delayed;
+        syncConnectionCallout();
+    }
+
+    function hideCalibrationDialog(hidden) {
+        const active = currentCalibration();
+        if (active) active.hidden = hidden;
+        syncCalibrationDialog();
+    }
+
+    function clearCalibrationTimer() {
+        clearTimeout(monitor.calibrationTimer);
+        monitor.calibrationTimer = null;
+    }
+
+    function clearPendingThreshold(state) {
+        clearTimeout(state.thresholdTimer);
+        state.thresholdTimer = null;
+        state.pendingThreshold = null;
+    }
+
+    function recordCalibrationWrite(state, fields) {
+        clearPendingThreshold(state);
+        if (state.active) state.active.excludeThreshold = true;
+        if (state.request) state.request.excludeThreshold = true;
+        // An acknowledgement can overtake an external start on the stream.
+        // Keep the edit until observed at rest or attributed to a running cycle.
+        if ('threshold' in fields && !state.active && !state.request) {
+            state.manualThreshold = fields.threshold;
+        }
+    }
+
+    function sameCalibrationSource(left, right) {
+        return left.traffic_generator_mode === right.traffic_generator_mode
+            && (left.traffic_generator_mode !== 'wifi_raw'
+                || left.traffic_generator_target_mac === right.traffic_generator_target_mac);
+    }
+
+    // The detector refills its window after calibration. If its ready event is
+    // lost, check once without keeping the dialog open or polling an idle device.
+    function checkThresholdReadiness(state, sample) {
+        if (state.thresholdTimer) return;
+        const client = directClient;
+        state.thresholdTimer = setTimeout(async () => {
+            if (state !== calibrationSessionFor(client)?.calibration || state.pendingThreshold !== sample) return;
+            try {
+                await readSensing(client, { refreshControls: true, retryTransportErrors: false });
+            } catch { /* Without confirmation there is no threshold to report. */ }
+            if (state.pendingThreshold === sample) clearPendingThreshold(state);
+        }, CALIBRATION_READY_CHECK_MS);
+    }
+
+    function observeCalibrationThreshold(session, snapshot, previous, restoring) {
+        const state = session.calibration;
+        // A detector switch can publish an idle Lightweight snapshot before the
+        // new detector. Keep the end value only if the same detector becomes ready.
+        if (previous && !previous.excludeThreshold && sameCalibrationSource(previous.source, snapshot)) {
+            state.pendingThreshold = snapshot;
+        }
+        const sample = state.pendingThreshold;
+        if (!sample) return;
+        if (restoring || !supportsRoomCalibration(snapshot)
+                || !sameCalibrationSource(sample, snapshot)
+                || snapshot.threshold !== sample.threshold || !Number.isFinite(sample.threshold)
+                || sample.threshold < 0 || sample.threshold > 1) {
+            clearPendingThreshold(state);
+            return;
+        }
+        if (snapshot.ready === false) {
+            checkThresholdReadiness(state, sample);
+            return;
+        }
+        clearPendingThreshold(state);
+        // Readiness confirms the active detector, not the success of calibration.
+        if (snapshot.ready !== true) return;
+        // The handshake verifies the device before the connection UI refreshes.
+        const device = session.snapshots.get('device');
+        const firmware = device ? device.firmware_version || device.firmware || device.version : conn.firmwareVersion;
+        const chip = device ? device.chip : conn.chip;
+        track('calibration_observed', {
+            threshold: sample.threshold, detector: sample.detector,
+            ...(sample.traffic_generator_mode && { traffic_generator_mode: sample.traffic_generator_mode }),
+            ...(firmware && { firmware_version: firmware }),
+            ...(chip && { chip: String(chip).toLowerCase() })
+        });
+    }
+
+    function clearCalibrationGap(state) {
+        if (state.streamGap?.retryTimer) clearTimeout(state.streamGap.retryTimer);
+        state.streamGap = null;
+    }
+
+    // GET and SSE have independent delivery order and no common cycle ID.
+    // Only the stream can close a stream-confirmed start without another GET.
+    function deferCalibrationEvent(session, client, snapshot) {
+        const { active, request, streamGap } = session.calibration;
+        if (snapshot.calibrating && supportsRoomCalibration(snapshot)) {
+            if (!streamGap) return false;
+            // A whole cycle completed via GET. The stream may be replaying it.
+            streamGap.start = snapshot;
+            streamGap.ended = false;
+            verifyCalibrationEvent(session, client, streamGap);
+            return true;
+        }
+        if (streamGap?.start) {
+            streamGap.ended = true;
+            if (streamGap.checking) return true;
+            clearCalibrationGap(session.calibration);
+        }
+        if (request) return true;
+        if (!active || active.seenActiveEvent) return false;
+        verifyCalibrationEvent(session, client, active);
+        return true;
+    }
+
+    async function verifyCalibrationEvent(session, client, transition, retry = false) {
+        if (transition.checking || transition.retryTimer) return;
+        transition.checking = true;
+        const state = session.calibration;
+        try {
+            // A GET already in flight may have sampled the device before this
+            // event. Coalesce the burst and recheck only if still ambiguous.
+            const earlier = currentSensingRead(session.sensing);
+            if (earlier?.inFlight) await earlier.result.catch(() => {});
+            if (calibrationSessionFor(client) !== session
+                    || (state.active !== transition && state.streamGap !== transition)
+                    || transition.seenActiveEvent) return;
+            await readSensing(client, { refreshControls: true, retryTransportErrors: false });
+        } catch {
+            // An unconfirmed start has no periodic check yet. Retry it once.
+            if (!retry && state.streamGap === transition && !transition.ended
+                    && calibrationSessionFor(client) === session) {
+                transition.retryTimer = setTimeout(() => {
+                    transition.retryTimer = null;
+                    return verifyCalibrationEvent(session, client, transition, true);
+                }, CALIBRATION_RETRY_MS);
+            }
+        } finally {
+            transition.checking = false;
+            if (state.streamGap === transition && transition.ended) clearCalibrationGap(state);
+        }
+    }
+
+    function observeCalibration(session, snapshot, client, event) {
+        const state = session.calibration;
+        const previous = state.active;
+        const active = snapshot.calibrating && supportsRoomCalibration(snapshot);
+        const restoring = typeof occupancyComparison !== 'undefined' && occupancyComparison.restoring();
+        if (active) {
+            clearPendingThreshold(state);
+            // Changing the active traffic source restarts calibration in place.
+            if (!previous || !sameCalibrationSource(previous.source, snapshot)) {
+                const excludeThreshold = restoring || state.manualThreshold !== null || !!state.request?.excludeThreshold;
+                state.active = { source: snapshot, hidden: false, delayed: false, excludeThreshold };
+                clearCalibrationTimer();
+            }
+            const gap = state.streamGap;
+            if (event || (gap?.start && !gap.ended && sameCalibrationSource(gap.start, snapshot))) {
+                state.active.seenActiveEvent = true;
+            }
+            state.manualThreshold = null;
+            clearCalibrationGap(state);
+            state.request = null;
+            scheduleCalibrationCheck(client, CALIBRATION_RECHECK_MS);
+            if (gap?.ended) verifyCalibrationEvent(session, client, state.active);
+        } else {
+            if ((previous && !previous.seenActiveEvent) || (!event && state.manualThreshold !== null)) {
+                state.streamGap ??= {};
+            }
+            if (!event || snapshot.threshold === state.manualThreshold) state.manualThreshold = null;
+            observeCalibrationThreshold(session, snapshot, previous, restoring);
+            // An idle event alone cannot cancel a scheduled post-acceptance check.
+            if (!previous && (!monitor.calibrating || monitor.calibrationTimer || state.starting)) return;
+            state.request = null;
+            state.active = null;
+            clearCalibrationTimer();
+        }
+        setCalibrationBusy(active || state.starting);
+    }
+
+    // Only recheck while busy. A missed end event must not leave the UI stuck,
+    // and a long calibration must not enable a second POST on a timer.
+    function scheduleCalibrationCheck(client, delay) {
+        if (monitor.calibrationTimer) return;
+        monitor.calibrationTimer = setTimeout(async () => {
+            monitor.calibrationTimer = null;
+            const session = calibrationSessionFor(client);
+            if (!session) return;
+            const state = session.calibration;
+            const active = state.active;
+            if (active) active.delayed = true;
+            try {
+                await readSensing(client, { refreshControls: true });
+            } catch (error) {
+                if (calibrationSessionFor(client) !== session || state.active !== active
+                        || monitor.calibrationTimer) return;
+                // A concurrent edit can invalidate even the first post-acceptance check.
+                if (active || error?.code === 'settings_changed') {
+                    syncCalibrationDialog();
+                    scheduleCalibrationCheck(client, delay);
+                } else if (!state.starting) {
+                    state.request = null;
+                    setCalibrationBusy(false);
+                }
+            }
+        }, delay);
+    }
+
     function setCalibrationBusy(busy) {
         monitor.calibrating = !!busy;
-        if (!monitor.calibrating && monitor.calibrationTimer) {
-            clearTimeout(monitor.calibrationTimer);
-            monitor.calibrationTimer = null;
-        }
+        if (!monitor.calibrating && monitor.calibrationTimer) clearCalibrationTimer();
         const button = $('.js-sense-recalibrate');
         if (button) {
             button.textContent = monitor.calibrating ? 'Calibrating…' : 'Calibrate';
             button.setAttribute('aria-busy', monitor.calibrating ? 'true' : 'false');
         }
         syncSensingControls();
+        syncCalibrationDialog();
     }
 
     function scheduleCalibrationIdle(delayMs) {
@@ -601,6 +836,46 @@
         return document.getElementById('sense-threshold') === document.activeElement;
     }
 
+    // Keep actual sensing snapshots separate from motion ticks, which reuse conn.threshold.
+    const sensingNumberEdits = new WeakMap();
+
+    function sensingNumberSource() {
+        return directClient ? directResourceSessions.get(directClient) || directClient : demoSysinfoSnapshot;
+    }
+
+    function deferSensingNumber(input, value) {
+        if (!input || document.activeElement !== input) return false;
+        const edit = sensingNumberEdits.get(input);
+        if (edit) {
+            edit.latest = value;
+            edit.latestSource = sensingNumberSource();
+        }
+        return true;
+    }
+
+    function bindSensingNumber(input, commit, refresh) {
+        input.addEventListener('focus', () => {
+            sensingNumberEdits.set(input, { initial: input.value, source: sensingNumberSource() });
+        });
+        input.addEventListener('change', () => {
+            const edit = sensingNumberEdits.get(input);
+            if (edit && (edit.source !== sensingNumberSource() || edit.committed === input.value)) return;
+            const valid = commit(input);
+            if (edit && valid !== false) {
+                edit.committed = input.value;
+                // Only updates received after this edit can replace it on blur.
+                edit.latest = undefined;
+            }
+        });
+        input.addEventListener('blur', () => {
+            const edit = sensingNumberEdits.get(input);
+            sensingNumberEdits.delete(input);
+            if (edit?.latest === undefined || edit.latestSource !== sensingNumberSource()) return;
+            if (edit.source === edit.latestSource && input.value !== (edit.committed ?? edit.initial)) return;
+            refresh(edit.latest);
+        });
+    }
+
     function formatThreshold(threshold) {
         return Number(threshold).toFixed(2);
     }
@@ -670,7 +945,7 @@
         if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
             input.value = String(conn.threshold);
             toast('Motion threshold must be between 0 and 1.');
-            return;
+            return false;
         }
         applyLocalThreshold(threshold);
         runSensingCommand(
@@ -683,9 +958,7 @@
 
     function bindThresholdControls() {
         const sense = document.getElementById('sense-threshold');
-        if (sense) {
-            sense.addEventListener('change', () => commitThreshold(sense));
-        }
+        if (sense) bindSensingNumber(sense, commitThreshold, applyRemoteThreshold);
     }
 
     function bindGameThresholdControls() {
@@ -733,7 +1006,7 @@
         if (conn.mode === 'direct' && directClient?.connected) {
             try {
                 if (directSupportsSensingField('enabled')) {
-                    await directClient.request('patch', 'sensing', { enabled: true });
+                    await writeSensing(directClient, { enabled: true });
                 }
                 setDeviceView('live');
                 completeLiveConnectionNavigation();
@@ -1156,6 +1429,8 @@
             element.inert = false;
             delete element.dataset.modalInert;
         });
+        // showModal() needs a focusable dialog when the previous modal closes.
+        syncCalibrationDialog();
         if (!openModal) return;
 
         let modalBranch = openModal;
@@ -1287,7 +1562,7 @@
         syncFirmwareUpdateNotice();
         renderBrowserSupport();
         renderTelemetry();
-        syncConnectionCallout();
+        syncCalibrationDialog();
         if (live && route === 'tool-game' && typeof window.gameResizeCanvas === 'function') {
             requestAnimationFrame(window.gameResizeCanvas);
         }

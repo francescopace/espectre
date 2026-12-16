@@ -598,14 +598,17 @@
         const direct = conn.mode === 'direct' && conn.status === 'connected' && directCalloutVisible;
         const title = $('.js-connection-callout-title');
         const message = $('.js-connection-callout-message');
-        if (title) title.textContent = demo ? 'Demo mode' : 'Device connected';
+        const details = $('.js-calibration-show');
+        const calibrating = !!details && !!currentCalibration();
+        if (details) details.hidden = !calibrating;
+        if (title) title.textContent = calibrating ? 'Calibrating' : demo ? 'Demo mode' : 'Device connected';
         if (message) {
             const canSimulate = route === 'tool-monitor' || route === 'tool-theremin';
-            message.textContent = !demo ? 'ESPectre is ready to use.'
+            message.textContent = calibrating ? 'Please stay still.' : !demo ? 'ESPectre is ready to use.'
                 : canSimulate ? 'Select Simulate motion, move the pointer, or drag on the display.'
                     : 'Move the pointer to simulate motion.';
         }
-        el.hidden = (!demo && !direct) || dropdownOpen;
+        el.hidden = (!demo && !direct && !calibrating) || dropdownOpen;
     }
 
     /* ====================================================== scroll narrative */
@@ -758,6 +761,9 @@
     }
 
     function sharedDialogsInit() {
+        $('.js-calibration-hide')?.addEventListener('click', () => hideCalibrationDialog(true));
+        $('.js-calibration-show')?.addEventListener('click', () => hideCalibrationDialog(false));
+        $('#calibration-dialog')?.addEventListener('cancel', () => hideCalibrationDialog(true));
         $$('.js-config-clear-cancel').forEach((button) => {
             button.addEventListener('click', () => {
                 void runConfigureAction(() => window.closeConfigClearDialog(false));

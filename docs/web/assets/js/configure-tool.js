@@ -192,15 +192,19 @@
         pending.attempts += 1;
         const client = directClient;
         const session = directResourceSession(client);
+        const sensing = pending.resource === 'sensing';
         pending.requestPending = true;
         try {
-            const snapshot = await client.request('get', pending.resource);
-            const config = { [pending.resource]: snapshot };
+            const snapshot = await (sensing ? readConfirmedSensing(client, { refreshControls: true })
+                : client.request('get', pending.resource));
             if (pendingConfigVerification !== pending || directClient !== client
                     || directResourceSessions.get(client) !== session) return;
-            rememberDirectResource(client, pending.resource, snapshot);
-            applyDirectConfig(config);
-            evaluateConfigVerification(directConfigSnapshot(config));
+            const config = { [pending.resource]: snapshot };
+            if (!sensing) {
+                rememberDirectResource(client, pending.resource, snapshot);
+                applyDirectConfig(config);
+            }
+            evaluateConfigVerification(directConfigSnapshot(config), pending);
         } catch (_error) {
             if (pendingConfigVerification !== pending) return;
             if (configVerificationCanWait(pending)) {
@@ -245,10 +249,13 @@
         );
     }
 
-    function evaluateConfigVerification(snapshot) {
+    function evaluateConfigVerification(snapshot, request = null) {
         const pending = pendingConfigVerification;
         if (!pending) return;
-        const field = { device: 'device_label', wifi: 'wifi_bssid', mqtt: 'mqtt_host', sensing: 'traffic_generator_target_mac' }[pending.resource];
+        // A delayed sensing event can match a previous destination. Only the
+        // verification request can confirm the saved target or count a mismatch.
+        if (pending.resource === 'sensing' && request !== pending) return;
+        const field = { device: 'device_label', wifi: 'wifi_bssid', mqtt: 'mqtt_host' }[pending.resource];
         if (field && snapshot[field] === undefined) return;
         clearTimeout(pending.timer);
         if (pending.evaluate) {
@@ -266,7 +273,7 @@
         if (pending.verify(snapshot)) {
             finishConfigVerification('success');
         } else if (pending.attempts >= CONFIG_VERIFICATION_MAX_ATTEMPTS) {
-            finishConfigVerification('unconfirmed', 'VerificationMismatch');
+            finishConfigVerification('unconfirmed', 'VerificationMismatch', pending.timeoutMessage);
         } else {
             pending.timer = setTimeout(requestConfigVerification, CONFIG_VERIFICATION_RETRY_MS);
         }
@@ -286,7 +293,9 @@
             return false;
         }
         try {
-            const result = await directClient.request(requestMethod, resource, params);
+            const result = await (resource === 'sensing' && requestMethod === 'patch'
+                ? writeSensing(directClient, params)
+                : directClient.request(requestMethod, resource, params));
             // A superseded request can still have been accepted by the device.
             if (current()) {
                 toast(resolvedSuccessMessage(result?.data || result));

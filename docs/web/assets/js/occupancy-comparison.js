@@ -10,8 +10,13 @@ const occupancyComparison = (() => {
     const stepLabels = { waiting: 'Waiting', active: 'In progress', done: 'Done', skipped: 'Skipped', stopped: 'Stopped', pending: 'Needs recovery' };
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const key = id => 'espectre.occupancy.restore.' + id;
+    const failure = (code, message) => Object.assign(new Error(message), { code });
+    const calibrationHint = 'Calibrating. Stay still and keep the room free of movement until calibration finishes.';
     let active = null;
     let view = null;
+    // Keep the destination out of checkpoints, reports, analytics, and writes.
+    const rawDestinations = new WeakMap();
+    const destinationChanged = 'The Wi-Fi raw destination changed. Run the comparison again.';
 
     function supported(client) {
         const caps = client?.capabilities;
@@ -27,33 +32,62 @@ const occupancyComparison = (() => {
         catch { return null; }
     }
 
+    function verifiedConnection() {
+        return conn.mode === 'direct' && directClient?.connected && directClient.compatible === true;
+    }
+
     function same(run) {
-        return directClient === run.client && run.client.connected && conn.mode === 'direct'
-            && conn.deviceId === run.id;
+        // Reconnecting reuses the client, but opens a new stream and verifies the peer again.
+        return verifiedConnection() && directClient === run.client && conn.deviceId === run.id
+            && directResourceSession(run.client) === run.session;
     }
 
     function check(run) {
-        if (!same(run)) throw new Error('Reconnect to the original device to restore its settings.');
+        if (!same(run)) throw failure('disconnected', 'Reconnect to the original device to restore its settings.');
         if (run.cancelled && !run.restoring) throw new Error('Comparison cancelled.');
     }
 
     async function request(run, method, resource, data = {}) {
         check(run);
-        const result = await run.client.request(method, resource, data, { timeoutMs: 4500 });
+        const options = { timeoutMs: 4500 };
+        const result = method === 'patch' && resource === 'sensing'
+            ? await writeSensing(run.client, data, options)
+            : await run.client.request(method, resource, data, options);
         check(run);
         return result;
     }
 
     const transient = error => ['timeout', 'connection_failed', 'http_503', 'http_429'].includes(error.code);
 
-    async function read(run) {
+    async function read(run, { requireResponse = true } = {}) {
         for (let attempt = 0; ; attempt++) {
-            try { return await request(run, 'get', 'sensing'); }
-            catch (error) {
-                if (!transient(error) || attempt >= 3) throw error;
+            check(run);
+            try {
+                const state = await readSensing(run.client, {
+                    timeoutMs: 4500, refreshControls: run.action === 'apply' || run.restoring, requireResponse
+                });
+                check(run);
+                if (requireResponse && state && rawDestinations.has(run)
+                        && (run.action === 'apply' || state.traffic_generator_mode === 'wifi_raw' || run.winner?.traffic_generator_mode === 'wifi_raw')) {
+                    checkRawDestination(run, state);
+                }
+                return state;
+            } catch (error) {
+                if (!transient(error) || attempt >= 3 || (!run.original && calibrationActive())) throw error;
                 await pause(1000);
             }
         }
+    }
+
+    // An event can arrive late on the stream. Never save or write settings
+    // based on an event that displaced the GET, even if its values look right.
+    async function confirmedRead(run) {
+        const state = await read(run);
+        if (state) return state;
+        if (!run.original && calibrationActive()) return;
+        const retry = await read(run);
+        if (!retry) throw failure('settings_changed', 'Could not confirm the current sensing settings.');
+        return retry;
     }
 
     function matches(state, fields) {
@@ -70,20 +104,78 @@ const occupancyComparison = (() => {
         return { traffic_generator_mode: state.traffic_generator_mode, csi_sample_spacing: state.csi_sample_spacing };
     }
 
+    function checkRawDestination(run, state) {
+        const target = state.traffic_generator_target_mac;
+        if (!rawDestinations.has(run)) rawDestinations.set(run, target);
+        else if (rawDestinations.get(run) !== target) {
+            // This invalidates raw measurements. Restoration does not write the
+            // destination, so it can safely continue if the other fields match.
+            run.destinationChanged = true;
+            if (!run.restoring) throw failure('settings_changed', destinationChanged);
+        }
+    }
+
+    function stableSettings(state, expected) {
+        const settings = { ...config(state), enabled: state.enabled, mode: state.mode };
+        // A detector or source switch may report idle before Lightweight recalibrates.
+        if (state.detector === 'lightweight' && (state.calibrating || (expected && !('threshold' in expected)))) {
+            delete settings.threshold;
+        }
+        return settings;
+    }
+
     function label(fields) {
         const source = { ping: 'Ping', dns: 'DNS (UDP)', dns_tcp: 'DNS (TCP)', wifi_raw: 'Wi-Fi raw', external: 'External' };
         return source[fields.traffic_generator_mode] + ' / ' + (fields.csi_sample_spacing === 'half_slot' ? 'Half slot' : 'Distinct timestamps');
     }
 
-    async function change(run, fields) {
-        if (!matches(await read(run), fields)) {
-            try { await request(run, 'patch', 'sensing', fields); }
-            catch (error) {
-                // A lost acknowledgement can follow a successful change of traffic source.
-                if (!transient(error) || !matches(await read(run), fields)) throw error;
-            }
-            if (!matches(await read(run), fields)) throw new Error('Device settings could not be verified.');
+    async function change(run, fields, state) {
+        const before = state ?? await confirmedRead(run);
+        check(run);
+        // After an inconclusive write, automatic recovery may see either side
+        // of that write. A third configuration requires explicit recovery.
+        const prior = run.restoring && run.pending && matches(before, run.pending) ? run.pending : run.verified;
+        if (prior && !matches(before, prior)) {
+            throw failure('settings_changed', 'Sensing settings changed before the write.');
         }
+        if (before.traffic_generator_mode === 'wifi_raw' || fields.traffic_generator_mode === 'wifi_raw') {
+            checkRawDestination(run, before);
+        }
+        run.verified = stableSettings(before, prior);
+        run.pending = null;
+        if (matches(before, fields)) return;
+        const expected = { ...run.verified, ...fields };
+        // Changing spacing alone leaves both the detector and its threshold intact.
+        if (fields.detector || (before.detector === 'lightweight'
+                && expected.traffic_generator_mode !== before.traffic_generator_mode)) delete expected.threshold;
+        let writeError;
+        const previouslyChanged = run.changed;
+        // A timeout can hide a committed write. Only a definite rejection or
+        // a verified unchanged configuration can rule it out.
+        run.changed = true;
+        run.pending = expected;
+        try { await request(run, 'patch', 'sensing', fields); }
+        catch (error) {
+            if (/^http_4\d\d$/.test(error.code)) {
+                run.changed = previouslyChanged;
+                run.pending = null;
+            }
+            if (!transient(error)) throw error;
+            writeError = error;
+        }
+        // Repeat the GET once, never the PATCH. A second displaced GET cannot
+        // verify the write or establish that a rollback would be safe.
+        let actual = await read(run);
+        if (writeError || !actual || !matches(actual, expected)) actual = await read(run);
+        if (!actual) throw failure('settings_changed', 'Could not confirm the current sensing settings.');
+        run.pending = null;
+        if (!matches(actual, expected)) {
+            if (!matches(actual, config(before))) throw failure('settings_changed', 'Sensing settings changed during the write.');
+            run.changed = previouslyChanged;
+            throw writeError ?? failure('verification_failed', 'Device settings could not be verified.');
+        }
+        run.verified = stableSettings(actual, expected);
+        run.changed = true;
     }
 
     async function restore(run) {
@@ -91,15 +183,26 @@ const occupancyComparison = (() => {
         const original = run.original;
         await change(run, pair(original));
         await change(run, { detector: original.detector });
-        // Lightweight can replace a session threshold at the end of calibration.
+        // Detector and threshold events can both report idle just before Lightweight
+        // starts calibrating. Only an uninterrupted GET can confirm restoration.
         const deadline = Date.now() + 90000;
-        while ((await read(run)).calibrating) {
-            status(run, 'Waiting for the original detector to finish calibration…');
-            if (Date.now() >= deadline) throw new Error('Calibration still running. Retry restoration.');
+        const idle = state => state && !state.calibrating && !calibrationActive();
+        let verified;
+        for (;;) {
+            const state = await read(run);
+            if (idle(state)) {
+                if (!matches(state, { ...pair(original), detector: original.detector }))
+                    throw failure('settings_changed', 'Sensing settings changed during restoration.');
+                await change(run, { threshold: original.threshold }, state);
+                verified = await confirmedRead(run);
+                if (idle(verified)) break;
+            }
+            status(run, calibrationHint);
+            if (Date.now() >= deadline) throw failure('calibration_timeout', 'Calibration still running. Retry restoration.');
             await pause(1000);
         }
-        await change(run, { threshold: original.threshold });
-        if (!matches(await read(run), original)) throw new Error('Restoration could not be verified.');
+        if (!matches(verified, original)) throw failure('verification_failed', 'Restoration could not be verified.');
+        check(run);
         localStorage.removeItem(key(run.id));
     }
 
@@ -128,7 +231,7 @@ const occupancyComparison = (() => {
     }
 
     function sync() {
-        const connected = conn.mode === 'direct' && directClient?.connected;
+        const connected = verifiedConnection();
         const busy = !!active;
         const report = $('.js-mon-report-start');
         if (report) report.disabled = !connected || busy || !!monitorReportSampling;
@@ -148,20 +251,28 @@ const occupancyComparison = (() => {
             opener.disabled = true;
             return;
         }
-        if (dialog?.open && live && (panel.hidden || (view && conn.deviceId !== view.id))) dialog.close();
+        if (live && view && !same(view)) {
+            if (dialog?.open && (!pending || conn.deviceId !== view.id)) dialog.close();
+            view = null;
+        }
+        if (dialog?.open && live && panel.hidden) dialog.close();
         if (panel.hidden && !dialog?.open) return;
-        const current = !live || (view?.client === directClient && view?.id === conn.deviceId) ? view : null;
-        opener.textContent = busy && same(active) ? 'View progress' : pending ? 'View recovery' : current ? 'View results' : 'Auto-tune';
-        opener.disabled = (busy && !same(active)) || (!!monitorReportSampling && !current && !pending);
+        const current = view;
+        const calibrating = live && calibrationActive();
+        const blocked = !!monitorReportSampling || calibrating;
+        const hasResults = current && !current.deferred;
+        opener.textContent = busy && same(active) ? 'View progress' : pending ? 'View recovery' : hasResults ? 'View results' : 'Auto-tune';
+        opener.disabled = (busy && !same(active)) || (blocked && !hasResults && !pending);
         $('.js-occ-again').hidden = !live || busy || !!pending || !current;
-        $('.js-occ-again').disabled = !!monitorReportSampling;
+        $('.js-occ-again').disabled = blocked;
         $('.js-occ-cancel').hidden = !busy || !same(active) || active.restoring || active.action !== 'compare';
         $('.js-occ-cancel').disabled = !!active?.cancelled;
         $('.js-occ-restore').hidden = !pending || busy;
         $('.js-occ-apply').hidden = !live || !current?.winner || !!pending || busy;
-        $('.js-occ-apply').disabled = !!monitorReportSampling;
+        $('.js-occ-apply').disabled = blocked;
         $('.js-occ-restore').disabled = !!monitorReportSampling;
         let message = current?.status || (pending ? 'A previous comparison needs restoration.' : '');
+        if (calibrating) message = pending && !busy ? message + ' ' + calibrationHint : calibrationHint;
         if (!live) message = current && saved(current.id)
             ? 'Connection lost. Reconnect to the same device and choose Restore settings.'
             : 'Device disconnected. Close this window to reconnect.';
@@ -241,7 +352,7 @@ const occupancyComparison = (() => {
         // The longest supported CSI window is 2 s. Allow one more diagnostic tick for the cache.
         await pause(settleMs);
         const readyDeadline = Date.now() + 15000;
-        while (!(await read(run)).ready && Date.now() < readyDeadline) {
+        while (!(await read(run, { requireResponse: false })).ready && Date.now() < readyDeadline) {
             await pause(1000);
         }
         const values = [];
@@ -263,26 +374,41 @@ const occupancyComparison = (() => {
             renderMeasurement(run.measurement);
             await pause(Math.max(0, Math.min(1000 - (Date.now() - started), end - Date.now())));
         } while (Date.now() < end);
-        const final = await read(run);
-        if (!matches(final, { ...settings, detector: 'high_accuracy', csi_target_pps: run.target }))
-            throw new Error('Sensing settings changed during the measurement.');
+        const final = await confirmedRead(run);
+        if (!matches(final, { ...run.verified, csi_target_pps: run.target }))
+            throw failure('settings_changed', 'Sensing settings changed during the measurement.');
         return values.length >= 20 ? { ...settings, ...score(values), ready: final.ready } : { ...settings, reason: 'Insufficient fresh samples' };
     }
 
-    async function compare(run) {
-        const state = await read(run);
-        if (!state.enabled || state.mode !== 'sensing' || state.calibrating
+    async function prepare(run) {
+        // Calibration can start while the browser grants the comparison lock.
+        if (calibrationActive()) return;
+        try {
+            if (run.action === 'apply') return await confirmedRead(run);
+            const state = await read(run, { requireResponse: false });
+            if (calibrationActive()) return;
+            if (state.calibrating) return state;
+            const catalog = await request(run, 'get', 'diagnostics');
+            if (calibrationActive()) return;
+            if (!catalog.fields?.some(field => field.name === 'csi_occupancy'))
+                throw failure('occupancy_unavailable', 'Occupancy is unavailable on this device.');
+            // A calibration started by another controller must not be interrupted by switching detectors.
+            return await confirmedRead(run);
+        } catch (error) {
+            if (!same(run) || !calibrationActive()) throw error;
+        }
+    }
+
+    async function compare(run, state) {
+        if (!state.enabled || state.mode !== 'sensing'
             || !['lightweight', 'high_accuracy'].includes(state.detector) || !Number.isFinite(state.threshold)
             || ![...generators, 'external'].includes(state.traffic_generator_mode)
             || !spacings.includes(state.csi_sample_spacing) || !(state.csi_target_pps > 0))
-            throw new Error('Start sensing and wait for calibration before comparing settings.');
-        const catalog = await request(run, 'get', 'diagnostics');
-        if (!catalog.fields?.some(field => field.name === 'csi_occupancy'))
-            throw new Error('Occupancy is unavailable on this device.');
+            throw failure('sensing_unavailable', 'Check that sensing is enabled and supports Auto-tune.');
         run.original = config(state);
         run.target = state.csi_target_pps;
         localStorage.setItem(key(run.id), JSON.stringify(run.original));
-        await change(run, { detector: 'high_accuracy' });
+        await change(run, { detector: 'high_accuracy' }, state);
         const initial = pair(state);
         const modes = generators.filter(mode => mode !== 'wifi_raw' || !/esp32-?c6/i.test(conn.chip));
         if (state.traffic_generator_mode === 'external') modes.push('external');
@@ -312,6 +438,13 @@ const occupancyComparison = (() => {
         run.rows.push({ ...repeatBase, repeat: true }, { ...repeatBest, repeat: true });
         if (chooseCandidate(confirmation) !== repeatBest) return 'Keep the original settings. The result did not repeat.';
         run.winner = pair(best);
+        const delta = field => Number(((repeatBest[field] - repeatBase[field]) * 100).toFixed(2));
+        run.gain = {
+            occupancy_median_delta: delta('median'),
+            occupancy_p10_delta: delta('p10'),
+            original_traffic_generator_mode: initial.traffic_generator_mode,
+            original_csi_sample_spacing: initial.csi_sample_spacing
+        };
         const reason = comparableRaw(repeatBest, repeatBase) && !improves(repeatBest, repeatBase)
             ? 'Preferred at comparable CSI occupancy: ' : 'Recommended for CSI occupancy: ';
         return reason + label(best) + '. Confirmed median '
@@ -322,9 +455,9 @@ const occupancyComparison = (() => {
     function trackComparisonEnd(run) {
         if (!run.complete || run.steps.recover === 'pending') {
             const cancelled = run.cancelled && run.steps.recover !== 'pending';
-            track('autotune_end', { result: cancelled ? 'cancelled' : 'failure' });
+            track('autotune_end', cancelled ? { result: 'cancelled' } : { result: 'failure', ...run.failure });
         } else if (run.winner) {
-            track('autotune_end', { result: 'success', recommendation: 'change', ...run.winner });
+            track('autotune_end', { result: 'success', recommendation: 'change', ...run.winner, ...run.gain });
         } else if (run.rows[0].samples) {
             track('autotune_end', { result: 'success', recommendation: 'keep', ...pair(run.original) });
         } else {
@@ -333,23 +466,25 @@ const occupancyComparison = (() => {
     }
 
     async function start(action) {
-        const id = conn.deviceId;
-        const client = directClient;
-        if (globalThis.navigator?.locks && client && id) {
-            return navigator.locks.request(key(id), { ifAvailable: true }, lock => {
-                if (conn.deviceId !== id || directClient !== client) return;
-                if (lock) return execute(action);
+        if (!verifiedConnection() || !conn.deviceId) return;
+        const run = { client: directClient, id: conn.deviceId, session: directResourceSession(directClient),
+            action, rows: [], status: '' };
+        if (globalThis.navigator?.locks) {
+            return navigator.locks.request(key(run.id), { ifAvailable: true }, lock => {
+                if (!same(run)) return;
+                if (lock) return execute(run);
                 if ($('.js-occ-dialog')?.open) $('.js-occ-dialog').close();
                 toast('Another tab is comparing or restoring settings on this device.');
             });
         }
-        return execute(action);
+        return execute(run);
     }
 
-    async function execute(action) {
-        if (active || monitorReportSampling || !directClient?.connected || conn.mode !== 'direct' || !conn.deviceId) return;
+    async function execute(run) {
+        if (active || monitorReportSampling) return;
+        const { action } = run;
         const previous = view;
-        const run = { client: directClient, id: conn.deviceId, action, rows: [], status: '' };
+        if (action === 'apply' && (!previous?.winner || !same(previous))) return;
         const checkpoint = saved(run.id);
         if (action !== 'restore' && (!supported(run.client) || checkpoint)) return;
         if (action === 'restore' && !checkpoint) return;
@@ -362,29 +497,58 @@ const occupancyComparison = (() => {
         active = view = run;
         stopDiagnosticsPolling();
         sync();
+        let state;
         try {
+            if (action !== 'restore') {
+                state = await prepare(run);
+                check(run);
+                // A sensing event can arrive between resolving prepare() and this continuation.
+                if (!state || state.calibrating || calibrationActive()) {
+                    run.steps = null;
+                    run.deferred = true;
+                    run.status = 'Select Run again to start the comparison.';
+                    if (previous && same(previous)) view = previous;
+                    else if (!$('.js-occ-dialog')?.open) view = null;
+                    if (state?.calibrating && !calibrationActive()) {
+                        toast('Calibration is running. Stay still and try again when it finishes.');
+                    }
+                    return;
+                }
+            }
             if (action === 'restore') {
                 run.original = checkpoint;
                 await restore(run);
                 run.status = 'Original settings restored.';
             } else if (action === 'apply') {
-                if (!previous?.winner || previous.client !== run.client || previous.id !== run.id
-                    || !matches(await read(run), previous.original)) throw new Error('Settings changed. Run the comparison again.');
+                if (!state.enabled || state.mode !== 'sensing' || !matches(state, previous.original))
+                    throw new Error('Settings changed. Run the comparison again.');
+                if (previous.original.traffic_generator_mode === 'wifi_raw' || previous.winner.traffic_generator_mode === 'wifi_raw') {
+                    rawDestinations.set(run, rawDestinations.get(previous));
+                    checkRawDestination(run, state);
+                }
                 run.rows = previous.rows;
                 run.target = previous.target;
                 run.complete = previous.complete;
                 run.original = previous.original;
                 localStorage.setItem(key(run.id), JSON.stringify(run.original));
-                await change(run, previous.winner);
+                await change(run, previous.winner, state);
+                check(run);
                 localStorage.removeItem(key(run.id));
                 run.applied = previous.winner;
                 run.status = 'Applied and verified: ' + label(previous.winner) + '.';
             } else {
                 track('autotune_start');
-                run.status = await compare(run);
+                run.status = await compare(run, state);
                 run.complete = true;
             }
         } catch (error) {
+            if (run.steps) {
+                // Include read failures, but do not count an attempt blocked by an active calibration.
+                if (!state) track('autotune_start');
+                const stage = Object.keys(run.steps).find(step => run.steps[step] === 'active');
+                run.failure = { stage: stage || 'prepare', error_type: errorType(error) };
+            }
+            run.conflict = error.code === 'settings_changed' && !run.destinationChanged;
             run.winner = null;
             run.status = error.message || 'Comparison could not finish.';
         } finally {
@@ -396,17 +560,33 @@ const occupancyComparison = (() => {
                 }
                 run.steps.recover = 'skipped';
             }
-            if (action !== 'restore' && saved(run.id)) {
-                const result = run.status;
+            if (action !== 'restore' && run.original && saved(run.id)) {
+                let result = run.status;
                 try {
-                    if (run.steps) run.steps.recover = 'active';
-                    run.restoring = true;
-                    status(run, 'Restoring original settings…');
-                    await restore(run);
-                    if (run.steps) run.steps.recover = 'done';
-                    run.status = result + ' Original settings restored.';
-                } catch {
-                    if (run.steps) run.steps.recover = 'pending';
+                    if (run.conflict) {
+                        if (run.steps) run.steps.recover = 'pending';
+                        run.status = result + ' Select Restore settings to recover the original configuration.';
+                    } else if (!run.changed && same(run)) {
+                        localStorage.removeItem(key(run.id));
+                    } else {
+                        if (run.steps) run.steps.recover = 'active';
+                        run.restoring = true;
+                        status(run, 'Restoring original settings…');
+                        await restore(run);
+                        if (run.steps && run.complete && run.destinationChanged) {
+                            run.winner = null;
+                            run.complete = false;
+                            run.failure = { stage: 'restore', error_type: 'settings_changed' };
+                            result = destinationChanged;
+                        }
+                        if (run.steps) run.steps.recover = 'done';
+                        run.status = result + ' Original settings restored.';
+                    }
+                } catch (error) {
+                    if (run.steps) {
+                        run.steps.recover = 'pending';
+                        run.failure = { stage: 'restore', error_type: errorType(error) };
+                    }
                     run.winner = null;
                     run.status = 'Restoration pending. Reconnect to this device and select Restore settings.';
                 }
@@ -414,6 +594,7 @@ const occupancyComparison = (() => {
             active = null;
             sync();
             syncDiagnosticsPolling();
+            syncCalibrationDialog();
         }
         if (action === 'compare') trackComparisonEnd(run);
         if (run.applied) track('autotune_applied', run.applied);
@@ -422,6 +603,14 @@ const occupancyComparison = (() => {
 
     function init() {
         const dialog = $('.js-occ-dialog');
+        dialog?.addEventListener('close', () => {
+            // A comparison that never started has no results to reopen.
+            if (view?.deferred) {
+                view = null;
+                sync();
+            }
+            syncCalibrationDialog();
+        });
         $('.js-occ-start')?.addEventListener('click', () => {
             if (!dialog.open) dialog.showModal();
             if (!active && !saved(conn.deviceId) && !(view && same(view))) return start('compare');
@@ -447,5 +636,5 @@ const occupancyComparison = (() => {
             original_pair: pair(view.original), restoration_pending: !!saved(view.id) };
     }
 
-    return { init, sync, start, report, busy: () => !!active };
+    return { init, sync, start, report, busy: () => !!active, restoring: () => !!active?.restoring && same(active) };
 })();

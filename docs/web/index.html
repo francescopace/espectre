@@ -24,17 +24,17 @@
 <link rel="icon" type="image/svg+xml" href="/assets/images/brand/espectre-logo.svg?v=5c234009f6c5">
 <link rel="alternate icon" type="image/png" href="/assets/images/brand/favicon.png">
 <style>html[data-frame-guard] { visibility: hidden; }</style>
-<link rel="stylesheet" href="/assets/css/styles.css?v=e08e082ec5b1">
+<link rel="stylesheet" href="/assets/css/styles.css?v=4fd028e8cda4">
 <noscript><style>html[data-frame-guard] { visibility: visible; }</style></noscript>
 <script src="/assets/js/route-bootstrap.js?v=58f6de142a63"></script>
 <script src="/assets/js/espectre-direct.js?v=b83f0449e7d8" defer></script>
 <script src="/assets/js/browser-support.js?v=288a31041616" defer></script>
 <script src="/assets/js/route-registry.js?v=9031c8877a5c" defer></script>
 <script src="/assets/js/navigation.js?v=9693e4e5145d" defer></script>
-<script src="/assets/js/analytics.js?v=14af4fad57b2" defer></script>
-<script src="/assets/js/device-session.js?v=f7a0cedbfca5" defer></script>
-<script src="/assets/js/direct-discovery.js?v=6de992eef805" defer></script>
-<script src="/assets/js/app.js?v=aef460349ffc" defer></script>
+<script src="/assets/js/analytics.js?v=c0bbb5230deb" defer></script>
+<script src="/assets/js/device-session.js?v=c396e5e2cee1" defer></script>
+<script src="/assets/js/direct-discovery.js?v=3852f749c1fb" defer></script>
+<script src="/assets/js/app.js?v=6d558c869fb2" defer></script>
 </head>
 <body>
 
@@ -119,6 +119,7 @@
       <div class="connection-callout js-connection-callout" role="status" aria-live="polite" aria-atomic="true" hidden>
         <strong class="js-connection-callout-title">Demo mode</strong>
         <span class="js-connection-callout-message">Move the pointer to simulate motion.</span>
+        <button type="button" class="calibration-show js-calibration-show" aria-haspopup="dialog" aria-controls="calibration-dialog" hidden>Show details</button>
       </div>
     </div>
   </div>
@@ -310,9 +311,9 @@
 
 <!-- ============================== Tools ============================== -->
 <template id="device-tool-scripts">
-  <script src="/assets/js/configure-tool.js?v=11bf16f561cc"></script>
+  <script src="/assets/js/configure-tool.js?v=9d32fd087007"></script>
   <script src="/assets/js/motion-hit-limits.js?v=d87f6cd90567"></script>
-  <script src="/assets/js/monitor-tool.js?v=f0911e5be473"></script>
+  <script src="/assets/js/monitor-tool.js?v=4ed20f3ffc48"></script>
 </template>
 
 <main class="js-page page-narrow" data-page="tools" hidden>
@@ -340,7 +341,7 @@
 
 <!-- ============================== Motion detection ============================== -->
 <main class="js-page page-narrow page-tool" data-page="tool-monitor" data-page-path="tools"
-  data-script-src="/assets/js/occupancy-comparison.js?v=1254352f118c" hidden>
+  data-script-src="/assets/js/occupancy-comparison.js?v=eef8884de9a7" hidden>
   <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Motion detection</span></div>
   <div class="js-static-content">
     <p class="guide-loading">Loading motion detection…</p>
@@ -670,6 +671,20 @@
     </div>
   </div>
 </footer>
+
+<dialog id="calibration-dialog" class="modal-card calibration-dialog" aria-labelledby="calibration-title" aria-describedby="calibration-description">
+  <div class="modal-head">
+    <div>
+      <span class="modal-kicker"><span class="calibration-spinner" aria-hidden="true"></span>Calibrating</span>
+      <h2 id="calibration-title">Please stay still</h2>
+    </div>
+  </div>
+  <p class="modal-description" id="calibration-description">ESPectre is measuring the room at rest. Ask everyone nearby to stay still until this window closes.</p>
+  <p class="modal-description js-calibration-delay" role="status" hidden>Still calibrating? If this continues, check the packet rate in Monitor diagnostics and make sure the traffic source is active.</p>
+  <div class="modal-actions">
+    <button type="button" class="btn-ghost js-calibration-hide">Hide</button>
+  </div>
+</dialog>
 
 <div class="modal-backdrop js-config-clear-modal" hidden>
   <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="config-clear-title" aria-describedby="config-clear-description config-clear-warning" tabindex="-1">

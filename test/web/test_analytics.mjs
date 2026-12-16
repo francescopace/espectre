@@ -220,8 +220,17 @@ describe('analytics privacy boundary', () => {
         const { api, window } = analyticsContext();
         const cases = [
             ['autotune_start', {}],
-            ['autotune_end', { result: 'success', recommendation: 'change', traffic_generator_mode: 'wifi_raw', csi_sample_spacing: 'half_slot' }],
+            ['autotune_end', {
+                result: 'success', recommendation: 'change', traffic_generator_mode: 'wifi_raw', csi_sample_spacing: 'half_slot',
+                original_traffic_generator_mode: 'ping', original_csi_sample_spacing: 'distinct',
+                occupancy_median_delta: 12.35, occupancy_p10_delta: -1.7
+            }],
+            ['autotune_end', { result: 'failure', stage: 'restore', error_type: 'calibration_timeout' }],
             ['autotune_applied', { traffic_generator_mode: 'dns_tcp', csi_sample_spacing: 'distinct' }],
+            ['calibration_observed', {
+                threshold: 0.375, detector: 'lightweight', traffic_generator_mode: 'dns',
+                firmware_version: '3.2.3', chip: 'esp32s3'
+            }],
             ['firmware_usb_result', { result: 'cancelled', stage: 'port_selection', flow: 'flash' }],
             ['wifi_provision_result', { result: 'failure', stage: 'provision', error_type: 'NetworkError' }],
             ['configure_change', { action: 'update_mqtt', result: 'failure', error_type: 'NetworkError' }],
@@ -256,6 +265,52 @@ describe('analytics privacy boundary', () => {
             assert.equal(api.sanitizeAnalyticsEvent('tool_connection', { transport }).transport, transport);
         }
         assert.equal(api.sanitizeAnalyticsEvent('tool_connection', { transport: '192.168.1.1' }).transport, 'unknown');
+    });
+
+    it('requires a valid Lightweight threshold and keeps it out of settings events', () => {
+        const { api } = analyticsContext();
+        const sanitize = api.sanitizeAnalyticsEvent;
+        const observation = { detector: 'lightweight', threshold: 0.42 };
+        for (const threshold of [0, 1]) {
+            const event = sanitize('calibration_observed', {
+                ...observation, threshold, firmware_version: '3.2.3-7-gabcdef0', device_id: 'private',
+                result: 'success', score: 0.5, action: 'recalibrate', csi_occupancy: 0.96
+            });
+            assert.deepEqual({ ...event }, { detector: 'lightweight', threshold, firmware_version: '3.2.3-dev' });
+        }
+        for (const threshold of [undefined, null, '0.5', NaN, Infinity, -0.01, 1.01]) {
+            assert.equal(sanitize('calibration_observed', { ...observation, threshold }), null);
+        }
+        assert.equal(sanitize('calibration_observed', { ...observation, detector: 'high_accuracy' }), null);
+        assert.deepEqual({ ...sanitize('sensing_change', { ...observation, action: 'update_sensing' }) },
+            { action: 'update_sensing' });
+    });
+
+    it('limits Auto-tune statistics to bounded changes and normalized failure details', () => {
+        const { api } = analyticsContext();
+        const end = params => api.sanitizeAnalyticsEvent('autotune_end', params);
+        const change = { result: 'success', recommendation: 'change' };
+        for (const delta of [-100, 0, 100, -100.01, 100.01, Infinity, NaN, '12']) {
+            const event = end({ ...change, occupancy_median_delta: delta, occupancy_p10_delta: delta,
+                csi_occupancy: 0.5, samples: [0.2, 0.6], median: 0.4, p10: 0.24 });
+            const expected = Number.isFinite(delta) && Math.abs(delta) <= 100
+                ? { ...change, occupancy_median_delta: delta, occupancy_p10_delta: delta } : change;
+            assert.deepEqual({ ...event }, expected);
+        }
+        for (const outcome of [{ result: 'failure' }, { result: 'cancelled' },
+            { result: 'success', recommendation: 'keep' }, { result: 'success', recommendation: 'none' }]) {
+            assert.deepEqual({ ...end({ ...outcome, occupancy_median_delta: 4, occupancy_p10_delta: 3 }) }, outcome);
+        }
+        for (const [stage, error_type] of [['prepare', 'sensing_unavailable'], ['test', 'occupancy_unavailable'],
+            ['confirm', 'settings_changed'], ['restore', 'verification_failed'], ['restore', 'disconnected']]) {
+            const failure = { result: 'failure', stage, error_type };
+            assert.deepEqual({ ...end(failure) }, failure);
+        }
+        assert.deepEqual({ ...end({ stage: 'private', error_type: 'private message',
+            original_traffic_generator_mode: 'private', original_csi_sample_spacing: 'private' }) }, {
+            stage: 'unknown', error_type: 'unknown',
+            original_traffic_generator_mode: 'unknown', original_csi_sample_spacing: 'unknown'
+        });
     });
 
     it('keeps build channels stable and drops malformed discovery and link metadata', () => {

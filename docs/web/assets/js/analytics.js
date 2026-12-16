@@ -57,8 +57,13 @@ const CAPABILITY_BY_ROUTE = {
 
 const ANALYTICS_EVENT_PARAMETERS = Object.freeze({
     autotune_start: [],
-    autotune_end: ['result', 'recommendation', 'traffic_generator_mode', 'csi_sample_spacing'],
+    autotune_end: [
+        'result', 'recommendation', 'traffic_generator_mode', 'csi_sample_spacing',
+        'original_traffic_generator_mode', 'original_csi_sample_spacing',
+        'occupancy_median_delta', 'occupancy_p10_delta', 'stage', 'error_type'
+    ],
     autotune_applied: ['traffic_generator_mode', 'csi_sample_spacing'],
+    calibration_observed: ['threshold', 'detector', 'traffic_generator_mode', 'firmware_version', 'chip'],
     click_commercial_contact: [],
     click_contact: [],
     click_security: [],
@@ -111,6 +116,8 @@ const ANALYTICS_EVENT_PARAMETERS = Object.freeze({
     ]
 });
 
+const ANALYTICS_SAMPLE_SPACING = new Set(['half_slot', 'distinct']);
+const ANALYTICS_TRAFFIC_MODES = new Set(['ping', 'dns', 'dns_tcp', 'wifi_raw', 'external']);
 const ANALYTICS_CATEGORY_VALUES = Object.freeze({
     action: new Set([
         'clear_mqtt', 'clear_wifi', 'clear_wifi_bssid', 'recalibrate',
@@ -124,7 +131,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
         'esp32-s3', 'esp32c3', 'esp32c5', 'esp32c6', 'esp32s2', 'esp32s3', 's2', 's3'
     ]),
     control: new Set(['playback', 'waveform']),
-    csi_sample_spacing: new Set(['half_slot', 'distinct']),
+    csi_sample_spacing: ANALYTICS_SAMPLE_SPACING,
     detector: new Set(['high_accuracy', 'lightweight', 'unknown']),
     entry_point: new Set(['configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
     format: new Set(['tar.gz', 'zip']),
@@ -133,6 +140,8 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
     input_mode: new Set(['demo', 'direct']),
     method: new Set(['browse', 'target']),
     network_permission: new Set(['granted', 'denied', 'prompt', 'unavailable']),
+    original_csi_sample_spacing: ANALYTICS_SAMPLE_SPACING,
+    original_traffic_generator_mode: ANALYTICS_TRAFFIC_MODES,
     ota_state: new Set([
         'applying', 'checking', 'downloading', 'error', 'idle', 'reboot_scheduled',
         'reconnected', 'starting', 'unknown', 'up_to_date', 'update_available'
@@ -154,10 +163,11 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
     setting_value: new Set(['sawtooth', 'sine', 'square', 'start', 'stop', 'triangle']),
     stage: new Set([
         'dependency', 'port_selection', 'detection', 'prepare', 'download',
-        'erase', 'write', 'reset', 'provision', 'script', 'content', 'initialization'
+        'erase', 'write', 'reset', 'provision', 'script', 'content', 'initialization',
+        'test', 'confirm', 'restore'
     ]),
     tool_name: new Set(['configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
-    traffic_generator_mode: new Set(['ping', 'dns', 'dns_tcp', 'wifi_raw', 'external']),
+    traffic_generator_mode: ANALYTICS_TRAFFIC_MODES,
     transport: new Set(['direct_http', 'simulation', 'serial'])
 });
 
@@ -177,7 +187,9 @@ const ANALYTICS_ERROR_TYPES = new Set([
     'invalid_raw_frame', 'invalid_raw_record', 'invalid_raw_session', 'invalid_request_id',
     'invalid_scheme', 'local_network_denied', 'non_local_endpoint', 'not_connected',
     'not_raw_session_owner', 'timeout', 'unavailable', 'unknown', 'unsupported',
-    'unsupported_capability', 'unsupported_crypto', 'unsupported_version'
+    'unsupported_capability', 'unsupported_crypto', 'unsupported_version',
+    'settings_changed', 'verification_failed', 'calibration_timeout', 'occupancy_unavailable',
+    'sensing_unavailable', 'disconnected'
 ]);
 
 const ANALYTICS_NUMBER_LIMITS = Object.freeze({
@@ -188,8 +200,11 @@ const ANALYTICS_NUMBER_LIMITS = Object.freeze({
     duration_seconds: [0, 604800],
     frontend_count: [0, 16],
     latency_ms: [0, 86400000],
+    occupancy_median_delta: [-100, 100],
+    occupancy_p10_delta: [-100, 100],
     orbs: [0, 1000000000],
-    score: [0, 1000000000]
+    score: [0, 1000000000],
+    threshold: [0, 1]
 });
 
 function normalizeFirmwareVersion(value) {
@@ -254,6 +269,13 @@ function sanitizeAnalyticsEvent(eventName, params = {}) {
         if (!Object.hasOwn(source, name)) continue;
         const value = normalizeAnalyticsParameter(name, source[name]);
         if (value !== undefined) sanitized[name] = value;
+    }
+    if (eventName === 'calibration_observed'
+        && (sanitized.detector !== 'lightweight' || sanitized.threshold === undefined)) return null;
+    if (eventName === 'autotune_end'
+        && (sanitized.result !== 'success' || sanitized.recommendation !== 'change')) {
+        delete sanitized.occupancy_median_delta;
+        delete sanitized.occupancy_p10_delta;
     }
     return sanitized;
 }
@@ -506,7 +528,7 @@ function trackEvent(eventName, params = {}) {
     if (!analyticsEnabled) return false;
     const sanitized = sanitizeAnalyticsEvent(eventName, params);
     if (!sanitized) {
-        console.warn(`Analytics event is not registered: ${String(eventName)}`);
+        console.warn(`Analytics event rejected: ${String(eventName)}`);
         return false;
     }
     // A tool can finish initialization before the SPA router reports its first view.

@@ -411,6 +411,19 @@ button.conn-pill:hover { border-color: var(--accent-line); }
 }
 .connection-callout strong { display: block; font-size: 12px; letter-spacing: .02em; }
 .connection-callout[hidden] { display: none; }
+.calibration-show {
+  display: block;
+  margin-top: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.calibration-show[hidden] { display: none; }
 .conn-dropdown-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .conn-dropdown-head .dot { width: 9px; height: 9px; }
 .conn-dropdown-name { font-weight: 600; font-size: 14px; color: var(--text); }
@@ -2195,13 +2208,26 @@ body.modal-open { overflow: hidden; }
 .live-calibration p { margin: 2px 0 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
 .live-auto-tune { margin-top: 12px; }
 .live-auto-tune .live-calibration button { flex-shrink: 0; }
-.auto-tune-dialog { width: min(520px, calc(100% - 24px)); margin: auto; color: var(--text); overscroll-behavior: contain; }
-.auto-tune-dialog::backdrop {
+.auto-tune-dialog, .calibration-dialog { width: min(520px, calc(100% - 24px)); margin: auto; color: var(--text); overscroll-behavior: contain; }
+.auto-tune-dialog::backdrop, .calibration-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
   background: rgba(8, 12, 20, .56);
   backdrop-filter: blur(6px);
 }
+.calibration-dialog { max-width: 420px; }
+.calibration-dialog .modal-kicker { display: inline-flex; gap: 8px; align-items: center; }
+.calibration-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .calibration-spinner { animation: calibrating 1s linear infinite; }
+}
+@keyframes calibrating { to { transform: rotate(1turn); } }
 .auto-tune-dialog h2[tabindex="-1"]:focus { outline: none; }
 .auto-tune-steps { margin: 0; padding: 0; list-style: none; counter-reset: tune-step; }
 .auto-tune-steps li { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; counter-increment: tune-step; }
@@ -3145,6 +3171,17 @@ body.modal-open { overflow: hidden; }
 .media-section .guide-card { min-height: 190px; }
 .media-section .guide-body { padding: 22px; }
 .media-section .guide-meta { margin-top: 10px; }
+.media-guide {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  color: inherit;
+}
+.media-guide:hover { text-decoration: none; }
+.media-guide .guide-body { padding-bottom: 4px; }
+.media-example { padding: 4px 22px 18px; font-size: 13px; font-weight: 600; }
+.media-guide:focus-visible,
+.media-example:focus-visible { outline-offset: -3px; }
 .media-submit {
   margin-top: 56px;
   padding: 22px;

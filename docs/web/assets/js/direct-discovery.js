@@ -140,7 +140,7 @@
 
     function applyDirectConfig(config) {
         const device = config.device || {};
-        const runtime = config.runtime || {};
+        const runtime = config.runtime || config.sensing || {};
         const wifi = config.wifi || {};
         const mqtt = config.mqtt || {};
         applySysinfo({
@@ -164,13 +164,6 @@
             mqtt_username_configured: mqtt.username_configured
         });
         applySensingSnapshot(runtime);
-    }
-
-    function applyRuntimeStatus(status) {
-        if (!status || status.calibrating === undefined) return;
-        const calibrating = sysinfoBoolean(status.calibrating);
-        setCalibrationBusy(calibrating);
-        if (calibrating) scheduleCalibrationIdle(MONITOR_CALIBRATION_SAFETY_MS);
     }
 
     function ingestDirectEvent(name, data) {
@@ -197,8 +190,13 @@
             return;
         }
         if (name === 'sensing') {
+            if (directClient?.connected && !acceptSensing(directClient, data, { event: true })) return;
             applyDirectConfig({ runtime: data });
-            applyRuntimeStatus(data);
+            if (!calibrationSessionFor(directClient) && data.calibrating !== undefined) {
+                const calibrating = sysinfoBoolean(data.calibrating);
+                setCalibrationBusy(calibrating);
+                if (calibrating) scheduleCalibrationIdle(MONITOR_CALIBRATION_SAFETY_MS);
+            }
             return;
         }
         if (name === 'wifi') {
@@ -219,9 +217,149 @@
 
     function directResourceSession(client) {
         if (!directResourceSessions.has(client)) {
-            directResourceSessions.set(client, { snapshots: new Map(), pending: new Map(), faults: [] });
+            directResourceSessions.set(client, {
+                snapshots: new Map(), pending: new Map(), faults: [],
+                sensing: { revision: 0, writes: new Set(), latest: null },
+                calibration: {
+                    active: null, request: null, starting: false, streamGap: null,
+                    manualThreshold: null, pendingThreshold: null, thresholdTimer: null
+                }
+            });
         }
         return directResourceSessions.get(client);
+    }
+
+    function forgetDirectResources(client) {
+        const session = directResourceSessions.get(client);
+        if (session) {
+            clearPendingThreshold(session.calibration);
+            clearCalibrationGap(session.calibration);
+        }
+        directResourceSessions.delete(client);
+    }
+
+    function verifiedSensingSession(client) {
+        if (client !== directClient || !client?.connected || client.compatible === false) {
+            throw Object.assign(new Error('Device session is not verified.'), { code: 'disconnected' });
+        }
+        return directResourceSession(client);
+    }
+
+    async function writeSensing(client, fields, options) {
+        const session = verifiedSensingSession(client);
+        // A pre-write GET may finish after the acknowledgement, even if the
+        // corresponding event was lost. Never replay it into the new settings.
+        const io = session.sensing;
+        io.revision++;
+        io.latest = null;
+        session.snapshots.delete('sensing');
+        session.pending.delete('sensing');
+        if (('threshold' in fields || 'detector' in fields) && calibrationSessionFor(client)) {
+            recordCalibrationWrite(session.calibration, fields);
+        }
+        let request;
+        try {
+            request = client.request('patch', 'sensing', fields, options);
+            io.writes.add(request);
+            return await request;
+        } finally {
+            io.writes.delete(request);
+        }
+    }
+
+    function acceptSensing(client, snapshot, { event = false } = {}) {
+        // An incomplete event cannot supersede a pending GET or change the controls.
+        const live = calibrationSessionFor(client);
+        if (live && typeof snapshot?.calibrating !== 'boolean') return false;
+        if (live && event && deferCalibrationEvent(live, client, snapshot)) return false;
+        const session = live || directResourceSession(client);
+        session.sensing.latest = null;
+        session.snapshots.set('sensing', snapshot);
+        if (live) observeCalibration(session, snapshot, client, event);
+        return true;
+    }
+
+    // A cancelled diagnostic read withdraws its claim on the shared snapshot.
+    // Only cancellable reads need a link to the request they displaced.
+    function currentSensingRead(io) {
+        while (io.latest?.signal?.aborted) io.latest = io.latest.previous;
+        return io.latest;
+    }
+
+    // A live event supersedes all outstanding reads. Between GETs the latest
+    // non-cancelled start wins, including when its response is an error.
+    async function readSensing(client, { refreshControls = false, requireResponse = false, ...options } = {}) {
+        const session = verifiedSensingSession(client);
+        const io = session.sensing;
+        const revision = io.revision;
+        const { signal } = options;
+        function checkCurrent() {
+            signal?.throwIfAborted();
+            if (verifiedSensingSession(client) !== session) {
+                throw Object.assign(new Error('Device session changed.'), { code: 'disconnected' });
+            }
+            if (io.revision !== revision) {
+                throw Object.assign(new Error('Sensing settings changed during the read.'), { code: 'settings_changed' });
+            }
+        }
+        if (io.writes.size) await Promise.allSettled(io.writes);
+        checkCurrent();
+        const read = { signal, inFlight: true, previous: signal && currentSensingRead(io) };
+        io.latest = read;
+        read.result = requestSnapshot();
+        // A caller verifying device state needs its own GET. Other readers can
+        // still use the winning snapshot, even when they share this promise.
+        const snapshot = await read.result;
+        checkCurrent();
+        if (requireResponse && (!read.accepted || currentSensingRead(io) || session.snapshots.get('sensing') !== snapshot)) {
+            return null;
+        }
+        return snapshot;
+
+        async function requestSnapshot() {
+            let snapshot, failure;
+            try {
+                snapshot = await client.request('get', 'sensing', {}, options);
+            } catch (error) {
+                failure = error;
+            } finally {
+                read.inFlight = false;
+            }
+            checkCurrent();
+            let latest = currentSensingRead(io);
+            while (latest && latest !== read) {
+                try {
+                    return await latest.result;
+                } catch (error) {
+                    if (!latest.signal?.aborted) throw error;
+                    checkCurrent();
+                    latest = currentSensingRead(io);
+                }
+            }
+            if (!latest) return session.snapshots.get('sensing');
+            if (failure) throw failure;
+            if (!acceptSensing(client, snapshot)) {
+                throw Object.assign(new Error('Missing calibration state.'), { code: 'invalid_envelope' });
+            }
+            read.accepted = true;
+            if (refreshControls) applySensingSnapshot(snapshot);
+            return snapshot;
+        }
+    }
+
+    // A delayed stream event can look like a successful write. Give a displaced
+    // verification one independent retry, always on the same connection.
+    async function readConfirmedSensing(client, options = {}) {
+        const session = verifiedSensingSession(client);
+        const settings = { ...options, requireResponse: true };
+        const first = await readSensing(client, settings);
+        if (first) return first;
+        if (verifiedSensingSession(client) !== session) {
+            throw Object.assign(new Error('Device session changed.'), { code: 'disconnected' });
+        }
+        const second = await readSensing(client, settings);
+        if (second) return second;
+        throw Object.assign(new Error('Could not confirm the sensing settings.'), { code: 'settings_changed' });
     }
 
     function rememberDirectResource(client, resource, snapshot) {
@@ -246,22 +384,23 @@
                 rememberDirectResource(client, 'device', info);
             }
         });
-        client.on('open', () => directResourceSessions.delete(client));
+        client.on('open', () => forgetDirectResources(client));
         client.on('event', (name, data) => {
             if (directClient !== client || !client.compatible) return;
             if (name === 'device' && !matchesDevice(data)) {
                 disconnectMismatchedDevice();
                 return;
             }
-            if (['device', 'health', 'sensing', 'wifi', 'ota'].includes(name)) {
+            if (['device', 'health', 'wifi', 'ota'].includes(name)) {
                 rememberDirectResource(client, name, data);
             }
             ingestDirectEvent(name, data);
         });
         client.on('protocol-error', (error) => console.warn('Ignored invalid Direct frame:', error.message));
         client.on('close', ({ expected }) => {
-            directResourceSessions.delete(client);
+            forgetDirectResources(client);
             if (expected || directClient !== client) return;
+            if (monitor.calibrating) setCalibrationBusy(false);
             if (conn.mode === 'direct') {
                 syncOtaUpdateButton();
                 scheduleDirectReconnect(client);
@@ -634,6 +773,7 @@
                     return;
                 }
                 client.close();
+                if (monitor.calibrating) setCalibrationBusy(false);
                 const permissionState = await localNetworkAccessState();
                 if (directClient !== client) return;
                 if (error?.code === 'local_network_denied' || permissionState === 'denied') {
@@ -671,7 +811,10 @@
             if (settingsResource && activeToolName() !== 'configure') continue;
             if (session.snapshots.has(resource)) continue;
             if (!session.pending.has(resource)) {
-                const request = client.request('get', resource, resource === 'diagnostics' ? { fields: ['wifi_channel'] } : {}).then((snapshot) => {
+                const read = resource === 'sensing' ? readSensing(client)
+                    : client.request('get', resource, resource === 'diagnostics' ? { fields: ['wifi_channel'] } : {});
+                const request = read.then((snapshot) => {
+                    if (resource === 'sensing') return;
                     if (settingsResource && activeToolName() !== 'configure') return;
                     // A write can invalidate this read, and a live event can supersede it.
                     if (current() && session.pending.get(resource) === request && !session.snapshots.has(resource)) {
@@ -820,7 +963,7 @@
             if ((openView || (route === 'tool-monitor' ? 'live' : 'connectivity')) === 'live'
                 && directSupportsSensingField('enabled')
                 && session.snapshots.get('sensing')?.enabled !== true) {
-                await client.request('patch', 'sensing', { enabled: true });
+                await writeSensing(client, { enabled: true });
             }
             if (directClient !== client || directResourceSessions.get(client) !== session) return;
             setStatus('connected');

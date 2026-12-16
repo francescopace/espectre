@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | **v3.2.3** | In progress | Restore ESP32-C5 sensing on 5 GHz, retain the external ESPHome component, and manage sensing paths in Home Assistant |
 | **v3.3.0** | In progress | Add stationary presence as a distinct sensing output, and move official ESPHome images to the built-in component |
-| **v3.4.0** | Planned | Let ESP-IDF applications use the ESPectre SDK from C |
+| **v3.4.0** | Planned | Estimate room occupancy from Wi-Fi alone, add optional sensor fusion with mmWave radar and PIR, and expose the SDK to C applications |
 | **v4.0.0** | Planned | Coordinate sensing nodes on the local network |
 | **v4.1.0** | Planned | Add an optional, self-hostable relay for remote access |
 | **v4.2.0** | Demand-gated | Add optional fleet, history, update, and alert workflows |
@@ -53,25 +53,31 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 
 **Exit criteria**: the detector passes its data and performance gates, C++ and Python agree, all frontends report presence the same way, and the documentation says clearly what presence cannot tell. If a candidate misses a gate, record why in the [feature analysis](FEATURES.md) and move to the next one; the release waits until one passes. Official ESPHome images use the built-in component, and the browser tools and the CLI work with them as they do with 3.2 images.
 
-## v3.4.0 - C API for the ESPectre SDK
+## v3.4.0 - Room occupancy, sensor fusion, and the C API
+
+ESPectre will estimate whether a room is occupied as someone enters, sits still, and leaves. One ESP32 will work with Wi-Fi alone. On devices with additional sensors, the same SDK will optionally combine Wi-Fi observations with millimeter-wave (mmWave) radar, passive infrared (PIR) motion sensing, or both.
+
+### Room occupancy and sensor fusion
+
+- [ ] Combine motion and stationary presence over time to estimate room occupancy. Expose `occupancy` alongside `motion` and `presence` without changing the meaning of either signal.
+- [ ] Accept optional motion, stationary presence, and occupancy observations in the shared SDK. Account for source availability, age, and sensor delays. Treat multiple outputs from one radar as related observations.
+- [ ] Let the existing ESPHome `espectre` component reference binary sensor IDs from configured radar and PIR components in YAML. Keep hardware drivers in ESPHome and fusion logic in the SDK.
+- [ ] Keep estimating occupancy from the remaining sensors when a source becomes unavailable. Report unknown when there is too little evidence to tell whether the room is occupied.
+- [ ] Compare Wi-Fi alone, each external sensor alone, a simple OR rule, and sensor fusion against independently labeled, synchronized recordings across rooms and devices. Measure false occupancy, missed occupancy while seated, entry latency, and time to clear after exit.
+
+**Release criteria** — Set error and latency limits before testing. Wi-Fi alone must meet those limits. Ship fusion only for configurations that meet the limits and measurably improve on the individual sensors and the OR rule. Verify behavior during startup, sensor loss, and recovery, and check C++/Python parity on the same recordings.
+
+### C API for the ESPectre SDK
 
 The [ESPectre SDK](SDK.md) will support ESP-IDF applications written entirely in C. A thin C wrapper will call the shared sensing engine, which still requires C++17 or later to build.
 
 - [ ] Support both Lightweight and High Accuracy, including detector configuration and recalibration where available.
-- [ ] Expose motion, readiness, and fault callbacks, diagnostics, and raw CSI access.
+- [ ] Expose motion, stationary presence, occupancy, readiness, and fault callbacks. Support optional external sensor inputs, diagnostics, and raw CSI access.
 - [ ] Publish a C example that uses the application's existing Wi-Fi connection.
 
 The initial C API excludes MQTT, Direct HTTP, discovery, and provisioning.
 
-**Release criteria** — CI compiles and links the C example against the packaged SDK for every supported target. Given identical inputs, the C and C++ APIs report the same results, events, and errors. Neither research project blocks the release.
-
-### Optional gesture and micro-motion research
-
-- Evaluate non-medical breathing detection (R5) only after stationary presence is measurable and paired recordings support longer analysis windows.
-- Evaluate brief gestures (R6) only after the high-rate capture path preserves the required short-timescale information.
-- Keep each candidate in host-side research until the evidence justifies production runtime work. Record the decision to promote, reject, or defer it and the supporting evidence in the [feature analysis](FEATURES.md).
-
-Include a candidate in v3.4.0 only if it passes its sensing, resource, privacy, and C++/Python parity checks.
+**Release criteria** — CI compiles and links the C example against the packaged SDK for every supported target. Given identical inputs, the C and C++ APIs report the same results, events, and errors.
 
 ## v4.0.0 - Local cooperative sensing
 
@@ -164,8 +170,8 @@ Research runs in steps. R0 measures stationary presence on today's HT20 capture 
 | R2 | **Higher CSI rate** | Which sustained CSI rate preserves useful micro-motion information on supported hardware? | Rate sweeps select the highest useful rate within declared limits for loss, jitter, compute, memory, and transport load |
 | R3 | **Longer and multi-scale windows** | Can longer windows expose slow micro-motion without weakening the current movement response? | The runtime analyzes short and long windows within declared latency and memory limits while preserving the movement detector's response time |
 | R4 | **Stationary presence** | Can the selected capture profile distinguish an occupied quiet room from an empty room? | Paired same-session data supports a scale-invariant Presence-versus-Empty boundary for `v3.3.0` across the required hardware and environments |
-| R5 | **Breathing-related motion** | Can the selected capture profile detect non-medical breathing-related micro-motion over longer windows? | Stationary presence is measurable, paired recordings cover the required observation period, and host-side evidence justifies runtime work for `v3.4.0` |
-| R6 | **Brief gestures** | Does the higher-rate profile preserve enough short-timescale information for a distinct gesture product? | The high-rate capture path is stable, and a gesture-specific corpus passes validation for `v3.4.0` |
+| R5 | **Breathing-related motion** | Can the selected capture profile detect non-medical breathing-related micro-motion over longer windows? | Stationary presence is measurable, paired recordings cover the required observation period, and host-side evidence justifies runtime work |
+| R6 | **Brief gestures** | Does the higher-rate profile preserve enough short-timescale information for a distinct gesture product? | The high-rate capture path is stable, and a gesture-specific corpus passes validation |
 
 **R2 progress as of November 29, 2026**
 
@@ -179,7 +185,7 @@ Order:
 - R5 also needs validated presence (R4) and longer windows (R3).
 - R6 can start once R2 is stable.
 
-Each candidate can end in promotion, rejection, or postponement. Candidates are prototyped on the host first; C++ and device code come only when the evidence justifies them.
+R5 and R6 are exploratory and have no target release. Prototype each candidate on the host before committing to device work. Record the evidence for adopting, rejecting, or deferring it in the [feature analysis](FEATURES.md). Shipping requires sensing, resource, privacy, and C++/Python parity checks.
 
 ## Ownership and updates
 
@@ -192,7 +198,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last update: **December 15, 2026**
+Last update: **December 16, 2026**
 
 For discussion and proposed changes:
 
