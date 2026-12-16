@@ -11,10 +11,11 @@ ESPectre sensors measure motion from the Wi-Fi packets they receive. ESPectre Ma
 
 Some features need newer firmware:
 
-| Feature | ESPectre Native or external ESPHome component | Component built into ESPHome |
+| Feature | ESPectre Native with MQTT Discovery | Component built into ESPHome |
 | --- | --- | --- |
 | Multicast ping | 3.1.0 or later | ESPHome 2026.11 or later |
 | Wi-Fi Raw to a device other than the access point | 3.2.3 or later | ESPHome 2026.12 or later |
+| Wi-Fi band selection on ESP32-C5 | 3.3.0 or later | ESPHome 2027.1 or later with the Wi-Fi band select |
 
 Older firmware answers only pings sent to its own IP address, so use unicast ping for it. An ESP32-C6 can receive Wi-Fi Raw traffic but cannot send it.
 
@@ -104,6 +105,30 @@ Select a sensor to see its traffic mode, addresses, firmware, uptime, Wi-Fi netw
 For Native sensors, the manager fills in details Home Assistant lacks from the sensor's retained MQTT messages. Uptime from those messages is labeled **Last reported uptime**.
 
 Sensors connected to the same access point share one access point on the map. The manager needs each sensor's access point address (BSSID) for this. Native firmware publishes it, and the project's ESPHome examples include a **WiFi BSSID** entity. In your own ESPHome YAML, add a `wifi_info` text sensor with that name. Without a BSSID, the sensor gets its own access point on the map.
+
+### Changing the Wi-Fi band
+
+Select an ESP32-C5 on the map. Under **Protocol**, choose **Wi-Fi Band**, review the connection warning, and choose **Apply**. **Auto** lets the device choose between **2.4 GHz** and **5 GHz**. **Connected band** and **Wi-Fi channel** show the actual connection when available. Selecting a band still lets the device choose an access point on that band. Pinning a BSSID selects a specific access point radio. Check any fixed BSSID or channel before forcing a different band.
+
+The control requires one enabled **WiFi Band Mode** configuration select on the sensor in Home Assistant. Renaming its entity ID is fine. ESPectre Manager uses Home Assistant’s built-in `select.select_option` service.
+
+Changing bands can leave the sensor offline. With either firmware, the manager shows **Reconnecting…** and waits up to 90 seconds to confirm the new connection. Other sensors remain available. The select can update before Wi-Fi reconnects. If the sensor returns with a different selection, the manager displays the selection reported by the sensor. A timeout leaves the outcome unconfirmed. Verify the selection and channel once the sensor is online.
+
+The device handles recovery. The manager never changes the band back or restarts the sensor.
+
+- **Native with MQTT Discovery** restores the previous selection, including **Auto**, if it cannot obtain an IP address on a compatible band within 60 seconds. This works even when MQTT and Home Assistant are unreachable. Rebooting restores the configured startup policy.
+- **ESPHome** uses its configured Wi-Fi recovery, including a fallback access point and `reboot_timeout` when enabled. Restarting the device restores **Auto**.
+
+For a custom ESPHome 2027.1 or later configuration on ESP32-C5, leave `wifi.band_mode` unset or set it to `AUTO`. Merge this select into your existing YAML.
+
+```yaml
+select:
+  - platform: wifi
+    band_mode:
+      name: WiFi Band Mode
+```
+
+A Wi-Fi Raw destination must share the sender’s band and channel. The manager warns about known conflicts before applying the change and keeps a fixed destination intact. After reconnecting, check the access point, channel, and **Sensing** coverage. Low CSI coverage can indicate a path problem even on a working Wi-Fi connection. It never triggers radio rollback. To follow the associated access point again, select **Use Wi-Fi Raw with AP** on the sender.
 
 ### Create a dashboard for an ESPectre sensor
 

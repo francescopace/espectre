@@ -174,6 +174,25 @@ ESPectre captures CSI only while connected to an access point and never uses pro
 
 Released ESPHome and Native firmware also contains the CSI replay that CI runs in Espressif's emulator. It starts only when the factory MAC carries a marker that real chips cannot have, so on a device it stays off. See [emulator CSI replay](../tools/README.md#emulator-csi-replay).
 
+### ESP32-C5 band selection on hardware
+
+On 2026-12-16, an ESP32-C5 running Native on ESP-IDF 6.1.1 completed two tests of [runtime band selection](API.md#temporary-wi-fi-band-selection) with Lightweight detection and Wi-Fi Raw targeting the associated access point.
+
+**Manager and Home Assistant.** On a dual-band network, the local ESPectre Manager backend used the WiFi Band Mode select in Home Assistant via MQTT Discovery to switch from Auto to 2.4 GHz, then to 5 GHz, and back to Auto. Manager confirmed each change in 15.7 s. Direct and MQTT agreed on the policy and channel after each reconnection. The C5 used channel 3 at 2.4 GHz, then channel 48 at 5 GHz, and stayed on channel 48 when Auto resumed.
+
+**Local rollback.** An ESP32-S3 served as the access point on channel 6 (2.4 GHz only) and sent Direct requests to the C5. The C5 had no MQTT broker configured. The C5 handled both failed 5 GHz requests without Home Assistant or Manager. Both time columns use the request timestamp in the C5 serial log as their starting point. The firmware confirmed IPv4 only after checking the actual band.
+
+| Initial policy | Requested policy | Rollback started | IPv4 confirmed | Confirmed policy | `band_change_result` |
+| --- | --- | ---: | ---: | --- | --- |
+| Auto | 5 GHz | 60.432 s | 73.094 s | Auto | `rolled_back` |
+| Auto | 2.4 GHz | — | 4.039 s | 2.4 GHz | `applied` |
+| 2.4 GHz | 5 GHz | 60.435 s | 63.934 s | 2.4 GHz | `rolled_back` |
+| 2.4 GHz | Auto | — | 13.199 s | Auto | `applied` |
+
+The 60 s timer starts after a 400 ms response window and traffic shutdown. Reassociation and address acquisition take additional time. Each request produced a new `band_change_id`. The C5 completed all four changes without rebooting. It recalibrated successfully and resumed Wi-Fi Raw each time. Each post-calibration sample showed about 100 accepted CSI packets/s and 100% CSI occupancy. The final connection and attempt ID remained stable for another 65 s.
+
+These timings apply to the tested C5 and networks. Both tests used Native. ESPHome recovery was not tested on hardware.
+
 ### Capture profiles
 
 A capture profile decides which part of the Wi-Fi frame is measured. Set it at build time with `csi_capture_profile` in ESPHome YAML, the Kconfig option, or `RuntimeConfig::csi_capture_policy`. It cannot be changed at runtime. The read-only `csi_profile` diagnostic shows the profile in use.

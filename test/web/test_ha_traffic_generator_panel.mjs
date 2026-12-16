@@ -175,3 +175,85 @@ it('reports an expired ingress session apart from a lost connection and keeps re
     assert.equal(f.samples.at(-1).length, 1);
     assert.equal(f.get('notice').textContent, '');
 });
+
+it('previews Wi-Fi Raw band conflicts before changing one sensor and locks only that sensor', async () => {
+    const script = readFileSync(new URL('../../tools/home_assistant_addon/static/manager.js', import.meta.url), 'utf8');
+    class Node extends Element {
+        dataset = {};
+        children = [];
+        pathname = '/config/apps';
+        append(...items) { this.children.push(...items); }
+        replaceChildren(...items) { this.children = items; }
+        add(option) { this.append(option); }
+        setAttribute(name, value) { this[name] = value; }
+        find(match) {
+            if (match(this)) return this;
+            for (const child of this.children) {
+                const found = child.find(match);
+                if (found) return found;
+            }
+        }
+    }
+    const elements = new Map(), writes = [];
+    function get(id) {
+        if (!elements.has(id)) elements.set(id, new Node());
+        return elements.get(id);
+    }
+    const band = {value: 'Auto', options: ['Auto', '2.4 GHz', '5 GHz']};
+    let now = 0, poll;
+    const sender = {id: 'sender', kind: 'sensor', mode: 'wifi_raw', can_control: true, platform: 'mqtt',
+        band_control: band, raw_target: '02:00:00:00:00:01', name: 'Sender'};
+    const peer = {id: 'peer', kind: 'sensor', mode: 'external', can_control: true, platform: 'esphome',
+        band_control: band, mac: sender.raw_target, channel: 6, name: 'Peer'};
+    const topology = {nodes: [sender, peer], inventory: [], choices: {sender: {peer: ['wifi_raw']}},
+        edges: [{from: 'sender', to: 'peer', mode: 'wifi_raw'}]};
+    vm.runInNewContext(script, {
+        document: Object.assign(new Node(), {createElement: () => new Node(), querySelector: get}),
+        window: {setInterval(fn) { poll = fn; }}, Date: {now: () => now},
+        $: get, matchMedia: () => new Element(), requestAnimationFrame() {},
+        ResizeObserver: class { observe() {} }, csrf: 'demo',
+        Option: class extends Node { constructor(text, value) { super(); this.value = value; } },
+        async api(path, payload) {
+            if (path === 'topology') return topology;
+            writes.push(JSON.parse(JSON.stringify(payload)));
+            return {topology: {...topology, nodes: [{...sender, can_control: false,
+                band_change: {status: 'reconnecting', requested: payload.value}}, peer]}};
+        },
+    });
+    const body = get('inspector-body');
+    const select = () => body.find(n => n.children.some(option => option.value === '5 GHz') && n.children.some(option => option.value === 'Auto'));
+    const open = id => get('map-nodes').find(n => n.dataset.id === id).dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    open('sender');
+    select().value = '5 GHz';
+    select().dispatch('change');
+    assert.ok(body.find(n => n.className === 'csi-warning'));
+    const warning = () => body.children[body.children.findIndex(n => n.className === 'band-actions') - 1].textContent;
+    const message = warning();
+    assert.ok(message);
+    assert.equal(writes.length, 0);
+    body.find(n => n.className === 'band-actions').children[0].dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes, [{action: 'sensing', id: 'sender', setting: 'wifi_band_mode', value: '5 GHz'}]);
+    assert.ok(select().disabled);
+    const status = () => body.find(n => n.role === 'status').textContent;
+    assert.equal(status(), 'Reconnecting…');
+    open('peer');
+    assert.equal(select().disabled, false);
+    select().value = '2.4 GHz';
+    select().dispatch('change');
+    assert.equal(warning(), message);
+    body.find(n => n.className === 'band-actions').children[1].dispatch('click');
+    assert.equal(select().value, 'Auto');
+
+    // The device rejoined with another selection. Report both values without another write.
+    topology.nodes = [{...sender, band_change: {status: 'reconnected', requested: '5 GHz', selected: 'Auto'}}, peer];
+    now += 1000;
+    poll();
+    await new Promise(resolve => setImmediate(resolve));
+    open('sender');
+    assert.equal(select().value, 'Auto');
+    assert.match(status(), /Auto/);
+    assert.match(status(), /5 GHz/);
+    assert.equal(writes.length, 1);
+});

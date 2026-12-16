@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 import yaml
@@ -84,6 +85,13 @@ def esphome_command_environment(config_path: Path, *, example: bool = False) -> 
     """Isolate each repository config while preserving the caller environment."""
     environment = os.environ.copy()
     environment["ESPHOME_BUILD_PATH"] = str(esphome_build_root(config_path, example=example))
+    # ESPHome 2026.12 lacks this platform. Probe the installation so development builds work too.
+    if (
+        config_path.name in {"espectre-c5.yaml", "espectre-cyd-c5.yaml"}
+        and find_spec("esphome") is not None
+        and find_spec("esphome.components.wifi.select") is not None
+    ):
+        environment.setdefault("ESPECTRE_WIFI_BAND_SELECT", "true")
     if not environment.get("ESPECTRE_GIT_VERSION"):
         version = detect_espectre_project_version()
         if version:

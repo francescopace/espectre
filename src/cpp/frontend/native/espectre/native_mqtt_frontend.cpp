@@ -100,7 +100,10 @@ void NativeMqttFrontend::retry_retained_() {
     const auto queue = transport_->diagnostics();
     if (queue.queue_capacity > 0U && queue.queued_publishes >= queue.queue_capacity) return;
     const auto pending = pending_retained_;
-    if (pending[HEALTH]) publish_status(true);
+    // On dual-band devices, report the latest band outcome before availability.
+    const bool band_control = owner_.direct_frontend_->supports_wifi_band();
+    if (pending[WIFI] && band_control) publish_wifi();
+    else if (pending[HEALTH]) publish_status(!band_control || !owner_.device_info_.network.ip_address.empty());
     else if (pending[SENSING]) publish_sensing();
     else if (pending[CAPABILITIES]) publish_capabilities();
     else if (pending[DEVICE]) publish_info();
@@ -123,6 +126,11 @@ void NativeMqttFrontend::handle_command_(const std::string &payload) {
     result.code = frontend_command_parse_error_code(parse_error);
     result.message = std::move(parse_error);
     publish_command_result(result);
+    return;
+  }
+  // A replay on subscription must never undo a local rollback or a reboot.
+  if (command.command == "set_wifi_band" && transport_->command_retained()) {
+    ESP_LOGW(TAG, "Ignoring retained Wi-Fi band request");
     return;
   }
   publish_command_result(owner_.dispatch_command_(command, FrontendCommandOrigin::MQTT, false));

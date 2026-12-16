@@ -74,7 +74,7 @@ struct StandaloneWifiConfig {
    * radio policy and delivers connection callbacks.
    */
   bool manage_csi_lifecycle{false};
-  /** Band the station may use. Fixed for the life of one setup(). */
+  /** Band the station may use. A dual-band station can switch policy at runtime. */
   WifiBandPolicy band_policy{WifiBandPolicy::BAND_2G};
 };
 
@@ -143,7 +143,10 @@ class StandaloneWifiService {
    * `loop()`.
    * Returns `ESP_ERR_INVALID_ARG` for oversized credentials, a negative retry
    * count, or an unusable channel, and `ESP_ERR_INVALID_STATE` before setup(),
-   * while another reconfiguration is pending, or for a different band policy.
+   * while another reconfiguration is pending, or for a different band policy
+   * on a single-band target. A band change restarts the station without
+   * deinitializing the driver. Wait for a new IPv4 address before resuming
+   * sensing, and use WifiProvisioningService for verified temporary changes.
    */
   esp_err_t update_station_config(const StandaloneWifiConfig &config);
   /**
@@ -158,6 +161,8 @@ class StandaloneWifiService {
   void set_radio_work_ready_callback(std::function<bool()> callback) {
     radio_work_ready_callback_ = std::move(callback);
   }
+  /** True when the owner allows a station operation without waiting for in-flight traffic. */
+  bool radio_work_ready() const;
   /** True while a reconfigure or scan is waiting for traffic to leave the radio. */
   bool has_deferred_radio_work() const { return deferred_station_update_ || deferred_scan_; }
   /** Scan every allowed channel for the configured SSID and report its bounded snapshot from loop(). */
@@ -208,7 +213,6 @@ class StandaloneWifiService {
   void handle_scan_done_(uint8_t status);
   void maybe_run_deferred_connect_fallback_();
   void maybe_retry_connect_();
-  bool traffic_blocks_radio_() const;
   esp_err_t commit_station_update_(bool station_connection_active);
   esp_err_t start_pending_scan_();
   void service_deferred_radio_work_();
@@ -231,6 +235,7 @@ class StandaloneWifiService {
   bool wifi_started_{false};
   bool station_reconfigure_pending_{false};
   bool station_disconnect_pending_{false};
+  bool band_restart_pending_{false};
   bool roaming_{false};
   bool retained_ip_pending_{false};
   bool scan_pending_{false};

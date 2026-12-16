@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - work in progress
 
+### Wi-Fi band on ESP32-C5
+
+- Choose **Auto**, **2.4 GHz**, or **5 GHz** in ESPectre Manager. It shows the connected band and channel separately and warns about incompatible Wi-Fi Raw destinations.
+- Native adds a Home Assistant MQTT select and a [Direct and MQTT command](API.md#temporary-wi-fi-band-selection). A failed association restores the previous selection after 60 seconds, even without the broker.
+- Official ESPHome C5 images expose the built-in Wi-Fi selector and channel sensor. ESPHome uses its normal recovery settings. Rebooting restores Auto on ESPHome and the configured startup policy on Native.
+
 ### ESPHome
 
 - **Breaking:** Removed the external `espectre` component, deprecated in 3.2.0.
@@ -16,7 +22,7 @@ All notable changes to this project will be documented in this file.
 - Use ESPHome 2026.12.0 or later for all examples.
 - Remove `espectre` from `external_components`. Keep the top-level `espectre:` block. Load `espectre_direct` separately if you need the Direct API.
 - Before upgrading, record the detection profile, CSI traffic source, packet spacing, motion hit counts, and any BSSID pin or fixed destination. Reapply them after the first boot. The built-in component accepts 1–20 hits.
-- Update your Home Assistant dashboards. The examples drop WiFi Channel and the admitted, filtered, stale, and out-of-order CSI rates. Supported Wi-Fi Raw senders now expose **CSI Traffic Target MAC** by default.
+- Update your Home Assistant dashboards. Only the C5 examples keep WiFi Channel. All examples drop the admitted, filtered, stale, and out-of-order CSI rates. Supported Wi-Fi Raw senders now expose **CSI Traffic Target MAC** by default.
 - See the [migration guide](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) for renamed YAML options and entity mappings.
 
 ---

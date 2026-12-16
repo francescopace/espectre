@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/espectre_log.h"
+#include "esp_random.h"
 #include "direct_wifi_snapshot_esp_idf.h"
 #include "runtime/protocol_json.h"
 #include "runtime/runtime_config_utils.h"
@@ -27,6 +28,11 @@ namespace espectre {
 namespace {
 
 static const char *const TAG = "espectre.wifi_prov";
+// Allow the command response to leave before quiescing the radio.
+constexpr uint32_t BAND_RESPONSE_GRACE_MS = 400U;
+// The runtime reports a stuck sender after 30 seconds. Do not retain a
+// deferred radio change that could disconnect a healthy station much later.
+constexpr uint32_t BAND_TRAFFIC_DRAIN_MS = 30000U;
 
 bool assign_wifi_config_field(const std::string &field,
                               const std::string &value,
@@ -201,6 +207,11 @@ esp_err_t WifiProvisioningService::load_or_set_defaults(const WifiProvisioningDe
       }
     }
   }
+  boot_band_policy_ = wifi_config_.band_policy;
+  band_change_id_ = 0U;
+  band_change_result_ = "idle";
+  changing_band_ = false;
+  awaiting_restored_link_ = false;
   last_good_config_ = wifi_config_;
   candidate_config_ = StoredWifiConfig{};
   apply_state_ = WifiProvisioningApplyState::IDLE;
@@ -246,6 +257,7 @@ esp_err_t WifiProvisioningService::setup_station(const WifiProvisioningDefaults 
   auto on_connected = [this, connected_cb]() {
     const bool transaction_pending = this->apply_pending();
     this->handle_connected_();
+    if (this->changing_band_) return;  // A stale or incompatible association is not a confirmation.
     if (connected_cb) {
       connected_cb();
     }
@@ -269,6 +281,11 @@ bool WifiProvisioningService::handle_command(const std::string &command, std::st
       *message = value;
     }
   };
+
+  constexpr const char *kBandPrefix = "SET_WIFI_BAND:band=";
+  if (command.rfind(kBandPrefix, 0) == 0) {
+    return begin_band_change_(command.substr(std::strlen(kBandPrefix)), message);
+  }
 
   constexpr const char *kBssidPrefix = "SET_WIFI_BSSID:";
 
@@ -320,11 +337,21 @@ bool WifiProvisioningService::handle_command(const std::string &command, std::st
         break;
       }
     }
-    updated.has_saved_config = true;
     const DirectWifiSnapshot wifi = read_direct_wifi_snapshot();
+    // A pin persists across reboot. It must work with both the temporary
+    // policy and the configured one, even when pinning the current AP.
+    if (!updated.bssid.empty() && wifi_config_.band_policy != boot_band_policy_) {
+      const auto channel = wifi.connected && wifi.bssid == updated.bssid ? wifi.channel : updated.channel;
+      if (channel == 0U || !wifi_channel_matches_band_policy(channel, boot_band_policy_) ||
+          !wifi_channel_matches_band_policy(channel, wifi_config_.band_policy)) {
+        set_message("BSSID must match the configured and current Wi-Fi bands");
+        return false;
+      }
+    }
+    updated.has_saved_config = true;
     if (!force && !updated.bssid.empty() && wifi.connected &&
         wifi.bssid == updated.bssid) {
-      const esp_err_t save_err = save_stored_wifi_config(updated);
+      const esp_err_t save_err = save_stored_wifi_config(persistent_config_(updated));
       if (save_err != ESP_OK) {
         set_message(esp_err_to_name(save_err));
         return false;
@@ -365,12 +392,13 @@ bool WifiProvisioningService::handle_command(const std::string &command, std::st
     const WifiBandPolicy previous_band_policy = wifi_config_.band_policy;
     wifi_config_ = StoredWifiConfig{};
     wifi_config_.band_policy = defaults_.band_policy;
+    boot_band_policy_ = defaults_.band_policy;
     candidate_config_ = StoredWifiConfig{};
     last_good_config_ = wifi_config_;
     set_apply_state_(WifiProvisioningApplyState::IDLE, "Wi-Fi configuration cleared");
     refresh_cached_strings_();
     notify_changed_();
-    if (wifi_config_.band_policy != previous_band_policy) {
+    if (!ESPECTRE_WIFI_DUAL_BAND && wifi_config_.band_policy != previous_band_policy) {
       const WifiBandPolicy restored_band_policy = wifi_config_.band_policy;
       wifi_config_.band_policy = previous_band_policy;
       const bool applied = apply_live(message);
@@ -387,6 +415,56 @@ bool WifiProvisioningService::handle_command(const std::string &command, std::st
 
   set_message("unknown provisioning command");
   return false;
+}
+
+StoredWifiConfig WifiProvisioningService::persistent_config_(StoredWifiConfig config) const {
+  // A later pin or credential update must not persist a temporary band.
+  config.band_policy = boot_band_policy_;
+  return config;
+}
+
+bool WifiProvisioningService::begin_band_change_(const std::string &value, std::string *message) {
+  auto reply = [message](bool accepted, const char *detail) {
+    if (message != nullptr) *message = detail;
+    return accepted;
+  };
+  if (!ESPECTRE_WIFI_DUAL_BAND) return reply(false, "Wi-Fi band selection requires dual-band hardware");
+  StoredWifiConfig candidate = wifi_config_;
+  if (!assign_wifi_config_field("band_policy", value, &candidate, message)) return false;
+  candidate.has_saved_band_policy = wifi_config_.has_saved_band_policy;
+  const WifiBandPolicy requested = candidate.band_policy;
+  if (apply_pending() || scan_active_) {
+    if (changing_band_ && apply_state_ == WifiProvisioningApplyState::VERIFYING &&
+        requested == candidate_config_.band_policy) {
+      return reply(true, "Wi-Fi band change already pending");
+    }
+    return reply(false, "Wi-Fi operation already in progress");
+  }
+  if (requested == wifi_config_.band_policy) return reply(true, "Wi-Fi band already selected");
+
+  StandaloneWifiInfo link;
+  if (wifi_manager_ == nullptr || !wifi_manager_->get_info(&link) || !link.connected || link.channel == 0U ||
+      !wifi_channel_matches_band_policy(link.channel, wifi_config_.band_policy)) {
+    return reply(false, "Connect to Wi-Fi before changing the band");
+  }
+  if (!candidate.bssid.empty() && !wifi_channel_matches_band_policy(link.channel, requested)) {
+    return reply(false, "Clear the pinned BSSID before selecting another Wi-Fi band");
+  }
+  if (!wifi_channel_matches_band_policy(candidate.channel, requested)) {
+    return reply(false, "Configured Wi-Fi channel conflicts with the requested band");
+  }
+  last_good_config_ = wifi_config_;
+  candidate_config_ = std::move(candidate);
+  changing_band_ = true;
+  candidate_apply_pending_ = true;
+  apply_started_ms_ = monotonic_now_ms();
+  if (band_change_id_ == 0U) band_change_id_ = esp_random();
+  band_change_id_ = band_change_id_ == UINT32_MAX ? 1U : band_change_id_ + 1U;
+  band_change_result_ = "pending";
+  ESPECTRE_LOGI(TAG, "Wi-Fi band change requested: %s -> %s", wifi_band_policy_name(wifi_config_.band_policy),
+                wifi_band_policy_name(requested));
+  set_apply_state_(WifiProvisioningApplyState::VERIFYING, "Wi-Fi band change accepted; reconnecting");
+  return reply(true, apply_message_.c_str());
 }
 
 bool WifiProvisioningService::request_access_point_scan(std::string *message) {
@@ -463,14 +541,9 @@ bool WifiProvisioningService::apply_config_live_(const StoredWifiConfig &config,
   wifi_config.manage_csi_lifecycle = defaults_.manage_csi_lifecycle;
   wifi_config.band_policy = config.band_policy;
 
-  if (!reconfigure_active_) {
-    reconfigure_active_ = true;
-    if (prepare_reconfigure_callback_) {
-      prepare_reconfigure_callback_();
-    }
-  }
+  prepare_reconfigure_();
   const esp_err_t err = wifi_manager_->update_station_config(wifi_config);
-  if (err != ESP_OK) {
+  if (err != ESP_OK && !changing_band_) {
     resume_reconfigure_();
   }
   notify_changed_();
@@ -487,7 +560,7 @@ bool WifiProvisioningService::begin_candidate_apply_(StoredWifiConfig candidate,
     }
     return false;
   }
-  const esp_err_t save_err = save_pending_wifi_config(candidate);
+  const esp_err_t save_err = save_pending_wifi_config(persistent_config_(candidate));
   if (save_err != ESP_OK) {
     if (message != nullptr) {
       *message = esp_err_to_name(save_err);
@@ -528,12 +601,30 @@ void WifiProvisioningService::handle_connected_() {
   if (candidate_apply_pending_) {
     return;
   }
+  if (changing_band_ || awaiting_restored_link_) {
+    const bool rollback = awaiting_restored_link_ || apply_state_ == WifiProvisioningApplyState::ROLLING_BACK;
+    const WifiBandPolicy expected = rollback ? last_good_config_.band_policy : candidate_config_.band_policy;
+    StandaloneWifiInfo link;
+    if (!wifi_manager_->get_info(&link) || !link.connected || link.ip_address[0] == '\0' ||
+        link.channel == 0U || !wifi_channel_matches_band_policy(link.channel, expected)) {
+      return;
+    }
+    wifi_config_.band_policy = expected;
+    changing_band_ = false;
+    band_change_result_ = rollback ? "rolled_back" : "applied";
+    ESPECTRE_LOGI(TAG, "Wi-Fi band %s: %s, channel %u, IPv4 %s", rollback ? "rollback confirmed" : "confirmed",
+                  wifi_band_policy_name(expected), static_cast<unsigned>(link.channel), link.ip_address);
+    set_apply_state_(rollback ? WifiProvisioningApplyState::ROLLED_BACK : WifiProvisioningApplyState::APPLIED,
+                     rollback ? "Previous Wi-Fi band restored" : "Wi-Fi band confirmed until reboot");
+    if (apply_completed_callback_) apply_completed_callback_();
+    return;
+  }
   if (apply_state_ == WifiProvisioningApplyState::VERIFYING) {
     if (!candidate_config_.bssid.empty()) {
       const DirectWifiSnapshot wifi = read_direct_wifi_snapshot();
       if (!wifi.connected || wifi.bssid != candidate_config_.bssid) return;
     }
-    const esp_err_t save_err = save_stored_wifi_config(candidate_config_);
+    const esp_err_t save_err = save_stored_wifi_config(persistent_config_(candidate_config_));
     if (save_err != ESP_OK) {
       begin_rollback_(esp_err_to_name(save_err));
       return;
@@ -572,6 +663,22 @@ void WifiProvisioningService::loop() {
     return;
   }
   if (candidate_apply_pending_) {
+    if (changing_band_) {
+      const uint32_t elapsed_ms = monotonic_now_ms() - apply_started_ms_;
+      if (elapsed_ms < BAND_RESPONSE_GRACE_MS) return;
+      prepare_reconfigure_();
+      if (!wifi_manager_->radio_work_ready()) {
+        if (elapsed_ms >= BAND_RESPONSE_GRACE_MS + BAND_TRAFFIC_DRAIN_MS) {
+          candidate_apply_pending_ = false;
+          changing_band_ = false;
+          band_change_result_ = "failed";
+          ESPECTRE_LOGW(TAG, "Wi-Fi band unchanged: traffic stop timed out");
+          set_apply_state_(WifiProvisioningApplyState::IDLE, "Traffic did not stop; Wi-Fi band unchanged");
+          resume_reconfigure_();
+        }
+        return;
+      }
+    }
     candidate_apply_pending_ = false;
     apply_started_ms_ = monotonic_now_ms();
     std::string apply_error;
@@ -581,23 +688,44 @@ void WifiProvisioningService::loop() {
     return;
   }
   const uint32_t elapsed_ms = monotonic_now_ms() - apply_started_ms_;
-  if (elapsed_ms < defaults_.candidate_timeout_ms) {
+  const uint32_t timeout_ms = changing_band_ ? BAND_ROLLBACK_SECONDS * 1000U : defaults_.candidate_timeout_ms;
+  if (elapsed_ms < timeout_ms) {
     return;
   }
 
+  if (changing_band_) {
+    // A transient AP-info read failure at GOT_IP must not roll back a
+    // healthy station. Recheck the cached address and live channel first.
+    handle_connected_();
+    if (!changing_band_) {
+      resume_reconfigure_();
+      return;
+    }
+  }
   if (apply_state_ == WifiProvisioningApplyState::VERIFYING) {
     begin_rollback_("candidate association or address acquisition timed out");
     return;
   }
 
+  if (changing_band_) {
+    // Restore once. The normal station retry loop now owns reconnection.
+    ESPECTRE_LOGW(TAG, "Previous Wi-Fi band still offline; continuing normal station retries");
+    changing_band_ = false;
+    awaiting_restored_link_ = true;
+    band_change_result_ = "failed";
+  }
   set_apply_state_(WifiProvisioningApplyState::RECOVERY_REQUIRED,
                    "last-known-good Wi-Fi rollback timed out; use Improv Serial recovery");
 }
 
 void WifiProvisioningService::begin_rollback_(const char *reason) {
   candidate_apply_pending_ = false;
-  const esp_err_t clear_err = clear_pending_wifi_config();
+  const esp_err_t clear_err = changing_band_ ? ESP_OK : clear_pending_wifi_config();
   apply_started_ms_ = monotonic_now_ms();
+  if (changing_band_) {
+    ESPECTRE_LOGW(TAG, "Wi-Fi band change failed (%s); rolling back to %s",
+                  reason, wifi_band_policy_name(last_good_config_.band_policy));
+  }
   std::string rollback_message = "Wi-Fi candidate failed";
   if (reason != nullptr && reason[0] != '\0') {
     rollback_message += ": ";
@@ -607,6 +735,12 @@ void WifiProvisioningService::begin_rollback_(const char *reason) {
   set_apply_state_(WifiProvisioningApplyState::ROLLING_BACK, rollback_message.c_str());
   std::string apply_error;
   if (!apply_config_live_(last_good_config_, &apply_error)) {
+    if (changing_band_) {
+      ESPECTRE_LOGE(TAG, "Wi-Fi band rollback failed: %s", apply_error.c_str());
+      changing_band_ = false;
+      band_change_result_ = "failed";
+      resume_reconfigure_();
+    }
     set_apply_state_(WifiProvisioningApplyState::RECOVERY_REQUIRED,
                      "last-known-good Wi-Fi rollback could not be applied; use Improv Serial recovery");
   } else if (clear_err != ESP_OK) {
@@ -616,6 +750,7 @@ void WifiProvisioningService::begin_rollback_(const char *reason) {
 }
 
 void WifiProvisioningService::set_apply_state_(WifiProvisioningApplyState state, const char *message) {
+  if (state != WifiProvisioningApplyState::RECOVERY_REQUIRED) awaiting_restored_link_ = false;
   apply_state_ = state;
   apply_message_ = message != nullptr ? message : "";
   notify_changed_();
@@ -624,6 +759,12 @@ void WifiProvisioningService::set_apply_state_(WifiProvisioningApplyState state,
 bool WifiProvisioningService::apply_pending() const {
   return apply_state_ == WifiProvisioningApplyState::VERIFYING ||
          apply_state_ == WifiProvisioningApplyState::ROLLING_BACK;
+}
+
+void WifiProvisioningService::prepare_reconfigure_() {
+  if (reconfigure_active_) return;
+  reconfigure_active_ = true;
+  if (prepare_reconfigure_callback_) prepare_reconfigure_callback_();
 }
 
 void WifiProvisioningService::resume_reconfigure_() {

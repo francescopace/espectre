@@ -65,6 +65,8 @@ constexpr EspectreApiRoute kApiRoutes[] = {
      EspectreDirectMethod::RECALIBRATE, EspectreApiRouteKind::OPERATION, true, validate_sdk_command_parameters},
     {"POST", "/espectre/v1/wifi/scans", "scan_wifi", "scan_wifi",
      EspectreDirectMethod::SCAN_WIFI_ACCESS_POINTS, EspectreApiRouteKind::OPERATION, true, validate_sdk_command_parameters},
+    {"PUT", "/espectre/v1/wifi/band", "set_wifi_band", "set_wifi_band",
+     EspectreDirectMethod::SET_WIFI_BAND, EspectreApiRouteKind::OPERATION, true, validate_sdk_command_parameters},
     {"PUT", "/espectre/v1/wifi/bssid", "set_wifi_bssid", "set_wifi_bssid",
      EspectreDirectMethod::SET_WIFI_BSSID, EspectreApiRouteKind::OPERATION, true, validate_sdk_command_parameters},
     {"DELETE", "/espectre/v1/wifi/bssid", "clear_wifi_bssid", "clear_wifi_bssid",
@@ -566,6 +568,7 @@ bool validate_sdk_command_parameters_with_limit(const std::vector<JsonObjectFiel
     }
     if (parsed.command == "read_diagnostics") return name == "fields";
     if (parsed.command == "update_device") return name == "label";
+    if (parsed.command == "set_wifi_band") return name == "band_policy";
     if (parsed.command == "set_wifi_bssid") return name == "bssid" || name == "force";
     if (parsed.command == "update_mqtt") {
       return name == "scheme" || name == "host" || name == "port" ||
@@ -666,6 +669,11 @@ bool validate_sdk_command_parameters_with_limit(const std::vector<JsonObjectFiel
       return reject("invalid device label (accepted: a single-line string)");
     }
     parsed.has_device_label = true;
+  } else if (parsed.command == "set_wifi_band") {
+    if (!string_field("band_policy", &parsed.band_policy) ||
+        (parsed.band_policy != "auto" && parsed.band_policy != "2g" && parsed.band_policy != "5g")) {
+      return reject("invalid band_policy (accepted: auto, 2g, or 5g)");
+    }
   } else if (parsed.command == "set_wifi_bssid") {
     if (!string_field("bssid", &parsed.wifi_bssid) || parsed.wifi_bssid.empty() ||
         !bssid_string_accepted(parsed.wifi_bssid)) {
@@ -1044,6 +1052,11 @@ std::string espectre_capabilities_payload(const EspectreDeviceConfig &config,
       capabilities.supports(EspectreDirectMethod::STOP_RAW_STREAM);
   out += "],\"features\":{\"csi\":";
   out += supports_raw_csi ? "true" : "false";
+  if (capabilities.supports(EspectreDirectMethod::SET_WIFI_BAND)) {
+    out += ",\"wifi_band\":true,\"band_rollback\":";
+    out += capabilities.band_rollback_seconds != 0U ? "true" : "false";
+    append_json_uint_field(&out, "band_rollback_seconds", capabilities.band_rollback_seconds);
+  }
   if (capabilities.supports(EspectreDirectMethod::SET_TRAFFIC_GENERATOR_TARGET_MAC)) {
     out += ",\"traffic_generator_target_mac\":true";
   }

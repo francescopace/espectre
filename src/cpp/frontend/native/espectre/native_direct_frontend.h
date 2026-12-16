@@ -36,6 +36,9 @@ struct NativeWifiProvisioningInfo {
   bool scan_pending{false};
   std::string scan_message;
   std::vector<AccessPoint> access_points;
+  bool band_control{false};
+  uint32_t band_change_id{0U};
+  std::string band_change_result{"idle"};
   bool apply_pending() const { return espectre_wifi_apply_in_progress(apply_state); }
 };
 
@@ -52,6 +55,8 @@ class NativeDirectFrontend {
   void shutdown_peer_discovery();
 
   size_t client_count() const { return client_count_; }
+  bool band_change_pending() const { return wifi_info_.band_change_result == "pending"; }
+  bool supports_wifi_band() const { return wifi_info_.band_control; }
   bool wifi_configured() const { return !wifi_info_.ssid.empty(); }
   bool peer_discovery_available() const { return peer_discovery_enabled_; }
   bool raw_stream_available() const { return session_tokens_enabled_; }

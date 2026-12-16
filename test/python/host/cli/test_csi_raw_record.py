@@ -1260,6 +1260,8 @@ def _ha_panel_inventory(platform="esphome", version=3, source="ping", raw_target
     roles = {"source": ("select", ("csi_traffic_source",)),
              **ha_client.ENTITY_ROLES, "rssi": ("sensor", ("wifi_rssi",))}
     for role, (domain, (suffix, *_)) in roles.items():
+        if role == "wifi_band_mode":
+            continue
         if role == "raw_target":
             if raw_target is None:
                 continue
@@ -1280,6 +1282,147 @@ def _ha_panel_inventory(platform="esphome", version=3, source="ping", raw_target
                        {"device_class": "signal_strength", "unit_of_measurement": "dBm"} if role == "rssi" else {},
                        "last_updated": "2026-09-19T10:00:00+00:00"})
     return devices, entities, states
+
+
+def _add_band_select(inventory, platform="esphome", device="sensor-a"):
+    entity = {"entity_id": "select.upstairs_radio", "device_id": device, "platform": platform,
+              "entity_category": "config", "name": "User name",
+              "unique_id": ("espectre_0123456789abcdef_wifi_band_mode" if platform == "mqtt"
+                            else "aabbccddeeff/0/select/WiFi Band Mode")}
+    attributes = {"options": ["Auto", "2.4 GHz", "5 GHz"]}
+    if platform == "mqtt":
+        attributes.update(band_change_id=4, band_change_result="rolled_back", band_policy="auto",
+                          connected=True, band="2g", channel=6, band_rollback=True, band_rollback_seconds=60)
+    state = {"entity_id": entity["entity_id"], "state": "Auto", "attributes": attributes}
+    inventory[1].append(entity)
+    inventory[2].append(state)
+    return entity, state
+
+
+@pytest.mark.parametrize("platform", ["mqtt", "esphome"])
+@pytest.mark.parametrize("case", ["renamed", "ambiguous", "disabled", "missing", "unavailable", "different_options",
+                                  "wrong_role", "other_chip", "other_integration"])
+def test_ha_panel_band_control_requires_an_unambiguous_registry_select(platform, case):
+    inventory = _ha_panel_inventory(platform)
+    inventory[0][0]["model"] = "ESP32-S3" if case == "other_chip" else "ESP32-C5"
+    entity, state = _add_band_select(inventory, platform)
+    if case == "ambiguous":
+        inventory[1].append({**entity, "entity_id": "select.duplicate"})
+        inventory[2].append({**state, "entity_id": "select.duplicate"})
+    elif case == "disabled":
+        entity["disabled_by"] = "user"
+    elif case == "missing":
+        inventory[1].remove(entity)
+    elif case == "unavailable":
+        state["state"] = "unavailable"
+    elif case == "different_options":
+        state["attributes"]["options"].append("Other")
+    elif case == "wrong_role":
+        entity["unique_id"] += "_other"
+    elif case == "other_integration":
+        entity["platform"] = "mqtt" if platform == "esphome" else "esphome"
+    row, = ha_client.build_inventory(*inventory)
+    assert row["can_control"] and row["sensing_controls"]["detector"]["value"] == "lightweight"
+    if case == "renamed":
+        assert row["band_control"]["options"] == ["Auto", "2.4 GHz", "5 GHz"]
+        assert row["band_control"]["value"] == "Auto"
+        assert "rollback_seconds" not in row["band_control"]
+    else:
+        assert row["band_control"] is None
+
+
+def test_ha_panel_band_fast_esphome_reassociation_requires_a_new_matching_channel():
+    inventory = _ha_panel_inventory()
+    _, band = _add_band_select(inventory)
+    previous = {"value": "Auto", "channel": "6"}
+    channel = next(s for s in inventory[2] if s["entity_id"] == "sensor.renamed_channel")
+    band["state"] = "5 GHz"
+    for value, expected in (("6", None), ("unavailable", None), ("36.0", "5 GHz")):
+        channel["state"] = value
+        row, = ha_client.build_inventory(*inventory)
+        assert ha_client.confirmed_band(row, previous, False) == expected
+
+
+@pytest.mark.parametrize("platform,outcome", [("esphome", "applied"), ("esphome", "restored"),
+                                               ("esphome", "same_channel"), ("esphome", "channel_first"),
+                                               ("mqtt", "applied"), ("mqtt", "rolled_back"), ("mqtt", "failed")])
+def test_ha_panel_band_change_requires_fresh_reconnection_evidence(platform, outcome):
+    async def exercise():
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        fake = _PanelHomeAssistantServer()
+        fake.inventory = _ha_panel_inventory(platform)
+        _, band = _add_band_select(fake.inventory, platform)
+        channel = next(s for s in fake.inventory[2] if s["entity_id"] == "sensor.renamed_channel")
+        if outcome == "same_channel":
+            channel["state"] = "36"
+        row, = ha_client.build_inventory(*fake.inventory)
+        app = web.Application()
+        app.router.add_get("/core/websocket", fake.websocket)
+
+        async def publish(state, value):
+            state["state"] = value
+            await fake.emit("state_changed", {"entity_id": state["entity_id"], "new_state": state})
+
+        async with TestServer(app) as server, asyncio.timeout(3):
+            ha = ha_client.HomeAssistant("test-supervisor-secret",
+                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"))
+            if platform == "mqtt":
+                stale = {**row, "band_control": {**row["band_control"], "change_id": 3}}
+                with pytest.raises(ha_client.HomeAssistantError, match="changed"):
+                    await ha.change_band(stale, "5 GHz")
+                assert not any(c["type"] == "call_service" for c in fake.calls)
+            task = asyncio.create_task(ha.change_band(row, "5 GHz"))
+            while not any(call["type"] == "call_service" for call in fake.calls):
+                await asyncio.sleep(0)
+            if outcome == "channel_first":
+                await publish(channel, "36")
+                await asyncio.sleep(0.01)
+                assert not task.done()
+                await publish(band, "5 GHz")
+                assert await task == "5 GHz"
+                return
+            await publish(band, "5 GHz")
+            if platform == "mqtt":
+                # A retained rollback from the previous request and a fresh pending status prove nothing.
+                await publish(band, "Auto")
+                band["attributes"].update(band_change_id=5, band_change_result="pending")
+                await publish(band, "Auto")
+            await asyncio.sleep(0.01)
+            assert not task.done()
+            if outcome == "same_channel":
+                await publish(channel, "unknown")
+                await asyncio.sleep(0.01)
+                assert not task.done()
+                await publish(channel, "36")
+                assert await task == "5 GHz"
+                return
+            await publish(band, "unavailable")
+            if platform == "esphome":
+                await publish(band, "5 GHz")
+                await asyncio.sleep(0.01)
+                assert not task.done()  # The reported channel still belongs to the old band.
+                if outcome == "restored":
+                    await publish(band, "Auto")
+                else:
+                    await publish(channel, "36")
+            else:
+                band["attributes"].update(band_change_result=outcome)
+                if outcome == "applied":
+                    band["attributes"].update(band_policy="5g", band="5g", channel=36)
+                await publish(band, "5 GHz" if outcome == "applied" else "Auto")
+            if outcome == "failed":
+                with pytest.raises(ha_client.HomeAssistantError):
+                    await task
+            else:
+                assert await task == ("5 GHz" if outcome == "applied" else "Auto")
+            call, = [c for c in fake.calls if c["type"] == "call_service"]
+            assert (call["domain"], call["service"]) == ("select", "select_option")
+            assert call["target"] == {"entity_id": "select.upstairs_radio"}
+            assert call["service_data"] == {"option": "5 GHz"}
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("platform,version", [("esphome", 1), ("esphome", 2), ("esphome", 3), ("mqtt", 1)])
@@ -2876,6 +3019,119 @@ def test_ha_panel_manager_rolls_back_receiver_on_unconfirmed_sender(monkeypatch,
         asyncio.run(app.apply({"action": "path", "id": "hall", "peer": "study"}))
     assert all(state["traffic_generator_mode"] == "ping" for state in ha.sensor_state.values())
     assert not app.path.exists()
+
+
+@pytest.mark.parametrize("platform", ["mqtt", "esphome"])
+def test_ha_panel_band_change_locks_only_its_sensor_and_refreshes_raw_path(monkeypatch, platform):
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        ha = _MapHA(platform, raw_target="02:00:00:00:00:10")
+        _, band = _add_band_select(ha.registry, platform, "bed")
+        await ha.set_source("bed", "wifi_raw")
+        monkeypatch.setattr(manager, "arp_cache", lambda: {})
+        app = manager.Manager(ha, _MapGenerator())
+        app.state["placed"] = ["tv"]
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def change(node, value):
+            started.set()
+            await release.wait()
+            assert (node["id"], value) == ("bed", "5 GHz")
+            band["state"] = value
+            if platform == "mqtt":
+                band["attributes"].update(band_change_id=5, band_change_result="applied", band_policy="5g",
+                                          band="5g", channel=44, bssid="02:00:00:00:01:99")
+            for item in ha.registry[2]:
+                if item["entity_id"] == "sensor.renamed_channel_bed":
+                    item["state"] = "44"
+                if item["entity_id"] == "sensor.renamed_bssid_bed":
+                    item["state"] = "02:00:00:00:01:99"
+                if item["entity_id"] == "sensor.renamed_occupancy_bed":
+                    item["state"] = "1"
+            return value
+        ha.change_band = change
+
+        def sensor(view):
+            return next(n for n in view["nodes"] if n["id"] == "bed")
+        try:
+            async with asyncio.timeout(3):
+                await app.map_view()
+                await app.full_map_ready.wait()
+                action = {"action": "sensing", "id": "bed", "setting": "wifi_band_mode", "value": "5 GHz"}
+                unchanged = await app.edit_map({**action, "value": "Auto"})
+                assert not app.band_tasks and sensor(unchanged)["can_control"]
+                await app.edit_map(action)
+                await started.wait()
+                pending = await app.map_view()
+                assert not sensor(pending)["can_control"]
+                assert sensor(pending)["band_change"] == {"status": "reconnecting", "requested": "5 GHz"}
+                assert next(n for n in pending["nodes"] if n["id"] == "study")["can_control"]
+                for other in (action, {**action, "setting": "detector", "value": "high_accuracy"},
+                              {"action": "path", "id": "hall", "peer": "bed", "mode": "wifi_raw"}):
+                    with pytest.raises(ValueError, match="reconnecting"):
+                        await app.edit_map(other)
+                release.set()
+                await app.band_tasks["bed"]
+                while (view := await app.map_view()).get("enriching"):
+                    await asyncio.sleep(0)
+                row = sensor(view)
+                assert row["band_change"] == {"status": "reconnected", "requested": "5 GHz", "selected": "5 GHz"}
+                assert row["band"] == "5 GHz" and row["channel"] == 44
+                assert row["ap"] == "ap:02:00:00:00:01:99"
+                assert row["raw_target"] == "02:00:00:00:00:10"
+                assert row["fields"]["occupancy"]["value"] == 1
+                assert any(e.get("channel_mismatch") and e["from"] == "bed" for e in view["edges"])
+                assert "wifi_raw" in view["choices"]["bed"][row["ap"]]
+        finally:
+            await app.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("platform", ["mqtt", "esphome"])
+def test_ha_panel_band_timeout_is_the_same_for_both_integrations(monkeypatch, platform):
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: now)
+        inventory = _ha_panel_inventory(platform)
+        _, band = _add_band_select(inventory, platform)
+        row, = manager.registry_devices(inventory)
+        started = asyncio.Event()
+
+        async def change(node, requested):
+            started.set()
+            await asyncio.Event().wait()
+
+        ha = SimpleNamespace(change_band=AsyncMock(side_effect=change))
+        app = manager.Manager(ha, _MapGenerator())
+        app.latest_map = {"nodes": [row], "inventory_error": None}
+        app.map_inputs = (inventory[0], [row], {}, {}, None)
+        await app.edit_sensing({"action": "sensing", "id": row["id"], "setting": "wifi_band_mode", "value": "5 GHz"})
+        await started.wait()
+        task = app.band_tasks[row["id"]]
+        app.latest_map["nodes"] = []  # HA may temporarily omit this sensor while the radio reconnects.
+        now += 89
+        await asyncio.sleep(0)
+        pending = app.with_band_changes()["nodes"][0]["band_change"]
+        assert pending == {"status": "reconnecting", "requested": "5 GHz"}
+        now += 1
+        await task
+        assert app.with_band_changes()["nodes"][0]["band_change"]["status"] == "timeout"
+        assert ha.change_band.await_count == 1
+        if platform == "mqtt":
+            band["attributes"].update(band_change_id=5, band_change_result="rolled_back")
+            app.latest_map["nodes"] = manager.registry_devices(inventory)
+            # A late snapshot updates the live control, without reinterpreting a timed-out request.
+            sensor = app.with_band_changes()["nodes"][0]
+            assert sensor["band_change"]["status"] == "timeout"
+            assert sensor["band_control"]["value"] == "Auto"
+        await app.close()
+
+    asyncio.run(exercise())
 
 
 def test_ha_panel_map_loads_while_shared_address_discovery_is_pending(monkeypatch):

@@ -45,7 +45,7 @@ See the [API reference](../../../../docs/API.md) for resources, events, limits, 
 
 ## Wi-Fi provisioning and recovery
 
-Use Improv Serial to set the Wi-Fi SSID and password over USB. It returns a Device settings link for the connected device. Direct HTTP can inspect the association, scan for access points on the provisioned network, select a BSSID, or remove saved Wi-Fi credentials. Band selection is a build-time option.
+Use Improv Serial to set the Wi-Fi SSID and password over USB. It returns a Device settings link for the connected device. Direct HTTP can inspect the association, scan for access points on the provisioned network, select a BSSID, or remove saved Wi-Fi credentials. The build sets the default band policy. ESP32-C5 also supports a temporary selection while running.
 
 A scan can briefly interrupt sensing and network traffic. Changing the BSSID disconnects clients while Native tests the new access point; if it fails, the previous settings come back, even after a power loss. Automatic selection clears the pin and channel hint. See [Wi-Fi scan and BSSID selection](../../../../docs/API.md#wi-fi-scan-and-bssid-selection) for requests and [Wi-Fi and capture lifecycle](../../../../docs/CSI.md#wi-fi-and-capture-lifecycle) for capture restart behavior.
 
@@ -65,6 +65,14 @@ Frontend-owned defaults in [`Kconfig.projbuild`](espectre/Kconfig.projbuild) are
 | `ESPECTRE_RECOVERY_BUTTON_*` | Physical recovery GPIO and hold policy |
 
 Every target defaults to `auto`, which uses the bands the radio has: 2.4 GHz on single-band chips, and automatic selection on ESP32-C5. ESP32-C5 can also be pinned to `2g` or `5g`. See [capture profiles](../../../../docs/CSI.md#capture-profiles) for capture-profile selection and the limits of 5 GHz sensing.
+
+### Change the band on ESP32-C5
+
+In ESPectre Manager, select the sensor and choose **Wi-Fi Band** below **Protocol**, then **Apply**. **Auto** lets the station choose a band. **2.4 GHz** and **5 GHz** restrict it to that band. Check **Connected band** and **Wi-Fi channel** to see the actual link. A BSSID identifies a particular access point radio. Native rejects a band that conflicts with a pinned BSSID or configured channel.
+
+The [Direct and MQTT command](../../../../docs/API.md#temporary-wi-fi-band-selection) pauses sensing, restarts Wi-Fi, and resumes traffic and calibration when the link returns. It keeps credentials, broker settings, and sensing settings. Rebooting restores the configured startup policy.
+
+If the station cannot obtain IPv4 on the selected band within 60 seconds, Native restores its previous policy once, even if it was Auto. Normal Wi-Fi retries handle any further outage. An unavailable broker or poor CSI coverage cannot trigger this rollback. Check the Wi-Fi Raw destination after switching. A fixed peer must share the new channel. The `auto` destination follows the associated access point.
 
 ## Optional MQTT and Home Assistant
 
@@ -92,6 +100,7 @@ Home Assistant discovery is enabled in published firmware and can be disabled wi
 | Movement Score | Each detector evaluation |
 | Threshold and hit counts | Retained state and writable control |
 | Detection Profile | `lightweight` or `high_accuracy` |
+| WiFi Band Mode | ESP32-C5 configuration select with `Auto`, `2.4 GHz`, and `5 GHz`. MQTT Discovery uses the retained `wifi` topic for confirmed state and attributes, and sends non-retained `set_wifi_band` requests to `commands/request`. |
 | CSI Traffic Source | Runtime traffic control: `ping`, `dns`, `dns_tcp`, `wifi_raw`, or `external` |
 | CSI Traffic Target MAC | On Wi-Fi Raw senders using the `auto` or `lltf` capture profile, enter a peer’s unicast MAC or `auto` for the associated AP. Home Assistant displays the confirmed MAC in uppercase. |
 | CSI Packet Spacing | Runtime CSI sample spacing: `half_slot` or `distinct` |
@@ -102,6 +111,14 @@ Home Assistant discovery is enabled in published firmware and can be disabled wi
 After MQTT discovery, select the sensor in [ESPectre Manager](https://espectre.dev/guides/home-assistant/#ha-dashboard) and choose **Create dashboard**, then **Open dashboard**. For Home Assistant installations without the manager, follow the [manual setup](https://espectre.dev/guides/home-assistant/#ha-manual) with the [same YAML template](../../../../tools/home_assistant_addon/home-assistant-dashboard.yaml).
 
 Standalone MQTT clients use the [MQTT topics](../../../../docs/API.md#mqtt-topics). Production diagnostics are available through both Direct and MQTT, including transport queues, drops, and failures; see [API diagnostics](../../../../docs/API.md#diagnostics).
+
+### Verify a band change with Home Assistant
+
+1. On a C5 connected to a dual-band SSID, check that MQTT Discovery lists **WiFi Band Mode**. Record the current configuration, station channel, and Wi-Fi Raw destination.
+2. In Manager, select **Auto**, **2.4 GHz**, **5 GHz**, then **Auto**. After each change, wait for the station to reconnect. Check the confirmed selection, actual band, channel, uptime, calibration, and CSI rate. Confirm the destination is unchanged.
+3. On a test network where only the current band is available, try the other band. When the sensor reconnects, verify that Manager shows the previous selection. To confirm the rollback, check for a new `band_change_id` and a `rolled_back` result in the [Direct or MQTT Wi-Fi state](../../../../docs/API.md#wifi). Reconnect the broker and verify the failed selection stays inactive.
+
+To test recovery without a broker, send the same request over Direct on an isolated single-band network. Compare the timeout and the return of IPv4 connectivity with the [ESP32-C5 hardware results](../../../../docs/CSI.md#esp32-c5-band-selection-on-hardware).
 
 ## Detection and traffic
 

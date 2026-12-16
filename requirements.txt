@@ -1,8 +1,8 @@
 # Python dependencies for ESPectre
 
 # ESPHome build workflow
-# ESPHome 2027.1.0-dev with the Improv Serial USB CDC fix (esphome/esphome#24287).
-esphome @ git+https://github.com/esphome/esphome.git@be18426974f4e89a183cce38f9851d9af0bd7c65
+# ESPHome 2027.1.0-dev with C5 band selection (#24226, #24286) and the Improv Serial fix (#24287).
+esphome @ git+https://github.com/esphome/esphome.git@1690da79597aa4b8c8500f35f87839e250a7e430
 aioesphomeapi==46.34.0  # required by ESPHome
 esptool==5.7.0          # required by ESPHome
 cryptography==51.0.1    # required by ESPHome; firmware and release catalog signatures
@@ -17,7 +17,7 @@ pyusb==1.3.1 ; sys_platform == "darwin"
 paho-mqtt==2.2.0        # required by ESPHome
 click==8.5.1            # required by ESPHome
 requests==2.34.2        # required by ESPHome
-zeroconf==0.154.0       # required by ESPHome; used for host device discovery
+zeroconf==0.154.1       # required by ESPHome; used for host device discovery
 colorama==0.4.6         # terminal colors
 python-dotenv==1.2.4    # environment variables support
 PyYAML==6.0.4           # YAML parsing

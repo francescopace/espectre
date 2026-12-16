@@ -82,6 +82,9 @@ class WifiProvisioningService {
   /** Notification without arguments, delivered on the owner task. */
   using ChangeCallback = std::function<void()>;
 
+  /** Seconds allowed for a temporary band change to obtain an address on a compatible channel. */
+  static constexpr uint32_t BAND_ROLLBACK_SECONDS = 60U;
+
   /** Bind the service to the station it configures. Not owned; it must outlive this service. */
   explicit WifiProvisioningService(StandaloneWifiService *wifi_manager);
 
@@ -123,8 +126,14 @@ class WifiProvisioningService {
                           standalone_wifi_callback_t connected_cb = {},
                           standalone_wifi_callback_t disconnected_cb = {});
   /**
-   * Run a provisioning command: `SET_WIFI_BSSID:bssid=<mac>[&force=true]` or
-   * `CLEAR_WIFI`.
+   * Run a provisioning command: `SET_WIFI_BSSID:bssid=<mac>[&force=true]`,
+   * `SET_WIFI_BAND:band=auto|2g|5g`, or `CLEAR_WIFI`.
+   *
+   * On a connected dual-band station, `SET_WIFI_BAND` requests a temporary
+   * band policy. A conflicting channel hint or pinned AP rejects the request.
+   * Keep calling loop() after acceptance. The previous working policy is
+   * restored if the requested band fails to obtain IPv4 within
+   * BAND_ROLLBACK_SECONDS. Neither policy change writes non-volatile storage.
    *
    * `SET_WIFI_BSSID` pins an access point of the provisioned SSID, taking its
    * channel from the latest scan; an empty `bssid` removes the pin. Pinning
@@ -152,7 +161,16 @@ class WifiProvisioningService {
    */
   bool apply_live(std::string *message);
 
-  /** Configuration the station currently uses, including its password. */
+  /** Hold traffic restarts while the station or a pending band change waits for the radio. */
+  bool has_deferred_radio_work() const {
+    return (reconfigure_active_ && candidate_apply_pending_) ||
+           (wifi_manager_ != nullptr && wifi_manager_->has_deferred_radio_work());
+  }
+  /** Last accepted band transaction ID, or zero before the first change. */
+  uint32_t band_change_id() const { return band_change_id_; }
+  /** Last band transaction result: idle, pending, applied, rolled_back, or failed. */
+  const char *band_change_result() const { return band_change_result_; }
+  /** Last confirmed configuration, including its password and any temporary band policy. */
   const StoredWifiConfig &config() const { return wifi_config_; }
   /** Whether a password is configured, for display without exposing it. */
   bool password_set() const { return !wifi_config_.password.empty(); }
@@ -173,9 +191,12 @@ class WifiProvisioningService {
  private:
   bool apply_config_live_(const StoredWifiConfig &config, std::string *message);
   bool begin_candidate_apply_(StoredWifiConfig candidate, std::string *message);
+  bool begin_band_change_(const std::string &value, std::string *message);
+  StoredWifiConfig persistent_config_(StoredWifiConfig config) const;
   void handle_connected_();
   void begin_rollback_(const char *reason);
   void set_apply_state_(WifiProvisioningApplyState state, const char *message);
+  void prepare_reconfigure_();
   void resume_reconfigure_();
   void refresh_cached_strings_();
   void notify_changed_();
@@ -203,6 +224,11 @@ class WifiProvisioningService {
   bool reconfigure_active_{false};
   bool scan_active_{false};
   uint32_t apply_started_ms_{0U};
+  WifiBandPolicy boot_band_policy_{WifiBandPolicy::BAND_2G};
+  uint32_t band_change_id_{0U};
+  const char *band_change_result_{"idle"};
+  bool changing_band_{false};
+  bool awaiting_restored_link_{false};
 };
 
 }  // namespace espectre

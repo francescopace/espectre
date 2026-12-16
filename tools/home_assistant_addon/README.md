@@ -14,12 +14,15 @@ ESPectre Manager maps sensing paths between Home Assistant, access points, ESPec
 
 Select a sensor on the map and choose **Create dashboard** to add its motion history, controls, and diagnostics to Home Assistant. The manager uses built-in cards and keeps your edits. See the [dashboard walkthrough](https://espectre.dev/guides/home-assistant/#ha-dashboard) or [set up the same cards manually](https://espectre.dev/guides/home-assistant/#ha-manual).
 
+On an ESP32-C5, use **Wi-Fi Band** below **Protocol** to select **Auto**, **2.4 GHz**, or **5 GHz** until the device restarts. After the sensor reconnects, check the selection, connected band, and channel. See [changing the Wi-Fi band](DOCS.md#changing-the-wi-fi-band) for recovery options and Wi-Fi Raw compatibility.
+
 ## Firmware compatibility
 
-| Feature | External ESPHome component | Built-in ESPHome component |
+| Feature | ESPectre Native with MQTT Discovery | Built-in ESPHome component |
 | --- | --- | --- |
 | Multicast ping | ESPectre 3.1.0 or later | ESPHome 2026.11 or later |
 | [Fixed Wi-Fi Raw destinations](DOCS.md#fixed-wi-fi-raw-destinations) | ESPectre 3.2.3 or later | ESPHome 2026.12 or later |
+| Wi-Fi band selection on ESP32-C5 | ESPectre 3.3.0 or later | ESPHome 2027.1 or later with the Wi-Fi band select |
 
 ## Buy me a coffee
 

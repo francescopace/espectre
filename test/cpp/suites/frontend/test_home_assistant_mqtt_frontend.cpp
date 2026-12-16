@@ -7,6 +7,45 @@
 #include "runtime/protocol_json.h"
 #include <regex>
 
+void test_wifi_band_discovery_requires_a_station_owner_and_uses_confirmed_protocol_state(void) {
+  MockMqttTransport mqtt;
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000abcdeffedcbaULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  config.topic_prefix = "custom";
+  NativeFrontend frontend(&mqtt);
+  frontend.set_device_config(config);
+  frontend.set_provisioning_command_callback([](const std::string &, std::string *) { return true; });
+  TEST_ASSERT_TRUE(frontend.setup());
+  const char *entity = "homeassistant/select/native_0000abcdeffedcba_wifi_band_mode/config";
+  mqtt.emit_connection(true);
+  TEST_ASSERT_FALSE(has_mqtt_publish(entity));
+  TEST_ASSERT_FALSE(has_mqtt_publish_containing(espectre_topic(config, "capabilities"), "set_wifi_band"));
+
+  mqtt.emit_connection(false);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.band_control = true;
+  wifi.band_policy = WifiBandPolicy::AUTO;
+  frontend.set_wifi_provisioning_info(wifi);
+  mqtt.emit_connection(true);
+  TEST_ASSERT_TRUE(has_mqtt_publish(entity));
+  const auto &message = mqtt_transport_mock::state.publishes.at(mqtt_publish_index(entity));
+  TEST_ASSERT_TRUE(message.retain);
+  TEST_ASSERT_EQUAL_STRING("WiFi Band Mode", extract_json_string(message.payload, "name").c_str());
+  TEST_ASSERT_EQUAL_STRING("config", extract_json_string(message.payload, "entity_category").c_str());
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config, "wifi").c_str(), extract_json_string(message.payload, "state_topic").c_str());
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config, "wifi").c_str(),
+                           extract_json_string(message.payload, "json_attributes_topic").c_str());
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config, "commands/request").c_str(),
+                           extract_json_string(message.payload, "command_topic").c_str());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, R"("options":["Auto","2.4 GHz","5 GHz"])"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, R"("retain":false)"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, "value_json.band_policy"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(entity, "set_wifi_band"));
+}
+
 void test_sdk_ha_discovery_leaves_protocol_controls_untouched_without_both_topics(void) {
   EspectreDeviceConfig config;
   config.device_id = 0x0000111122223333ULL;
@@ -1019,6 +1058,7 @@ int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
+  RUN_TEST(test_wifi_band_discovery_requires_a_station_owner_and_uses_confirmed_protocol_state);
   RUN_TEST(test_sdk_ha_discovery_leaves_protocol_controls_untouched_without_both_topics);
   RUN_TEST(test_native_frontend_mqtt_connect_publishes_ha_discovery_and_subscribes_birth_topics);
   RUN_TEST(test_native_frontend_ha_birth_message_republishes_discovery_and_state);

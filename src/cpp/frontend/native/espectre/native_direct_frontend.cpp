@@ -330,7 +330,16 @@ std::string NativeDirectFrontend::wifi_payload(bool mqtt_safe) const {
   wifi.configured = wifi.configured || wifi_configured();
   wifi.connected = wifi.connected || !owner_.device_info_.network.ip_address.empty();
   if (wifi.ssid.empty()) wifi.ssid = wifi_info_.ssid;
-  if (wifi.channel == 0U) {
+  if (wifi_info_.band_control) {
+    // A configured channel is only a hint. Never report it as the actual association.
+    wifi.connected = !owner_.device_info_.network.ip_address.empty();
+    if (!wifi.connected) {
+      wifi.channel = 0U;
+      wifi.band.clear();
+    } else if (wifi.channel == 0U) {
+      wifi.channel = owner_.device_info_.network.channel;
+    }
+  } else if (wifi.channel == 0U) {
     wifi.channel = owner_.device_info_.network.channel != 0U ? owner_.device_info_.network.channel : wifi_info_.channel;
   }
   if (wifi.band.empty() && wifi.channel > 0U) {
@@ -347,6 +356,13 @@ std::string NativeDirectFrontend::wifi_payload(bool mqtt_safe) const {
   }
   append_json_pair(&out, "bssid", wifi.bssid.c_str());
   append_json_pair(&out, "band", wifi.band.c_str());
+  if (wifi_info_.band_control) {
+    append_json_pair(&out, "band_policy", wifi_band_policy_name(wifi_info_.band_policy));
+    append_json_pair(&out, "band_change_result", wifi_info_.band_change_result.c_str());
+    out += ",\"band_change_id\":" + std::to_string(wifi_info_.band_change_id);
+    out += ",\"band_rollback\":true,\"band_rollback_seconds\":" +
+           std::to_string(WifiProvisioningService::BAND_ROLLBACK_SECONDS);
+  }
   out += ",\"channel\":" + std::to_string(static_cast<unsigned>(wifi.channel));
   out += ",\"rssi_dbm\":";
   out += wifi.rssi_dbm == INT16_MIN ? "null" : std::to_string(wifi.rssi_dbm);

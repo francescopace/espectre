@@ -466,7 +466,18 @@ esp_err_t WiFiLifecycleManager::init() {
   if (station_tx_rate_err_ != ESP_OK) return station_tx_rate_err_;
 
   ESPECTRE_LOGI(WIFI_LIFECYCLE_TAG, "Wi-Fi CSI lifecycle ready");
-  log_csi_runtime_state(WIFI_LIFECYCLE_TAG, band_policy_);
+  WifiBandPolicy active_policy = band_policy_;
+#if ESPECTRE_WIFI_DUAL_BAND
+  // The station owner can switch bands without replacing the driver or
+  // registering these handlers again. Choose the getters for the live mode.
+  wifi_band_mode_t mode{};
+  if (esp_wifi_get_band_mode(&mode) == ESP_OK) {
+    if (mode == WIFI_BAND_MODE_AUTO) active_policy = WifiBandPolicy::AUTO;
+    if (mode == WIFI_BAND_MODE_2G_ONLY) active_policy = WifiBandPolicy::BAND_2G;
+    if (mode == WIFI_BAND_MODE_5G_ONLY) active_policy = WifiBandPolicy::BAND_5G;
+  }
+#endif
+  log_csi_runtime_state(WIFI_LIFECYCLE_TAG, active_policy);
   ready_ = true;
 
   return ESP_OK;

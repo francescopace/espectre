@@ -215,12 +215,14 @@ target_compile_definitions(espectre_runtime_testlib
 # Compiling the same lifecycle unit a second time with the capability forced on is
 # what keeps the ESP32-C5 branch under host test.
 add_library(espectre_runtime_dual_band_testlib STATIC
+    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/standalone_wifi_service.cpp"
+    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_provisioning_service.cpp"
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_lifecycle.cpp"
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_tx_rate.cpp"
 )
 target_link_libraries(espectre_runtime_dual_band_testlib
     PUBLIC
-        espectre_core_testlib
+        espectre_runtime_testlib
 )
 target_compile_definitions(espectre_runtime_dual_band_testlib
     PUBLIC
