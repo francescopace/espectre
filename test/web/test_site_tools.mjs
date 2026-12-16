@@ -20,6 +20,14 @@ import { index, read, routeManifest, runAppShell, runSiteScript, toolContent } f
 import { peer, result } from './fixtures/peer_discovery_fixture.mjs';
 import { rawFrame } from './fixtures/raw_csi_fixture.mjs';
 
+// Exercise the real markup's message slots with distinct tokens. Changing the
+// copy, including the language or the order of the words, must not break tests.
+function monitorLabels(selector) {
+    const tag = toolContent.monitor.match(new RegExp('<[^>]*\\b' + selector.slice(1) + '\\b[^>]*>'))?.[0] || '';
+    return Object.fromEntries(Array.from(tag.matchAll(/\bdata-([\w-]+)=/g), ([, name]) =>
+        [name.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), '<' + name + '>']));
+}
+
 function loadFlashRuntime(globals = {}) {
     const window = {};
     const context = {
@@ -1173,7 +1181,7 @@ function loadDeviceHttpRuntime({
         Option: class { constructor(text, value) { this.text = text; this.value = value; this.dataset = {}; } },
         Date: class extends Date { static now() { return now; } },
         document: { hidden: false, getElementById: () => null },
-        $: (selector) => selector === '.device-live-diagnostics' ? panel : { hidden: false },
+        $: (selector) => selector === '.device-live-diagnostics' ? panel : { hidden: false, dataset: {} },
         setTimeout: (fn, ms) => { timers.set(++timerId, { fn, at: now + ms }); return timerId; },
         clearTimeout: (id) => timers.delete(id),
         setInterval: (fn, ms) => { timers.set(++timerId, { fn, at: now + ms, interval: ms }); return timerId; },
@@ -2242,6 +2250,42 @@ describe('Direct connection lifecycle', () => {
         });
     }
 
+    it('merges queued intent with the verified pair for every ordering of edit, echo, and conflict', async () => {
+        for (const first of ['on', 'off']) {
+            for (const second of ['on', 'off']) {
+                for (const when of ['before event', 'before ACK', 'after ACK']) {
+                    for (const echo of [false, true]) {
+                        for (const external of [false, true]) {
+                            const f = pendingMotionCounts({ delayReads: true });
+                            f.edit(first, 9)();
+                            const saved = f.writes[0];
+                            const device = external ? f.latest : saved;
+                            const next = () => f.edit(second, 12)();
+                            if (echo) f.send(false, saved);
+                            if (when === 'before event') next();
+                            f.send(false, { motion_on_hits: 5, motion_off_hits: 5 });
+                            if (when === 'before ACK') next();
+                            await f.settle(0);
+                            if (when === 'after ACK') next();
+
+                            const trace = JSON.stringify({ first, second, when, echo, external });
+                            assert.equal(f.writes.length, 1, trace);
+                            assert.equal(f.reads.length, 1, trace);
+                            f.reads[0].resolve(sensingState(false, device));
+                            await new Promise(resolve => setImmediate(resolve));
+                            const expected = { motion_on_hits: device.motion_on_hits, motion_off_hits: device.motion_off_hits };
+                            expected['motion_' + second + '_hits'] = 12;
+                            assert.deepEqual(f.writes.slice(1), [expected], trace);
+                            f.send(false, expected);
+                            await f.settle(1);
+                            assert.deepEqual(f.pair(), [expected.motion_on_hits, expected.motion_off_hits], trace);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
     it('checks a return to the original counts after seeing the pending pair on the stream', async () => {
         const { edit, pair, send, writes, reads, initial, settle } = pendingMotionCounts({ delayReads: true });
         edit('on', 9)();
@@ -3176,6 +3220,27 @@ describe('Direct connection lifecycle', () => {
         assert.deepEqual(log, [['get', 'sensing']]);
     });
 
+    it('settles both readers once the newest sensing GET completes, without another event', async () => {
+        for (const newestFirst of [true, false]) {
+            const { client, context } = calibrationSession();
+            const reads = [Promise.withResolvers(), Promise.withResolvers()];
+            let count = 0;
+            client.request = () => reads[count++].promise;
+            const seen = [];
+            const first = context.readSensing(client).then(state => seen.push(state.threshold));
+            const second = context.readSensing(client, { requireResponse: true }).then(state => seen.push(state.threshold));
+            const finish = i => reads[i].resolve(sensingState(false, { threshold: i ? 0.79 : 0.62 }));
+            finish(newestFirst ? 1 : 0);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(seen, newestFirst ? [0.79] : []);
+            finish(newestFirst ? 0 : 1);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(seen, [0.79, 0.79]);
+            await Promise.all([first, second]);
+            assert.equal(count, 2);
+        }
+    });
+
     it('rejects sensing reads and writes outside a verified Direct session without touching the device', async () => {
         for (const state of ['unverified', 'offline', 'replaced']) {
             const { client, context, setClient, log } = calibrationSession();
@@ -3538,6 +3603,376 @@ describe('Direct connection lifecycle', () => {
         assert.deepEqual(log, []);
     });
 
+    for (const numbered of [false, true]) {
+        it('protects verified counts from a second delayed event after recovery, IDs ' + numbered, async () => {
+            for (const first of ['on', 'off']) {
+                for (const external of [false, true]) {
+                    const f = pendingMotionCounts({ delayReads: true });
+                    const version = numbered ? cycle(7, 'success') : {};
+                    const event = data => f.send(false, { ...version, ...f.initial, ...data });
+                    const get = async (index, pair) => {
+                        f.reads[index].resolve(sensingState(false, { ...version, ...pair }));
+                        await new Promise(resolve => setImmediate(resolve));
+                    };
+                    event({});
+                    f.edit(first, 9)();
+                    await f.settle(0);
+                    event({ threshold: 0.51 });
+                    await get(0, f.writes[0]);
+                    // A second old event, or an external change after the GET.
+                    event({ threshold: 0.52 });
+                    f.edit(first === 'on' ? 'off' : 'on', 8)();
+                    assert.equal(f.writes.length, 1);
+                    assert.equal(f.reads.length, 2);
+                    const current = external ? f.latest : f.writes[0];
+                    await get(1, current);
+                    const expected = { motion_on_hits: current.motion_on_hits, motion_off_hits: current.motion_off_hits };
+                    expected[first === 'on' ? 'motion_off_hits' : 'motion_on_hits'] = 8;
+                    assert.deepEqual(f.writes[1], expected);
+                    event(expected);
+                    await f.settle(1);
+                    assert.deepEqual(f.pair(), [expected.motion_on_hits, expected.motion_off_hits]);
+                }
+            }
+        });
+
+        it('carries unresolved writes across a replacement cycle, IDs ' + numbered, async () => {
+            for (const field of ['threshold', 'detector']) {
+                for (const outcome of ['accepted', 'http_409', 'timeout']) {
+                    const f = calibrationSession();
+                    const ack = Promise.withResolvers();
+                    f.client.request = () => ack.promise;
+                    f.send(true, numbered ? cycle(7, 'running') : {});
+                    const edit = f.context.writeSensing(f.client, field === 'threshold'
+                        ? { threshold: 0.81 } : { detector: 'high_accuracy' });
+                    const change = { traffic_generator_mode: 'dns', threshold: 0.81 };
+                    const stage = result => ({ ...change, ...(numbered ? cycle(8, result, 'settings_change', 0.81) : {}) });
+                    f.send(true, stage('running'));
+                    f.send(false, stage('success'));
+                    assert.deepEqual(f.observed(), []);
+                    if (outcome === 'accepted') {
+                        ack.resolve({ accepted: true });
+                        await edit;
+                    } else {
+                        ack.reject(Object.assign(new Error(outcome), { code: outcome }));
+                        await assert.rejects(edit, { code: outcome });
+                    }
+                    assert.deepEqual(f.observed().map(e => e.threshold), outcome === 'http_409' ? [0.81] : []);
+                    f.send(true, numbered ? cycle(9, 'running') : {});
+                    f.send(false, numbered ? cycle(9, 'success', 'manual', 0.72) : { threshold: 0.72 });
+                    assert.equal(f.observed().at(-1).threshold, 0.72);
+                }
+            }
+        });
+    }
+
+    it('confirms a conflicting legacy start when a GET first discovered the active cycle', async () => {
+        for (const [old, current] of [
+            [{ traffic_generator_mode: 'ping' }, { traffic_generator_mode: 'dns' }],
+            [{ traffic_generator_mode: 'wifi_raw', traffic_generator_target_mac: 'auto' },
+                { traffic_generator_mode: 'wifi_raw', traffic_generator_target_mac: '02:00:00:00:00:01' }]
+        ]) {
+            for (const switched of [true, false]) {
+                const f = calibrationSession();
+                let device = sensingState(true, current);
+                f.client.request = async () => ({ ...device });
+                await f.context.readSensing(f.client);
+                f.context.hideCalibrationDialog(true);
+                if (switched) device = sensingState(true, old);
+                f.send(true, old);
+                if (!switched) f.send(false, { ...old, threshold: 0.74 });
+                await new Promise(resolve => setImmediate(resolve));
+                assert.equal(f.dialog.opens, switched ? 2 : 1);
+                assert.equal(f.dialog.open, switched);
+                assert.ok(f.context.calibrationActive());
+                assert.deepEqual(f.observed(), []);
+                device = sensingState(false, { ...(switched ? old : current), threshold: 0.56 });
+                f.send(false, device);
+                await new Promise(resolve => setImmediate(resolve));
+                assert.deepEqual(f.observed().map(e => e.threshold), [0.56]);
+                assert.equal(f.timers.size, 0);
+            }
+        }
+    });
+
+    it('matches echoed thresholds at device precision without accepting a nearby float', async () => {
+        for (const beforeAck of [true, false]) {
+            for (const [value, echo, accepted] of [
+                [0.6870636343955994, 0.687063634, true], [0.6870636343955994, 0.687063575, false],
+                [4e-7, 4.00000005e-7, true], [4e-7, 0, false]
+            ]) {
+                const f = pendingMotionCounts({ delayReads: true });
+                f.send(false, cycle(6, 'success'));
+                const input = f.fields['sense-threshold'];
+                f.focus(input);
+                input.value = String(value);
+                input.dispatchEvent(new Event('change'));
+                f.blur(input);
+                const idle = cycle(6, 'success', 'manual', echo);
+                if (beforeAck) f.send(false, idle);
+                await f.settle(0);
+                if (!beforeAck) f.send(false, idle);
+                if (beforeAck && !accepted) {
+                    assert.equal(f.reads.length, 1);
+                    f.reads[0].resolve(sensingState(false, idle));
+                    await new Promise(resolve => setImmediate(resolve));
+                } else assert.equal(f.reads.length, 0);
+                f.send(true, cycle(7, 'running'));
+                f.send(false, cycle(7, 'success', 'manual', 0.74));
+                assert.deepEqual(f.observed().map(e => e.threshold), accepted || beforeAck ? [0.74] : []);
+            }
+        }
+    });
+
+    it('waits for both detector responses before attributing an idle switch and return', async () => {
+        for (const first of ['http_409', 'accepted', 'timeout']) {
+            for (const order of [[0, 1], [1, 0]]) {
+                for (const stage of ['before', 'during', 'after']) {
+                    const f = calibrationSession();
+                    const acks = [Promise.withResolvers(), Promise.withResolvers()];
+                    f.client.request = (method, resource, data) => acks[data.detector === 'high_accuracy' ? 0 : 1].promise;
+                    const writes = ['high_accuracy', 'lightweight'].map(detector => f.context.writeSensing(f.client, { detector }));
+                    const start = () => f.send(true, cycle(7, 'running'));
+                    const end = () => f.send(false, cycle(7, 'success', 'manual', 0.72));
+                    if (stage !== 'before') start();
+                    if (stage === 'after') end();
+                    for (const i of order) {
+                        assert.deepEqual(f.observed(), []);
+                        const outcome = i === 0 ? first : 'http_409';
+                        if (outcome === 'accepted') {
+                            acks[i].resolve({ accepted: true });
+                            await writes[i];
+                        } else {
+                            acks[i].reject(Object.assign(new Error(outcome), { code: outcome }));
+                            await assert.rejects(writes[i], { code: outcome });
+                        }
+                    }
+                    if (stage === 'before') start();
+                    if (stage !== 'after') end();
+                    assert.deepEqual(f.observed().map(e => e.threshold), first === 'http_409' ? [0.72] : []);
+                }
+            }
+        }
+    });
+
+    it('trusts a fresh stream start after a legacy replay ended during a failed check', async () => {
+        const { context, client, send, nextTimer, dialog, timers, observed } = calibrationSession();
+        let device = sensingState(true);
+        client.request = async () => device;
+        await context.beginCalibration();
+        device = sensingState(false, { threshold: 0.74 });
+        await nextTimer();
+        const check = Promise.withResolvers();
+        client.request = () => check.promise;
+        send(true);
+        await new Promise(resolve => setImmediate(resolve));
+        send(false, device);
+        check.reject(new Error('Offline'));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(timers.size, 0);
+        send(true);
+        assert.ok(dialog.open);
+        send(false, { threshold: 0.83 });
+        assert.deepEqual(observed().map(e => e.threshold), [0.74, 0.83]);
+    });
+
+    it('releases only the last echoed edit for each idle setting', async () => {
+        for (const interleave of [false, true]) {
+            const { context, client, send, observed } = calibrationSession();
+            await context.writeSensing(client, { threshold: 0.72 });
+            if (interleave) {
+                await context.writeSensing(client, { detector: 'high_accuracy' });
+                await context.writeSensing(client, { detector: 'lightweight' });
+            } else {
+                await context.writeSensing(client, { threshold: 0.81 });
+                send(false, { threshold: 0.81 });
+            }
+            send(true);
+            send(false, { threshold: 0.74 });
+            assert.deepEqual(observed().map(e => e.threshold), interleave ? [] : [0.74]);
+        }
+    });
+
+    it('only releases an idle detector write when the stream echoes that detector', async () => {
+        for (const detector of ['lightweight', 'high_accuracy']) {
+            const { context, client, send, observed } = calibrationSession();
+            await context.writeSensing(client, { detector: 'high_accuracy' });
+            send(false, { detector });
+            send(true);
+            send(false, { threshold: 0.74 });
+            assert.deepEqual(observed().map(e => e.threshold), detector === 'high_accuracy' ? [0.74] : []);
+        }
+    });
+
+    it('keeps the previous detector guard if returning to Lightweight was not confirmed', async () => {
+        for (const code of ['http_409', 'timeout']) {
+            const { context, client, send, observed } = calibrationSession();
+            await context.writeSensing(client, { detector: 'high_accuracy' });
+            client.request = async () => { throw Object.assign(new Error(code), { code }); };
+            await assert.rejects(context.writeSensing(client, { detector: 'lightweight' }), { code });
+            send(true);
+            send(false, { threshold: 0.72 });
+            assert.deepEqual(observed(), []);
+        }
+    });
+
+    it('keeps the calibration button label and busy state in sync for external cycles', () => {
+        const { send, add, context } = calibrationSession();
+        const button = add('.js-sense-recalibrate');
+        button.textContent = '<idle>';
+        button.dataset = monitorLabels('.js-sense-recalibrate');
+        context.setCalibrationBusy(false);
+        assert.equal(button.textContent, '<idle>');
+        send(true);
+        assert.equal(button.textContent, '<busy>');
+        assert.equal(button.attributes.get('aria-busy'), 'true');
+        send(false);
+        assert.equal(button.textContent, '<idle>');
+        assert.equal(button.attributes.get('aria-busy'), 'false');
+    });
+
+    it('confirms a new source during a legacy replay even without an intervening idle event', async () => {
+        const { context, client, send, dialog, nextTimer, observed } = calibrationSession();
+        let device = sensingState(true);
+        client.request = async () => ({ ...device });
+        await context.beginCalibration();
+        device = sensingState(false, { threshold: 0.74 });
+        await nextTimer();
+        device = sensingState(true);
+        send(true);
+        await new Promise(resolve => setImmediate(resolve));
+        context.hideCalibrationDialog(true);
+        device = sensingState(true, { traffic_generator_mode: 'dns' });
+        send(true, device);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.ok(dialog.open);
+        assert.equal(dialog.opens, 3);
+        device = sensingState(false, { traffic_generator_mode: 'dns', threshold: 0.51 });
+        send(false, device);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(observed().map(e => e.threshold), [0.74, 0.51]);
+    });
+
+    it('warns only when a failed motion verification would discard an unsaved edit', async () => {
+        for (const queued of [true, false]) {
+            const { context, reads, edit, writes, settle } = pendingMotionCounts({ delayReads: true });
+            const notices = [];
+            context.toast = message => notices.push(message);
+            edit('on', 8)();
+            await settle(0, new Error('Rejected'));
+            if (queued) edit('off', 7)();
+            notices.length = 0;
+            reads[0].reject(new Error('Offline'));
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(notices.length, queued ? 1 : 0);
+            assert.equal(writes.length, 1);
+        }
+    });
+
+    it('keeps the reminder tied to the cycle ID while a source switch is pending', () => {
+        const { send, dialog, context, observed } = calibrationSession();
+        send(true, cycle(8, 'running'));
+        context.hideCalibrationDialog(true);
+        // The traffic setting changes before the previous worker stops.
+        send(true, { ...cycle(8, 'running'), traffic_generator_mode: 'dns' });
+        assert.equal(dialog.open, false);
+        send(true, { ...cycle(9, 'running', 'settings_change'), traffic_generator_mode: 'dns' });
+        assert.ok(dialog.open);
+        assert.equal(dialog.opens, 2);
+        send(false, { ...cycle(9, 'success', 'settings_change', 0.57), traffic_generator_mode: 'dns' });
+        assert.deepEqual(observed().map(e => e.threshold), [0.57]);
+    });
+
+    it('checks numbered calibration traces against the device history across sessions', async () => {
+        // Generate the device's history first. Delivery can then omit events,
+        // repeat them, or interleave older cycles with fresh GET responses.
+        let seed = 0x5eed1234;
+        const pick = choices => {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            return choices[(seed >>> 8) % choices.length];
+        };
+        for (let session = 0; session < 32; session++) {
+            const f = calibrationSession();
+            const history = [];
+            const expected = [];
+            let opens = 0;
+            let id = session % 2 ? 0xfffffff0 : 1;
+            const deliver = async snapshot => {
+                if (pick([false, false, true])) {
+                    f.client.request = async () => snapshot;
+                    await f.context.readSensing(f.client);
+                } else f.send(snapshot.calibrating, snapshot);
+            };
+            for (let i = 0; i < 64; i++) {
+                const trace = 'session ' + session + ', cycle ' + id + ', seed ' + seed;
+                const reason = pick(['settings_change', 'manual', 'automatic']);
+                const source = pick(['ping', 'dns', 'wifi_raw']);
+                const value = pick([0, 0.42, 0.73, 1]);
+                const result = pick(['success', 'success', 'failure', 'cancelled']);
+                const start = sensingState(true, { ...cycle(id, 'running', reason), traffic_generator_mode: source });
+                const end = sensingState(false, { ...cycle(id, result, reason, value), traffic_generator_mode: source });
+                const seen = pick([true, true, false]);
+                if (seen) {
+                    await deliver(start);
+                    opens++;
+                    const hide = pick([true, false]);
+                    if (hide) f.context.hideCalibrationDialog(true);
+                    if (history.length) f.send(false, pick(history));
+                    if (pick([true, false])) await deliver(start);
+                    assert.equal(f.dialog.open, !hide, trace);
+                    assert.ok(f.context.calibrationActive(), trace);
+                }
+                if (pick([true, false])) await deliver({ ...end, ready: false });
+                await deliver(end);
+                if (seen && result === 'success') expected.push(value);
+                f.send(true, start);
+                f.send(false, end);
+                history.push(end);
+                assert.equal(f.dialog.opens, opens, trace);
+                assert.equal(f.context.calibrationActive(), false, trace);
+                assert.equal(f.timers.size, 0, trace);
+                assert.equal(f.observed().length, expected.length, trace);
+                id = id === 0xffffffff ? 1 : id + 1;
+            }
+            assert.deepEqual(f.observed().map(e => e.threshold), expected);
+        }
+    });
+
+    for (const numbered of [false, true]) {
+        it('counts a Lightweight restart after a missing detector echo, IDs ' + numbered, async () => {
+            for (const timing of ['before ACK', 'after ACK', 'ACK after end']) {
+                const f = sensingEditor();
+                const select = f.fields['sense-detector'];
+                const ack = Promise.withResolvers();
+                const change = value => {
+                    select.value = value;
+                    select.dispatchEvent(new Event('change'));
+                };
+                if (numbered) f.send(false, cycle(6, 'success'));
+                change('high_accuracy');
+                await new Promise(resolve => setImmediate(resolve));
+                assert.deepEqual(f.writes, [{ detector: 'high_accuracy' }]);
+                f.client.request = () => ack.promise;
+                change('lightweight');
+                const accept = async () => {
+                    ack.resolve({ accepted: true });
+                    await new Promise(resolve => setImmediate(resolve));
+                };
+                if (timing === 'after ACK') await accept();
+                f.send(true, numbered ? cycle(7, 'running', 'settings_change') : {});
+                if (timing === 'before ACK') await accept();
+                const end = numbered ? cycle(7, 'success', 'settings_change', 0.84) : { threshold: 0.84 };
+                f.send(false, { ...end, ready: false });
+                f.send(false, end);
+                if (timing === 'ACK after end') {
+                    assert.deepEqual(f.observed(), []);
+                    await accept();
+                }
+                assert.deepEqual(f.observed().map(e => e.threshold), [0.84]);
+            }
+        });
+    }
+
     it('never pairs a running ID with the result of a cycle whose start was lost', () => {
         const { send, dialog, observed, timers } = calibrationSession();
         send(true, cycle(3, 'running'));
@@ -3629,6 +4064,45 @@ describe('Direct connection lifecycle', () => {
         assert.deepEqual(f.observed().map(event => event.threshold), [0.74]);
         return f;
     }
+
+    it('isolates a legacy replay across traffic sources and Wi-Fi raw destinations', async () => {
+        for (const [first, second] of [
+            [{ traffic_generator_mode: 'ping' }, { traffic_generator_mode: 'dns' }],
+            [{ traffic_generator_mode: 'wifi_raw', traffic_generator_target_mac: 'auto' },
+                { traffic_generator_mode: 'wifi_raw', traffic_generator_target_mac: '02:00:00:00:00:01' }]
+        ]) {
+            for (const repeats of [0, 1, 3]) {
+                const { context, client, dialog, send, observed, timers, nextTimer } = calibrationSession();
+                let device = sensingState(true, first);
+                client.request = async () => ({ ...device });
+                await context.beginCalibration();
+                device = sensingState(false, { ...first, threshold: 0.74 });
+                await nextTimer();
+                device = sensingState(true, { ...second, threshold: 0.74 });
+                send(true, first);
+                await new Promise(resolve => setImmediate(resolve));
+                context.hideCalibrationDialog(true);
+                for (let n = 0; n < repeats; n++) send(true, first);
+                send(false, { ...first, ready: false, threshold: 0.74 });
+                send(false, { ...first, threshold: 0.74 });
+                await new Promise(resolve => setImmediate(resolve));
+                assert.equal(dialog.opens, 2);
+                assert.equal(dialog.open, false);
+                assert.equal(timers.size, 1);
+                assert.ok(context.calibrationActive());
+                assert.deepEqual(observed().map(e => e.threshold), [0.74]);
+                send(true, device);
+                send(false, { ...first, threshold: 0.74 });
+                await new Promise(resolve => setImmediate(resolve));
+                assert.ok(context.calibrationActive());
+                device = sensingState(false, { ...second, threshold: 0.81 });
+                send(false, device);
+                await new Promise(resolve => setImmediate(resolve));
+                assert.equal(timers.size, 0);
+                assert.deepEqual(observed().map(e => e.threshold), [0.74, 0.81]);
+            }
+        }
+    });
 
     for (const timing of ['during verification', 'after verification']) {
         it('ignores repeated legacy starts until the replay reaches its idle boundary ' + timing, async () => {
@@ -9974,7 +10448,7 @@ describe('Monitor session and controls', () => {
         const runtime = loadDeviceHttpRuntime();
         const { context, run } = runtime;
         const actions = [], requests = [];
-        const button = { setAttribute(key, value) { this[key] = value; } };
+        const button = { dataset: {}, setAttribute(key, value) { this[key] = value; } };
         const errors = [];
         context.console = { warn: (_message, error) => errors.push(error) };
         context.$ = selector => selector === '.js-sense-recalibrate' ? button : null;

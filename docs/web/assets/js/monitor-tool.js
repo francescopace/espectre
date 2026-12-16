@@ -1185,85 +1185,82 @@
         }
     }
 
-    function applyMotionHitSnapshot(snapshot) {
-        const session = directClient && directResourceSessions.get(directClient);
-        const edits = session?.motionEdits;
-        if (edits?.reading) return;
-        const complete = validMotionHit(snapshot.motion_on_hits) && validMotionHit(snapshot.motion_off_hits);
-        if (edits?.write && complete) {
-            edits.write.reported = snapshot;
-            if (sameMotionHits(edits.write.counts, snapshot)) edits.write.echo = true;
-        }
-        if ((edits?.awaiting || edits?.unconfirmed) && complete) {
-            if (!edits.awaiting || !sameMotionHits(edits.awaiting, snapshot)) {
-                void reconcileMotionHits(directClient, session);
-                return;
-            }
-            session.motionEdits = null;
-        }
-        renderMotionHits(snapshot, session?.motionEdits?.values);
+    function awaitMotionEcho(client, counts) {
+        return client.capabilities?.events?.includes('sensing') ? { phase: 'awaiting', counts } : null;
     }
 
-    // Discard the old pair. Only fields edited during this GET may override
-    // the verified device counts, even when a second late event arrives.
-    async function reconcileMotionHits(client, session, values = {}) {
-        const edits = { reading: true, values };
-        session.motionEdits = edits;
+    function applyMotionHitSnapshot(snapshot, { event = false } = {}) {
+        const session = directClient && directResourceSessions.get(directClient);
+        const pending = session?.motionEdits;
+        if (!pending) return renderMotionHits(snapshot);
+        if (pending.phase === 'reading' || !validMotionHit(snapshot.motion_on_hits)
+                || !validMotionHit(snapshot.motion_off_hits)) return;
+        if (pending.phase === 'writing') {
+            // The old pair can still be in transit until we see the echo.
+            // A conflicting pair must be verified before reusing either field.
+            if (sameMotionHits(pending.counts, snapshot)) pending.echo = true;
+            else if (pending.echo || !pending.before || !sameMotionHits(pending.before, snapshot)) pending.conflict = snapshot;
+            return;
+        }
+        // A GET may overtake several older events on the stream. It confirms
+        // the pair for writes, but only a matching event catches the stream up.
+        if (!event) {
+            session.motionEdits = awaitMotionEcho(directClient, snapshot);
+            renderMotionHits(snapshot);
+        } else if (pending.phase === 'awaiting' && sameMotionHits(pending.counts, snapshot)) {
+            session.motionEdits = null;
+            renderMotionHits(snapshot);
+        } else {
+            void reconcileMotionHits(directClient, session);
+        }
+    }
+
+    function motionSessionCurrent(client, session) {
+        return client === directClient && client.connected && directResourceSessions.get(client) === session;
+    }
+
+    // Only explicit edits made since the last PATCH may override the GET.
+    async function reconcileMotionHits(client, session, queued = {}) {
+        session.motionEdits = { phase: 'reading', queued };
         let snapshot;
         try {
             snapshot = await readConfirmedSensing(client, { refreshControls: true });
         } catch { /* Leave the pair unconfirmed until a later read succeeds. */ }
-        if (client !== directClient || !client.connected || directResourceSessions.get(client) !== session) return;
-        const changed = Object.keys(values).length > 0;
+        if (!motionSessionCurrent(client, session)) return;
+        const changed = Object.keys(queued).length > 0;
         if (!validMotionHit(snapshot?.motion_on_hits) || !validMotionHit(snapshot?.motion_off_hits)) {
-            session.motionEdits = { unconfirmed: true, values: {} };
+            session.motionEdits = { phase: 'unconfirmed' };
             if (changed) toast('Could not verify the motion counts. Check the connection and try again.');
             return;
         }
-        renderMotionHits(snapshot, values);
-        if (!changed) {
-            session.motionEdits = null;
-            return;
+        session.motionEdits = awaitMotionEcho(client, snapshot);
+        renderMotionHits(snapshot, queued);
+        if (changed) {
+            const { motion_on_hits, motion_off_hits } = snapshot;
+            await flushMotionHits(client, session, { motion_on_hits, motion_off_hits, ...queued });
         }
-        edits.reading = false;
-        edits.next = { motion_on_hits: snapshot.motion_on_hits, motion_off_hits: snapshot.motion_off_hits, ...values };
-        await flushMotionHits(client, session);
     }
 
-    // The device requires both counts in one PATCH. Keep explicit changes
-    // together until all writes finish, even after focus moves to the other field.
-    async function flushMotionHits(client, session) {
-        const edits = session.motionEdits;
-        const current = () => client === directClient && client.connected && directResourceSessions.get(client) === session;
-        let before = edits.awaiting || session.snapshots.get('sensing');
-        edits.awaiting = null;
-        while (edits.next && current()) {
-            const counts = edits.next;
-            edits.next = null;
-            const write = edits.write = { counts, queued: {} };
-            if (!await saveMotionHits(counts)) {
-                // Replaying the next pair could also repeat the rejected setting.
-                if (current()) await reconcileMotionHits(client, session);
-                return;
+    // The device requires a pair, but the queue contains only user edits.
+    // Merge those fields with the last acknowledged pair, never a draft or SSE.
+    async function flushMotionHits(client, session, counts) {
+        let before = session.motionEdits?.counts || session.snapshots.get('sensing');
+        while (motionSessionCurrent(client, session)) {
+            const write = session.motionEdits = { phase: 'writing', before, counts, queued: {} };
+            const saved = await saveMotionHits(counts);
+            if (!motionSessionCurrent(client, session)) return;
+            if (!saved) return reconcileMotionHits(client, session);
+            const next = { ...counts, ...write.queued };
+            if (write.conflict && !sameMotionHits(next, { ...write.conflict, ...write.queued })) {
+                return reconcileMotionHits(client, session, write.queued);
             }
-            if (!current()) return;
-            edits.write = null;
-            // Before the echo, the old pair can still be in transit. After the
-            // echo, even a return to the original pair is a concurrent edit.
-            const reported = write.reported;
-            if (reported && (write.echo || !before || !sameMotionHits(before, reported))
-                    && !sameMotionHits(edits.next || counts, { ...reported, ...write.queued })) {
-                await reconcileMotionHits(client, session, write.queued);
-                return;
-            }
-            if (!edits.next && client.capabilities?.events?.includes('sensing')
-                    && !sameMotionHits(counts, session.snapshots.get('sensing'))) {
-                edits.awaiting = counts;
+            if (!Object.keys(write.queued).length) {
+                session.motionEdits = write.echo ? null : awaitMotionEcho(client, counts);
                 return;
             }
             before = counts;
+            counts = next;
         }
-        session.motionEdits = null;
     }
 
     function monitorInit() {
@@ -1292,38 +1289,33 @@
             const pending = session?.motionEdits;
             const field = changed === motionOnInput ? 'motion_on_hits' : 'motion_off_hits';
             const value = Number(changed.value);
-            const verifying = pending?.reading || pending?.unconfirmed;
-            // Both counts are required. Never include a draft from the other input.
-            const count = (input, field) => {
-                if (input === changed) return value;
-                const edit = sensingNumberEdits.get(input);
-                return Number(pending?.values[field] ?? edit?.latest ?? edit?.committed ?? edit?.initial ?? input.value);
-            };
-            const counts = verifying ? { [field]: value } : {
-                motion_on_hits: count(motionOnInput, 'motion_on_hits'),
-                motion_off_hits: count(motionOffInput, 'motion_off_hits')
-            };
-            if (!Object.values(counts).every(validMotionHit)) {
+            const boundsError = () => {
                 const { min, max } = motionHitLimits();
                 toast(`Enter a whole number from ${min} to ${max} for each reading count.`);
                 return false;
-            }
-            if (!session) {
-                void saveMotionHits(counts);
+            };
+            if (!validMotionHit(value)) return boundsError();
+            if (pending?.queued) {
+                pending.queued[field] = value;
                 return;
             }
-            const edits = pending || { values: {} };
-            edits.values[field] = value;
-            if (verifying) {
-                if (pending.unconfirmed) void reconcileMotionHits(directClient, session, edits.values);
+            if (pending?.phase === 'unconfirmed') {
+                void reconcileMotionHits(directClient, session, { [field]: value });
                 return;
             }
-            edits.next = counts;
-            if (edits.write) edits.write.queued[field] = value;
-            if (!pending || edits.awaiting) {
-                session.motionEdits = edits;
-                void flushMotionHits(directClient, session);
-            }
+            // Never include an uncommitted draft from the other input.
+            const count = (input, field) => {
+                if (input === changed) return value;
+                const edit = sensingNumberEdits.get(input);
+                return Number(pending?.counts[field] ?? edit?.latest ?? edit?.committed ?? edit?.initial ?? input.value);
+            };
+            const counts = {
+                motion_on_hits: count(motionOnInput, 'motion_on_hits'),
+                motion_off_hits: count(motionOffInput, 'motion_off_hits')
+            };
+            if (!Object.values(counts).every(validMotionHit)) return boundsError();
+            if (session) void flushMotionHits(directClient, session, counts);
+            else void saveMotionHits(counts);
         };
         for (const input of [motionOnInput, motionOffInput]) {
             bindSensingNumber(input, applyMotionHits, count => { input.value = count; });

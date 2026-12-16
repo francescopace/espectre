@@ -268,7 +268,7 @@
         syncDiagnosticsPolling();
     }
 
-    function applySensingSnapshot(snapshot) {
+    function applySensingSnapshot(snapshot, options) {
         const detection = snapshot.detection || {};
         const detector = snapshot.detector || detection.algorithm;
         const threshold = Number(snapshot.threshold ?? detection.threshold);
@@ -279,7 +279,7 @@
         if (detector && detectorSelect) {
             detectorSelect.value = detector;
         }
-        applyMotionHitSnapshot(snapshot);
+        applyMotionHitSnapshot(snapshot, options);
         if (snapshot.csi_sample_spacing !== undefined && sampleSpacingSelect) {
             sampleSpacingSelect.value = snapshot.csi_sample_spacing;
         }
@@ -414,26 +414,37 @@
     }
 
     function recordCalibrationWrite(state, fields) {
-        // A detector switch can cancel an unseen start before the stream
-        // catches up. Switching to Lightweight starts a legitimate new cycle.
         const owner = state.active || state.request || state;
-        if (owner === state && fields.detector === 'lightweight' && !('threshold' in fields)) return null;
         const field = 'threshold' in fields ? 'threshold' : 'detector';
-        const edit = { field, value: fields[field], pending: true };
+        // An idle detector switch can cancel an unseen start on older firmware.
+        // Its guard expires on a confirmed return to Lightweight, even if the
+        // intermediate High Accuracy event was lost. Keep manual edits separate.
+        const edit = { field, value: fields[field], outcome: 'pending' };
+        if (owner === state && field === 'detector' && fields.detector === 'lightweight') {
+            edit.resumes = state.edits.filter(item => item.field === field);
+            if (!edit.resumes.length) return null;
+        }
         (owner.edits ??= []).push(edit);
         state.pendingThreshold?.edits.push(edit);
         return edit;
     }
 
-    function settleCalibrationWrite(session, edit, rejected) {
+    function settleCalibrationWrite(session, edit, outcome) {
         const state = session.calibration;
-        edit.pending = false;
-        edit.rejected = rejected;
+        // Only a confirmed return cancels earlier detector writes. If the
+        // return fails, each earlier write still has its own outcome.
+        if (edit.outcome === 'superseded') return;
+        if (edit.resumes && outcome === 'accepted') {
+            for (const prior of edit.resumes) prior.outcome = 'superseded';
+            outcome = 'superseded';
+        }
+        edit.outcome = outcome;
         // While idle, retain the last write per field until the device echoes
         // it. A later rejection cannot erase that write or its earlier echo.
         const index = state.edits.indexOf(edit);
         if (index >= 0) {
-            if (rejected) state.edits.splice(index, 1);
+            if (outcome === 'rejected') state.edits.splice(index, 1);
+            else if (outcome === 'superseded') state.edits = state.edits.filter(other => other.outcome !== 'superseded');
             else state.edits = state.edits.filter((other, i) => i >= index || other.field !== edit.field);
         }
         if (state.pendingThreshold?.edits.includes(edit)) checkPendingThreshold(session);
@@ -444,15 +455,20 @@
         const pending = state.pendingThreshold;
         // Only definite rejections preserve an observation. A lost ACK can
         // still mean the device applied the edit.
-        if (pending.edits.some(edit => !edit.pending && !edit.rejected)) return clearPendingThreshold(state);
+        if (!pending.edits.some(edit => edit.resumes && edit.outcome === 'pending')
+                && pending.edits.some(edit => edit.outcome === 'accepted' || edit.outcome === 'unknown')) return clearPendingThreshold(state);
         if (!pending.confirmed) return checkThresholdReadiness(state, pending);
-        if (!pending.edits.some(edit => edit.pending)) reportCalibrationThreshold(session, pending.sample);
+        if (!pending.edits.some(edit => edit.outcome === 'pending')) reportCalibrationThreshold(session, pending.sample);
     }
 
     function sameCalibrationSource(left, right) {
         return left.traffic_generator_mode === right.traffic_generator_mode
             && (left.traffic_generator_mode !== 'wifi_raw'
                 || left.traffic_generator_target_mac === right.traffic_generator_target_mac);
+    }
+
+    function sameSensingThreshold(left, right) {
+        return Number.isFinite(left) && Number.isFinite(right) && Math.fround(left) === Math.fround(right);
     }
 
     // The detector refills its window after calibration. If its ready event is
@@ -485,7 +501,7 @@
                 || sample.calibration_id !== snapshot.calibration_id
                 || (snapshot.calibration_id !== undefined && snapshot.calibration_result !== 'success')
                 || !sameCalibrationSource(sample, snapshot)
-                || snapshot.threshold !== sample.threshold || !Number.isFinite(sample.threshold)
+                || !sameSensingThreshold(snapshot.threshold, sample.threshold)
                 || sample.threshold < 0 || sample.threshold > 1) {
             clearPendingThreshold(state);
             return;
@@ -546,24 +562,31 @@
     function deferCalibrationEvent(session, client, snapshot) {
         const { active, request, streamGap } = session.calibration;
         if (snapshot.calibrating && supportsRoomCalibration(snapshot)) {
-            // Until the first idle event, repeated starts from the same
-            // source can all belong to the cycle already measured by GET.
-            if (!streamGap) return active?.awaitingStreamEnd && sameCalibrationSource(active.source, snapshot);
+            // Until the first idle event, repeated starts can all belong
+            // to the cycle already measured by GET.
+            if (!streamGap) {
+                if (!active || active.stream === 'current') return false;
+                // A GET may already see another traffic source. Until the
+                // stream reaches idle only a new GET can confirm a switch.
+                if (sameCalibrationSource(active.source, snapshot)) return active.stream === 'replay';
+                verifyCalibrationEvent(session, client, active);
+                return true;
+            }
             // A whole cycle completed via GET. The stream may be replaying it.
             session.sensing.ambiguousStarts++;
-            streamGap.start = true;
-            streamGap.ended = false;
+            streamGap.phase = 'running';
             verifyCalibrationEvent(session, client, streamGap);
             return true;
         }
-        if (streamGap?.start) {
-            streamGap.ended = true;
+        if (streamGap?.phase) {
+            streamGap.phase = 'ended';
             if (streamGap.checking) return true;
             clearCalibrationGap(session.calibration);
         }
         if (request) return true;
-        if (!active || active.seenActiveEvent) return false;
-        active.awaitingStreamEnd = false;
+        if (!active || (active.stream === 'current' && (!supportsRoomCalibration(snapshot)
+                || sameCalibrationSource(active.source, snapshot)))) return false;
+        active.stream = 'unconfirmed';
         verifyCalibrationEvent(session, client, active);
         return true;
     }
@@ -585,7 +608,7 @@
             for (let attempt = 0; attempt < 2; attempt++) {
                 if (calibrationSessionFor(client) !== session
                         || (state.active !== transition && state.streamGap !== transition)
-                        || transition.seenActiveEvent) return;
+                        || transition.stream === 'current') return;
                 transition.checkAgain = false;
                 try {
                     await readSensing(client, { refreshControls: true, retryTransportErrors: false });
@@ -600,7 +623,7 @@
             // Handle a lost response just like two interrupted reads below.
         } finally {
             transition.checking = false;
-            if (state.streamGap === transition && transition.ended) clearCalibrationGap(state);
+            if (state.streamGap === transition && transition.phase === 'ended') clearCalibrationGap(state);
         }
         // An unconfirmed start has no periodic check yet. Retry it once.
         if (!retry && state.streamGap === transition && calibrationSessionFor(client) === session) {
@@ -618,28 +641,33 @@
         const restoring = typeof occupancyComparison !== 'undefined' && occupancyComparison.restoring();
         if (active) {
             clearPendingThreshold(state);
-            // Changing the active traffic source restarts calibration in place.
-            if (!previous || previous.source.calibration_id !== snapshot.calibration_id
-                    || !sameCalibrationSource(previous.source, snapshot)) {
-                const edits = state.request?.edits || state.edits;
-                state.active = { source: snapshot, hidden: false, delayed: false, excludeThreshold: restoring, edits };
+            // A source setter may publish before its worker restarts. On
+            // numbered firmware only a new ID starts a new calibration.
+            const gap = state.streamGap;
+            if (!previous || (state.cycle ? previous.source.calibration_id !== snapshot.calibration_id
+                    : !sameCalibrationSource(previous.source, snapshot))) {
+                // In-flight writes belong to the connection. A replacement
+                // cycle must wait for them even if the previous cycle vanished.
+                const edits = new Set([...state.edits, ...(state.request?.edits || [])]);
+                for (const edit of session.sensing.writes.values()) if (edit) edits.add(edit);
+                const stream = gap?.phase === 'running' ? 'replay' : 'unconfirmed';
+                state.active = { source: snapshot, hidden: false, delayed: false, excludeThreshold: restoring, edits: [...edits], stream };
                 clearCalibrationTimer();
             }
-            const gap = state.streamGap;
-            if (gap?.start && !gap.ended) state.active.awaitingStreamEnd = true;
-            if (event || state.cycle) state.active.seenActiveEvent = true;
+            if (event || state.cycle) state.active.stream = 'current';
             state.edits = [];
             clearCalibrationGap(state);
             state.request = null;
             scheduleCalibrationCheck(client, CALIBRATION_RECHECK_MS);
-            if (gap?.ended) verifyCalibrationEvent(session, client, state.active);
+            if (gap?.phase === 'ended') verifyCalibrationEvent(session, client, state.active);
         } else {
-            if (!state.cycle && ((previous && !previous.seenActiveEvent)
+            if (!state.cycle && ((previous && previous.stream !== 'current')
                     || (!event && state.edits.some(edit => edit.field === 'threshold')))) {
                 state.streamGap ??= {};
             }
             if (state.edits.length) state.edits = event
-                ? state.edits.filter(edit => snapshot[edit.field] !== edit.value) : [];
+                ? state.edits.filter(edit => edit.field === 'threshold'
+                    ? !sameSensingThreshold(snapshot.threshold, edit.value) : snapshot.detector !== edit.value) : [];
             if (previous && previous.source.calibration_id === snapshot.calibration_id
                     && snapshot.calibration_result === 'failure' && !restoring && !previous.excludeThreshold) {
                 toast('Calibration failed. Keep the room still and try again.');
@@ -687,7 +715,8 @@
         if (!monitor.calibrating && monitor.calibrationTimer) clearCalibrationTimer();
         const button = $('.js-sense-recalibrate');
         if (button) {
-            button.textContent = monitor.calibrating ? 'Calibrating…' : 'Calibrate';
+            button.dataset.idle ??= button.textContent;
+            button.textContent = monitor.calibrating ? button.dataset.busy : button.dataset.idle;
             button.setAttribute('aria-busy', monitor.calibrating ? 'true' : 'false');
         }
         syncSensingControls();
@@ -1009,7 +1038,7 @@
     function applySensingThreshold(threshold) {
         if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) return;
         const pending = directClient && directResourceSessions.get(directClient)?.thresholdEdit;
-        if (pending) pending.conflict = threshold !== pending.value;
+        if (pending) pending.conflict = !sameSensingThreshold(threshold, pending.value);
         else if (!deferSensingNumber(document.getElementById('sense-threshold'), threshold)) applyRemoteThreshold(threshold);
     }
 

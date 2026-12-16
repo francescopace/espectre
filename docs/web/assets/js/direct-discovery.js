@@ -138,7 +138,7 @@
             && (!monitor.sensingFields || monitor.sensingFields.has(field));
     }
 
-    function applyDirectConfig(config) {
+    function applyDirectConfig(config, options) {
         const device = config.device || {};
         const runtime = config.runtime || config.sensing || {};
         const wifi = config.wifi || {};
@@ -163,7 +163,7 @@
             mqtt_topic_prefix: mqtt.topic_prefix,
             mqtt_username_configured: mqtt.username_configured
         });
-        applySensingSnapshot(runtime);
+        applySensingSnapshot(runtime, options);
     }
 
     function ingestDirectEvent(name, data) {
@@ -191,7 +191,7 @@
         }
         if (name === 'sensing') {
             if (directClient?.connected && !acceptSensing(directClient, data, { event: true })) return;
-            applyDirectConfig({ runtime: data });
+            applyDirectConfig({ runtime: data }, { event: true });
             if (!calibrationSessionFor(directClient) && data.calibrating !== undefined) {
                 const calibrating = sysinfoBoolean(data.calibrating);
                 setCalibrationBusy(calibrating);
@@ -219,7 +219,7 @@
         if (!directResourceSessions.has(client)) {
             directResourceSessions.set(client, {
                 snapshots: new Map(), pending: new Map(), faults: [],
-                sensing: { revision: 0, ambiguousStarts: 0, writes: new Set(), latest: null },
+                sensing: { revision: 0, ambiguousStarts: 0, writes: new Map(), latest: null },
                 calibration: {
                     active: null, request: null, starting: false, streamGap: null,
                     cycle: null, edits: [], pendingThreshold: null, thresholdTimer: null
@@ -257,20 +257,21 @@
         const edit = ('threshold' in fields || 'detector' in fields) && calibrationSessionFor(client)
             ? recordCalibrationWrite(session.calibration, fields) : null;
         let request;
-        let rejected = false;
+        let outcome = 'accepted';
         try {
             request = client.request('patch', 'sensing', fields, options);
-            io.writes.add(request);
+            io.writes.set(request, edit);
             return await request;
         } catch (error) {
             // Withdraw only this edit on a definite rejection. A lost
             // acknowledgement can still mean the setting changed.
-            rejected = /^http_4\d\d$/.test(error?.code)
+            const rejected = /^http_4\d\d$/.test(error?.code)
                 || ['busy', 'busy_raw_collection', 'invalid_params', 'unsupported'].includes(error?.code);
+            outcome = rejected ? 'rejected' : 'unknown';
             throw error;
         } finally {
             io.writes.delete(request);
-            if (edit && calibrationSessionFor(client) === session) settleCalibrationWrite(session, edit, rejected);
+            if (edit && calibrationSessionFor(client) === session) settleCalibrationWrite(session, edit, outcome);
         }
     }
 
@@ -309,7 +310,7 @@
                 throw Object.assign(new Error('Sensing settings changed during the read.'), { code: 'settings_changed' });
             }
         }
-        if (io.writes.size) await Promise.allSettled(io.writes);
+        if (io.writes.size) await Promise.allSettled(io.writes.keys());
         checkCurrent();
         // A cancelled read can uncover an older one. Both must be newer
         // than the last unconfirmed calibration start to authorize a write.
