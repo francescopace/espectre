@@ -1,6 +1,6 @@
 # ESPectre Matter frontend
 
-ESPectre's Matter firmware publishes the standard occupancy sensor device type. A controller that implements that type can consume it without an ESPectre-specific integration.
+ESPectre's Matter firmware publishes the standard Occupancy Sensor device type (`0x0107`). The Occupancy Sensing cluster (`0x0406`) identifies Wi-Fi CSI as RF sensing (`kRFSensing`). Controllers read motion through the standard `Occupancy` attribute.
 
 This guide covers commissioning, the Matter and Direct controls, controller validation, and local builds. Start with the [setup guide](../../../../docs/SETUP.md) for supported boards, browser installation, placement, and the first sensing check.
 
@@ -75,11 +75,11 @@ The table shows what each ecosystem documents and what we have actually tested w
 
 | Controller ecosystem | Vendor-documented Matter support | ESPectre validation |
 | --- | --- | --- |
-| Google Home | Lists the Occupancy Sensor device type (`0x0107`) and Occupancy Sensing cluster (`0x0406`) in its [supported-device matrix](https://developers.home.google.com/matter/supported-devices) | Validated on ESP32-S3; needs a [Developer Console project](#google-home-with-community-images). See the [validation records](#controller-validation-records) |
+| Google Home | Lists the Occupancy Sensor device type (`0x0107`) and Occupancy Sensing cluster (`0x0406`) in its [supported-device matrix](https://developers.home.google.com/matter/supported-devices) | Paired and reported both occupancy states on ESP32-S3 with RF sensing. Automation triggers remain unconfirmed. See [community image setup](#google-home-with-community-images) and [validation records](#controller-validation-records) |
 | Amazon Alexa | Maps a Matter motion detector using Occupancy Sensing to `Alexa.MotionSensor` in its [supported-category matrix](https://developer.amazon.com/docs/alexaplus/smarthome/supported-matter-device-categories.html) | Not yet recorded |
-| Apple Home | Lists Matter motion sensors among the categories supported by Apple Home in its [Matter accessory guidance](https://developer.apple.com/apple-home/works-with-apple-home/) | Validated on ESP32-S3; see the [validation records](#controller-validation-records) |
+| Apple Home | Lists Matter motion sensors among the categories supported by Apple Home in its [Matter accessory guidance](https://developer.apple.com/apple-home/works-with-apple-home/) | Paired and reported both occupancy states on ESP32-S3 with RF sensing. See [validation records](#controller-validation-records) |
 | Samsung SmartThings | Provides a standard Matter [`motionSensor`](https://developer.smartthings.com/docs/edge-device-drivers/matter/defaults/motionSensor.html) handler in its Edge driver API | Not yet recorded |
-| Home Assistant | Maps `OccupancySensing.Occupancy` to an occupancy binary sensor in its [Matter integration source](https://github.com/home-assistant/core/blob/dev/homeassistant/components/matter/binary_sensor.py) | Validated on ESP32-S3; see the [validation records](#controller-validation-records) |
+| Home Assistant | Maps `OccupancySensing.Occupancy` to an occupancy binary sensor in its [Matter integration source](https://github.com/home-assistant/core/blob/dev/homeassistant/components/matter/binary_sensor.py) | Paired and reported both occupancy states on ESP32-S3 with RF sensing. See [validation records](#controller-validation-records) |
 
 Not every controller and chip combination has been tested. Current images are uncertified development devices, so some ecosystems ask you to confirm before adding them, and Google Home needs a one-time setup; see [Google Home with community images](#google-home-with-community-images). [Dependencies and Firmware Layout](#dependencies-and-firmware-layout) records the identifiers and credentials used by published firmware.
 
@@ -98,6 +98,20 @@ Record each session with these fields:
 | Limits, prompts, or workarounds | |
 
 ### Controller validation records
+
+On 2026-12-16, all three controllers paired with the same ESP32-S3. The test used development build `3.2.2-72-g55fba27` with `kRFSensing` enabled, ESP-Matter 1.6.1, and a one-second `HoldTime`.
+
+| Field | Google Home | Home Assistant | Apple Home |
+| --- | --- | --- | --- |
+| Controller and hub | Google Home app and web editor, versions and hub unrecorded | Core 2026.12.2, Matter Server 1.5.5 | Home app on macOS 27.2.1, hub unrecorded |
+| Occupancy updates | Initially offline. Occupied and unoccupied confirmed after reconnection and again after the Wi-Fi startup fix | Detected and clear | Occupied and unoccupied, displayed as presence |
+| Automation trigger | Both states passed script validation. No automatic run appeared in the log during two motion cycles | Not tested | Not tested |
+
+On two instrumented ESP32-S3 reboots with deferred DNS-SD startup, the saved Google Home occupancy subscription resumed 3.38 and 3.30 seconds after DNS-SD initialization. The same change without instrumentation also brought the device online in Google Home and the app reported both states. Both tests used a previously paired device.
+
+Two further ESP32-S3 reboots with station prestart confirmed that the CSI radio settings were applied before the first connection request. The driver accepted one request on the first boot and a second request after a disconnect on the next boot. Google Home had an active occupancy subscription within eight seconds on both boots.
+
+After an application-only update to `3.2.2-74-g2b26462`, the Google Home app showed occupancy changes on the same ESP32-S3 without re-pairing. This build used `kRFSensing` and `wifi_raw`. The test covered state updates in the app. Automation execution remains unverified.
 
 Tested on 2026-10-31 with an ESP32-S3 on a 2.4 GHz Wi-Fi network. The firmware was a 3.1.0 development build that includes `HoldTime`. Each controller passed commissioning, occupancy updates in both directions, and an automation triggered by occupancy.
 
@@ -124,7 +138,13 @@ Other people in the home need to be members of the same project. Apple Home asks
 
 ## Commissioning and runtime ownership
 
-`esp-matter` manages Wi-Fi, commissioning, and fabrics. ESPectre defers runtime allocation until a fabric exists, keeping heap available for commissioning. CSI, Direct HTTP, and ESPectre discovery start after commissioning, with a 10-second grace for a newly commissioned device. An already commissioned boot skips that grace.
+`esp-matter` manages Wi-Fi association, reconnection, commissioning, and fabrics. With a saved network, ESPectre starts the station driver first and applies the CSI radio settings after `WIFI_EVENT_STA_START`. It waits up to two seconds for this event before handing control to ESP-Matter. With no saved network, ESP-Matter starts the station during normal commissioning.
+
+ESPectre defers runtime allocation until a fabric exists and the station has an active association and an IPv4 address. It checks the live interface on each startup attempt, including when the station obtained its address before event registration. This keeps heap available for commissioning. CSI and Direct HTTP start after a 10-second grace period on a newly commissioned device. An already commissioned boot skips that grace. A pending BSSID change delays sensing until the pin has been verified or rolled back, even if discovery becomes ready in the meantime.
+
+On a commissioned reboot, the Matter firmware waits for a Wi-Fi link-local IPv6 address before starting DNS-SD and resuming saved subscriptions. If IPv4 arrives first, it waits up to five seconds for IPv6 while the station remains connected. This fallback keeps Direct discoverable over IPv4. Matter communication still requires IPv6. First-time BLE commissioning can start without Wi-Fi.
+
+If DNS-SD initialization fails, ESPectre retries up to three times at one-second intervals on the CHIP task. A disconnect cancels the pending timer. After the last failed attempt, a new IP event can restart initialization. Once initialization succeeds, ESP-Matter handles later address changes and reconnections.
 
 Commissioning and fabric events are passed to the ESPectre loop; the CHIP task never reconfigures the sensing runtime directly. Occupancy changes are scheduled onto the CHIP work queue. Direct serialization runs after CSI processing, and discovery shares the Matter-owned mDNS responder. See [app_main.cpp](app/main/app_main.cpp) for the startup sequence and [SDK threading](../../../../docs/SDK.md#threading) for the shared runtime contract.
 
@@ -144,7 +164,7 @@ This map is for frontend maintainers; it is not required for commissioning an ex
 - [`app/`](app/): standalone ESP-IDF firmware app
 - [`app_main.cpp`](app/main/app_main.cpp): Matter node setup, endpoint creation, commissioning window behavior, and startup order
 - [matter_commissioning_data.cpp](app/main/matter_commissioning_data.cpp): random per-device onboarding data and `matter_factory` persistence
-- [matter_device_instance_info.cpp](app/main/matter_device_instance_info.cpp): MAC-derived serial number for builds without factory data
+- [matter_device_instance_info.cpp](app/main/matter_device_instance_info.cpp): vendor, model, chip name, and MAC-derived serial number for community builds
 - [`idf_component.yml`](app/main/idf_component.yml): `esp_matter` dependency declaration
 
 ## Dependencies and firmware layout
@@ -167,6 +187,7 @@ Published images are development devices. A certified Matter product also needs 
 | Area | ESPectre firmware | Integrator |
 | --- | --- | --- |
 | Vendor and product ID | Development `0xFFF1` / `0x8000`, set by `CONFIG_DEVICE_VENDOR_ID` and `CONFIG_DEVICE_PRODUCT_ID` | A Connectivity Standards Alliance vendor ID and a product ID |
+| Basic Information | Community builds report `Francesco Pace` as `VendorName`, `ESPectre` as `ProductName`, and the chip name (for example, `ESP32_S3`) as `HardwareVersionString`. The numeric `HardwareVersion` defaults to 1. | Provision the manufacturer's name, product name, and hardware revision in the factory data |
 | Onboarding data | Generated on first boot in `matter_factory`; read from the `fctry` partition in a factory-data build | Per-device passcode verifier and discriminator, with the QR code printed on the product |
 | Device attestation | The SDK's example DAC; a factory-data build reads the DAC from `fctry` or `esp_secure_cert` | A unique DAC per device under a PAA in the CSA trust store, and the product's certification declaration |
 | Serial number | Derived from the base MAC; read from `fctry` in a factory-data build | A unique serial number per device |

@@ -38,7 +38,9 @@
 #include "matter_bindings_esp_matter.h"
 #include "matter_commissioning_data.h"
 #include "matter_device_instance_info.h"
+#include "matter_dnssd_startup.h"
 #include "matter_frontend.h"
+#include "matter_wifi_startup.h"
 
 static const char *TAG = "espectre.matter.app";
 
@@ -351,6 +353,9 @@ void app_event_cb(const ChipDeviceEvent *event, intptr_t arg) {
       g_wifi_station_state_event.post();
       break;
     case chip::DeviceLayer::DeviceEventType::kWiFiConnectivityChange:
+      if (event->WiFiConnectivityChange.Result == chip::DeviceLayer::kConnectivity_Lost) {
+        espectre::matter_dnssd_station_disconnected();
+      }
       g_wifi_station_state_event.post();
       break;
     default:
@@ -403,12 +408,39 @@ bool refresh_matter_mdns_mac() {
   return false;
 }
 
+// Match the default netif and driver that ESP-Matter reuses. Never install
+// CHIP's event handlers here or change the station's persistent credentials.
+esp_err_t prestart_matter_wifi(espectre::WifiBandPolicy band_policy) {
+  esp_err_t err = esp_netif_init();
+  if (err != ESP_OK) return err;
+  if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") == nullptr &&
+      esp_netif_create_default_wifi_sta() == nullptr) {
+    return ESP_ERR_NO_MEM;
+  }
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  err = esp_wifi_get_mode(&mode);
+  if (err != ESP_ERR_WIFI_NOT_INIT) return err;  // Leave an existing driver to Matter.
+  wifi_init_config_t wifi_config = WIFI_INIT_CONFIG_DEFAULT();
+  err = esp_wifi_init(&wifi_config);
+  if (err != ESP_OK) return err;
+  err = esp_wifi_set_mode(WIFI_MODE_STA);
+  if (err != ESP_OK) return err;
+  return espectre::prestart_configured_matter_station(band_policy);
+}
+
 bool start_operational_services() {
   const TickType_t now = xTaskGetTickCount();
   if (static_cast<int32_t>(now - g_operational_start_not_before) < 0) {
     return false;
   }
-  if (g_frontend == nullptr || !g_frontend->set_runtime_services_armed(true)) {
+  if (g_frontend == nullptr) return false;
+  // The runtime registers after STA_START. Attach it to the live association
+  // so it can verify the preconfigured CSI policy and reuse the station.
+  if (!g_frontend->is_setup_complete()) {
+    g_station_ipv4 = espectre::read_matter_station_ipv4();
+    if (g_station_ipv4 == 0U) return false;
+  }
+  if (!g_frontend->set_runtime_services_armed(true)) {
     return false;
   }
   if (!g_bootstrap_configured && g_mdns_bootstrap_responder != nullptr) {
@@ -421,7 +453,7 @@ bool start_operational_services() {
     (void) g_mdns_bootstrap_responder->update(g_station_ipv4);
   }
   if (g_dnssd_initialized && g_mdns_discovery != nullptr && !g_mdns_discovery->initialized()) {
-    // esp_matter::start() initializes Wi-Fi after g_mdns_config is built, so read the MAC here.
+    // The Wi-Fi driver starts after g_mdns_config is built, so read the MAC here.
     (void) refresh_matter_mdns_mac();
     if (g_mdns_discovery->setup(g_mdns_config)) {
       if (g_station_ipv4 != 0U) {
@@ -477,9 +509,8 @@ void process_pending_platform_events() {
     g_dnssd_initialized = true;
     operational_state_changed = true;
   }
-  uint32_t ipv4 = 0U;
-  if (g_station_ipv4_event.take(ipv4)) {
-    g_station_ipv4 = ipv4;
+  if (g_station_ipv4_event.take(g_station_ipv4)) {
+    if (g_station_ipv4 != 0U && g_operational_start_pending) operational_state_changed = true;
     if (g_bootstrap_configured && g_mdns_bootstrap_responder != nullptr) {
       (void) g_mdns_bootstrap_responder->update(g_station_ipv4);
     }
@@ -580,7 +611,7 @@ extern "C" void app_main() {
 
   occupancy_sensor::config_t occupancy_config;
   occupancy_config.occupancy_sensing.feature_flags =
-      chip::to_underlying(OccupancySensing::Feature::kOther);
+      chip::to_underlying(OccupancySensing::Feature::kRFSensing);
 
   endpoint_t *motion_endpoint = occupancy_sensor::create(node, &occupancy_config, ENDPOINT_FLAG_NONE, nullptr);
   if (motion_endpoint == nullptr) {
@@ -651,6 +682,11 @@ extern "C" void app_main() {
     (void) esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, got_ip_instance);
     return;
   }
+  err = prestart_matter_wifi(runtime_config.wifi_band_policy);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Wi-Fi prestart failed (%s), continuing with ESP-Matter startup", esp_err_to_name(err));
+  }
+  espectre::install_matter_dnssd_startup();
   err = esp_matter::start(app_event_cb);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to start Matter (%d)", err);

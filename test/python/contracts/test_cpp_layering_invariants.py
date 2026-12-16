@@ -23,9 +23,8 @@ CPP_TEST_CMAKE = REPO_ROOT / "test" / "cpp" / "suites" / "CMakeLists.txt"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 CPP_COVERAGE_RUNNER = REPO_ROOT / "test" / "cpp" / "run_coverage.sh"
 FIRMWARE_WIRING_SOURCES = {
-    "src/cpp/frontend/native/app/main/app_main.cpp",
-    "src/cpp/frontend/matter/app/main/app_main.cpp",
-    "src/cpp/frontend/matter/app/main/matter_bindings_esp_matter.cpp",
+    path.relative_to(REPO_ROOT).as_posix()
+    for path in (CPP_ROOT / "frontend").glob("*/app/main/*.cpp")
 }
 
 

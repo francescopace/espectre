@@ -34,6 +34,7 @@ typedef struct {
   int get_ip_info_call_count;
   int get_handle_call_count;
   int handle_available;
+  bool netif_up;
   int impl_index;
   bool station_created;
   int create_station_call_count;
@@ -89,6 +90,10 @@ esp_netif_t *__wrap_esp_netif_new(const esp_netif_config_t *config);
 void __wrap_esp_netif_destroy(esp_netif_t *netif);
 esp_err_t __wrap_esp_netif_receive(esp_netif_t *netif, void *buffer, size_t len, void *eb);
 esp_err_t __wrap_esp_netif_transmit_wrap(esp_netif_t *netif, void *buffer, size_t len, void *netstack_buffer);
+
+static inline bool esp_netif_is_netif_up(esp_netif_t *netif) {
+  return netif != NULL && g_esp_netif_mock.netif_up;
+}
 
 static inline esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *ip_info) {
   (void)netif;

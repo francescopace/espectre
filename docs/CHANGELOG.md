@@ -14,6 +14,8 @@ All notable changes to this project will be documented in this file.
 - **Direct SDK selection.** The add-on uses its checkout when available. It checks the final SDK during code generation, including `ref` and `path` overrides in `esp32.framework.components`. A built-in component that supports 255 motion hits requires SDK 3.2.3 or later, even with default counts. Older components still work with SDK 3.2.0 or later and keep their original limits.
 - **Built-in ESPHome component.** On ESPHome 2026.12 or later, Wi-Fi Raw senders can expose the optional **CSI Traffic Target MAC** entity. Change the destination in Home Assistant or through Direct.
 - **Motion settings.** Native, Matter, and the external ESPHome component raise the consecutive reading limit from 20 to 255. Defaults stay at 4 to detect motion and 3 to clear it. At 250 ms per reading, `motion_off_hits: 240` clears motion after one idle minute. MicroPython caps higher values at 255. Motion detection uses the limits reported over Direct and MQTT.
+- **Matter occupancy sensor.** ESPectre now identifies Wi-Fi CSI as RF sensing. The `Occupancy` attribute still reports motion with the same hold time.
+- **Matter device information.** Community builds report Francesco Pace as the manufacturer, ESPectre as the model, and the chip name (for example, `ESP32_S3`) as the hardware version string.
 - **Calibration status.** On devices with live sensing updates, Monitor asks you to stay still and blocks duplicate requests during Lightweight calibration. This also applies when Home Assistant or a settings change triggers calibration. The SDK and the `sensing` resource expose the ID, trigger, and result of the current or last cycle. Monitor uses the ID to ignore late results and still supports older firmware.
 - **Auto-tuning.** **Auto-tune** under **Motion settings** tests traffic sources and packet spacing in High Accuracy mode. It discards measurements affected by settings changes and verifies the restored settings before offering to apply a recommendation. If it detects a conflict with another controller's changes, it waits for you to select **Restore settings**.
 - **Diagnostic report.** **Generate report** in Motion detection samples CSI rates and Wi-Fi signal for 30 seconds. It includes recent motion and faults. Preview, copy, or download the redacted report.
@@ -35,6 +37,7 @@ The [SDK versioning policy](SDK.md#versioning) now allows opt-in API additions i
 
 ### Fixes
 
+- **Matter startup.** On restart, ESPectre avoids a duplicate Wi-Fi connection request and waits for the network before starting discovery and restoring saved subscriptions. If DNS-SD initialization fails, ESPectre retries up to three times. First-time Bluetooth pairing is unchanged.
 - **Calibration and replay.** Exhausted calibration budgets stay exhausted even when packet weights exceed the range of a 32-bit counter. Python replay now uses one byte per time slot to track occupancy, matching the C++ sampler.
 - **Native MQTT credentials.** Changing the scheme, host, or port clears any username or password omitted from the update. For the same broker, omitted credentials keep their saved values.
 - **SDK registry package.** The ESP-IDF component archive now includes its own `idf_component.yml` manifest.

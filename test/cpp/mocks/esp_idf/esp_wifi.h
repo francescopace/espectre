@@ -351,6 +351,7 @@ typedef struct {
   esp_err_t start_results[4];
   int start_result_count;
   int start_call_count;
+  void (*start_hook)(void);
   esp_err_t stop_result;
   int stop_call_count;
   esp_err_t connect_results[4];
@@ -466,6 +467,7 @@ static inline esp_err_t esp_wifi_start(void) {
                                ? g_esp_wifi_mock.start_results[index]
                                : ESP_OK;
   g_esp_wifi_mock.start_call_count++;
+  if (result == ESP_OK && g_esp_wifi_mock.start_hook != NULL) g_esp_wifi_mock.start_hook();
   return result;
 }
 

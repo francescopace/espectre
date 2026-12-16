@@ -56,6 +56,11 @@ void MatterFrontend::set_wifi_bssid_pin_preflight(WifiBssidPinPreflight prefligh
 }
 
 bool MatterFrontend::set_runtime_services_armed(bool armed) {
+  // DNS-SD can become ready after Direct has started. Repeating startup must
+  // leave a BSSID verification or rollback in control of sensing resumption.
+  if (armed && operational_services_armed_ && runtime_.is_setup_complete()) return true;
+  // A stored pin can also be applied before the first operational startup.
+  if (armed && wifi_reconfigure_quiesced_) return false;
   operational_services_armed_ = armed;
   if (!armed) {
     wifi_reconfigure_quiesced_ = false;
@@ -84,10 +89,10 @@ bool MatterFrontend::set_runtime_services_armed(bool armed) {
 }
 
 void MatterFrontend::prepare_for_wifi_reconfigure() {
-  if (!operational_services_armed_ || wifi_reconfigure_quiesced_) return;
+  if (wifi_reconfigure_quiesced_) return;
   wifi_reconfigure_quiesced_ = true;
   wifi_reconfigure_resume_pending_ = false;
-  runtime_.set_services_armed(false);
+  if (operational_services_armed_) runtime_.set_services_armed(false);
 }
 
 void MatterFrontend::resume_after_wifi_reconfigure() {

@@ -1,7 +1,7 @@
 /*
  * ESPectre - Matter Device Instance Info Provider
  *
- * Reports a MAC-derived serial number on builds without factory data.
+ * Reports ESPectre identity on builds without factory data.
  *
  * Author: Francesco Pace <francesco.pace@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-only
@@ -17,9 +17,8 @@
 namespace espectre {
 
 /**
- * esp-matter's default instance info, except for the serial number, which
- * otherwise falls back to the shared `TEST_SN`. Factory-data builds use
- * esp-matter's factory provider instead.
+ * Supplies the community firmware's product details and MAC-derived serial
+ * number. Factory-data builds use esp-matter's factory provider instead.
  */
 class MatterDeviceInstanceInfoProvider final
     : public chip::DeviceLayer::Internal::GenericDeviceInstanceInfoProvider<
@@ -27,6 +26,9 @@ class MatterDeviceInstanceInfoProvider final
  public:
   MatterDeviceInstanceInfoProvider();
 
+  CHIP_ERROR GetVendorName(char *buf, size_t buf_size) override;
+  CHIP_ERROR GetProductName(char *buf, size_t buf_size) override;
+  CHIP_ERROR GetHardwareVersionString(char *buf, size_t buf_size) override;
   CHIP_ERROR GetSerialNumber(char *buf, size_t buf_size) override;
 };
 

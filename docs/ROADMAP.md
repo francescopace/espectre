@@ -5,7 +5,7 @@
 | Milestone | Status | Product outcome |
 | --- | --- | --- |
 | **v3.2.3** | In progress | Restore ESP32-C5 sensing on 5 GHz, retain the external ESPHome component, and manage sensing paths in Home Assistant |
-| **v3.3.0** | In progress | Add stationary presence as a distinct sensing output, and move official ESPHome images to the built-in component |
+| **v3.3.0** | In progress | Add stationary presence as a distinct sensing output, upgrade to Matter 1.7, and move official ESPHome images to the built-in component |
 | **v3.4.0** | Planned | Estimate room occupancy from Wi-Fi alone, add optional sensor fusion with mmWave radar and PIR, and expose the SDK to C applications |
 | **v4.0.0** | Planned | Coordinate sensing nodes on the local network |
 | **v4.1.0** | Planned | Add an optional, self-hostable relay for remote access |
@@ -21,6 +21,8 @@
 - [x] Publish the initial motion state in Home Assistant as soon as the external ESPHome component is ready, even in an empty room ([#237](https://github.com/francescopace/espectre/issues/237)).
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager so users can configure sensing paths and traffic sources on a map.
 - [x] Keep the SDK’s default limit of 20 motion hits and support up to 255 in Native, Matter, and the external ESPHome component.
+- [x] Declare Wi-Fi CSI as RF sensing (`kRFSensing`) on the Matter occupancy sensor. Keep reporting motion through `OccupancySensing.Occupancy`.
+- [x] Report the manufacturer, model, and chip name in Matter Basic Information for community builds.
 - [x] Check [SDK source compatibility](SDK.md#versioning) in CI by compiling and running selected 3.2.2 tests against the candidate SDK.
 - [x] Check the ESPectre version in signed ESPHome images and show it in the web flasher.
 - [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
@@ -40,6 +42,8 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
 - [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates
 - [ ] Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
+- [ ] Upgrade the Matter frontend to Matter 1.7 on all supported targets. Keep `OccupancySensing.Occupancy` with `kRFSensing` and verify both state changes and automation triggers in Apple Home, Google Home, and Home Assistant.
+- [ ] Reassess SDK support for `AmbientContextSensing.HumanActivityDetected`. Test whether each of the three controllers displays the state and can trigger automations from it. Update the [controller validation records](../src/cpp/frontend/matter/README.md#controller-validation-records) before deciding whether to expose it separately.
 - [ ] Enable the `traffic_generator_target_mac` text entity and its Direct control by default in ESPHome images and examples that support `wifi_raw`
 - [ ] Build the official ESPHome images with a stable ESPHome release whose built-in component supports 255 motion hits and SDK 3.2.3 or later. Verify that the browser tools and CLI support the same sensing controls as the 3.2.x images.
 - [ ] On ESP32-S2 with the built-in component, verify that Improv Serial over USB CDC returns complete device information and provisioning URLs in responses longer than 64 bytes.

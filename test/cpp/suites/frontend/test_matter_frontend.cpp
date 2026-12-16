@@ -25,13 +25,39 @@
 #include "direct_http_protocol.h"
 #include "frontend_runtime_shim.h"
 #include "matter_bindings_mock.h"
+#include "matter_discovery_startup.h"
 #include "matter_surface.h"
+#include "matter_wifi_startup.h"
 
 using namespace espectre;
 using espectre::direct_http_service_mock::MockDirectHttpService;
 using espectre::matter_bindings_mock::MockMatterBindings;
 
 namespace {
+
+using Address = MatterDiscoveryStartup::Address;
+using Action = MatterDiscoveryStartup::Action;
+
+struct DiscoveryBackend {
+  unsigned attempts{0};
+  unsigned handoffs{0};
+  unsigned timers{0};
+  bool timer_available{true};
+
+  bool start(MatterDiscoveryStartup &startup, bool success) {
+    return startup.try_start(
+        [&]() {
+          ++attempts;
+          return success;
+        },
+        [&]() { ++handoffs; },
+        [&]() {
+          if (!timer_available) return false;
+          ++timers;
+          return true;
+        });
+  }
+};
 
 RuntimeSnapshot make_ready_snapshot(bool motion) {
   RuntimeSnapshot snapshot{};
@@ -44,18 +70,184 @@ RuntimeSnapshot make_ready_snapshot(bool motion) {
   return snapshot;
 }
 
+void assert_prestart_listener_detached() {
+  TEST_ASSERT_EQUAL(1, g_esp_event_mock.register_call_count);
+  TEST_ASSERT_EQUAL(1, g_esp_event_mock.unregister_call_count);
+  for (const auto &slot : g_esp_event_mock.slots) {
+    TEST_ASSERT_FALSE(slot.active);
+  }
+}
+
 }  // namespace
 
 void setUp(void) {
   nvs_mock_reset();
+  esp_event_mock_reset();
+  g_freertos_fail_next_take = false;
+  g_freertos_track_binary_semaphores = true;
   esp_wifi_mock_reset();
+  esp_netif_mock_reset();
   esp_timer_mock::reset();
   frontend_runtime_shim::reset();
   direct_http_service_mock::reset();
   matter_bindings_mock::reset();
 }
 
-void tearDown(void) {}
+void tearDown(void) { g_freertos_track_binary_semaphores = false; }
+
+void test_matter_wifi_prestart_leaves_an_unconfigured_station_to_commissioning(void) {
+  TEST_ASSERT_EQUAL(ESP_OK, prestart_configured_matter_station(WifiBandPolicy::BAND_2G));
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.start_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_protocol_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_event_mock.register_call_count);
+}
+
+void test_matter_wifi_prestart_leaves_association_and_credentials_to_matter(void) {
+  g_esp_wifi_mock.current_config.sta.ssid[0] = 'a';
+  g_esp_wifi_mock.start_hook = []() {
+    TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_protocol_call_count);
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+  };
+  TEST_ASSERT_EQUAL(ESP_OK, prestart_configured_matter_station(WifiBandPolicy::BAND_2G));
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.start_call_count);
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_protocol_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_storage_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_config_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.connect_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.disconnect_call_count);
+  assert_prestart_listener_detached();
+}
+
+void test_matter_wifi_prestart_waits_for_sta_start_before_configuring_the_radio(void) {
+  g_esp_wifi_mock.current_config.sta.ssid[0] = 'a';
+  TEST_ASSERT_EQUAL(ESP_ERR_TIMEOUT, prestart_configured_matter_station(WifiBandPolicy::BAND_2G));
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.start_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_protocol_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.connect_call_count);
+  assert_prestart_listener_detached();
+}
+
+void test_matter_wifi_prestart_ignores_unrelated_events(void) {
+  g_esp_wifi_mock.current_config.sta.ssid[0] = 'a';
+  g_esp_wifi_mock.start_hook = []() {
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, nullptr);
+  };
+  TEST_ASSERT_EQUAL(ESP_ERR_TIMEOUT, prestart_configured_matter_station(WifiBandPolicy::BAND_2G));
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_protocol_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.connect_call_count);
+  assert_prestart_listener_detached();
+}
+
+void test_matter_wifi_prestart_detaches_listener_after_driver_error(void) {
+  g_esp_wifi_mock.current_config.sta.ssid[0] = 'a';
+  g_esp_wifi_mock.start_result_count = 1;
+  g_esp_wifi_mock.start_results[0] = ESP_FAIL;
+  TEST_ASSERT_EQUAL(ESP_FAIL, prestart_configured_matter_station(WifiBandPolicy::BAND_2G));
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_protocol_call_count);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.connect_call_count);
+  assert_prestart_listener_detached();
+}
+
+void test_matter_discovery_allows_first_commissioning_without_wifi(void) {
+  MatterDiscoveryStartup startup;
+  DiscoveryBackend backend;
+  TEST_ASSERT_TRUE(startup.on_init(false, Address::NONE) == Action::START);
+  TEST_ASSERT_TRUE(backend.start(startup, true));
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::WAIT);
+}
+
+void test_matter_discovery_waits_for_station_ipv6_once_on_reboot(void) {
+  MatterDiscoveryStartup startup;
+  DiscoveryBackend backend;
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::NONE) == Action::WAIT);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV4_ONLY) == Action::ARM_TIMEOUT);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV4_ONLY) == Action::WAIT);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::START);
+  TEST_ASSERT_TRUE(backend.start(startup, true));
+  TEST_ASSERT_TRUE(startup.on_timeout(true, Address::IPV6) == Action::WAIT);
+  startup.disconnected();
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::WAIT);
+
+  MatterDiscoveryStartup already_connected;
+  TEST_ASSERT_TRUE(already_connected.on_init(true, Address::IPV6) == Action::START);
+}
+
+void test_matter_discovery_ipv4_fallback_requires_a_live_station(void) {
+  MatterDiscoveryStartup startup;
+  DiscoveryBackend backend;
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV4_ONLY) == Action::ARM_TIMEOUT);
+  startup.disconnected();
+  TEST_ASSERT_TRUE(startup.on_timeout(true, Address::IPV4_ONLY) == Action::WAIT);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV4_ONLY) == Action::ARM_TIMEOUT);
+  TEST_ASSERT_TRUE(startup.on_timeout(true, Address::NONE) == Action::WAIT);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV4_ONLY) == Action::ARM_TIMEOUT);
+  TEST_ASSERT_TRUE(startup.on_timeout(true, Address::IPV4_ONLY) == Action::START);
+  TEST_ASSERT_TRUE(backend.start(startup, true));
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::WAIT);
+}
+
+void test_matter_discovery_recovers_without_another_ip_event(void) {
+  for (const auto address : {Address::IPV6, Address::IPV4_ONLY, Address::NONE}) {
+    MatterDiscoveryStartup startup;
+    DiscoveryBackend backend;
+    const bool commissioned = address != Address::NONE;
+    if (address == Address::IPV4_ONLY) {
+      TEST_ASSERT_TRUE(startup.on_init(true, address) == Action::ARM_TIMEOUT);
+      TEST_ASSERT_TRUE(startup.on_timeout(commissioned, address) == Action::START);
+    } else {
+      TEST_ASSERT_TRUE(startup.on_init(commissioned, address) == Action::START);
+    }
+
+    TEST_ASSERT_FALSE(backend.start(startup, false));
+    TEST_ASSERT_EQUAL(0, backend.handoffs);
+    TEST_ASSERT_EQUAL(1, backend.timers);
+    TEST_ASSERT_TRUE(startup.on_timeout(commissioned, address) == Action::START);
+    TEST_ASSERT_TRUE(backend.start(startup, true));
+    TEST_ASSERT_EQUAL(2, backend.attempts);
+    TEST_ASSERT_EQUAL(1, backend.handoffs);
+    TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::WAIT);
+    TEST_ASSERT_TRUE(startup.on_timeout(commissioned, address) == Action::WAIT);
+  }
+}
+
+void test_matter_discovery_cancels_retries_on_station_loss(void) {
+  MatterDiscoveryStartup startup;
+  DiscoveryBackend backend;
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::START);
+  TEST_ASSERT_FALSE(backend.start(startup, false));
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::WAIT);
+  startup.disconnected();
+  TEST_ASSERT_TRUE(startup.on_timeout(true, Address::IPV6) == Action::WAIT);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV4_ONLY) == Action::ARM_TIMEOUT);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::START);
+  TEST_ASSERT_FALSE(backend.start(startup, false));
+  TEST_ASSERT_TRUE(startup.on_timeout(true, Address::NONE) == Action::WAIT);
+  TEST_ASSERT_EQUAL(0, backend.handoffs);
+  TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::START);
+  TEST_ASSERT_TRUE(backend.start(startup, true));
+}
+
+void test_matter_discovery_bounds_retries_and_recovers_on_a_later_ip_event(void) {
+  for (bool timer_available : {true, false}) {
+    MatterDiscoveryStartup startup;
+    DiscoveryBackend backend;
+    backend.timer_available = timer_available;
+    TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::START);
+    TEST_ASSERT_FALSE(backend.start(startup, false));
+    const unsigned retries = timer_available ? MatterDiscoveryStartup::kMaxRetries : 0U;
+    for (unsigned i = 0; i < retries; ++i) {
+      TEST_ASSERT_TRUE(startup.on_timeout(true, Address::IPV6) == Action::START);
+      TEST_ASSERT_FALSE(backend.start(startup, false));
+    }
+    TEST_ASSERT_TRUE(startup.on_timeout(true, Address::IPV6) == Action::WAIT);
+    TEST_ASSERT_EQUAL(retries, backend.timers);
+    TEST_ASSERT_EQUAL(0, backend.handoffs);
+    TEST_ASSERT_TRUE(startup.on_init(true, Address::IPV6) == Action::START);
+    TEST_ASSERT_TRUE(backend.start(startup, true));
+    TEST_ASSERT_EQUAL(1, backend.handoffs);
+  }
+}
 
 void test_matter_raw_destination_uses_shared_direct_contract(void) {
   frontend_runtime_shim::state.capabilities.supports_traffic_target_mac = true;
@@ -551,6 +743,23 @@ void test_matter_direct_exposes_common_wifi_and_node_label_capabilities(void) {
   TEST_ASSERT_TRUE(visible_config.find("Kitchen Matter") == std::string::npos);
 }
 
+void test_matter_frontend_waits_for_stored_pin_before_first_operational_start(void) {
+  MockMatterBindings bindings;
+  MockDirectHttpService direct;
+  MatterFrontend frontend(&bindings, 12, &direct);
+  TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(false));
+  frontend.prepare_for_wifi_reconfigure();
+  TEST_ASSERT_FALSE(frontend.set_runtime_services_armed(true));
+  TEST_ASSERT_FALSE(frontend.is_setup_complete());
+  TEST_ASSERT_FALSE(direct_http_service_mock::state.running);
+  frontend.resume_after_wifi_reconfigure();
+  frontend.loop();
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+  TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(true));
+  TEST_ASSERT_TRUE(frontend.runtime_services_armed());
+  TEST_ASSERT_TRUE(direct_http_service_mock::state.running);
+}
+
 void test_matter_frontend_quiesces_sensing_while_wifi_is_reconfigured(void) {
   MockMatterBindings bindings;
   MockDirectHttpService direct;
@@ -568,7 +777,17 @@ void test_matter_frontend_quiesces_sensing_while_wifi_is_reconfigured(void) {
                     frontend_runtime_shim::state.set_services_armed_calls);
   TEST_ASSERT_TRUE(direct_http_service_mock::state.running);
 
+  // A delayed DNS-SD notification can repeat operational startup while the
+  // station is still verifying the BSSID or rolling back to the previous AP.
+  TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(true));
+  frontend.loop();
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+  TEST_ASSERT_EQUAL(initial_set_services_armed_calls + 1,
+                    frontend_runtime_shim::state.set_services_armed_calls);
+  TEST_ASSERT_EQUAL(1, direct_http_service_mock::state.setup_calls);
+
   frontend.resume_after_wifi_reconfigure();
+  TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(true));
   TEST_ASSERT_FALSE(frontend.runtime_services_armed());
   TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
   frontend.loop();
@@ -582,6 +801,43 @@ void test_matter_frontend_quiesces_sensing_while_wifi_is_reconfigured(void) {
   frontend.resume_after_wifi_reconfigure();
   frontend.loop();
   TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+}
+
+void test_matter_station_reads_live_ipv4_without_waiting_for_an_ip_event(void) {
+  g_esp_netif_mock.ip_addr = 0x6401A8C0U;
+  TEST_ASSERT_EQUAL(g_esp_netif_mock.ip_addr, read_matter_station_ipv4());
+
+  // The old lease may still be visible while the interface is down.
+  g_esp_netif_mock.netif_up = false;
+  TEST_ASSERT_EQUAL(0U, read_matter_station_ipv4());
+
+  // Association can complete before DHCP on the next access point.
+  g_esp_netif_mock.netif_up = true;
+  g_esp_netif_mock.ip_addr = 0U;
+  TEST_ASSERT_EQUAL(0U, read_matter_station_ipv4());
+  g_esp_netif_mock.ip_addr = 0x6501A8C0U;
+  TEST_ASSERT_EQUAL(g_esp_netif_mock.ip_addr, read_matter_station_ipv4());
+}
+
+void test_matter_station_rejects_ipv4_without_a_live_association_or_netif(void) {
+  g_esp_wifi_mock.get_ap_info_result = ESP_FAIL;
+  TEST_ASSERT_EQUAL(0U, read_matter_station_ipv4());
+  g_esp_wifi_mock.get_ap_info_result = ESP_OK;
+  g_esp_netif_mock.get_ip_info_result = ESP_FAIL;
+  TEST_ASSERT_EQUAL(0U, read_matter_station_ipv4());
+  g_esp_netif_mock.get_ip_info_result = ESP_OK;
+  g_esp_netif_mock.handle_available = false;
+  TEST_ASSERT_EQUAL(0U, read_matter_station_ipv4());
+}
+
+void test_matter_community_device_information(void) {
+  TEST_ASSERT_EQUAL_STRING("Francesco Pace", kMatterVendorName);
+  TEST_ASSERT_EQUAL_STRING("ESPectre", kMatterProductName);
+  TEST_ASSERT_TRUE(matter_hardware_version_string("esp32") == "ESP32");
+  TEST_ASSERT_TRUE(matter_hardware_version_string("esp32c3") == "ESP32_C3");
+  TEST_ASSERT_TRUE(matter_hardware_version_string("esp32c5") == "ESP32_C5");
+  TEST_ASSERT_TRUE(matter_hardware_version_string("esp32c6") == "ESP32_C6");
+  TEST_ASSERT_TRUE(matter_hardware_version_string("esp32s3") == "ESP32_S3");
 }
 
 void test_matter_surface_mapping_helpers(void) {
@@ -599,6 +855,17 @@ int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
+  RUN_TEST(test_matter_wifi_prestart_leaves_an_unconfigured_station_to_commissioning);
+  RUN_TEST(test_matter_wifi_prestart_leaves_association_and_credentials_to_matter);
+  RUN_TEST(test_matter_wifi_prestart_waits_for_sta_start_before_configuring_the_radio);
+  RUN_TEST(test_matter_wifi_prestart_ignores_unrelated_events);
+  RUN_TEST(test_matter_wifi_prestart_detaches_listener_after_driver_error);
+  RUN_TEST(test_matter_discovery_allows_first_commissioning_without_wifi);
+  RUN_TEST(test_matter_discovery_waits_for_station_ipv6_once_on_reboot);
+  RUN_TEST(test_matter_discovery_ipv4_fallback_requires_a_live_station);
+  RUN_TEST(test_matter_discovery_recovers_without_another_ip_event);
+  RUN_TEST(test_matter_discovery_cancels_retries_on_station_loss);
+  RUN_TEST(test_matter_discovery_bounds_retries_and_recovers_on_a_later_ip_event);
   RUN_TEST(test_matter_raw_destination_uses_shared_direct_contract);
   RUN_TEST(test_matter_frontend_setup_registers_runtime_listener);
   RUN_TEST(test_matter_frontend_setup_fails_without_bindings);
@@ -618,7 +885,11 @@ int main(int argc, char **argv) {
   RUN_TEST(test_matter_frontend_raw_session_uses_shared_controller_and_recovers);
   RUN_TEST(test_matter_wifi_reports_the_saved_pin_and_blocks_raw_csi_until_rollback_finishes);
   RUN_TEST(test_matter_direct_exposes_common_wifi_and_node_label_capabilities);
+  RUN_TEST(test_matter_frontend_waits_for_stored_pin_before_first_operational_start);
   RUN_TEST(test_matter_frontend_quiesces_sensing_while_wifi_is_reconfigured);
+  RUN_TEST(test_matter_station_reads_live_ipv4_without_waiting_for_an_ip_event);
+  RUN_TEST(test_matter_station_rejects_ipv4_without_a_live_association_or_netif);
+  RUN_TEST(test_matter_community_device_information);
   RUN_TEST(test_matter_surface_mapping_helpers);
   return UNITY_END();
 }
