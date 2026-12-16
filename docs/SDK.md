@@ -217,6 +217,12 @@ If you have no Wi-Fi code yet, use `StandaloneWifiService` from `espectre_servic
 - After `max_retry` quick reconnects (default 8), it waits 30 seconds and tries again, until it connects or shuts down.
 - Call `shutdown()` on the controller first. A send may still be in progress. Keep calling the controller's `loop()` until `traffic_allows_radio_work()` returns `true`, then shut down the Wi-Fi service.
 
+#### Runtime band selection on ESP32-C5
+
+With provisioning enabled, pass `SET_WIFI_BAND:band=auto`, `SET_WIFI_BAND:band=2g`, or `SET_WIFI_BAND:band=5g` to `WifiProvisioningService::handle_command()` from the owner task. Wire the reconfiguration callbacks to pause and resume sensing and the traffic generator, as in the [Native application](../src/cpp/frontend/native/app/main/app_main.cpp). Keep pumping both services. The station restarts its radio without rebooting the chip.
+
+An accepted change runs in RAM. `config().band_policy` stays at the last confirmed policy until the station obtains IPv4 on a matching channel. Track `band_change_id()` and `band_change_result()` to observe the outcome. A failed trial restores the previous policy once after `BAND_ROLLBACK_SECONDS` (60 seconds), even if the broker is offline. The startup policy remains intact when other Wi-Fi settings are saved. See [the band operation](API.md#temporary-wi-fi-band-selection) for validation and recovery.
+
 ### Recommended project configuration
 
 The Native, Matter, and ESPHome firmware use these options:

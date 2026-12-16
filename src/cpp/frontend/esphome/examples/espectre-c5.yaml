@@ -20,10 +20,15 @@
 substitutions:
   component_source: github # github or local
   example_config: espectre-c5.yaml
+  # The CLI and official builds detect support. On ESPHome 2027.1+, adopters can opt in.
+  enable_wifi_band_mode: !env_var ESPECTRE_WIFI_BAND_SELECT false
 
 packages:
   component_source: !include espectre-source-${component_source}.yaml
   entities: !include espectre-entities.yaml
+  wifi_band_mode: !include
+    file: espectre-wifi-band-mode.yaml
+    condition: ${enable_wifi_band_mode}
   traffic_target_mac: !include
     file: espectre-traffic-target-mac.yaml
     condition: ${enable_traffic_target_mac | default(true)}
@@ -56,9 +61,14 @@ espectre_direct:
 
 # WiFi with fallback AP for provisioning
 wifi:
-  # ESP32-C5 defaults to AUTO when band_mode is omitted.
+  # The band selector requires band_mode to be AUTO or omitted.
   ap:
     ssid: "ESPectre Fallback"
+
+sensor:
+  - platform: wifi_info
+    channel:
+      name: WiFi Channel
 
 captive_portal:
 

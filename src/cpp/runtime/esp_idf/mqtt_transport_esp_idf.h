@@ -44,6 +44,7 @@ class EspIdfMqttTransport : public IMqttTransport {
   void set_command_callback(CommandCallback callback) override;
   void set_connection_callback(ConnectionCallback callback) override;
   MqttTransportDiagnostics diagnostics() const override;
+  bool command_retained() const override { return dispatching_retained_; }
 
  private:
   struct TopicSubscription {
@@ -56,6 +57,7 @@ class EspIdfMqttTransport : public IMqttTransport {
     std::array<char, MqttPayloadAssembler::MAX_PAYLOAD_SIZE + 1U> payload{};
     uint16_t topic_len{0U};
     uint16_t payload_len{0U};
+    bool retained{false};
   };
 
   struct PendingPublish {
@@ -67,7 +69,7 @@ class EspIdfMqttTransport : public IMqttTransport {
 
   static void event_handler_(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data);
   void handle_event_(esp_mqtt_event_handle_t event);
-  bool enqueue_message_(const char *topic, size_t topic_len, const char *payload, size_t payload_len);
+  bool enqueue_message_(const char *topic, size_t topic_len, const char *payload, size_t payload_len, bool retained = false);
   void dispatch_message_(const PendingMessage &message);
   bool enqueue_publish_(const std::string &topic, const std::string &payload, bool retain, bool replaceable);
   void drain_publish_queue_();
@@ -91,9 +93,11 @@ class EspIdfMqttTransport : public IMqttTransport {
   static constexpr size_t kPendingPublishCapacity = 16U;
   static constexpr uint64_t kMqttOutboxLimitBytes = 8192U;
   static constexpr size_t kReplaceableOutboxHighWaterBytes = 2048U;
+  bool dispatching_retained_{false};
   PendingEvent<bool> connection_event_{};
   struct ReceiveStorage {
     MqttPayloadAssembler assembler;
+    bool retained{false};
     std::array<PendingMessage, kPendingMessageCapacity> messages{};
   };
   std::unique_ptr<ReceiveStorage> receive_storage_;

@@ -1,0 +1,4 @@
+select:
+  - platform: wifi
+    band_mode:
+      name: WiFi Band Mode

@@ -137,7 +137,7 @@
     },
     {
       "kind": "host_test",
-      "owners": ["test_device_config_store", "test_wifi_provisioning_service"],
+      "owners": ["test_device_config_store", "test_wifi_provisioning_service", "test_wifi_lifecycle_dual_band"],
       "sources": [
         "src/cpp/runtime/esp_idf/device_config_store.cpp",
         "src/cpp/frontend/improv_serial_service.cpp",

@@ -462,6 +462,12 @@ void test_native_local_ota_keeps_http_alive_and_rearms_after_failure() {
   TEST_ASSERT_TRUE(upload() == Result::BUSY);
   TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
   wifi.scan_pending = false;
+  wifi.band_control = true;
+  wifi.band_change_result = "pending";
+  frontend.set_wifi_provisioning_info(wifi);
+  TEST_ASSERT_TRUE(upload() == Result::BUSY);
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+  wifi.band_change_result = "idle";
   frontend.set_wifi_provisioning_info(wifi);
   // The loop can publish the busy status before HTTPD asks it to pause sensing.
   direct.emit_client_count(1U);
@@ -478,6 +484,9 @@ void test_native_local_ota_keeps_http_alive_and_rearms_after_failure() {
   TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
   TEST_ASSERT_TRUE(direct.running());
   TEST_ASSERT_TRUE(upload() == Result::BUSY);
+  const auto band = direct.emit_request(
+      DirectRequest{"band", "set_wifi_band", R"({"band_policy":"5g"})", "/espectre/v1/wifi/band", "PUT"});
+  TEST_ASSERT_TRUE(band.find(R"("accepted":false)") != std::string::npos);
   const auto blocked = change_wifi();
   TEST_ASSERT_FALSE(static_cast<bool>(blocked.response_sent_callback));
   TEST_ASSERT_TRUE(blocked.response.find("\"accepted\":false") != std::string::npos);

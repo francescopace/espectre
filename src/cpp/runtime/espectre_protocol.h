@@ -103,6 +103,8 @@ enum class EspectreDirectMethod : uint8_t {
   SET_TRAFFIC_GENERATOR_TARGET_MAC,
   /** The `csi_sample_spacing` field of `update_sensing`. */
   SET_CSI_SAMPLE_SPACING,
+  /** Change the running station policy with `set_wifi_band`. */
+  SET_WIFI_BAND,
   /** Number of values; not a capability. */
   COUNT,
 };
@@ -290,6 +292,8 @@ struct EspectreCommandProfile : EspectreCapabilityProfile {
    * effective runtime limit, or a smaller limit required by the frontend.
    */
   uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
+  /** Local Wi-Fi band recovery deadline in seconds. Zero means no automatic rollback. */
+  uint32_t band_rollback_seconds{0U};
 
   /** Resolve an unspecified (zero) limit to the SDK default of 20. */
   uint8_t motion_hits_limit() const {
@@ -478,6 +482,8 @@ struct EspectreCommand {
    * parse_espectre_command_request(); its validator may normalize them.
    */
   std::string extension_parameters;
+  /** Temporary `set_wifi_band` policy: `auto`, `2g`, or `5g`. */
+  std::string band_policy;
 };
 
 /**

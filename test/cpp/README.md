@@ -72,7 +72,7 @@ The authoritative list is `test/cpp/suites/CMakeLists.txt`; the list above is fo
 
 ### MQTT and Direct HTTP parity
 
-`test_native_direct_frontend` compares serialized results for all six shared commands on fresh host fixtures. It checks acceptance and application codes for both transports, including unsupported settings, busy operations, incorrect JSON types, and values around documented limits. For successful diagnostics, it compares the HTTP body with the MQTT `data` object for the catalog and selected fields.
+`test_native_direct_frontend` compares serialized results for all seven shared commands on fresh host fixtures. It checks acceptance and application codes for both transports, including unsupported settings, busy operations, incorrect JSON types, and values around documented limits. For successful diagnostics, it compares the HTTP body with the MQTT `data` object for the catalog and selected fields.
 
 The sensing test exercises 127 nonempty combinations of seven groups of fields. The two motion hit counts form one group because they must be set together. A fixed seed varies field order and selects one field to invalidate in each combination.
 

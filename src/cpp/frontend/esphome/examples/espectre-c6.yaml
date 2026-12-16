@@ -20,7 +20,7 @@ packages:
 esphome:
   name: espectre
   friendly_name: ESPectre
-  min_version: 2026.11.0
+  min_version: 2026.12.0
   # Keep the hostname unique when one official image is used on multiple devices.
   name_add_mac_suffix: true
   project:

@@ -10,7 +10,7 @@ substitutions:
 esphome:
   name: espectre-xiao
   friendly_name: ESPectre XIAO
-  min_version: 2026.11.0
+  min_version: 2026.12.0
 
 esp32:
   board: ${xiao_board}

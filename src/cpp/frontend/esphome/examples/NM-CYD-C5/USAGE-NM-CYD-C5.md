@@ -33,6 +33,8 @@ From an ESPectre checkout, you can also validate and build this example with the
 ./espectre esphome build --chip c5 --config src/cpp/frontend/esphome/examples/espectre-cyd-c5.yaml
 ```
 
+On ESPHome 2027.1 or later, the repository CLI also enables **WiFi Band Mode**. To enable it in Device Builder, place [espectre-wifi-band-mode.yaml](../espectre-wifi-band-mode.yaml) next to the board YAML and set `enable_wifi_band_mode: true` under `substitutions:`. Leave it off on ESPHome 2026.12. **WiFi Channel** shows the actual connection. See [Wi-Fi band on ESP32-C5](../../README.md#wi-fi-band-on-esp32-c5) for recovery after a band change.
+
 Keep using this YAML for updates. The standard C5 image lacks display support. After the first USB installation, you can update over Wi-Fi with ESPHome.
 
 If the board has no saved Wi-Fi credentials, it opens a setup hotspot. Choose a trusted network.

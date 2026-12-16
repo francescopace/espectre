@@ -20,6 +20,15 @@
 # - SD:    CS=GPIO10 (unused here, shares the same SPI bus)
 # - RGB:   WS2812 on GPIO27 (unused here)
 
+substitutions:
+  # The repository CLI enables the optional package on ESPHome 2027.1+.
+  enable_wifi_band_mode: !env_var ESPECTRE_WIFI_BAND_SELECT false
+
+packages:
+  wifi_band_mode: !include
+    file: espectre-wifi-band-mode.yaml
+    condition: ${enable_wifi_band_mode}
+
 esphome:
   name: espectre
   friendly_name: ESPectre
@@ -117,6 +126,9 @@ interval:
       - component.update: cyd_display
 
 sensor:
+  - platform: wifi_info
+    channel:
+      name: WiFi Channel
   - platform: espectre
     movement:
       id: espectre_movement_score

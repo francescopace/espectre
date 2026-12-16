@@ -59,7 +59,15 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
     return rejected;
   }
   const auto capabilities = capability_profile(allow_local_config);
-  if (find_extension_route(capabilities.extension, command.command) != nullptr) {
+  if (const auto *route = find_extension_route(capabilities.extension, command.command)) {
+    if (route->kind == EspectreApiRouteKind::OPERATION && owner_.direct_frontend_->band_change_pending()) {
+      FrontendCommandResult rejected;
+      rejected.handled = true;
+      rejected.command = command;
+      rejected.code = "unavailable";
+      rejected.message = "OTA is unavailable during a Wi-Fi band change";
+      return rejected;
+    }
     return execute_frontend_ota_command(command, origin, owner_.ota_service_, owner_.device_info_.firmware_version,
         [this](const EspectreCommand &) { return owner_.direct_frontend_->ota_payload(); });
   }
@@ -145,6 +153,16 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
         return accepted;
       },
       [this](const EspectreCommand &wifi_command, std::string *message) {
+        if (wifi_command.command == "set_wifi_band") {
+          if (owner_.ota_frontend_quiesced_ || (owner_.ota_service_ && owner_.ota_service_->status().busy) ||
+              (owner_.runtime_.wifi_update_pending() && !owner_.direct_frontend_->band_change_pending())) {
+            if (message != nullptr) *message = "A radio or firmware update is in progress";
+            return false;
+          }
+          // The provisioning owner validates immediately and defers the actual
+          // reconnect so both transports can acknowledge the accepted request.
+          return owner_.provisioning_command_callback_("SET_WIFI_BAND:band=" + wifi_command.band_policy, message);
+        }
         if (wifi_command.command == "scan_wifi") {
           if (!this->owner_.wifi_scan_callback_) {
             if (message != nullptr) *message = "Wi-Fi scanning is unavailable";
@@ -282,6 +300,10 @@ EspectreCommandProfile NativeCommandBindings::capability_profile(bool allow_loca
   profile.set(Method::SET_TRAFFIC_GENERATOR_MODE, owner_.runtime_.capabilities().supports_traffic_control);
   profile.set(Method::SET_TRAFFIC_GENERATOR_TARGET_MAC, owner_.runtime_.capabilities().supports_traffic_target_mac);
   profile.set(Method::SET_CSI_SAMPLE_SPACING, owner_.runtime_.capabilities().supports_csi_sample_spacing);
+  if (owner_.direct_frontend_->supports_wifi_band() && owner_.provisioning_command_callback_) {
+    profile.set(Method::SET_WIFI_BAND);
+    profile.band_rollback_seconds = WifiProvisioningService::BAND_ROLLBACK_SECONDS;
+  }
   profile.set(Method::WIFI_ACCESS_POINTS, allow_local_config);
   profile.set(Method::SCAN_WIFI_ACCESS_POINTS, allow_local_config);
   profile.set(Method::SET_WIFI_BSSID, allow_local_config);

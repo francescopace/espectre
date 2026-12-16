@@ -5,9 +5,162 @@
  */
 #include "native_frontend_test_support.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "protocol_json.h"
 
 #include <cstdlib>
+
+void test_wifi_band_commands_share_the_radio_and_publish_only_confirmed_policies(void) {
+  struct Transport : MockMqttTransport {
+    bool retained{false};
+    bool command_retained() const override { return retained; }
+  } mqtt;
+  MockOtaService ota;
+  MockDirectHttpService direct;
+  EspectreDeviceConfig config;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  NativeFrontend frontend(&mqtt, &ota, &direct);
+  frontend.set_device_config(config);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.20";
+  info.network.channel = 6U;
+  frontend.set_device_info(info);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Test";
+  wifi.band_policy = WifiBandPolicy::AUTO;
+  frontend.set_wifi_provisioning_info(wifi);
+  std::vector<std::string> requests;
+  frontend.set_provisioning_command_callback([&](const std::string &value, std::string *) {
+    requests.push_back(value);
+    return true;
+  });
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+  const std::string request = R"({"command_id":"band","command":"set_wifi_band","band_policy":"5g"})";
+  const auto result = espectre_topic(config, "commands/result");
+  const auto state = espectre_topic(config, "wifi");
+  mqtt.emit_command(request);
+  TEST_ASSERT_TRUE(requests.empty());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(result, R"("code":"unsupported")"));
+  mqtt.emit_connection(false);
+  wifi.band_control = true;
+  frontend.set_wifi_provisioning_info(wifi);
+  mqtt_transport_mock::state.publishes.clear();
+  mqtt.emit_connection(true);
+  const auto caps = espectre_topic(config, "capabilities");
+  const auto direct_caps = direct.emit_request(DirectRequest{"", "capabilities", "{}", "/espectre/v1/capabilities", "GET"});
+  for (const char *feature : {"set_wifi_band", R"("wifi_band":true)", R"("band_rollback":true)",
+                              R"("band_rollback_seconds":60)"}) {
+    TEST_ASSERT_TRUE(has_mqtt_publish_containing(caps, feature));
+    TEST_ASSERT_TRUE(direct_caps.find(feature) != std::string::npos);
+  }
+  mqtt.retained = true;
+  mqtt.emit_command(request);
+  TEST_ASSERT_TRUE(requests.empty());
+  mqtt.retained = false;
+  mqtt.emit_command(request);
+  TEST_ASSERT_EQUAL(1U, requests.size());
+  TEST_ASSERT_EQUAL_STRING("SET_WIFI_BAND:band=5g", requests.back().c_str());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(result, R"("accepted":true)"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, R"("band_policy":"auto")"));
+  TEST_ASSERT_FALSE(has_mqtt_publish_containing(state, R"("band_policy":"5g")"));
+
+  // A second transport cannot start an OTA job during the response grace period.
+  wifi.band_change_result = "pending";
+  frontend.set_wifi_provisioning_info(wifi);
+  mqtt.emit_command(R"({"command_id":"ota","command":"start_ota"})");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(result, R"("code":"unavailable")"));
+  TEST_ASSERT_EQUAL(0, ota_service_mock::state.start_update_calls);
+  mqtt.emit_connection(false);
+  wifi.band_change_id = 7U;
+  wifi.band_change_result = "rolled_back";
+  frontend.set_wifi_provisioning_info(wifi);
+  mqtt_transport_mock::state.publishes.clear();
+  mqtt.emit_connection(true);
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, R"("band_change_id":7)"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, R"("band_change_result":"rolled_back")"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, R"("band_policy":"auto")"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, R"("band":"2g")"));
+  TEST_ASSERT_FALSE(has_mqtt_publish_containing(state, "Test"));
+  TEST_ASSERT_TRUE(mqtt_transport_mock::state.publishes.at(mqtt_publish_index(state)).retain);
+  mqtt.retained = true;
+  mqtt.emit_command(request);
+  TEST_ASSERT_EQUAL(1U, requests.size());
+  DirectRequest put;
+  TEST_ASSERT_TRUE(parse_direct_http_request("PUT", "/espectre/v1/wifi/band", R"({"band_policy":"5g"})", &put));
+  TEST_ASSERT_TRUE(direct.emit_request(put).find(R"("accepted":true)") != std::string::npos);
+  TEST_ASSERT_EQUAL(2U, requests.size());
+  TEST_ASSERT_EQUAL_STRING(requests.front().c_str(), requests.back().c_str());
+  mqtt.emit_connection(false);
+  wifi.band_change_id++;
+  wifi.band_change_result = "applied";
+  wifi.band_policy = WifiBandPolicy::BAND_5G;
+  frontend.set_wifi_provisioning_info(wifi);
+  // The actual AP reported by the radio takes precedence over a cached channel.
+  g_esp_wifi_mock.current_ap_info.primary = 36U;
+  frontend.set_device_info(info);
+  mqtt_transport_mock::state.publishes.clear();
+  mqtt.emit_connection(true);
+  for (const char *field : {R"("band_change_result":"applied")", R"("band_policy":"5g")", R"("band":"5g")",
+                            R"("channel":36)"}) {
+    TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, field));
+    TEST_ASSERT_TRUE(direct.emit_request(DirectRequest{"", "wifi", "{}", "/espectre/v1/wifi", "GET"}).find(field)
+                     != std::string::npos);
+  }
+  esp_wifi_mock_reset();
+}
+
+void test_band_reconnect_retries_latest_wifi_and_availability_before_discovery(void) {
+  MockMqttTransport mqtt;
+  EspectreDeviceConfig config;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  NativeFrontend frontend(&mqtt);
+  frontend.set_device_config(config);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.20";
+  frontend.set_device_info(info);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Test";
+  wifi.band_control = true;
+  wifi.band_policy = WifiBandPolicy::AUTO;
+  wifi.band_change_id = 7U;
+  wifi.band_change_result = "pending";
+  frontend.set_wifi_provisioning_info(wifi);
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+  mqtt.emit_connection(false);
+  mqtt_transport_mock::state.publishes.clear();
+  auto &queue = mqtt_transport_mock::state.diagnostics;
+  queue.queue_capacity = 1U;
+  queue.queued_publishes = 1U;
+  mqtt.emit_connection(true);
+  frontend.loop();
+  TEST_ASSERT_TRUE(mqtt_transport_mock::state.publishes.empty());
+
+  // The outcome can change while the queue is full. Never replay a stale snapshot.
+  wifi.band_change_result = "rolled_back";
+  frontend.set_wifi_provisioning_info(wifi);
+  queue.queued_publishes = 0U;
+  frontend.loop();
+  const auto state = espectre_topic(config, "wifi");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, R"("band_change_result":"rolled_back")"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(state, R"("band_policy":"auto")"));
+  TEST_ASSERT_TRUE(mqtt_transport_mock::state.publishes.at(mqtt_publish_index(state)).retain);
+  queue.queued_publishes = 0U;
+  frontend.loop();
+  const auto health = espectre_topic(config, "health");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(health, R"("online":true)"));
+  TEST_ASSERT_TRUE(mqtt_transport_mock::state.publishes.at(mqtt_publish_index(health)).retain);
+  mqtt_transport_mock::state.publishes.clear();
+  queue.queued_publishes = 0U;
+  frontend.loop();
+  TEST_ASSERT_FALSE(has_mqtt_publish(state));
+  TEST_ASSERT_FALSE(has_mqtt_publish(health));
+}
 
 void test_native_frontend_mqtt_connect_enables_live_telemetry(void) {
   MockMqttTransport mqtt;
@@ -586,6 +739,8 @@ int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
+  RUN_TEST(test_wifi_band_commands_share_the_radio_and_publish_only_confirmed_policies);
+  RUN_TEST(test_band_reconnect_retries_latest_wifi_and_availability_before_discovery);
   RUN_TEST(test_native_frontend_mqtt_connect_enables_live_telemetry);
   RUN_TEST(test_native_frontend_retries_retained_state_before_discovery_on_reconnect);
   RUN_TEST(test_native_frontend_direct_reports_mqtt_connection_changes);

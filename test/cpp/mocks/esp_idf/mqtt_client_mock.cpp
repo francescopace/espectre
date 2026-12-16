@@ -23,7 +23,8 @@ void mqtt_client_mock_emit(esp_mqtt_event_id_t event_id,
                            const char *topic,
                            const char *data,
                            int total_data_len,
-                           int current_data_offset) {
+                           int current_data_offset,
+                           int retain) {
   if (g_mqtt_client_mock.event_handler == nullptr) return;
   esp_mqtt_event_t event{};
   event.event_id = event_id;
@@ -33,6 +34,7 @@ void mqtt_client_mock_emit(esp_mqtt_event_id_t event_id,
   event.data_len = data != nullptr ? static_cast<int>(std::strlen(data)) : 0;
   event.total_data_len = total_data_len >= 0 ? total_data_len : event.data_len;
   event.current_data_offset = current_data_offset;
+  event.retain = retain;
   g_mqtt_client_mock.event_handler(
       g_mqtt_client_mock.event_handler_arg, "MQTT_EVENTS", static_cast<int32_t>(event_id), &event);
 }

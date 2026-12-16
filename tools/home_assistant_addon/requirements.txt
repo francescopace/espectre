@@ -1,4 +1,4 @@
 aiohttp==3.14.5
 aiooui==0.1.11
-cryptography==50.0.2
-zeroconf==0.154.0
+cryptography==51.0.1
+zeroconf==0.154.1
