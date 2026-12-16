@@ -11,7 +11,9 @@
 
 // Mock ESPHome BinarySensor for host tests
 
+#include <functional>
 #include <string>
+#include <utility>
 
 namespace esphome {
 namespace binary_sensor {
@@ -23,6 +25,7 @@ public:
         state_ = state;
         has_state_ = true;
         publish_count_++;
+        if (callback_) callback_(state);
     }
     
     void set_name(const std::string& name) {}
@@ -34,9 +37,10 @@ public:
     bool has_state() const { return has_state_; }
     unsigned int get_publish_count() const { return publish_count_; }
     
-    void add_on_state_callback(void (*callback)(bool)) {}
+    void add_on_state_callback(std::function<void(bool)> callback) { callback_ = std::move(callback); }
 
 private:
+    std::function<void(bool)> callback_;
     bool state_{false};
     bool has_state_{false};
     unsigned int publish_count_{0};

@@ -45,21 +45,28 @@ struct RuntimeTrafficSources {
 
 RuntimeFrontendController::RuntimeFrontendController() = default;
 
-// The observer follows the listener inside one callback bracket, so a shutdown
-// requested by either is still deferred until both have returned.
+// Both sinks run inside one callback bracket. Keep the pending call on the
+// stack and borrow the closure so even a large capture needs no allocation.
 template <typename Call>
 void RuntimeFrontendController::notify_(Call &&call) {
   if (listener_ == nullptr && observer_ == nullptr) {
     return;
   }
   begin_callback_();
-  if (listener_ != nullptr) {
-    call(*listener_);
-  }
-  if (observer_ != nullptr) {
-    call(*observer_);
-  }
+  flush_observer_();
+  const ObserverCall pending = std::cref(call);
+  if (observer_) pending_observer_ = &pending;
+  if (listener_) call(*listener_);
+  flush_observer_();
   end_callback_();
+}
+
+// Observers can read live state when serializing an event. Deliver it before
+// an inline command from the listener changes that state.
+void RuntimeFrontendController::flush_observer_() {
+  const auto *pending = pending_observer_;
+  pending_observer_ = nullptr;
+  if (pending && observer_) (*pending)(*observer_);
 }
 
 // The listener may already be partly destroyed, so scope exit sends no callback.
@@ -81,9 +88,8 @@ bool RuntimeFrontendController::set_config(const RuntimeConfig &config) {
 }
 
 bool RuntimeFrontendController::setup(IRuntimeListener *listener) {
-  if (setup_complete_) {
-    return true;
-  }
+  if (shutting_down_ || shutdown_requested_) return false;
+  if (runtime_) return setup_complete_;
 
   const RuntimeConfigError config_error = validate_runtime_config(config_);
   if (config_error != RuntimeConfigError::NONE) {
@@ -143,7 +149,7 @@ bool RuntimeFrontendController::set_observer(IRuntimeListener *observer) {
   if (observer != nullptr && observer_ != nullptr && observer_ != observer) {
     return false;
   }
-  if (observer != observer_) pending_calibration_observer_ = nullptr;
+  if (observer != observer_) pending_observer_ = nullptr;
   observer_ = observer;
   return true;
 }
@@ -173,6 +179,7 @@ void RuntimeFrontendController::hold_pending_traffic_restart(bool hold) {
 }
 
 void RuntimeFrontendController::loop() {
+  flush_observer_();
   if (!runtime_ && traffic_sources_ != nullptr) {
     // Reap a worker that outlived the last backend, between shutdown and setup.
     traffic_sources_->generator.loop();
@@ -196,6 +203,7 @@ void RuntimeFrontendController::shutdown_(bool notify_listener) {
     shutdown_requested_ = true;
     return;
   }
+  shutting_down_ = true;
   if (runtime_) {
     if (!notify_listener) runtime_->set_listener(nullptr);
     runtime_->shutdown();
@@ -224,10 +232,13 @@ void RuntimeFrontendController::shutdown_(bool notify_listener) {
   }
   listener_ = nullptr;
   shutdown_requested_ = false;
+  shutting_down_ = false;
 }
 
 void RuntimeFrontendController::set_services_armed(bool armed) {
+  flush_observer_();
   services_armed_ = armed;
+  if (shutting_down_) return;
   if (runtime_ && runtime_->operation_state() == RuntimeOperationState::RAW_COLLECTION) {
     runtime_->set_services_armed(armed);
     ESPECTRE_LOGI(TAG, "Deferred sensing mutation until raw collection stops");
@@ -242,6 +253,7 @@ void RuntimeFrontendController::set_services_armed(bool armed) {
 }
 
 void RuntimeFrontendController::set_live_telemetry_enabled(bool enabled) {
+  flush_observer_();
   live_telemetry_enabled_ = enabled;
   if (runtime_) {
     runtime_->set_live_telemetry_enabled(enabled);
@@ -262,27 +274,33 @@ void RuntimeFrontendController::quiesce() {
 }
 
 bool RuntimeFrontendController::set_threshold(float threshold) {
+  flush_observer_();
   const RuntimeConfig &effective_config = runtime_ ? active_config_ : config_;
   if (!validate_runtime_threshold_for_algorithm(threshold, effective_config.detection_algorithm)) {
     return false;
   }
   if (runtime_) {
+    // A listener can select another detector while applying this edit.
+    const bool followed_detector = threshold_follows_detector_;
+    threshold_follows_detector_ = false;
     if (!capabilities_.supports_runtime_threshold_updates ||
         !runtime_->set_threshold(threshold)) {
+      threshold_follows_detector_ = followed_detector;
       apply_deferred_shutdown_();
       return false;
     }
-    adopt_effective_threshold_(threshold);
-    threshold_follows_detector_ = false;
+    snapshot_.threshold = runtime_->get_snapshot().threshold;
+    adopt_effective_threshold_(snapshot_.threshold);
   } else {
     config_.threshold = threshold;
+    snapshot_.threshold = threshold;
   }
-  snapshot_.threshold = threshold;
   apply_deferred_shutdown_();
   return true;
 }
 
 bool RuntimeFrontendController::set_motion_hits(uint8_t motion_on_hits, uint8_t motion_off_hits) {
+  flush_observer_();
   if (!motion_hits_valid(motion_on_hits, motion_off_hits, effective_config().motion_hits_max)) {
     return false;
   }
@@ -309,6 +327,7 @@ bool RuntimeFrontendController::set_motion_hits(uint8_t motion_on_hits, uint8_t 
 }
 
 bool RuntimeFrontendController::set_traffic_generator_mode(TrafficGeneratorMode mode) {
+  flush_observer_();
   const RuntimeConfig &effective_config = runtime_ ? active_config_ : config_;
   if (!runtime_capture_profile_supports_traffic(effective_config.csi_capture_policy, mode)) {
     return false;
@@ -336,6 +355,7 @@ bool RuntimeFrontendController::set_traffic_generator_mode(TrafficGeneratorMode 
 }
 
 bool RuntimeFrontendController::set_traffic_generator_target_mac(const std::string &requested_target) {
+  flush_observer_();
   const std::string target = canonical_traffic_generator_target_mac(requested_target);
   if (!validate_traffic_generator_target_mac(target)) return false;
   const bool staged_for_next_setup = runtime_ &&
@@ -357,6 +377,7 @@ bool RuntimeFrontendController::set_traffic_generator_target_mac(const std::stri
 }
 
 bool RuntimeFrontendController::set_csi_sample_spacing(TemporalCsiSpacing spacing) {
+  flush_observer_();
   if (!runtime_csi_sample_spacing_valid(spacing)) return false;
   const bool staged_for_next_setup = runtime_ &&
       config_.csi_sample_spacing != active_config_.csi_sample_spacing;
@@ -372,21 +393,19 @@ bool RuntimeFrontendController::set_csi_sample_spacing(TemporalCsiSpacing spacin
 }
 
 bool RuntimeFrontendController::set_detection_algorithm(DetectionAlgorithm algorithm) {
+  flush_observer_();
   if (!runtime_detection_algorithm_valid(algorithm)) {
     return false;
   }
   if (runtime_) {
-    const bool detector_changed = algorithm != active_config_.detection_algorithm;
     if (!capabilities_.supports_runtime_detector_selection ||
         !runtime_->set_detection_algorithm(algorithm)) {
       apply_deferred_shutdown_();
       return false;
     }
     snapshot_ = runtime_->get_snapshot();
-    adopt_effective_detector_(algorithm);
+    adopt_effective_detector_(parse_detection_algorithm(snapshot_.detector_name));
     adopt_effective_threshold_(snapshot_.threshold);
-    // A switch applies the new detector's default; selecting the active one keeps the threshold.
-    if (detector_changed) threshold_follows_detector_ = true;
   } else {
     config_.detection_algorithm = algorithm;
     config_.threshold = runtime_default_threshold(algorithm);
@@ -442,6 +461,7 @@ bool RuntimeFrontendController::validate_control_update(const RuntimeControlUpda
 }
 
 bool RuntimeFrontendController::trigger_recalibration() {
+  flush_observer_();
   if (!capabilities_.supports_manual_recalibration || !runtime_) {
     return false;
   }
@@ -466,6 +486,7 @@ std::shared_ptr<void> RuntimeFrontendController::try_reserve_wifi_update() {
 
 bool RuntimeFrontendController::start_raw_collection(raw_csi_packet_callback_t callback,
                                                      void *context) {
+  flush_observer_();
   if (!runtime_ || !capabilities_.supports_raw_csi || callback == nullptr || wifi_update_pending()) {
     return false;
   }
@@ -478,6 +499,7 @@ bool RuntimeFrontendController::start_raw_collection(raw_csi_packet_callback_t c
 }
 
 bool RuntimeFrontendController::stop_raw_collection(RawCsiStopReason reason) {
+  flush_observer_();
   if (!runtime_ || runtime_->operation_state() != RuntimeOperationState::RAW_COLLECTION) {
     return false;
   }
@@ -516,29 +538,8 @@ const RuntimeDiagnosticsSample *RuntimeFrontendController::diagnostics_sample() 
 }
 
 void RuntimeFrontendController::cache_snapshot_(const RuntimeSnapshot &snapshot) {
+  flush_observer_();
   snapshot_ = snapshot;
-}
-
-void RuntimeFrontendController::CalibrationEvent::deliver(IRuntimeListener &sink) const {
-  if (started) sink.on_calibration_started(snapshot);
-  else sink.on_calibration_finished(snapshot, success);
-}
-
-void RuntimeFrontendController::deliver_calibration_(const CalibrationEvent &event) {
-  // A listener can issue a command that causes a second inline callback.
-  // Finish delivering the outer event before either sink sees the next one.
-  // The pending event lives on the calling stack, only during this callback.
-  auto notify_observer = [this]() {
-    const auto *pending = pending_calibration_observer_;
-    pending_calibration_observer_ = nullptr;
-    if (pending && observer_) pending->deliver(*observer_);
-  };
-  begin_callback_();
-  notify_observer();
-  if (observer_) pending_calibration_observer_ = &event;
-  if (listener_) event.deliver(*listener_);
-  notify_observer();
-  end_callback_();
 }
 
 void RuntimeFrontendController::notify_calibration_change_() {
@@ -555,7 +556,10 @@ void RuntimeFrontendController::notify_calibration_change_() {
   // A listener can issue another command. Commit the edge first and give
   // both recipients the same snapshot even if the cached state changes.
   notified_calibration_id_ = started ? snapshot_.calibration_id : 0U;
-  deliver_calibration_({snapshot_, started, false});
+  notify_([event = snapshot_, started](IRuntimeListener &sink) {
+    if (started) sink.on_calibration_started(event);
+    else sink.on_calibration_finished(event, false);
+  });
 }
 
 void RuntimeFrontendController::adopt_effective_threshold_(float threshold) {
@@ -568,6 +572,8 @@ void RuntimeFrontendController::adopt_effective_threshold_(float threshold) {
 }
 
 void RuntimeFrontendController::adopt_effective_detector_(DetectionAlgorithm algorithm) {
+  // Commit a switch before its listener can override the new default.
+  if (algorithm != active_config_.detection_algorithm) threshold_follows_detector_ = true;
   const bool staged_for_next_setup =
       config_.detection_algorithm != active_config_.detection_algorithm;
   active_config_.detection_algorithm = algorithm;
@@ -604,6 +610,8 @@ void RuntimeFrontendController::apply_deferred_shutdown_() {
 
 void RuntimeFrontendController::on_motion_state_changed(const RuntimeSnapshot &snapshot) {
   cache_snapshot_(snapshot);
+  // Stopping capture reports idle motion. A listener can rearm immediately.
+  if (snapshot.calibration_result == CalibrationResult::CANCELLED) notify_calibration_change_();
   notify_([&](IRuntimeListener &sink) { sink.on_motion_state_changed(snapshot); });
 }
 
@@ -632,21 +640,19 @@ void RuntimeFrontendController::on_calibration_started(const RuntimeSnapshot &sn
     notify_calibration_change_();
     return;
   }
-  deliver_calibration_({snapshot, true, false});
+  notify_([snapshot](IRuntimeListener &sink) { sink.on_calibration_started(snapshot); });
 }
 
 void RuntimeFrontendController::on_calibration_finished(const RuntimeSnapshot &snapshot,
                                                         bool success) {
-  // A listener can start another cycle from the preceding threshold change.
-  // Forward the completed cycle, but keep status reads on the current one.
-  if (runtime_ && snapshot_.calibration_id != 0U && snapshot_.calibration_id != snapshot.calibration_id) {
-    cache_snapshot_(runtime_->get_snapshot());
-  } else {
-    cache_snapshot_(snapshot);
-  }
+  // Only a completion of the still-running cycle advances the cached state.
+  // A preceding threshold callback may have started a new cycle or edited
+  // settings in place, including a High Accuracy reset with no cycle ID.
+  const bool completes_current = snapshot_.calibrating && snapshot_.calibration_id == snapshot.calibration_id;
+  cache_snapshot_(completes_current || !runtime_ ? snapshot : runtime_->get_snapshot());
   adopt_effective_threshold_(snapshot_.threshold);
   if (snapshot.calibration_id == notified_calibration_id_) notified_calibration_id_ = 0U;
-  deliver_calibration_({snapshot, false, success});
+  notify_([snapshot, success](IRuntimeListener &sink) { sink.on_calibration_finished(snapshot, success); });
 }
 
 void RuntimeFrontendController::on_live_telemetry(const RuntimeSnapshot &snapshot) {

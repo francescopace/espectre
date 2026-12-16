@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -129,10 +130,12 @@ class RuntimeFrontendController : private IRuntimeListener {
   /**
    * Create the backend, apply the configuration, and start sensing.
    *
-   * Calling it twice is a no-op that returns true.
+   * Calling it twice is a no-op that returns true. While shutdown is pending
+   * or in progress, setup returns false. If a callback requested shutdown,
+   * retry after the enclosing control call or loop() returns.
    *
    * @param listener Event sink, or `nullptr` for none. Not owned; keep it
-   *        valid until `shutdown()` returns, or until the controller is
+   *        valid until shutdown completes, or until the controller is
    *        destroyed when you rely on its destructor.
    * @return false when the backend cannot start or its bounded working storage
    *         cannot be allocated. On failure the backend is dropped and the
@@ -143,8 +146,9 @@ class RuntimeFrontendController : private IRuntimeListener {
   /**
    * Add a second event sink next to the `setup()` listener.
    *
-   * The observer receives every callback the listener receives, after it and
-   * from the same task. It stays registered across `shutdown()` and a later
+   * The observer receives each event on the same task, after the listener
+   * has received it and before any inline command changes the live state.
+   * It stays registered across `shutdown()` and a later
    * `setup()`, so code that does not own the controller can follow the
    * runtime through restarts. Setup failures are reported to the listener
    * only. Treat the callbacks as read-only notifications: apply control
@@ -166,6 +170,8 @@ class RuntimeFrontendController : private IRuntimeListener {
   /**
    * Stop sensing and release the backend. Safe before setup and to repeat.
    *
+   * A callback can request shutdown. The controller finishes it when the
+   * enclosing control call or loop() returns.
    * Does not wait for the traffic generator worker, so it is safe from the
    * loop task. A later setup() starts traffic once that worker has exited.
    */
@@ -179,7 +185,8 @@ class RuntimeFrontendController : private IRuntimeListener {
    * to pause CSI without dropping Wi-Fi. During raw
    * collection the requested value is staged and applied when collection
    * stops, because changing sensing services cannot interrupt the capture
-   * callback in place.
+   * callback in place. Rearming during a calibration cancellation or
+   * capture stop takes effect after the current transition finishes.
    */
   void set_services_armed(bool armed);
   /** Enable or suppress `IRuntimeListener::on_live_telemetry()`. Also sticky. */
@@ -359,14 +366,8 @@ class RuntimeFrontendController : private IRuntimeListener {
   void on_runtime_fault(const char *message) override;
 
   void cache_snapshot_(const RuntimeSnapshot &snapshot);
-  struct CalibrationEvent {
-    RuntimeSnapshot snapshot;
-    bool started{false};
-    bool success{false};
-
-    void deliver(IRuntimeListener &sink) const;
-  };
-  void deliver_calibration_(const CalibrationEvent &event);
+  using ObserverCall = std::function<void(IRuntimeListener &)>;
+  void flush_observer_();
   void notify_calibration_change_();
   void adopt_effective_threshold_(float threshold);
   void adopt_effective_detector_(DetectionAlgorithm algorithm);
@@ -388,7 +389,7 @@ class RuntimeFrontendController : private IRuntimeListener {
   std::unique_ptr<IEspectreRuntime> runtime_;
   IRuntimeListener *listener_{nullptr};
   IRuntimeListener *observer_{nullptr};
-  const CalibrationEvent *pending_calibration_observer_{nullptr};
+  const ObserverCall *pending_observer_{nullptr};
   bool setup_complete_{false};
   std::weak_ptr<void> wifi_update_reservation_;
   // The session's threshold came from RUNTIME_THRESHOLD_DETECTOR_DEFAULT and no
@@ -403,6 +404,7 @@ class RuntimeFrontendController : private IRuntimeListener {
   uint64_t callback_started_us_{0U};
   uint64_t callback_sink_us_{0U};
   bool shutdown_requested_{false};
+  bool shutting_down_{false};
 };
 
 }  // namespace espectre

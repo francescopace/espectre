@@ -34,6 +34,7 @@
 #include "direct_http_protocol.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_http_server.h"
+#include "esp_idf_runtime.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "frontend_runtime_shim.h"
@@ -1046,6 +1047,58 @@ void test_sample_spacing_select_switches_and_republishes_runtime_state(void) {
   TEST_ASSERT_EQUAL_STRING("distinct", spacing_select.get_state().c_str());
 }
 
+void test_calibration_events_precede_synchronous_esphome_automations(void) {
+  ESpectreComponentProbe component;
+  esphome::binary_sensor::BinarySensor calibration;
+  component.set_calibration_active_sensor(&calibration);
+  component.setup();
+
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  httpd_req_t request{};
+  request.fd = 11;
+  request.method = HTTP_GET;
+  request.uri = espectre::ESPECTRE_DIRECT_HTTP_EVENTS_ENDPOINT;
+  for (int i = 0; i < g_httpd_mock.register_calls; ++i) {
+    const auto &route = g_httpd_mock.registered_uris[i];
+    if (route.method != request.method) continue;
+    request.user_ctx = route.user_ctx;
+    TEST_ASSERT_EQUAL(ESP_OK, route.handler(&request));
+    break;
+  }
+  auto &service = component.direct_service_;
+  TEST_ASSERT_EQUAL(1U, service.event_client_count());
+  service.loop();
+
+  // An automation triggered by the entity can synchronously change the runtime.
+  calibration.add_on_state_callback([&](bool active) {
+    TEST_ASSERT_TRUE(component.runtime_.set_threshold(active ? 0.3f : 0.7f));
+  });
+  auto &backend = frontend_runtime_shim::state;
+  backend.snapshot.calibration_id = 7U;
+  backend.snapshot.calibration_reason = espectre::CalibrationReason::MANUAL;
+  for (const bool active : {true, false}) {
+    const int next = g_httpd_mock.send_calls;
+    backend.snapshot.threshold = active ? 0.4f : 0.6f;
+    backend.calibrating = backend.snapshot.calibrating = active;
+    backend.snapshot.calibration_result = active ? espectre::CalibrationResult::RUNNING
+                                                  : espectre::CalibrationResult::SUCCESS;
+    backend.apply_snapshot_on_next_loop = true;
+    backend.last_instance->loop();
+    if (active) backend.last_listener->on_calibration_started(backend.snapshot);
+    else backend.last_listener->on_calibration_finished(backend.snapshot, true);
+    TEST_ASSERT_EQUAL_FLOAT(active ? 0.3f : 0.7f, component.get_threshold());
+    service.loop();
+    TEST_ASSERT_EQUAL(next + 1, g_httpd_mock.send_calls);
+    const std::string frame(reinterpret_cast<const char *>(g_httpd_mock.sent_payloads[next]),
+                            g_httpd_mock.sent_lengths[next]);
+    TEST_ASSERT_TRUE(frame.find("event: sensing") != std::string::npos);
+    TEST_ASSERT_TRUE(frame.find(R"("calibration_id":7,)") != std::string::npos);
+    TEST_ASSERT_TRUE(frame.find(active ? R"("calibration_result":"running")"
+                                       : R"("calibration_result":"success")") != std::string::npos);
+    TEST_ASSERT_TRUE(frame.find(active ? R"("threshold":0.4)" : R"("threshold":0.6)") != std::string::npos);
+  }
+}
+
 void test_motion_threshold_and_calibration_callbacks_publish_expected_state(void) {
   ESpectreComponentProbe component;
   esphome::sensor::Sensor movement_sensor;
@@ -1368,6 +1421,7 @@ int process(void) {
   RUN_TEST(test_detector_select_switches_and_republishes_runtime_state);
   RUN_TEST(test_traffic_mode_selects_switch_and_republish_runtime_state);
   RUN_TEST(test_sample_spacing_select_switches_and_republishes_runtime_state);
+  RUN_TEST(test_calibration_events_precede_synchronous_esphome_automations);
   RUN_TEST(test_motion_threshold_and_calibration_callbacks_publish_expected_state);
   return UNITY_END();
 }

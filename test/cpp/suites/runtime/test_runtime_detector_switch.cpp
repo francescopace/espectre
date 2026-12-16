@@ -22,6 +22,7 @@
 #define private public
 #define protected public
 #include "esp_idf_runtime.h"
+#include "runtime_frontend_controller.h"
 #undef protected
 #undef private
 
@@ -35,7 +36,6 @@
 #include "runtime_motion_hits_store.h"
 #include "runtime_traffic_mode_store.h"
 #include "runtime_config_utils.h"
-#include "runtime_frontend_controller.h"
 #include "frontend_ha_mqtt_helpers.h"
 #include "wifi_csi_interface.h"
 
@@ -1343,6 +1343,118 @@ void test_runtime_detector_cancellation_rejects_reentrant_source_changes(void) {
   runtime.shutdown();
 }
 
+class RearmOnCancellation : public DetectorListener {
+ public:
+  RuntimeFrontendController *owner{nullptr};
+  std::string events;
+  void on_calibration_started(const RuntimeSnapshot &state) override {
+    DetectorListener::on_calibration_started(state);
+    events += "start" + std::to_string(state.calibration_id);
+  }
+  void on_calibration_finished(const RuntimeSnapshot &state, bool success) override {
+    DetectorListener::on_calibration_finished(state, success);
+    if (success) return;
+    events += "end" + std::to_string(state.calibration_id);
+    auto *controller = owner;
+    owner = nullptr;
+    if (controller == nullptr) return;
+    controller->set_services_armed(false);
+    controller->set_services_armed(true);
+  }
+  void on_motion_state_changed(const RuntimeSnapshot &state) override {
+    events += "idle" + std::to_string(state.calibration_id);
+  }
+};
+
+// An external source stops synchronously. An asynchronous worker waiting
+// to exit would mask a premature rearm from inside the cancellation.
+void start_external_sensing(RuntimeFrontendController &controller, FakeUdpDatagramSocket &socket,
+                            RearmOnCancellation &listener, RearmOnCancellation &observer) {
+  g_esp_netif_mock.ip_addr = 0x3701A8C0U;
+  g_esp_netif_mock.gw_addr = 0x0101A8C0U;
+  use_sensing_protocols();
+  controller.config().runtime_detector_selection_enabled = true;
+  controller.config().traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+  listener.owner = &controller;
+  TEST_ASSERT_TRUE(controller.set_observer(&observer));
+  TEST_ASSERT_TRUE(controller.setup(&listener));
+  const auto &runtime = static_cast<const EspIdfRuntime &>(*controller.runtime_);
+  static_cast<UDPListener &>(runtime.csi_traffic_service_.traffic_ingress_).socket_ = &socket;
+  controller.loop();
+  assert_calibration(controller.snapshot(), 1U, "boot", "running");
+  TEST_ASSERT_TRUE(socket.opened);
+}
+
+void test_controller_rearm_during_detector_switch_cannot_calibrate_the_old_detector(void) {
+  FakeUdpDatagramSocket socket;
+  RearmOnCancellation listener, observer;
+  RuntimeFrontendController controller;
+  start_external_sensing(controller, socket, listener, observer);
+  TEST_ASSERT_TRUE(controller.set_detection_algorithm(DetectionAlgorithm::HIGH_ACCURACY));
+  TEST_ASSERT_NULL(listener.owner);
+  TEST_ASSERT_TRUE(controller.services_armed());
+  controller.loop();
+  TEST_ASSERT_TRUE(socket.opened);
+  auto &runtime = static_cast<EspIdfRuntime &>(*controller.runtime_);
+  uint32_t packet_index = 0U;
+  feed_quiet_calibration(runtime, packet_index);
+  controller.loop();
+  TEST_ASSERT_EQUAL_STRING("high_accuracy", controller.snapshot().detector_name);
+  TEST_ASSERT_EQUAL_FLOAT(runtime_default_threshold(DetectionAlgorithm::HIGH_ACCURACY),
+                          controller.snapshot().threshold);
+  assert_calibration(controller.snapshot(), 1U, "boot", "cancelled");
+  TEST_ASSERT_EQUAL_STRING("start1end1idle1", listener.events.c_str());
+  TEST_ASSERT_EQUAL_STRING(listener.events.c_str(), observer.events.c_str());
+  controller.shutdown();
+}
+
+void test_controller_rearm_from_cancellation_delivers_idle_before_the_next_start(void) {
+  for (const bool channel_change : {false, true}) {
+    FakeUdpDatagramSocket socket;
+    RearmOnCancellation listener, observer;
+    RuntimeFrontendController controller;
+    start_external_sensing(controller, socket, listener, observer);
+    if (channel_change) {
+      static_cast<EspIdfRuntime &>(*controller.runtime_).on_csi_channel_changed_(6U, 11U);
+    } else {
+      controller.set_services_armed(false);
+    }
+    TEST_ASSERT_NULL(listener.owner);
+    TEST_ASSERT_TRUE(controller.services_armed());
+    controller.loop();
+    assert_calibration(controller.snapshot(), 2U, "automatic", "running");
+    TEST_ASSERT_TRUE(socket.opened);
+    TEST_ASSERT_EQUAL(2U, socket.open_calls);
+    TEST_ASSERT_EQUAL_STRING("start1end1idle1start2", listener.events.c_str());
+    TEST_ASSERT_EQUAL_STRING(listener.events.c_str(), observer.events.c_str());
+    controller.shutdown();
+  }
+}
+
+void test_controller_restart_requested_during_a_threshold_write_needs_a_retry(void) {
+  class RestartListener : public DetectorListener {
+   public:
+    RuntimeFrontendController *owner{nullptr};
+    DetectorListener next;
+    void on_threshold_changed(const RuntimeSnapshot &state) override {
+      DetectorListener::on_threshold_changed(state);
+      owner->shutdown();
+      TEST_ASSERT_FALSE(owner->setup(&next));
+    }
+  } listener;
+  RuntimeFrontendController controller;
+  listener.owner = &controller;
+  TEST_ASSERT_TRUE(controller.setup(&listener));
+  TEST_ASSERT_TRUE(controller.set_threshold(0.77f));
+  TEST_ASSERT_EQUAL(1, listener.threshold_changes);
+  TEST_ASSERT_FALSE(controller.is_setup_complete());
+  TEST_ASSERT_TRUE(controller.setup(&listener.next));
+  TEST_ASSERT_TRUE(controller.set_threshold(0.65f));
+  TEST_ASSERT_EQUAL(1, listener.next.threshold_changes);
+  TEST_ASSERT_EQUAL_FLOAT(0.65f, listener.next.last_threshold);
+  controller.shutdown();
+}
+
 void test_runtime_high_accuracy_reset_preserves_completion_across_a_detector_switch(void) {
   class SwitchOnThreshold : public DetectorListener {
    public:
@@ -1372,6 +1484,195 @@ void test_runtime_high_accuracy_reset_preserves_completion_across_a_detector_swi
   assert_calibration(listener.last_finish, 0U, "none", "none");
   TEST_ASSERT_EQUAL(1, listener.calibration_starts);
   assert_calibration(runtime.get_snapshot(), 1U, "settings_change", "running");
+  runtime.shutdown();
+}
+
+void test_controller_keeps_the_last_nested_edit_across_callbacks_and_restart(void) {
+  enum class Command { RESET, THRESHOLD, SWITCH };
+  class EditListener : public DetectorListener {
+   public:
+    RuntimeFrontendController *owner{nullptr};
+    bool switch_back{false};
+    void on_threshold_changed(const RuntimeSnapshot &) override {
+      if (!owner) return;
+      auto *controller = owner;
+      owner = nullptr;
+      if (switch_back) {
+        TEST_ASSERT_TRUE(controller->set_detection_algorithm(DetectionAlgorithm::LIGHTWEIGHT));
+      } else {
+        TEST_ASSERT_TRUE(controller->set_threshold(0.73f));
+      }
+    }
+  };
+  // The outer command reaches High Accuracy before the callback. The
+  // innermost successful command determines both live and restart state.
+  for (const auto command : {Command::RESET, Command::THRESHOLD, Command::SWITCH}) {
+    for (const bool switch_back : {false, true}) {
+      EditListener listener;
+      RuntimeFrontendController controller;
+      auto &config = controller.config();
+      config.runtime_detector_selection_enabled = true;
+      config.detection_algorithm = command == Command::SWITCH ? DetectionAlgorithm::LIGHTWEIGHT
+                                                              : DetectionAlgorithm::HIGH_ACCURACY;
+      TEST_ASSERT_TRUE(controller.setup(&listener));
+      listener.owner = &controller;
+      listener.switch_back = switch_back;
+      switch (command) {
+        case Command::RESET: TEST_ASSERT_TRUE(controller.trigger_recalibration()); break;
+        case Command::THRESHOLD: TEST_ASSERT_TRUE(controller.set_threshold(0.65f)); break;
+        case Command::SWITCH: TEST_ASSERT_TRUE(controller.set_detection_algorithm(DetectionAlgorithm::HIGH_ACCURACY)); break;
+      }
+      TEST_ASSERT_NULL(listener.owner);
+      if (command == Command::RESET) {
+        TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
+        TEST_ASSERT_EQUAL_STRING("high_accuracy", listener.last_finish.detector_name);
+        TEST_ASSERT_EQUAL_FLOAT(runtime_default_threshold(DetectionAlgorithm::HIGH_ACCURACY), listener.last_finish.threshold);
+      }
+      const auto detector = switch_back ? DetectionAlgorithm::LIGHTWEIGHT : DetectionAlgorithm::HIGH_ACCURACY;
+      const float threshold = switch_back ? runtime_default_threshold(detector) : 0.73f;
+      auto verify = [&]() {
+        TEST_ASSERT_EQUAL(detector, controller.effective_config().detection_algorithm);
+        TEST_ASSERT_EQUAL_STRING(detection_algorithm_name(detector), controller.snapshot().detector_name);
+        TEST_ASSERT_EQUAL_FLOAT(threshold, controller.effective_config().threshold);
+        TEST_ASSERT_EQUAL_FLOAT(threshold, controller.config().threshold);
+        TEST_ASSERT_EQUAL_FLOAT(threshold, controller.snapshot().threshold);
+      };
+      verify();
+      controller.shutdown();
+      TEST_ASSERT_TRUE(controller.setup(&listener));
+      verify();
+      controller.shutdown();
+    }
+  }
+}
+
+void test_runtime_blocks_nested_raw_transitions_during_cancellation(void) {
+  class ChangeOnCancel : public DetectorListener {
+   public:
+    EspIdfRuntime *runtime{nullptr};
+    bool called{false};
+    bool accepted{false};
+    void on_calibration_finished(const RuntimeSnapshot &snapshot, bool) override {
+      if (snapshot.calibration_result != CalibrationResult::CANCELLED) return;
+      called = true;
+      accepted = runtime->operation_state() == RuntimeOperationState::RAW_COLLECTION
+                     ? runtime->stop_raw_collection(RawCsiStopReason::SHUTDOWN)
+                     : runtime->start_raw_collection(accept_raw_packet, nullptr);
+    }
+  };
+  for (const bool raw : {true, false}) {
+    RuntimeConfig config;
+    config.runtime_detector_selection_enabled = true;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    ChangeOnCancel listener;
+    EspIdfRuntime runtime(config, generator, ingress);
+    listener.runtime = &runtime;
+    runtime.set_listener(&listener);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_netif_ip_info_t ip{};
+    ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+    runtime.on_wifi_connected_(ip);
+    if (raw) TEST_ASSERT_TRUE(runtime.start_raw_collection(accept_raw_packet, nullptr));
+    else TEST_ASSERT_TRUE(runtime.set_detection_algorithm(DetectionAlgorithm::HIGH_ACCURACY));
+    TEST_ASSERT_TRUE(listener.called);
+    TEST_ASSERT_FALSE(listener.accepted);
+    TEST_ASSERT_EQUAL(raw, runtime.operation_state() == RuntimeOperationState::RAW_COLLECTION);
+    if (raw) TEST_ASSERT_TRUE(runtime.stop_raw_collection(RawCsiStopReason::SHUTDOWN));
+    runtime.shutdown();
+  }
+}
+
+void test_runtime_rearm_from_a_stop_notification_resumes_capture(void) {
+  class RearmListener : public DetectorListener {
+   public:
+    EspIdfRuntime *runtime{nullptr};
+    void on_motion_state_changed(const RuntimeSnapshot &) override {
+      auto *pending = runtime;
+      runtime = nullptr;
+      if (pending) pending->set_services_armed(true);
+    }
+  } listener;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(RuntimeConfig{}, generator, ingress);
+  runtime.set_listener(&listener);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  listener.runtime = &runtime;
+  runtime.set_services_armed(false);
+  TEST_ASSERT_NULL(listener.runtime);
+  runtime.loop();
+  assert_calibration(runtime.get_snapshot(), 2U, "automatic", "running");
+  TEST_ASSERT_TRUE(runtime.csi_pipeline_.is_enabled());
+  TEST_ASSERT_TRUE(runtime.start_raw_collection(accept_raw_packet, nullptr));
+  TEST_ASSERT_TRUE(runtime.stop_raw_collection(RawCsiStopReason::SHUTDOWN));
+  runtime.shutdown();
+}
+
+void test_runtime_profile_change_keeps_traffic_stopped_if_cancellation_disarms_sensing(void) {
+  if (!kSupportsWifiRaw) TEST_IGNORE_MESSAGE("wifi_raw is not supported on this target");
+  class DisarmListener : public DetectorListener {
+   public:
+    EspIdfRuntime *runtime{nullptr};
+    void on_calibration_finished(const RuntimeSnapshot &snapshot, bool) override {
+      if (snapshot.calibration_result == CalibrationResult::CANCELLED) runtime->set_services_armed(false);
+    }
+  } listener;
+  RuntimeConfig config;
+  config.traffic_generator_mode = TrafficGeneratorMode::WIFI_RAW;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  listener.runtime = &runtime;
+  runtime.set_listener(&listener);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::PING));
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "cancelled");
+  TEST_ASSERT_FALSE(generator.running);
+  TEST_ASSERT_FALSE(runtime.csi_pipeline_.is_enabled());
+  runtime.set_services_armed(true);
+  TEST_ASSERT_TRUE(generator.running);
+  TEST_ASSERT_EQUAL(CsiCaptureProfile::HT20, runtime.get_snapshot().csi_capture_profile);
+  runtime.shutdown();
+}
+
+void test_runtime_profile_change_rearms_once_after_cancellation(void) {
+  if (!kSupportsWifiRaw) TEST_IGNORE_MESSAGE("wifi_raw is not supported on this target");
+  class RearmListener : public DetectorListener {
+   public:
+    EspIdfRuntime *runtime{nullptr};
+    void on_calibration_finished(const RuntimeSnapshot &state, bool success) override {
+      DetectorListener::on_calibration_finished(state, success);
+      if (state.calibration_result != CalibrationResult::CANCELLED) return;
+      runtime->set_services_armed(false);
+      runtime->set_services_armed(true);
+    }
+  } listener;
+  RuntimeConfig config;
+  config.traffic_generator_mode = TrafficGeneratorMode::WIFI_RAW;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  listener.runtime = &runtime;
+  runtime.set_listener(&listener);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::PING));
+  runtime.loop();
+  assert_calibration(runtime.get_snapshot(), 2U, "automatic", "running");
+  TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
+  TEST_ASSERT_EQUAL(2, listener.calibration_starts);
+  TEST_ASSERT_TRUE(generator.running);
+  TEST_ASSERT_EQUAL(TrafficGeneratorMode::PING, generator.mode);
+  TEST_ASSERT_EQUAL(CsiCaptureProfile::HT20, runtime.get_snapshot().csi_capture_profile);
   runtime.shutdown();
 }
 
@@ -2927,7 +3228,15 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_traffic_change_restarts_a_running_calibration);
   RUN_TEST(test_runtime_calibration_id_follows_only_effective_source_changes);
   RUN_TEST(test_runtime_detector_cancellation_rejects_reentrant_source_changes);
+  RUN_TEST(test_controller_rearm_during_detector_switch_cannot_calibrate_the_old_detector);
+  RUN_TEST(test_controller_rearm_from_cancellation_delivers_idle_before_the_next_start);
+  RUN_TEST(test_controller_restart_requested_during_a_threshold_write_needs_a_retry);
   RUN_TEST(test_runtime_high_accuracy_reset_preserves_completion_across_a_detector_switch);
+  RUN_TEST(test_controller_keeps_the_last_nested_edit_across_callbacks_and_restart);
+  RUN_TEST(test_runtime_blocks_nested_raw_transitions_during_cancellation);
+  RUN_TEST(test_runtime_rearm_from_a_stop_notification_resumes_capture);
+  RUN_TEST(test_runtime_profile_change_keeps_traffic_stopped_if_cancellation_disarms_sensing);
+  RUN_TEST(test_runtime_profile_change_rearms_once_after_cancellation);
   RUN_TEST(test_runtime_discards_previous_source_evidence_during_deferred_traffic_changes);
   RUN_TEST(test_runtime_cancels_the_previous_calibration_when_a_traffic_change_fails);
   RUN_TEST(test_runtime_rejects_recalibration_with_stopped_capture);

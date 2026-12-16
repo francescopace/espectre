@@ -699,7 +699,8 @@ RuntimeOperationState EspIdfRuntime::operation_state() const {
 bool EspIdfRuntime::start_raw_collection(raw_csi_packet_callback_t callback, void *context) {
   // SENSING alone does not mean the last stop has finished. Its pending
   // disable would detach the callback of a new collection.
-  if (!capabilities_.supports_raw_csi || callback == nullptr || !setup_complete_ || !services_armed_ ||
+  if (notifying_calibration_cancellation_ || !capabilities_.supports_raw_csi ||
+      callback == nullptr || !setup_complete_ || !services_armed_ ||
       !wifi_ready_ || wifi_ip_info_.ip.addr == 0U ||
       deferred_capture_action_ != DeferredCaptureAction::None || sensing_start_pending_ ||
       capture_updates_suppressed_ ||
@@ -746,7 +747,7 @@ bool EspIdfRuntime::start_raw_collection(raw_csi_packet_callback_t callback, voi
 }
 
 bool EspIdfRuntime::stop_raw_collection(RawCsiStopReason reason) {
-  if (operation_state() != RuntimeOperationState::RAW_COLLECTION) {
+  if (notifying_calibration_cancellation_ || operation_state() != RuntimeOperationState::RAW_COLLECTION) {
     return false;
   }
 
@@ -787,6 +788,7 @@ bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
   const bool profile_changed = profile != csi_pipeline_.capture_profile();
   if (profile_changed) {
     cancel_calibration_(true);
+    if (!traffic_config_can_start_()) return true;  // A listener disarmed sensing.
     const esp_err_t err = csi_pipeline_.reconfigure_capture(profile);
     if (err != ESP_OK) {
       notify_fault_("Failed to change CSI capture profile");
@@ -1172,6 +1174,14 @@ void EspIdfRuntime::start_sensing_services_(const esp_netif_ip_info_t &ip_info) 
     sensing_start_pending_ = true;
     return;
   }
+  // A cancellation can still see the outgoing detector or capture profile.
+  // Let both sinks receive the stop before starting a new cycle from loop().
+  if (notifying_calibration_cancellation_ || notifying_capture_stop_) {
+    if (deferred_capture_action_ == DeferredCaptureAction::None) {
+      deferred_capture_action_ = DeferredCaptureAction::ResumeSensing;
+    }
+    return;
+  }
   if (deferred_capture_action_ == DeferredCaptureAction::ResumeSensing) {
     deferred_capture_action_ = DeferredCaptureAction::None;
   }
@@ -1276,14 +1286,21 @@ void EspIdfRuntime::begin_capture_shutdown_(bool notify_listener) {
   csi_traffic_service_.stop();
   snapshot_.ready_to_publish = false;
   snapshot_.motion_state = MotionState::IDLE;
-  if (notify_listener && listener_ != nullptr) {
-    listener_->on_motion_state_changed(get_snapshot());
-  }
+  if (notify_listener) notify_capture_stopped_();
+}
+
+void EspIdfRuntime::notify_capture_stopped_() {
+  if (listener_ == nullptr || notifying_capture_stop_) return;
+  notifying_capture_stop_ = true;
+  listener_->on_motion_state_changed(get_snapshot());
+  notifying_capture_stop_ = false;
 }
 
 void EspIdfRuntime::stop_sensing_services_() {
-  begin_capture_shutdown_(true);
+  begin_capture_shutdown_(false);
   (void) schedule_capture_action_(DeferredCaptureAction::Disable);
+  // A listener may rearm sensing. Commit the previous stop first.
+  notify_capture_stopped_();
 }
 
 bool EspIdfRuntime::traffic_allows_radio_work() const {
@@ -1396,9 +1413,7 @@ EspIdfRuntime::CaptureActionResult EspIdfRuntime::run_capture_action_(DeferredCa
         // A start deferred behind the disable no longer applies.
         sensing_start_pending_ = false;
         arm_receive_path_check_when_traffic_starts_ = false;
-        if (listener_ != nullptr) {
-          listener_->on_motion_state_changed(get_snapshot());
-        }
+        notify_capture_stopped_();
       }
       return CaptureActionResult::Done;
     case DeferredCaptureAction::Rearm:

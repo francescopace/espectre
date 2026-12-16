@@ -796,14 +796,88 @@ void test_controller_refreshes_calibration_identity_without_a_busy_transition(vo
   TEST_ASSERT_FALSE(controller.snapshot().calibrating);
 }
 
+void test_controller_rejects_setup_inside_shutdown_notifications(void) {
+  class RestartListener : public IRuntimeListener {
+   public:
+    RuntimeFrontendController *owner{nullptr};
+    DummyRuntimeListener next;
+    bool called{false};
+    bool accepted{false};
+    void restart() {
+      called = true;
+      accepted = owner->setup(&next);
+    }
+    void on_calibration_finished(const RuntimeSnapshot &, bool) override { restart(); }
+    void on_sensing_readiness_changed(const RuntimeSnapshot &state) override {
+      if (!state.ready_to_publish) restart();
+    }
+  };
+  for (const bool calibrating : {false, true}) {
+    frontend_runtime_shim::reset();
+    auto &backend = frontend_runtime_shim::state;
+    auto &state = backend.snapshot;
+    state.ready_to_publish = !calibrating;
+    state.calibrating = calibrating;
+    state.calibration_id = 1U;
+    state.calibration_reason = CalibrationReason::BOOT;
+    state.calibration_result = calibrating ? CalibrationResult::RUNNING : CalibrationResult::SUCCESS;
+    RestartListener listener;
+    RuntimeFrontendController controller;
+    listener.owner = &controller;
+    TEST_ASSERT_TRUE(controller.setup(&listener));
+    controller.shutdown();
+    TEST_ASSERT_TRUE(listener.called);
+    TEST_ASSERT_FALSE(listener.accepted);
+    TEST_ASSERT_FALSE(controller.is_setup_complete());
+    TEST_ASSERT_TRUE(controller.setup(&listener.next));
+    backend.emit_threshold_on_next_loop = true;
+    controller.loop();
+    TEST_ASSERT_EQUAL(1, listener.next.threshold_count);
+    controller.shutdown();
+  }
+}
+
+void test_controller_rejects_setup_while_a_listener_shutdown_is_pending(void) {
+  class RestartListener : public IRuntimeListener {
+   public:
+    RuntimeFrontendController *owner{nullptr};
+    DummyRuntimeListener next;
+    bool called{false};
+    bool accepted{false};
+    void on_threshold_changed(const RuntimeSnapshot &) override {
+      called = true;
+      owner->shutdown();
+      accepted = owner->setup(&next);
+    }
+  } listener;
+  RuntimeFrontendController controller;
+  listener.owner = &controller;
+  TEST_ASSERT_TRUE(controller.setup(&listener));
+  frontend_runtime_shim::state.emit_threshold_on_next_loop = true;
+  controller.loop();
+  TEST_ASSERT_TRUE(listener.called);
+  TEST_ASSERT_FALSE(listener.accepted);
+  TEST_ASSERT_FALSE(controller.is_setup_complete());
+  TEST_ASSERT_TRUE(controller.setup(&listener.next));
+  frontend_runtime_shim::state.emit_threshold_on_next_loop = true;
+  controller.loop();
+  TEST_ASSERT_EQUAL(1, listener.next.threshold_count);
+  controller.shutdown();
+}
+
 void test_controller_preserves_calibration_order_when_a_listener_disarms_sensing(void) {
   class CycleListener : public IRuntimeListener {
    public:
     RuntimeFrontendController *owner{nullptr};
+    const RuntimeFrontendController *observed{nullptr};
     IRuntimeListener *replacement{nullptr};
     std::string events;
     void on_calibration_started(const RuntimeSnapshot &state) override {
       TEST_ASSERT_TRUE(state.calibrating);
+      if (observed) {
+        TEST_ASSERT_TRUE(observed->services_armed());
+        TEST_ASSERT_TRUE(observed->snapshot().calibrating);
+      }
       events += "start" + std::to_string(state.calibration_id);
       if (owner == nullptr) return;
       if (replacement) {
@@ -829,6 +903,7 @@ void test_controller_preserves_calibration_order_when_a_listener_disarms_sensing
     CycleListener listener, observer, replacement;
     RuntimeFrontendController controller;
     listener.owner = &controller;
+    observer.observed = &controller;
     if (replace_observer) listener.replacement = &replacement;
     TEST_ASSERT_TRUE(controller.set_observer(&observer));
     TEST_ASSERT_TRUE(controller.setup(&listener));
@@ -909,6 +984,44 @@ void test_controller_rejects_calibration_retry_during_disarm(void) {
   TEST_ASSERT_EQUAL(1, listener.attempts);
   TEST_ASSERT_FALSE(listener.controller.snapshot().calibrating);
   TEST_ASSERT_EQUAL(1U, listener.controller.snapshot().calibration_id);
+}
+
+void test_controller_reports_cancellation_before_a_stop_listener_rearms_capture(void) {
+  class RearmListener : public IRuntimeListener {
+   public:
+    RuntimeFrontendController *owner{nullptr};
+    std::string events;
+    void on_motion_state_changed(const RuntimeSnapshot &) override {
+      if (!owner) return;
+      auto &backend = frontend_runtime_shim::state;
+      backend.snapshot.calibrating = true;
+      backend.snapshot.calibration_id++;
+      backend.snapshot.calibration_result = CalibrationResult::RUNNING;
+      backend.apply_snapshot_on_next_loop = true;
+      backend.last_instance->loop();
+      owner->set_services_armed(true);
+    }
+    void on_calibration_finished(const RuntimeSnapshot &state, bool) override {
+      events += "end" + std::to_string(state.calibration_id);
+    }
+    void on_calibration_started(const RuntimeSnapshot &state) override {
+      events += "start" + std::to_string(state.calibration_id);
+    }
+  } listener, observer;
+  auto &backend = frontend_runtime_shim::state;
+  backend.snapshot.calibrating = true;
+  backend.snapshot.calibration_id = 1U;
+  backend.snapshot.calibration_result = CalibrationResult::RUNNING;
+  RuntimeFrontendController controller;
+  listener.owner = &controller;
+  TEST_ASSERT_TRUE(controller.set_observer(&observer));
+  TEST_ASSERT_TRUE(controller.setup(&listener));
+  backend.snapshot.calibrating = false;
+  backend.snapshot.calibration_result = CalibrationResult::CANCELLED;
+  backend.emit_motion_on_next_loop = true;
+  controller.loop();
+  TEST_ASSERT_EQUAL_STRING("end1start2", listener.events.c_str());
+  TEST_ASSERT_EQUAL_STRING("end1start2", observer.events.c_str());
 }
 
 void test_controller_defers_shutdown_until_both_sinks_receive_the_new_cycle(void) {
@@ -1333,9 +1446,12 @@ int process(void) {
   RUN_TEST(test_runtime_frontend_controller_rejects_incompatible_capture_profile_source);
   RUN_TEST(test_runtime_frontend_controller_recalibration_requires_capability_and_runtime);
   RUN_TEST(test_controller_refreshes_calibration_identity_without_a_busy_transition);
+  RUN_TEST(test_controller_rejects_setup_inside_shutdown_notifications);
+  RUN_TEST(test_controller_rejects_setup_while_a_listener_shutdown_is_pending);
   RUN_TEST(test_controller_preserves_calibration_order_when_a_listener_disarms_sensing);
   RUN_TEST(test_controller_delivers_completion_before_a_reentrant_start);
   RUN_TEST(test_controller_rejects_calibration_retry_during_disarm);
+  RUN_TEST(test_controller_reports_cancellation_before_a_stop_listener_rearms_capture);
   RUN_TEST(test_controller_defers_shutdown_until_both_sinks_receive_the_new_cycle);
   RUN_TEST(test_controller_keeps_a_new_cycle_visible_during_the_previous_completion);
   RUN_TEST(test_runtime_frontend_controller_refreshes_snapshot_across_raw_collection);

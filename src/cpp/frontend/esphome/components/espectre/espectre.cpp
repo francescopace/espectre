@@ -1021,15 +1021,15 @@ void ESpectreComponent::on_detector_changed(const RuntimeSnapshot &snapshot) {
 
 void ESpectreComponent::on_calibration_started(const RuntimeSnapshot &snapshot) {
   (void) snapshot;
-  if (this->calibration_active_sensor_ != nullptr) this->calibration_active_sensor_->publish_state(true);
+  // Publishing the entity may synchronously run an automation that changes sensing.
   (void) this->direct_bridge_.publish_changes(FrontendCommandChange::SENSING);
+  if (this->calibration_active_sensor_ != nullptr) this->calibration_active_sensor_->publish_state(true);
 }
 
 void ESpectreComponent::on_calibration_finished(const RuntimeSnapshot &snapshot, bool success) {
   (void) snapshot;
-  if (this->calibration_active_sensor_ != nullptr) this->calibration_active_sensor_->publish_state(false);
-  (void) success;
   (void) this->direct_bridge_.publish_changes(FrontendCommandChange::SENSING);
+  if (this->calibration_active_sensor_ != nullptr) this->calibration_active_sensor_->publish_state(false);
   if (!success) {
     ESP_LOGW(TAG, "Calibration finished without a valid update");
   }

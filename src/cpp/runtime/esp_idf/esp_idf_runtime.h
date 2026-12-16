@@ -107,6 +107,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   uint64_t receive_path_losses_() const;
   CsiCaptureProfile sensing_capture_profile_() const;
   void begin_capture_shutdown_(bool notify_listener);
+  void notify_capture_stopped_();
   void stop_sensing_services_();
   enum class DeferredCaptureAction : uint8_t {
     None,
@@ -179,6 +180,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   } calibrated_setup_{};
   std::atomic<bool> threshold_calibration_active_{false};
   bool notifying_calibration_cancellation_{false};
+  bool notifying_capture_stop_{false};
   // Posted while draining CSI frames and completed on the following loop.
   PendingEvent<bool> calibration_finished_event_;
   bool wifi_ready_{false};

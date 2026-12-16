@@ -10,6 +10,7 @@
 #include "test_harness.h"
 
 #include "direct_http_service_mock.h"
+#include "esp_idf_runtime.h"
 #include "frontend_runtime_shim.h"
 #include "runtime_direct_http_bridge.h"
 #include "runtime/direct_http_protocol.h"
@@ -123,6 +124,98 @@ void test_sensing_reports_the_same_calibration_on_reads_and_events(void) {
     const auto &event = service_mock::state.published_events.back();
     TEST_ASSERT_EQUAL_STRING("sensing", event.event_name.c_str());
     TEST_ASSERT_EQUAL_STRING(json.c_str(), event.data_json.c_str());
+  }
+}
+
+struct ReentrantOwner : IRuntimeListener {
+  enum class Action { DISARM_ON_START, RESTART_ON_FINISH, RESTART_ON_THRESHOLD };
+  explicit ReentrantOwner(Action requested) : action(requested) {}
+  RuntimeFrontendController controller;
+  const Action action;
+  void on_calibration_started(const RuntimeSnapshot &) override {
+    if (action != Action::DISARM_ON_START) return;
+    // The shim exposes the cancellation seen by the setter on its backend read.
+    auto &backend = frontend_runtime_shim::state;
+    backend.snapshot.calibration_result = CalibrationResult::CANCELLED;
+    backend.snapshot.calibrating = false;
+    backend.apply_snapshot_on_next_loop = true;
+    backend.last_instance->loop();
+    controller.set_services_armed(false);
+  }
+  void on_calibration_finished(const RuntimeSnapshot &, bool success) override {
+    if (success && action == Action::RESTART_ON_FINISH) restart();
+  }
+  void on_threshold_changed(const RuntimeSnapshot &) override {
+    if (action == Action::RESTART_ON_THRESHOLD) restart();
+  }
+  void restart() {
+    TEST_ASSERT_TRUE(controller.trigger_recalibration());
+    auto &backend = frontend_runtime_shim::state;
+    backend.snapshot.calibration_id++;
+    backend.snapshot.calibration_reason = CalibrationReason::MANUAL;
+    backend.snapshot.calibration_result = CalibrationResult::RUNNING;
+    backend.apply_snapshot_on_next_loop = true;
+    backend.last_instance->loop();
+    backend.last_listener->on_calibration_started(backend.snapshot);
+  }
+};
+
+void test_guest_events_keep_the_cycle_and_configuration_seen_by_the_owner(void) {
+  using Action = ReentrantOwner::Action;
+  // The Direct add-on publishes the whole sensing resource from its observer.
+  struct Guest : IRuntimeListener {
+    RuntimeDirectHttpBridge bridge;
+    void on_calibration_started(const RuntimeSnapshot &) override { publish(); }
+    void on_calibration_finished(const RuntimeSnapshot &, bool) override { publish(); }
+    void on_threshold_changed(const RuntimeSnapshot &) override { publish(); }
+    void publish() { TEST_ASSERT_TRUE(bridge.publish_changes(FrontendCommandChange::SENSING)); }
+  };
+  for (const auto scenario : {Action::DISARM_ON_START, Action::RESTART_ON_FINISH, Action::RESTART_ON_THRESHOLD}) {
+    const bool disarm = scenario == Action::DISARM_ON_START;
+    const bool threshold = scenario == Action::RESTART_ON_THRESHOLD;
+    frontend_runtime_shim::reset();
+    service_mock::reset();
+    service_mock::MockDirectHttpService service;
+    ReentrantOwner owner(scenario);
+    Guest guest;
+    TEST_ASSERT_TRUE(owner.controller.setup(&owner));
+    TEST_ASSERT_TRUE(guest.bridge.setup_guest(&service, bridge_config(), {}));
+    TEST_ASSERT_TRUE(RuntimeGuestAccess::set_observer(&guest));
+    service.emit_client_count(1U);
+
+    auto &backend = frontend_runtime_shim::state;
+    backend.snapshot.calibration_id = 7U;
+    backend.snapshot.calibration_reason = CalibrationReason::BOOT;
+    backend.snapshot.calibrating = true;
+    backend.snapshot.calibration_result = CalibrationResult::RUNNING;
+    backend.apply_snapshot_on_next_loop = true;
+    owner.controller.loop();
+    if (!disarm) {
+      backend.snapshot.calibrating = false;
+      backend.snapshot.calibration_result = CalibrationResult::SUCCESS;
+      backend.apply_snapshot_on_next_loop = true;
+      backend.last_instance->loop();
+      const auto completed = backend.snapshot;
+      if (threshold) backend.last_listener->on_threshold_changed(completed);
+      backend.last_listener->on_calibration_finished(completed, true);
+    }
+
+    const auto &events = service_mock::state.published_events;
+    TEST_ASSERT_EQUAL(disarm ? 2U : (threshold ? 4U : 3U), events.size());
+    TEST_ASSERT_TRUE(contains(events.front().data_json, R"("calibration_id":7,)"));
+    TEST_ASSERT_TRUE(contains(events.front().data_json, R"("calibration_result":"running")"));
+    TEST_ASSERT_TRUE(contains(events.front().data_json, R"("enabled":true)"));
+    TEST_ASSERT_TRUE(contains(events[1].data_json, R"("calibration_id":7,)"));
+    TEST_ASSERT_TRUE(contains(events[1].data_json, disarm ? R"("calibration_result":"cancelled")"
+                                                       : R"("calibration_result":"success")"));
+    for (size_t i = 2U; i < events.size(); ++i) {
+      TEST_ASSERT_TRUE(contains(events[i].data_json, R"("calibration_id":8,)"));
+      TEST_ASSERT_TRUE(contains(events[i].data_json, R"("calibration_reason":"manual")"));
+      TEST_ASSERT_TRUE(contains(events[i].data_json, R"("calibration_result":"running")"));
+    }
+    const auto live = service.emit_request(DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
+    TEST_ASSERT_EQUAL_STRING(events.back().data_json.c_str(), live.c_str());
+    TEST_ASSERT_TRUE(RuntimeGuestAccess::set_observer(nullptr));
   }
 }
 
@@ -775,6 +868,7 @@ int process(void) {
   RUN_TEST(test_raw_capture_reports_paused_sensing);
   RUN_TEST(test_guest_bridge_needs_a_set_up_runtime);
   RUN_TEST(test_sensing_reports_the_same_calibration_on_reads_and_events);
+  RUN_TEST(test_guest_events_keep_the_cycle_and_configuration_seen_by_the_owner);
   RUN_TEST(test_guest_threshold_acknowledgement_distinguishes_small_values_from_zero);
   RUN_TEST(test_guest_bridge_leaves_changes_to_the_owner_and_answers_after_it);
   RUN_TEST(test_guest_bridge_reports_a_change_the_owner_did_not_apply);
