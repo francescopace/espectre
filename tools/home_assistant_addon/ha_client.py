@@ -29,6 +29,7 @@ TRAFFIC_SOURCE_MODES = {"ping", "dns", "dns_tcp"}
 # Integration-owned identifiers, not user-editable entity IDs or display names.
 # The native ESPHome `espectre` component has no default names, so its config keys count too.
 ENTITY_ROLES = {
+    "wifi_band_mode": ("select", ("wifi_band_mode", "wi_fi_band_mode", "band_mode")),
     "sensing": ("switch", ("sensing", "sensing_switch", "sensing_enabled")),
     "raw_target": ("text", ("traffic_generator_target_mac", "wi_fi_raw_destination", "wifi_raw_destination",
                             "traffic_generator_target_mac_text", "csi_traffic_target_mac")),
@@ -50,6 +51,7 @@ ENTITY_ROLES = {
     "calibrate": ("button", ("recalibrate", "recalibrate_button")),
     "calibrating": ("binary_sensor", ("calibration_active", "calibration_active_sensor")),
 }
+WIFI_BANDS = {"auto": "Auto", "2g": "2.4 GHz", "5g": "5 GHz"}
 SENSING_OPTIONS = {"detector": ("lightweight", "high_accuracy"), "csi_sample_spacing": ("half_slot", "distinct")}
 
 
@@ -104,6 +106,11 @@ def entity_role(entity, attributes):
         esphome_name = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
     for role, (expected_domain, suffixes) in ENTITY_ROLES.items():
         if domain != expected_domain:
+            continue
+        if role == "wifi_band_mode" and platform == "mqtt":
+            # Other selects can also end in "band_mode" (for example Zigbee or cellular).
+            if unique_id.endswith("_wifi_band_mode"):
+                return role
             continue
         if platform == "mqtt" and unique_id.endswith(tuple("_" + suffix for suffix in suffixes)):
             return role
@@ -207,6 +214,61 @@ def device_chip(device):
     return "ESP32" if chips and not variants else None
 
 
+def band_control(device, roles, states, fields):
+    """Match only the integration-owned select on the sensor's own integration."""
+    entity = roles.get("wifi_band_mode")
+    if (not entity or device.get("disabled_by") or device_chip(device) not in (None, "ESP32", "ESP32-C5")
+            or entity.get("platform") != roles.get("source", {}).get("platform")
+            or entity.get("entity_category") != "config"
+            or select_options(entity, states) != set(WIFI_BANDS.values())):
+        return None
+    value = fields["wifi_band_mode"]["value"]
+    if value not in WIFI_BANDS.values():
+        return None
+    control = {"value": value, "options": list(WIFI_BANDS.values())}
+    if entity["platform"] == "mqtt":
+        attrs = states[entity["entity_id"]]["attributes"]
+        # The select and its JSON attributes can arrive as separate HA events.
+        identity = attrs.get("band_change_id")
+        if (type(identity) is not int or identity < 0 or attrs.get("connected") is not True
+                or WIFI_BANDS.get(str(attrs.get("band_policy"))) != value):
+            return None
+        control.update(change_id=identity, result=attrs.get("band_change_result"),
+                       band=WIFI_BANDS.get(str(attrs.get("band"))), channel=attrs.get("channel"),
+                       bssid=mac_address(attrs.get("bssid")))
+    return control
+
+
+def confirmed_band(row, previous, disconnected):
+    """Return the selection observed on a fresh connection, ignoring early select echoes."""
+    if not row or not row["can_control"] or not (control := row.get("band_control")):
+        return None
+    if row["platform"] == "mqtt":
+        # A retained snapshot can describe an earlier connection.
+        if not control["change_id"] or control["change_id"] == previous["change_id"]:
+            return None
+        if control["result"] == "failed":
+            raise HomeAssistantError("The sensor could not complete the Wi-Fi band change.")
+        if control["result"] not in ("applied", "rolled_back"):
+            return None
+        actual = control["band"]
+        channel_band = band_from_channel(control["channel"])
+        if not actual or actual == "Auto" or (channel_band and actual != channel_band):
+            return None
+    else:
+        channel = row["fields"]["channel"]
+        if channel["status"] == "unavailable":
+            return None
+        actual = band_from_channel(channel["value"])
+        # A fast reassociation may finish before HA marks the device unavailable.
+        old = band_from_channel(previous.get("channel"))
+        if not disconnected and not (old and actual and old != actual):
+            return None
+    if not actual or control["value"] in ("Auto", actual):
+        return control["value"]
+    return None
+
+
 def wifi_channel(value):
     """HA sensor states can report an integer channel as a decimal string."""
     if isinstance(value, bool):
@@ -301,6 +363,7 @@ def build_inventory(devices, entities, state_list):
             "ip_address": device_ip(device),
             "chip": device_chip(device), "platform": roles.get("source", {}).get("platform"),
             "uptime": uptime_seconds(fields["uptime"], states),
+            "band_control": band_control(device, roles, states, fields),
             "fields": fields, "can_control": reason is None, "reason": reason,
             "can_refresh": can_refresh, "modes": modes, "sensing_controls": controls,
             "raw_target": raw_target, "can_target": raw_target is not None, "can_reset_raw_target": can_reset_raw_target,
@@ -618,11 +681,15 @@ class HomeAssistant:
             stale_state = state if confirmed_value(entity, state["state"], previous) else None
             await self.write_entity(connection, entity, previous, stale_state=stale_state)
 
-    async def write_entity(self, connection, entity, expected, *, stale_state=None):
+    @staticmethod
+    async def call_entity(connection, entity, expected):
         domain = entity.partition(".")[0]
         service, key = {"text": ("set_value", "value"), "select": ("select_option", "option")}[domain]
         await connection.command("call_service", domain=domain, service=service,
                                  target={"entity_id": entity}, service_data={key: expected})
+
+    async def write_entity(self, connection, entity, expected, *, stale_state=None):
+        await self.call_entity(connection, entity, expected)
         deadline = asyncio.get_running_loop().time() + self.confirmation_timeout
         while True:
             states = await connection.command("get_states")
@@ -635,6 +702,65 @@ class HomeAssistant:
             if asyncio.get_running_loop().time() >= deadline:
                 raise HomeAssistantError(f"The sensor did not confirm {expected}.")
             await asyncio.sleep(0.25)
+
+    async def change_band(self, node, value):
+        """Use a short-lived observer per sensor, subscribed before sending a single write."""
+        async with self.connect() as connection:
+            await connection.command("subscribe_events", event_type="state_changed")
+            devices, entities, snapshot = await connection.registry_snapshot()
+            devices = [d for d in devices if d["id"] == node["id"]]
+            entities = [e for e in entities if e.get("device_id") == node["id"]]
+            tracked = {e["entity_id"] for e in entities}
+            states = {s["entity_id"]: s for s in snapshot if s["entity_id"] in tracked}
+
+            def current():
+                return next(iter(build_inventory(devices, entities, list(states.values()))), None)
+
+            row = current()
+            if (not row or not row["can_control"] or row["platform"] != node["platform"]
+                    or not (previous := row["band_control"]) or value not in previous["options"]
+                    or previous["value"] != node["band_control"]["value"] or previous.get("result") == "pending"
+                    or previous.get("change_id") != node["band_control"].get("change_id")):
+                raise HomeAssistantError("Wi-Fi band control changed or became unavailable.")
+            if value == previous["value"]:
+                return value
+            if row["platform"] == "esphome":
+                previous = {**previous, "channel": row["fields"]["channel"]["value"]}
+            band_id = row["fields"]["wifi_band_mode"]["entity_id"]
+            source_id = row["fields"]["source"]["entity_id"]
+            channel_id = row["fields"]["channel"].get("entity_id")
+            observed = {band_id, source_id, channel_id}
+            disconnected = False
+            # Ignore events queued while obtaining the snapshot.
+            while not connection.events.empty():
+                if connection.events.get_nowait() is None:
+                    raise HomeAssistantError("Home Assistant connection closed.")
+            await self.call_entity(connection, band_id, value)
+            # Other entities can return first. Never pair a new channel with the
+            # old selection cached before the service call.
+            states[band_id] = {**states[band_id], "state": "unknown"}
+            while True:
+                event = await connection.events.get()
+                if event is None:
+                    raise HomeAssistantError("Home Assistant connection closed.")
+                data = event.get("data", {})
+                key = data.get("entity_id")
+                if key not in tracked or key not in observed:
+                    continue
+                new = data.get("new_state") or {}
+                old = states.get(key, {})
+                if new.get("last_updated") and new["last_updated"] < old.get("last_updated", ""):
+                    continue
+                states[key] = new or {"entity_id": key}
+                if key in (band_id, source_id) and new.get("state") in (None, "unavailable"):
+                    disconnected = True
+                # wifi_info can lose and reacquire a channel without the API
+                # session closing, including when Auto keeps the same band.
+                if (row["platform"] == "esphome" and key == channel_id
+                        and band_from_channel(old.get("state")) and new.get("state") in UNAVAILABLE):
+                    disconnected = True
+                if selected := confirmed_band(current(), previous, disconnected):
+                    return selected
 
     async def set_control(self, device_id, key, value, *, remember=None):
         async with self.connect() as connection:

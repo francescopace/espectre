@@ -49,6 +49,25 @@ void connect(EspIdfMqttTransport &transport) {
   TEST_ASSERT_TRUE(transport.connected());
 }
 
+void test_retained_command_flag_survives_fragmentation_and_is_scoped_to_delivery() {
+  mqtt_client_mock_reset();
+  EspIdfMqttTransport transport;
+  TEST_ASSERT_TRUE(transport.setup(config()));
+  connect(transport);
+  const std::string topic = espectre_topic(config(), "commands/request");
+  int received = 0;
+  transport.set_command_callback([&](const std::string &) {
+    TEST_ASSERT_EQUAL(received == 0, transport.command_retained());
+    ++received;
+  });
+  mqtt_client_mock_emit(MQTT_EVENT_DATA, topic.c_str(), "abc", 6, 0, 1);
+  mqtt_client_mock_emit(MQTT_EVENT_DATA, nullptr, "def", 6, 3);
+  mqtt_client_mock_emit(MQTT_EVENT_DATA, topic.c_str(), "live", 4, 0);
+  transport.loop();
+  TEST_ASSERT_EQUAL(2, received);
+  TEST_ASSERT_FALSE(transport.command_retained());
+}
+
 void test_receive_storage_failure_shutdown_and_fragmented_recovery() {
   mqtt_client_mock_reset();
   TEST_ASSERT_TRUE(sizeof(EspIdfMqttTransport) < 2048U);
@@ -390,6 +409,7 @@ void test_rejected_setup_preserves_the_previous_client() {
 
 int main() {
   espectre::test::begin_suite();
+  RUN_TEST(test_retained_command_flag_survives_fragmentation_and_is_scoped_to_delivery);
   RUN_TEST(test_receive_storage_failure_shutdown_and_fragmented_recovery);
   RUN_TEST(test_topicless_fragments_require_an_uninterrupted_command);
   RUN_TEST(test_client_is_destroyed_once_on_scope_exit);

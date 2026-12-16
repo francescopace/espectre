@@ -119,6 +119,30 @@ std::string build_sensing_switch_payload(const FrontendHaMqttSettings &settings,
   return out;
 }
 
+std::string build_wifi_band_discovery_payload(const FrontendHaMqttSettings &settings,
+                                              const EspectreDeviceInfo &info, const std::string &object_id) {
+  std::string out = "{";
+  append_json_pair(&out, "name", "WiFi Band Mode", true);
+  append_json_pair(&out, "unique_id", object_id.c_str());
+  append_json_pair(&out, "object_id", object_id.c_str());
+  append_json_pair(&out, "entity_category", "config");
+  append_json_raw_pair(&out, "options", "[\"Auto\",\"2.4 GHz\",\"5 GHz\"]");
+  append_json_pair(&out, "state_topic", settings.wifi_state_topic.c_str());
+  append_json_pair(&out, "json_attributes_topic", settings.wifi_state_topic.c_str());
+  append_json_pair(&out, "value_template",
+                   "{{ {'auto': 'Auto', '2g': '2.4 GHz', '5g': '5 GHz'}[value_json.band_policy] }}");
+  append_json_pair(&out, "command_topic", settings.command_request_topic.c_str());
+  append_json_pair(&out, "command_template",
+                   "{{ {'command_id': 'ha-band-' ~ now().strftime('%Y%m%d%H%M%S%f'), "
+                   "'command': 'set_wifi_band', 'band_policy': "
+                   "{'Auto': 'auto', '2.4 GHz': '2g', '5 GHz': '5g'}[value]} | to_json }}");
+  append_json_raw_pair(&out, "retain", "false");
+  append_discovery_availability(&out, settings);
+  append_discovery_device(&out, settings, info);
+  out.push_back('}');
+  return out;
+}
+
 std::string build_traffic_target_discovery_payload(const FrontendHaMqttSettings &settings,
                                                    const EspectreDeviceInfo &info, const std::string &object_id) {
   std::string out = "{";
@@ -539,6 +563,12 @@ bool build_frontend_ha_discovery_message(
     const bool writable = settings.profile_allows_wifi_raw && settings.supports_traffic_target_mac;
     *message = {build_discovery_topic("text", settings.discovery_prefix, id),
                 writable ? build_traffic_target_discovery_payload(settings, info, id) : ""};
+    return true;
+  }
+  if (!settings.wifi_state_topic.empty() && !settings.command_request_topic.empty() && index-- == 0U) {
+    const std::string id = settings.ha_object_prefix + "_wifi_band_mode";
+    *message = {build_discovery_topic("select", settings.discovery_prefix, id),
+                build_wifi_band_discovery_payload(settings, info, id)};
     return true;
   }
   if (supports_csi_sample_spacing) {

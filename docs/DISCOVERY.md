@@ -56,6 +56,12 @@ The service is published only while the device has an IPv4 address. It is withdr
 - **ESPHome** uses the node’s existing mDNS host name. Enabling Direct HTTP leaves its YAML name and entity IDs unchanged.
 - **Matter** publishes the service only after commissioning. Removing the last fabric removes it and stops Direct HTTP.
 
+## Home Assistant band selector
+
+On Native ESP32-C5, Home Assistant MQTT Discovery announces the **WiFi Band Mode** configuration select with a unique ID ending in `_wifi_band_mode`. ESPectre Manager matches the select on the sensor’s own integration and device. Renaming an entity ID does not change its registry identity. The select uses confirmed [Wi-Fi state](API.md#wifi) and the [band command](API.md#temporary-wi-fi-band-selection). A new `band_change_id` and a matching result distinguish a completed change from an old retained snapshot.
+
+The built-in ESPHome Wi-Fi select uses the ESPHome integration. It may show the requested mode before reconnection and does not advertise Native’s rollback. The mDNS TXT layout stays unchanged for both integrations. Refresh the device address and associated access point after a network change.
+
 ## Browser bootstrap
 
 A web page cannot browse DNS-SD. The portal makes two searches and combines the devices it finds. For each search it resolves a special host name and asks the responding device to browse for peers. The same device may handle both searches. Each attempt uses a new random name (96 bits from Web Crypto, as 24 lowercase hexadecimal characters).

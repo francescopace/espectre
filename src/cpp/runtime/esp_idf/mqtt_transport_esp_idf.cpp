@@ -243,7 +243,10 @@ void EspIdfMqttTransport::handle_event_(esp_mqtt_event_handle_t event) {
     case MQTT_EVENT_DATA: {
       if (receive_storage_ == nullptr) break;
       auto &assembler = receive_storage_->assembler;
-      if (event->current_data_offset == 0) assembler.reset();
+      if (event->current_data_offset == 0) {
+        assembler.reset();
+        receive_storage_->retained = event->retain;
+      }
       if (event->data == nullptr || event->data_len <= 0 || event->current_data_offset < 0) {
         assembler.reset();
         break;
@@ -258,7 +261,8 @@ void EspIdfMqttTransport::handle_event_(esp_mqtt_event_handle_t event) {
                                              static_cast<size_t>(event->current_data_offset));
         if (result == MqttPayloadAssembler::Result::COMPLETE) {
           const std::string_view payload = assembler.payload();
-          (void)enqueue_message_(command_topic_.data(), command_topic_.size(), payload.data(), payload.size());
+          (void)enqueue_message_(command_topic_.data(), command_topic_.size(), payload.data(), payload.size(),
+                                 receive_storage_->retained);
           assembler.reset();
         } else if (result == MqttPayloadAssembler::Result::INVALID) {
           ESPECTRE_LOGW(TAG, "Rejected invalid or oversized MQTT command payload");
@@ -283,7 +287,8 @@ void EspIdfMqttTransport::handle_event_(esp_mqtt_event_handle_t event) {
 bool EspIdfMqttTransport::enqueue_message_(const char *topic,
                                            size_t topic_len,
                                            const char *payload,
-                                           size_t payload_len) {
+                                           size_t payload_len,
+                                           bool retained) {
   if (receive_storage_ == nullptr || topic == nullptr || payload == nullptr || topic_len == 0U ||
       topic_len >= PendingMessage{}.topic.size() ||
       payload_len > MqttPayloadAssembler::MAX_PAYLOAD_SIZE) {
@@ -304,6 +309,7 @@ bool EspIdfMqttTransport::enqueue_message_(const char *topic,
   message.payload[payload_len] = '\0';
   message.topic_len = static_cast<uint16_t>(topic_len);
   message.payload_len = static_cast<uint16_t>(payload_len);
+  message.retained = retained;
   if (!ready_message_slots_.post(slot_index)) {
     (void)free_message_slots_.post(slot_index);
     dropped_messages_.fetch_add(1U, std::memory_order_relaxed);
@@ -327,7 +333,9 @@ void EspIdfMqttTransport::dispatch_message_(const PendingMessage &message) {
   const std::string payload(message.payload.data(), message.payload_len);
   if (topic == command_topic_) {
     if (command_callback_) {
+      dispatching_retained_ = message.retained;
       command_callback_(payload);
+      dispatching_retained_ = false;
     }
     return;
   }

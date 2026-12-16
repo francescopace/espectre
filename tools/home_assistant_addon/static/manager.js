@@ -24,6 +24,9 @@
   let model = null, picked = null, editing = false, loading = false, drag = null, suppress = false;
   let elements = new Map(), latest = null, sequence = 0, refreshed = 0;
   const dashboards = new Map();
+  const bandDrafts = new Map();
+  const reconnecting = n => n?.band_change?.status === "reconnecting";
+  const busy = id => reconnecting(model?.nodes.find(n => n.id === id));
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let motionWires = [], animation = 0;
   const el = (tag, text) => {
@@ -98,7 +101,7 @@
                 Math.floor(uptime % 3600 / 60) + "m"
       ],
       [n.ip_address ? "IP address" : "Last known IP address", n.ip_address || n.last_ip], ["MAC address", n.mac], ["Chip", n.chip],
-      ["Wi-Fi network", n.ssid], ["Wi-Fi band", n.band], ["Wi-Fi channel", n.channel],
+      ["Wi-Fi network", n.ssid], ["Connected band", n.band], ["Wi-Fi channel", n.channel],
       ["Access point", n.bssid],
       ["Receiver multicast group", n.kind === "sensor" ? n.group ?? "Unknown" : null],
       ["Sent", measurement("traffic", "pkt/s")], ["Received", measurement("traffic_rx", "pkt/s")],
@@ -108,8 +111,10 @@
       ["Wi-Fi signal", measurement("rssi", "dBm")]
     ]));
     const rawWarning = rawCsiWarning(n);
-    if (rawWarning) {
-      const hint = el("p", rawWarning + ". " + rawCsiHint);
+    const coverage = field(r, "occupancy");
+    if (rawWarning || (n.band_change?.status === "reconnected" && Number.isFinite(coverage) && coverage < 70)) {
+      const hint = el("p", rawWarning ? rawWarning + ". " + rawCsiHint :
+          "Wi-Fi reconnected, but sensing coverage is below 70%. Check the traffic source and path.");
       hint.className = "csi-warning";
       section.append(hint);
     }
@@ -188,11 +193,80 @@
     body.append(form);
   }
   function pathAction(from, to, mode) {
+    if (busy(from) || busy(to))
+      return null;
     if (model.choices[from]?.[to])
       return {action: "path", id: from, peer: to, ...(mode ? {mode} : {})};
     if (model.choices[to]?.[from])
       return {action: "path", id: to, peer: from, ...(mode ? {mode} : {})};
     return null;
+  }
+  function bandWarning(n, target) {
+    if (target === "Auto")
+      return "";
+    const peers = new Set(model.edges.filter(e => e.mode === "wifi_raw" && e.to === n.id).map(e => e.from));
+    const conflicts = [];
+    for (const peer of [...model.nodes, ...model.inventory]) {
+      const fixedTarget = n.mode === "wifi_raw" && n.raw_target && n.raw_target === peer.mac;
+      if (!fixedTarget && !peers.has(peer.id))
+        continue;
+      const band = peer.band || (peer.channel && (peer.channel <= 14 ? "2.4 GHz" : "5 GHz"));
+      if (band && target !== band && !conflicts.includes(peer.name))
+        conflicts.push(peer.name);
+    }
+    return conflicts.length ?
+        "Wi-Fi Raw will no longer share a band with " + conflicts.join(", ") + ". The destination will stay unchanged." : "";
+  }
+  function bandControls(n) {
+    const control = n.band_control, state = n.band_change;
+    const pending = reconnecting(n);
+    const draft = bandDrafts.get(n.id);
+    if (control) {
+      const editable = n.can_control && !model.inventory_error && !pending && control.result !== "pending";
+      select("Wi-Fi Band", control.options.map(v => [v, v]), pending ? state.requested : draft ?? control.value,
+          editable ? value => {
+            if (value === control.value)
+              bandDrafts.delete(n.id);
+            else
+              bandDrafts.set(n.id, value);
+            inspector();
+          } : null);
+      if (editable && draft && draft !== control.value) {
+        const warning = bandWarning(n, draft);
+        if (warning) {
+          const note = el("p", warning);
+          note.className = "csi-warning";
+          body.append(note);
+        }
+        body.append(el("small", "Changing bands reconnects Wi-Fi. If the selected band is unavailable, you may need to restart the sensor."));
+        const actions = el("div");
+        actions.className = "band-actions";
+        actions.append(button("Apply", () => {
+          bandDrafts.delete(n.id);
+          change({action: "sensing", id: n.id, setting: "wifi_band_mode", value: draft});
+        }), button("Cancel", () => {
+          bandDrafts.delete(n.id);
+          inspector();
+        }));
+        body.append(actions);
+        return;
+      }
+    }
+    if (!state)
+      return;
+    const note = el("small");
+    note.setAttribute("role", "status");
+    if (pending) {
+      note.textContent = "Reconnecting…";
+    } else if (state.status === "reconnected") {
+      note.textContent = "Reconnected with " + state.selected + " selected.";
+      if (state.selected !== state.requested)
+        note.textContent += " The requested setting was " + state.requested + ".";
+    } else {
+      note.textContent = (state.status === "timeout" ? "Reconnection timed out. " : "Band change unconfirmed. ") +
+          "Check the sensor’s connection and Wi-Fi band. If it stays offline, restart it to restore its startup setting.";
+    }
+    body.append(note);
   }
   function dashboardControls(deviceId) {
     const group = el("div");
@@ -263,7 +337,7 @@
         b.checked = model.members.includes(recipient.id);
         const removeOnly = b.checked && (recipient.kind === "address" ||
             recipient.mode !== "external" || !recipient.can_control);
-        b.disabled = editing || (!removeOnly && !model.choices[recipient.id]?.ha);
+        b.disabled = editing || busy(recipient.id) || (!removeOnly && !model.choices[recipient.id]?.ha);
         b.onchange = () => change(removeOnly
             ? {action: "remove_ip", id: recipient.id}
             : {action: b.checked ? "path" : "detach", id: recipient.id, peer: "ha"});
@@ -342,9 +416,10 @@
       select(
           "Protocol", (modes?.length ? modes : [m]).map(id => [id, labels[id] ?? id]), m,
           n.can_control && modes?.length > 1 ? v => change(pathAction(n.id, peer, v)) : null);
+    bandControls(n);
     if (n.chip === "ESP32-C6")
       body.append(el("small", "ESP32-C6 supports Wi-Fi Raw in receive mode only."));
-    const controls = n.sensing_controls;
+    const controls = sample(n).sensing_controls ?? n.sensing_controls;
     if (!controls)
       return;
     const settings = {detector: ["Detector", {lightweight: "Lightweight", high_accuracy: "High Accuracy"}],
@@ -375,6 +450,10 @@
       if (low)
         span.className = "low";
       box.append(span);
+    }
+    if (reconnecting(n)) {
+      box.append(el("b", "Reconnecting…"));
+      return;
     }
     if (mode)
       row("Mode", labels[mode] ?? mode);
@@ -635,7 +714,9 @@
       if (payload.setting === "calibrate" && previous && latest.get(payload.id) === previous)
         latest.set(payload.id, {...previous, sensing_controls: {...previous.sensing_controls, calibrating: true}});
       refreshed = Date.now();
-      if (payload.action === "reset_raw_target")
+      if (payload.setting === "wifi_band_mode")
+        say("");
+      else if (payload.action === "reset_raw_target")
         say("Wi-Fi Raw destination confirmed: auto (associated access point).");
       else
         say(payload.setting === "calibrate" ? "Calibration requested. Keep the sensing path still." : "Settings updated.");
@@ -784,7 +865,7 @@
     }
   };
   window.setInterval(() => {
-    if (Date.now() - refreshed >= (model?.enriching ? 1000 : 20000))
+    if (Date.now() - refreshed >= (model?.enriching || model?.nodes.some(reconnecting) ? 1000 : 20000))
       refresh();
   }, 1000);
   new ResizeObserver(draw).observe(canvas);

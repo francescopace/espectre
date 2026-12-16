@@ -73,7 +73,8 @@ FrontendCommandResult FrontendCommandEngine::execute(
 
   if (context.origin == FrontendCommandOrigin::MQTT &&
       command.command != "update_device" && command.command != "update_sensing" &&
-      command.command != "recalibrate" && command.command != "read_diagnostics") {
+      command.command != "recalibrate" && command.command != "read_diagnostics" &&
+      command.command != "set_wifi_band") {
     return reject("forbidden", "command is not available over MQTT");
   }
 
@@ -115,6 +116,16 @@ FrontendCommandResult FrontendCommandEngine::execute(
     if (result.message.empty()) {
       result.message = result.accepted ? "device label updated" : "device label rejected";
     }
+    return result;
+  }
+
+  if (command.command == "set_wifi_band") {
+    if (!supports(EspectreDirectMethod::SET_WIFI_BAND) || !wifi_bssid_callback) {
+      return reject("unsupported", "Wi-Fi band selection is unavailable");
+    }
+    result.accepted = wifi_bssid_callback(command, &result.message);
+    result.code = result.accepted ? "ok" : "unavailable";
+    if (result.accepted) result.changes = FrontendCommandChange::WIFI;
     return result;
   }
 

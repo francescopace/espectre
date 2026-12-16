@@ -2,7 +2,7 @@
 
 The ESPHome frontend gives Home Assistant users motion detection as ESPHome entities. Sensing comes from the [`espectre` component built into ESPHome](https://esphome.io/components/espectre/). This repository adds the `espectre_direct` add-on for the browser tools and the CLI, the example configurations, and the official images. For installation, placement, and the first detection check, start with the [setup guide](../../../../docs/SETUP.md).
 
-The examples for ESP32, S2, S3, C3, and C5 need ESPHome 2026.12 or later. The C6 example also supports 2026.11. The external component that earlier releases loaded from this repository is gone; see [moving from the external component](#moving-from-the-external-component).
+All examples require ESPHome 2026.12.0 or later. The external component that earlier releases loaded from this repository is gone; see [moving from the external component](#moving-from-the-external-component).
 
 ## Getting started
 
@@ -58,17 +58,37 @@ The profile cannot be changed from Home Assistant or Direct. The `wifi_raw` sour
 
 In the examples, the diagnostic sensors update only when you press `Refresh Diagnostics`. Direct also reports performance, memory, and detector timing; see [API diagnostics](../../../../docs/API.md#diagnostics). To read the rates, see [check the sensing input](../../../../docs/TROUBLESHOOTING.md#check-the-sensing-input).
 
+### Wi-Fi band on ESP32-C5
+
+In ESPectre Manager, open the C5 sensor and choose **Wi-Fi Band**. The Home Assistant entity is **WiFi Band Mode**. **Auto** lets Wi-Fi choose the band. **2.4 GHz** and **5 GHz** restrict the radio to that band. **WiFi Channel** shows the current connection, and **WiFi BSSID** identifies the connected access point. Pinning a BSSID restricts which access point can be used, so check that it broadcasts on the requested band.
+
+The C5 image and repository CLI include the selector when ESPHome provides it (2027.1+). To enable it in an adopted C5 example, set `enable_wifi_band_mode: true` under `substitutions:`. Leave it off on ESPHome 2026.12. In your own ESPHome 2027.1+ configuration, add the following entities and leave `wifi.band_mode` unset or set it to `AUTO`.
+
+```yaml
+select:
+  - platform: wifi
+    band_mode:
+      name: WiFi Band Mode
+sensor:
+  - platform: wifi_info
+    channel:
+      name: WiFi Channel
+text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: WiFi BSSID
+```
+
+Changing bands restarts the radio. ESPHome can publish the selected mode before reconnecting. Check the actual channel once the device is online. If it cannot reconnect, recovery depends on the configured fallback AP and `wifi.reboot_timeout`. Rebooting restores **Auto**. Only Native has a 60-second rollback. For Wi-Fi Raw, verify that the [destination](#internal-traffic-generator) still shares the sensor’s band and channel.
+
+To fix the band in YAML instead, omit the selector (set `enable_wifi_band_mode: false` in the C5 example) and set `wifi.band_mode` to `2.4GHz` or `5GHz`. Other supported chips use 2.4 GHz.
+
 ### Detection profile selection
 
 ```yaml
-wifi:
-  band_mode: AUTO  # ESP32-C5 only; optional because AUTO is the default
-
 espectre:
   detection_algorithm: lightweight  # or high_accuracy
 ```
-
-On ESP32-C5, `wifi.band_mode` accepts `2.4GHz`, `5GHz`, or `AUTO` (default). Other chips use 2.4 GHz.
 
 `detection_algorithm` is only the starting profile. The `Detection Profile` select changes it live and remembers the choice. Switching to Lightweight starts a calibration, shown by `Calibration Active`. See [detection profile](../../../../docs/TROUBLESHOOTING.md#detection-profile) to choose.
 
@@ -101,6 +121,9 @@ At boot, the threshold starts from the selected profile's SDK default: High Accu
 | `sensor`, `diagnostics`, `csi_missing_slot_rate` | `CSI Missing Slot Rate` | Missing detector slots per second |
 | `sensor`, `diagnostics`, `csi_excess_rate` | `CSI Excess Rate` | Non-selected same-slot candidates per second, including candidates replaced by one nearer the slot center |
 | `sensor`, `diagnostics`, `csi_occupancy` | `CSI Temporal Occupancy` | Valid-slot occupancy of the active detector window |
+| `select` (`wifi`), `band_mode` | `WiFi Band Mode` | Temporary band preference on ESP32-C5 with ESPHome 2027.1+ |
+| `sensor` (`wifi_info`), `channel` | `WiFi Channel` | Current Wi-Fi channel on ESP32-C5 |
+| `text_sensor` (`wifi_info`), `bssid` | `WiFi BSSID` | MAC address of the connected access point |
 | `sensor` (`wifi_signal`) | `WiFi RSSI` | Current associated Wi-Fi RSSI |
 
 The names match the entities of earlier ESPectre images, so dashboards and automations keep working after an update.
@@ -172,7 +195,7 @@ In [ESPectre Manager](https://espectre.dev/guides/home-assistant/#ha-dashboard),
 
 For [manual setup](https://espectre.dev/guides/home-assistant/#ha-manual), paste the [same YAML template](../../../../tools/home_assistant_addon/home-assistant-dashboard.yaml) into the raw configuration editor of a new, empty dashboard. Match each entity ID to **Settings → Devices & services → Entities** and remove missing rows before saving. Official images add a MAC suffix, and a name clash can add a suffix such as `_2`.
 
-For the official ESPHome examples, replace the template’s `csi_admitted_rate` and `wifi_channel` rows with `csi_accepted_rate` and `csi_temporal_occupancy`, respectively. The accepted rate counts samples before temporal admission.
+For the official ESPHome examples, replace the template’s `csi_admitted_rate` row with `csi_accepted_rate`, which counts samples before temporal admission. Keep `wifi_channel` on ESP32-C5. On other chips, replace it with `csi_temporal_occupancy`.
 
 ## Traffic configuration
 
@@ -285,7 +308,7 @@ Scanning for access points and setting or clearing a BSSID pin in Device setting
 
 ### Moving from the external component
 
-Earlier ESPectre releases loaded an `espectre` component from this repository through `external_components`. ESPectre 3.3 removes it. For the 3.3 examples, use ESPHome 2026.12 or later, remove `espectre` from `external_components`, add `espectre_direct` if you use the browser tools or the CLI, and declare the entities as platforms:
+Earlier ESPectre releases loaded an `espectre` component from this repository through `external_components`. ESPectre 3.3 removes it. For the 3.3 examples, use ESPHome 2026.12.0 or later, remove `espectre` from `external_components`, add `espectre_direct` if you use the browser tools or the CLI, and declare the entities as platforms:
 
 | External component, under `espectre:` | Built-in component |
 |----------------------------------------|--------------------|
@@ -302,7 +325,7 @@ Earlier ESPectre releases loaded an `espectre` component from this repository th
 | `diagnostics_button` | A template button that updates the `diagnostics` sensors |
 | `direct_api` | The `espectre_direct` add-on |
 
-Some sensing options change name: `segmentation_window_size_ms` becomes `window_size`, `evaluation_interval_ms` becomes `evaluation_interval`, and the filter options become the `lowpass_filter` and `hampel_filter` blocks. The built-in diagnostics have no admitted, filtered, stale, or out-of-order rate, and no Wi-Fi channel. The [shared entity definitions](examples/espectre-entities.yaml) show the retained names.
+Some sensing options change name. The old `segmentation_window_size_ms` becomes `window_size`, `evaluation_interval_ms` becomes `evaluation_interval`, and the filter options become the `lowpass_filter` and `hampel_filter` blocks. The built-in diagnostics have no admitted, filtered, stale, or out-of-order rate, and no Wi-Fi channel. The C5 example gets the channel from ESPHome’s `wifi_info` sensor. The [shared entity definitions](examples/espectre-entities.yaml) show the retained names.
 
 Before upgrading from an external-component image, record the detection profile, CSI traffic source, packet spacing, and motion on/off hit counts. The built-in component stores these controls in ESPHome entity preferences and starts from the YAML defaults on the first boot. Reapply your recorded values in Home Assistant or put them in the YAML before upgrading. If you pinned an access point through Direct, record its BSSID and reapply it in Device settings after the upgrade. Move any device label to YAML. Reapply a custom raw destination through Home Assistant or Direct.
 

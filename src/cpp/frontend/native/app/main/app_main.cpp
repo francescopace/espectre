@@ -200,6 +200,9 @@ void sync_frontend_wifi_info() {
   info.channel = wifi_config.channel;
   info.has_saved_config = wifi_config.has_saved_config;
   info.band_policy = wifi_config.band_policy;
+  info.band_control = ESPECTRE_WIFI_DUAL_BAND;
+  info.band_change_id = g_wifi_provisioning.band_change_id();
+  info.band_change_result = g_wifi_provisioning.band_change_result();
   info.apply_state = espectre::wifi_provisioning_apply_state_name(g_wifi_provisioning.apply_state());
   info.apply_message = g_wifi_provisioning.apply_message();
   info.scan_pending = g_wifi_provisioning.scan_pending();
@@ -285,7 +288,7 @@ void espectre_loop_task(void *arg) {
       g_mdns_bootstrap_responder->loop();
     }
     if (g_frontend != nullptr) {
-      g_frontend->hold_pending_traffic_restart(g_wifi_manager.has_deferred_radio_work());
+      g_frontend->hold_pending_traffic_restart(g_wifi_provisioning.has_deferred_radio_work());
       g_frontend->loop();
     }
 #if CONFIG_ESPECTRE_RECOVERY_BUTTON_ENABLED

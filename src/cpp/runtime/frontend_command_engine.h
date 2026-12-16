@@ -52,7 +52,7 @@ using FrontendDetectorCallback = std::function<bool(DetectionAlgorithm algorithm
 /** Start a recalibration; false reports the `busy` result code. */
 using FrontendRecalibrateCallback = std::function<bool(std::string *message)>;
 /**
- * Handle `scan_wifi`, `set_wifi_bssid`, `clear_wifi_bssid`, or
+ * Handle `set_wifi_band`, `scan_wifi`, `set_wifi_bssid`, `clear_wifi_bssid`, or
  * `clear_wifi_credentials`, as named by `command.command`.
  */
 using FrontendWifiBssidCallback =

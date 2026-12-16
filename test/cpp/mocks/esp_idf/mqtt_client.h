@@ -45,6 +45,7 @@ typedef struct esp_mqtt_event {
   int data_len;
   int total_data_len;
   int current_data_offset;
+  int retain;
 } esp_mqtt_event_t;
 
 typedef esp_mqtt_event_t *esp_mqtt_event_handle_t;
@@ -116,7 +117,8 @@ void mqtt_client_mock_emit(esp_mqtt_event_id_t event_id,
                            const char *topic,
                            const char *data,
                            int total_data_len,
-                           int current_data_offset);
+                           int current_data_offset,
+                           int retain = 0);
 
 esp_mqtt_client_handle_t esp_mqtt_client_init(const esp_mqtt_client_config_t *config);
 esp_err_t esp_mqtt_client_register_event(esp_mqtt_client_handle_t client,

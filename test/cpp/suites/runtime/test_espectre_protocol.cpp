@@ -27,6 +27,34 @@
 
 using namespace espectre;
 
+void test_wifi_band_uses_the_same_closed_policy_set_on_direct_and_mqtt(void) {
+  for (const std::string policy : {"auto", "2g", "5g", "AUTO", "5 GHz", "", "2.4g", "5g&ssid=x"}) {
+    const bool valid = policy == "auto" || policy == "2g" || policy == "5g";
+    DirectRequest request;
+    std::string error;
+    const std::string params = "\"band_policy\":\"" + policy + "\"";
+    TEST_ASSERT_TRUE(parse_direct_http_request("PUT", "/espectre/v1/wifi/band", "{" + params + "}", &request, &error));
+    TEST_ASSERT_TRUE(request.asynchronous);
+    TEST_ASSERT_EQUAL_STRING("set_wifi_band", request.command.c_str());
+    EspectreCommand direct, mqtt;
+    TEST_ASSERT_EQUAL(valid, direct_http_request_to_command(request, &direct, &error));
+    const std::string direct_error = error;
+    TEST_ASSERT_EQUAL(valid, parse_espectre_command(
+        R"({"command_id":"test","command":"set_wifi_band",)" + params + "}", &mqtt, &error));
+    if (valid) {
+      TEST_ASSERT_EQUAL_STRING(policy.c_str(), direct.band_policy.c_str());
+      TEST_ASSERT_EQUAL_STRING(policy.c_str(), mqtt.band_policy.c_str());
+    } else {
+      TEST_ASSERT_EQUAL_STRING(direct_error.c_str(), error.c_str());
+    }
+  }
+  for (const std::string params : {"{}", R"({"band_policy":5})", R"({"band_policy":"auto","ssid":"Lab"})"}) {
+    EspectreCommand command;
+    std::string error;
+    TEST_ASSERT_FALSE(parse_espectre_command_request("invalid", "set_wifi_band", params, &command, &error));
+  }
+}
+
 void test_sensing_threshold_round_trips_through_the_command_parser(void) {
   const RuntimeConfig config;
   const auto check = [&config](float threshold) {
@@ -1750,6 +1778,7 @@ void test_sample_spacing_is_shared_by_direct_and_mqtt_and_gated_by_capability(vo
 
 int process(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_wifi_band_uses_the_same_closed_policy_set_on_direct_and_mqtt);
   RUN_TEST(test_raw_target_validation_is_shared_by_direct_and_mqtt);
   RUN_TEST(test_capability_profile_preserves_five_member_bindings);
   RUN_TEST(test_capabilities_list_motion_hit_limits_with_the_motion_hits_capability);

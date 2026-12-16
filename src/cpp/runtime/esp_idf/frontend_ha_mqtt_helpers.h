@@ -108,6 +108,8 @@ struct FrontendHaMqttSettings {
   bool profile_allows_wifi_raw{true};
   /** Maximum count for both motion hit controls, from RuntimeConfig::motion_hits_max. */
   uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
+  /** Retained Wi-Fi state for the optional station band selector. Empty disables discovery. */
+  std::string wifi_state_topic;
 };
 
 /** One retained discovery message. */

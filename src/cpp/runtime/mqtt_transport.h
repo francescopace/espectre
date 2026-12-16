@@ -117,6 +117,9 @@ class IMqttTransport {
   virtual void set_connection_callback(ConnectionCallback callback) = 0;
   /** Bounded outbound queue, drop, failure, and reconnect counters. */
   virtual MqttTransportDiagnostics diagnostics() const { return {}; }
+  /** True during delivery of a broker-replayed retained command. A transport
+   * that accepts retained requests must expose the flag from the first fragment. */
+  virtual bool command_retained() const { return false; }
 };
 
 }  // namespace espectre

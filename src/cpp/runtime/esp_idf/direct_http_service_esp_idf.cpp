@@ -144,7 +144,7 @@ bool session_id_present(const uint8_t *session_id) {
 bool conflicts_with_csi_collection(const std::string &command, const EspectreProtocolExtension *extension) {
   if (const auto *route = find_extension_route(extension, command)) return !route->allowed_during_raw_collection;
   return command == "update_sensing" || command == "recalibrate" ||
-         command == "scan_wifi" || command == "set_wifi_bssid" ||
+         command == "scan_wifi" || command == "set_wifi_band" || command == "set_wifi_bssid" ||
          command == "clear_wifi_bssid" || command == "clear_wifi_credentials";
 }
 

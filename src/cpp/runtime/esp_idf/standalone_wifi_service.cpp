@@ -378,15 +378,15 @@ void StandaloneWifiService::loop() {
   maybe_retry_connect_();
 }
 
-bool StandaloneWifiService::traffic_blocks_radio_() const {
-  return static_cast<bool>(radio_work_ready_callback_) && !radio_work_ready_callback_();
+bool StandaloneWifiService::radio_work_ready() const {
+  return !radio_work_ready_callback_ || radio_work_ready_callback_();
 }
 
 void StandaloneWifiService::service_deferred_radio_work_() {
   if (!deferred_station_update_ && !deferred_scan_) {
     return;
   }
-  if (traffic_blocks_radio_()) {
+  if (!radio_work_ready()) {
     return;
   }
   if (deferred_station_update_) {
@@ -419,7 +419,7 @@ esp_err_t StandaloneWifiService::request_scan(standalone_wifi_scan_callback_t ca
   }
   scan_callback_ = std::move(callback);
   scan_pending_ = true;
-  if (traffic_blocks_radio_()) {
+  if (!radio_work_ready()) {
     deferred_scan_ = true;
     return ESP_OK;
   }
@@ -462,19 +462,19 @@ esp_err_t StandaloneWifiService::update_station_config(const StandaloneWifiConfi
       !wifi_channel_matches_band_policy(config.channel, config.band_policy)) {
     return ESP_ERR_INVALID_ARG;
   }
-  // The lifecycle handler captures this policy during setup. A live band
-  // change would require re-registering the handler before reconnecting.
-  if (config.band_policy != config_.band_policy) {
+  const bool change_band = config.band_policy != config_.band_policy;
+  if (change_band && !ESPECTRE_WIFI_DUAL_BAND) {
     ESPECTRE_LOGE(TAG, "Cannot change the Wi-Fi band policy without restarting the Wi-Fi service");
     return ESP_ERR_INVALID_STATE;
   }
-  if (station_reconfigure_pending_ || deferred_station_update_) {
+  if (station_reconfigure_pending_ || deferred_station_update_ || (change_band && scan_pending_)) {
     ESPECTRE_LOGW(TAG, "Wi-Fi station reconfigure is already pending");
     return ESP_ERR_INVALID_STATE;
   }
 
   const bool station_connection_active =
       wifi_connect_requested_ || cached_ip_info_.ip.addr != 0U;
+  band_restart_pending_ = change_band;
   config_ = config;
   roaming_ = false;
   retained_ip_pending_ = false;
@@ -485,7 +485,7 @@ esp_err_t StandaloneWifiService::update_station_config(const StandaloneWifiConfi
   deferred_connect_fallback_pending_ = false;
   deferred_connect_fallback_deadline_us_ = 0U;
 
-  if (traffic_blocks_radio_()) {
+  if (!radio_work_ready()) {
     deferred_station_update_ = true;
     deferred_station_connection_was_active_ = station_connection_active;
     return ESP_OK;
@@ -494,6 +494,27 @@ esp_err_t StandaloneWifiService::update_station_config(const StandaloneWifiConfi
 }
 
 esp_err_t StandaloneWifiService::commit_station_update_(bool station_connection_active) {
+  if (band_restart_pending_) {
+    // A band switch only needs a fresh STA_START. Keep the driver, netif,
+    // handlers, and RAM storage alive, including when rolling back while
+    // the previous association attempt is still in flight.
+    esp_err_t err = ESP_OK;
+    if (wifi_started_) {
+      err = esp_wifi_stop();
+      if (err == ESP_OK) wifi_started_ = false;
+    }
+    if (err == ESP_OK) err = configure_station_();
+    if (err == ESP_OK) {
+      defer_connect_once_after_start_ = false;
+      err = esp_wifi_start();
+      wifi_started_ = err == ESP_OK;
+    }
+    if (err != ESP_OK) {
+      band_restart_pending_ = false;
+      ESPECTRE_LOGE(TAG, "Failed to restart Wi-Fi for band change: %s", esp_err_to_name(err));
+    }
+    return err;
+  }
   if (!wifi_started_) {
     return configure_station_();
   }
@@ -608,6 +629,7 @@ void StandaloneWifiService::shutdown() {
     station_netif_ = nullptr;
   }
   setup_complete_ = false;
+  band_restart_pending_ = false;
   station_reconfigure_pending_ = false;
   station_disconnect_pending_ = false;
   roaming_ = false;
@@ -624,6 +646,8 @@ void StandaloneWifiService::shutdown() {
 }
 
 void StandaloneWifiService::handle_wifi_started_() {
+  const bool changing_band = band_restart_pending_;
+  band_restart_pending_ = false;
   if (!has_text(config_.ssid)) {
     ESPECTRE_LOGW(TAG, "Wi-Fi SSID is empty; configure credentials in sdkconfig.wifi or at build time");
     return;
@@ -632,10 +656,20 @@ void StandaloneWifiService::handle_wifi_started_() {
   // When this service does not own the CSI lifecycle handlers, EspIdfRuntime may
   // register its STA_START policy handler after ours. Apply the radio policy
   // here before associating so set_protocol cannot abort an in-flight connect.
-  if (!config_.manage_csi_lifecycle) {
+  // An ordinary STA restart keeps the driver generation. The lifecycle
+  // handler therefore retains its original start result. Apply a new band
+  // explicitly here, before association, regardless of who owns sensing.
+  if (changing_band || !config_.manage_csi_lifecycle) {
     const esp_err_t policy_err = WiFiLifecycleManager::apply_started_csi_policy(config_.band_policy);
     if (policy_err != ESP_OK) {
       ESPECTRE_LOGW(TAG, "Failed to apply CSI Wi-Fi policy before connect: %s", esp_err_to_name(policy_err));
+      if (changing_band) {
+        // Keep stale events fenced out. A failed restore still needs the
+        // normal station retry timer once provisioning hands recovery back.
+        band_restart_pending_ = true;
+        reconnect_deadline_us_ = monotonic_now_us() + RECONNECT_DELAY_US;
+        return;
+      }
     }
   }
 
@@ -682,6 +716,7 @@ void StandaloneWifiService::handle_wifi_disconnected_(uint8_t reason) {
   wifi_connect_requested_ = false;
   deferred_connect_fallback_pending_ = false;
   deferred_connect_fallback_deadline_us_ = 0U;
+  if (band_restart_pending_) return;
   if (station_reconfigure_pending_) {
     if (station_disconnect_pending_) {
       station_disconnect_pending_ = false;
@@ -726,6 +761,9 @@ void StandaloneWifiService::maybe_restore_retained_ip_() {
 }
 
 void StandaloneWifiService::handle_lifecycle_connected_(const esp_netif_ip_info_t &ip_info) {
+  // A pre-stop address can still be queued while traffic drains. Only a
+  // GOT_IP after the band switch's STA_START verifies the new link.
+  if (band_restart_pending_) return;
   const bool duplicate = cached_ip_info_.ip.addr != 0U &&
       cached_ip_info_.ip.addr == ip_info.ip.addr &&
       cached_ip_info_.netmask.addr == ip_info.netmask.addr &&
@@ -835,6 +873,10 @@ void StandaloneWifiService::maybe_retry_connect_() {
     return;
   }
   wifi_retry_count_ = 0;
+  if (band_restart_pending_) {
+    handle_wifi_started_();
+    return;
+  }
   (void)connect_station_();
 }
 

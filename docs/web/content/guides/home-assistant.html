@@ -9,7 +9,7 @@
 
     <details class="page-toc">
       <summary>Sections</summary>
-      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#ha-traffic-generator">Read the sensing map</a><a href="#ha-before">Manager requirements</a><a href="#ha-install">Install and open the manager</a><a href="#ha-add-devices">Add devices to the map</a><a href="#ha-path">Choose a sensing path</a><a href="#ha-tv-path">Create a sensing path to a Wi-Fi TV</a><a href="#ha-check">Check reception and motion</a><a href="#ha-dashboard">Create a dashboard</a><a href="#ha-manual">Manual YAML setup</a><a href="#ha-troubleshooting">Troubleshooting</a></nav>
+      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#ha-traffic-generator">Read the sensing map</a><a href="#ha-before">Manager requirements</a><a href="#ha-install">Install and open the manager</a><a href="#ha-add-devices">Add devices to the map</a><a href="#ha-path">Choose a sensing path</a><a href="#ha-tv-path">Create a sensing path to a Wi-Fi TV</a><a href="#ha-band">Change the Wi-Fi band</a><a href="#ha-check">Check reception and motion</a><a href="#ha-dashboard">Create a dashboard</a><a href="#ha-manual">Manual YAML setup</a><a href="#ha-troubleshooting">Troubleshooting</a></nav>
     </details>
 
     <h2 id="ha-traffic-generator">Read the sensing map</h2>
@@ -84,6 +84,22 @@
     </ol>
     <p>If the TV is on the map but unavailable as a path, check its Wi-Fi MAC, band, and channel. In Home Assistant, enable the sensor’s <em>CSI Traffic Source</em> and <em>CSI Traffic Target MAC</em> entities.</p>
 
+    <h3 id="ha-band">Change the Wi-Fi band on ESP32-C5</h3>
+    <p>Select the sensor, then find <strong>Wi-Fi Band</strong> below <em>Protocol</em>. Choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em>, read the warning, and choose <strong>Apply</strong>. The control appears when Home Assistant exposes the sensor’s <em>WiFi Band Mode</em> select through Native MQTT Discovery or the <a href="/guides/esphome/#esphome-entities">built-in ESPHome Wi-Fi component</a>.</p>
+    <p><em>Auto</em> lets the radio choose. Check <strong>Connected band</strong> and <strong>Wi-Fi channel</strong> for the current link. Choosing a band leaves the access point selection to Wi-Fi. A BSSID pin restricts the connection to one access point radio and may prevent switching bands.</p>
+    <div class="multipath-sequence">
+      <figure>
+        <a href="/assets/images/guides/manager-band-native.avif?v=c0b2759d77aa" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-band-native.avif?v=c0b2759d77aa" alt="Native sensor with 2.4 GHz selected and a warning that the sensor may need a restart." width="510" height="396" loading="lazy"></a>
+        <figcaption><strong>Native</strong> restores the previous selection if Wi-Fi cannot reconnect within 60 seconds. This works even if Home Assistant or MQTT is offline. Rebooting restores the configured startup policy.</figcaption>
+      </figure>
+      <figure>
+        <a href="/assets/images/guides/manager-band-esphome.avif?v=773f5ce8c1a4" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-band-esphome.avif?v=773f5ce8c1a4" alt="ESPHome sensor with the same connection warning and a Wi-Fi Raw warning about Office TV on a different band." width="510" height="482" loading="lazy"></a>
+        <figcaption><strong>ESPHome</strong> uses its Wi-Fi recovery settings, including a fallback access point or reboot timeout if configured. There is no 60-second rollback. If the device stays offline, restart it to restore Auto.</figcaption>
+      </figure>
+    </div>
+    <p>The manager shows <em>Reconnecting…</em> for up to 90 seconds on either firmware. The select can update before Wi-Fi reconnects. When the sensor returns, the manager shows the selection it reported and flags any difference from your request. If the check times out, verify the selection and channel when the sensor is back online. The device handles recovery.</p>
+    <p>After a change, check the sensing path and allow calibration to finish. A fixed Wi-Fi Raw destination stays selected and needs the same band and channel as the sender. To follow the current access point instead, choose <em>Use Wi-Fi Raw with AP</em>. Low CSI coverage can require a different path but never triggers a band rollback.</p>
+
     <h2 id="ha-check">Check reception and motion</h2>
     <p>Select the receiving sensor. <em>Received</em> counts incoming packets per second. <em>Accepted CSI</em> counts those with valid CSI. The card’s <em>Sensing</em> percentage shows how often usable samples cover the sensing window. The card flags coverage below 70%. Once calibration finishes, walk across the path and watch <em>Movement</em> in the details and <em>Motion</em> or <em>Motion Detected</em> in Home Assistant.</p>
     <p>If <em>Accepted CSI</em> stays at zero, check the selected path. For external traffic, verify the recipient and protocol. For Wi-Fi Raw, check the peer’s band and channel. For more help, open <em>Settings → Apps → ESPectre Manager → Documentation</em> in Home Assistant and see <em>Troubleshooting</em>.</p>
@@ -97,7 +113,7 @@
         <li><strong>Choose <em>Open dashboard</em></strong><p>The dashboard appears in the sidebar for administrators. To change visibility, go to <em>Settings → Dashboards</em>.</p></li>
       </ol>
       <figure>
-        <a href="/assets/images/guides/manager-sensor.avif?v=735ae3b14c75" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-sensor.avif?v=735ae3b14c75" alt="Hall sensor selected on the map with 96% sensing coverage and the Create dashboard button in its details." width="1650" height="1170" loading="lazy"></a>
+        <a href="/assets/images/guides/manager-sensor.avif?v=dca587cfa21a" target="_blank" rel="noopener"><img src="/assets/images/guides/manager-sensor.avif?v=dca587cfa21a" alt="Hall sensor selected on the map with 96% sensing coverage and the Create dashboard button in its details. Auto is selected and the connected band is 5 GHz on channel 36." width="1860" height="1498" loading="lazy"></a>
         <figcaption>In this example, <em>Create dashboard</em> appears just below <em>Open device in Home Assistant</em> in the Hall sensor’s details.</figcaption>
       </figure>
 

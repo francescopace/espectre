@@ -4,11 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - work in progress
 
+### Wi-Fi band on ESP32-C5
+
+- Choose **Auto**, **2.4 GHz**, or **5 GHz** in ESPectre Manager 0.5.3. It shows the connected band and channel separately and warns about incompatible Wi-Fi Raw destinations.
+- Native adds a Home Assistant MQTT select and a [Direct and MQTT command](API.md#temporary-wi-fi-band-selection). A failed association restores the previous selection after 60 seconds, even without the broker.
+- Official ESPHome C5 images expose the built-in Wi-Fi selector and channel sensor. ESPHome uses its normal recovery settings. Rebooting restores Auto on ESPHome and the configured startup policy on Native.
+
 ### ESPHome
 
 - The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
 - **Breaking:** Removed the external `espectre` component, deprecated in 3.2.0.
 - Official images and examples now use ESPHome’s built-in `espectre` component with the `espectre_direct` add-on.
+- Updated ESPHome to 2027.01.
 - The examples use the SDK from the same revision as the Direct add-on. Override it with `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
 
 ### Browser tools and USB installation
@@ -33,10 +40,10 @@ All notable changes to this project will be documented in this file.
 
 ### Upgrading from 3.2.x
 
-- Use ESPHome 2026.12 or later for ESP32, S2, S3, C3, and C5. C6 also supports 2026.11.
+- Use ESPHome 2026.12.0 or later for all examples.
 - Remove `espectre` from `external_components`. Keep the top-level `espectre:` block. Load `espectre_direct` separately if you need the Direct API.
 - Before upgrading, record the detection profile, CSI traffic source, packet spacing, motion hit counts, and any BSSID pin or fixed destination. Reapply them after the first boot. The built-in component accepts 1–20 hits.
-- Update your Home Assistant dashboards. The examples drop WiFi Channel and the admitted, filtered, stale, and out-of-order CSI rates. Supported Wi-Fi Raw senders now expose **CSI Traffic Target MAC** by default.
+- Update your Home Assistant dashboards. Only the C5 examples keep WiFi Channel. All examples drop the admitted, filtered, stale, and out-of-order CSI rates. Supported Wi-Fi Raw senders now expose **CSI Traffic Target MAC** by default.
 - See the [migration guide](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) for renamed YAML options and entity mappings.
 
 ---

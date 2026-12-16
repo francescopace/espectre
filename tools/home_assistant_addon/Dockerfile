@@ -10,7 +10,7 @@ RUN python3 -c 'import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys
 
 FROM base
 
-ARG BUILD_VERSION=0.5.2
+ARG BUILD_VERSION=0.5.3
 
 LABEL \
   io.hass.arch="aarch64|amd64" \

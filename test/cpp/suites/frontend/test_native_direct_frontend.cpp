@@ -815,6 +815,10 @@ void expect_command_parity(const char *command, const char *method, const std::s
     EspectreDeviceInfo info;
     info.network.ip_address = "192.0.2.1";
     frontend.set_device_info(info);
+    NativeFrontend::WifiProvisioningInfo wifi;
+    wifi.band_control = available;
+    frontend.set_wifi_provisioning_info(wifi);
+    frontend.set_provisioning_command_callback([](const std::string &, std::string *) { return true; });
     frontend.set_device_config_change_callback(
         [available](const EspectreDeviceConfig &, bool, std::string *) { return available; });
     TEST_ASSERT_TRUE(frontend.setup());
@@ -860,6 +864,10 @@ void test_shared_commands_return_the_same_application_results(void) {
   for (bool available : {true, false}) {
     expect_command_parity("update_device", "PATCH", "device", R"({"label":"Lab \"A\""})",
                           available ? "ok" : "unavailable", available);
+    for (const char *band : {"auto", "2g", "5g"}) {
+      expect_command_parity("set_wifi_band", "PUT", "wifi/band", std::string(R"({"band_policy":")") + band + R"("})",
+                            available ? "ok" : "unsupported", available);
+    }
     expect_command_parity("update_sensing", "PATCH", "sensing", R"({"csi_sample_spacing":"distinct"})",
                           available ? "ok" : "unsupported", available);
     for (const char *channel : {"{}", R"({"channel":"preview"})", R"({"channel":"release"})",
@@ -871,6 +879,7 @@ void test_shared_commands_return_the_same_application_results(void) {
   expect_command_parity("recalibrate", "POST", "sensing/calibrations", "{}", "ok");
   expect_command_parity("recalibrate", "POST", "sensing/calibrations", R"({"enabled":false})", "invalid_params");
   expect_command_parity("update_device", "PATCH", "device", R"({"label":false})", "invalid_params");
+  expect_command_parity("set_wifi_band", "PUT", "wifi/band", R"({"band_policy":"other"})", "invalid_params");
   expect_command_parity("check_ota", "POST", "ota/checks", R"({"channel":"other"})", "invalid_params");
   expect_command_parity("start_ota", "POST", "ota/updates", R"({"channel":true})", "invalid_params");
 }
@@ -889,6 +898,7 @@ void test_generated_command_parameters_match_over_mqtt_and_direct(void) {
     const std::string channel = R"({"channel":)" + value + "}";
     expect_command_parity("check_ota", "POST", "ota/checks", channel, "invalid_params");
     expect_command_parity("start_ota", "POST", "ota/updates", channel, "invalid_params");
+    expect_command_parity("set_wifi_band", "PUT", "wifi/band", R"({"band_policy":)" + value + "}", "invalid_params");
     expect_command_parity("update_device", "PATCH", "device", R"({"label":)" + value + "}", "invalid_params");
     expect_command_parity("recalibrate", "POST", "sensing/calibrations", channel, "invalid_params");
   }

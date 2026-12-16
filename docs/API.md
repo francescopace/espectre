@@ -26,6 +26,7 @@ Direct HTTP uses TCP port `62587` by default. The ESPHome Direct add-on can use 
 | `POST` | `/sensing/calibrations` | yes | yes | yes | yes |
 | `POST` | `/wifi/scans` | yes | yes | yes | no |
 | `POST` | `/ota/checks`, `/ota/updates` | yes | no | no | no |
+| `PUT` | `/wifi/band` | ESP32-C5 | no | no | no |
 | `PUT` | `/wifi/bssid` | yes | yes | yes | no |
 | `DELETE` | `/wifi/bssid` | yes | yes | yes | no |
 | `DELETE` | `/wifi/credentials`, `/mqtt` | yes | no | no | no |
@@ -84,6 +85,8 @@ Mutations return a result object:
 | `resources` | array of strings | Resource names accepted by `GET`, without the base path |
 | `operations` | array of objects | Supported operations as `{name, method, path}`. `update_sensing` also has `fields`, the sensing fields the device accepts |
 | `events` | array of strings | Event names published by this frontend |
+| `features.wifi_band` | boolean, optional | Supports `set_wifi_band`. Check the advertised operation before sending a request. |
+| `features.band_rollback`, `features.band_rollback_seconds` | boolean, integer, optional | Local recovery and its association timeout in seconds. Native on ESP32-C5 reports `true` and `60`. Absence gives no rollback guarantee. |
 | `features.csi` | boolean | Whether `GET /csi` is available |
 | `features.traffic_generator_target_mac` | boolean, optional | Whether `update_sensing` accepts a raw destination MAC; absent means unsupported |
 | `features.csi_sample_spacing` | boolean, optional | Whether `update_sensing` accepts `csi_sample_spacing`; absent means unsupported |
@@ -128,6 +131,15 @@ During CSI collection, `mode` is `csi_collection`, `ready` is false, and `derive
 The Direct resource contains `configured`, `connected`, `ssid`, `bssid`, `band`, `channel`, and `rssi_dbm`. `band` is `2g`, `5g`, or empty when unknown. Unknown RSSI is `null`. Native, Matter, and SDK frontends that report pin status, including the ESPHome Direct add-on with pin support, also return `pinned_bssid`, `apply_state`, and `apply_message`. An empty `pinned_bssid` means automatic AP selection, even when `bssid` identifies the connected AP. Native also returns `ip`. The station MAC address and credentials are never returned.
 
 The Native MQTT `wifi` payload includes the associated AP’s `bssid`, or an empty string when the association is unknown. The retained payload omits the SSID, pinned BSSID, and IP address.
+
+On Native ESP32-C5, both transports add these fields to `wifi`.
+
+| Field | Meaning |
+| --- | --- |
+| `band_policy` | Confirmed selection, one of `auto`, `2g`, and `5g`. During a trial it stays at the previous policy. Read `band` and `channel` for the actual association. |
+| `band_change_id` | Opaque unsigned attempt ID. Zero before the first change after boot. An unchanged selection does not start a new attempt. |
+| `band_change_result` | `idle`, `pending`, `applied`, `rolled_back`, or `failed`. Only a fresh `applied` or `rolled_back` with a connected station and matching band confirms the outcome. |
+| `band_rollback`, `band_rollback_seconds` | Same recovery capability as in `capabilities.features`, available as Home Assistant select attributes too. |
 
 ### `wifi/access-points`
 
@@ -253,6 +265,18 @@ The raw destination is independent of `traffic_generator_mode`: it can be saved 
 `csi_sample_spacing` applies to the next packets without clearing the detector window, and the device remembers it like the other sensing controls. It applies to every traffic source.
 
 `POST /sensing/calibrations` takes no parameters. It returns `202` when calibration starts. The device returns `409` with code `busy` if another calibration is running. On ESP-IDF, a Lightweight request can also return `busy` while sensing is disarmed, the traffic source is unavailable or restarting, or a previous calibration is being cancelled. Wait for sensing to resume before retrying.
+
+### Temporary Wi-Fi band selection
+
+On Native ESP32-C5, send `PUT /wifi/band` with the following JSON body.
+
+```json
+{"band_policy":"5g"}
+```
+
+The only accepted strings are `auto`, `2g`, and `5g`. A conflicting pinned access point or configured channel rejects the change before disconnection. A request for the current policy is a no-op. During a trial the same request is idempotent and a competing request is rejected. The device also rejects changes during raw collection, a scan, or a firmware update.
+
+HTTP `202` with `accepted: true` acknowledges the request. After the radio reconnects, read [Wi-Fi state](#wifi) again. Native confirms the policy when the station has an IPv4 address on a compatible band. If that fails within 60 seconds of starting the trial, it restores the prior policy once, including `auto`, then retries the network normally. An unavailable broker, Home Assistant outage, or low CSI coverage never triggers rollback. Reboot restores the configured startup policy.
 
 ### Wi-Fi scan and BSSID selection
 
@@ -398,12 +422,15 @@ Send commands to `commands/request`. `command_id`, `command`, and the parameters
 
 | Command | Parameters | HTTP-equivalent validation |
 | --- | --- | --- |
+| `set_wifi_band` | `band_policy` on Native ESP32-C5 | [`PUT /wifi/band`](#temporary-wi-fi-band-selection) |
 | `update_device` | `label` | `PATCH /device` |
 | `update_sensing` | Any non-empty supported sensing subset | `PATCH /sensing` |
 | `recalibrate` | none | `POST /sensing/calibrations` |
 | `read_diagnostics` | optional `fields` array | `GET /diagnostics`; snapshot returned in `data` |
 | `check_ota` | optional `channel` | `POST /ota/checks` |
 | `start_ota` | optional `channel` | `POST /ota/updates` |
+
+Send band commands without the retain flag. Native ignores broker replays of retained band commands on subscription. For example, publish `{"command_id":"band-42","command":"set_wifi_band","band_policy":"2g"}` to `commands/request`. A successful `commands/result` acknowledges acceptance. Compare the attempt ID and outcome in the retained `wifi` snapshot after reconnecting. A previous retained snapshot or a timeout alone cannot confirm a rollback. The [Home Assistant select](../src/cpp/frontend/native/README.md#optional-mqtt-and-home-assistant) uses these same topics.
 
 Use Direct HTTP for Wi-Fi scans, access point selection, clearing Wi-Fi credentials, broker settings, peer discovery, and raw CSI collection. To request diagnostics over MQTT, send `read_diagnostics`. Home Assistant Discovery is a separate layer on top.
 

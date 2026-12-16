@@ -223,6 +223,18 @@ void test_wifi_provisioning_apply_states_have_stable_protocol_names(void) {
   TEST_ASSERT_EQUAL_STRING("idle", wifi_provisioning_apply_state_name(static_cast<WifiProvisioningApplyState>(255)));
 }
 
+void test_single_band_station_rejects_runtime_band_selection(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService service(&manager);
+  TEST_ASSERT_EQUAL(ESP_OK, service.setup_station(make_defaults()));
+  std::string message;
+  for (const char *band : {"auto", "2g", "5g"}) {
+    TEST_ASSERT_FALSE(service.handle_command(std::string("SET_WIFI_BAND:band=") + band, &message));
+    TEST_ASSERT_FALSE(service.apply_pending());
+    TEST_ASSERT_EQUAL(0U, service.band_change_id());
+  }
+}
+
 void test_wifi_provisioning_rejects_invalid_candidates_without_persistence(void) {
   StandaloneWifiService manager;
   WifiProvisioningService service(&manager);
@@ -1005,6 +1017,7 @@ void test_wifi_provisioning_requires_recovery_when_rollback_journal_cannot_clear
 int process(void) {
   UNITY_BEGIN();
   RUN_TEST(test_wifi_provisioning_apply_states_have_stable_protocol_names);
+  RUN_TEST(test_single_band_station_rejects_runtime_band_selection);
   RUN_TEST(test_wifi_provisioning_rejects_invalid_candidates_without_persistence);
   RUN_TEST(test_wifi_provisioning_scan_failure_resumes_runtime_and_permits_retry);
   RUN_TEST(test_wifi_provisioning_missing_manager_or_credentials_block_radio_operations);

@@ -35,6 +35,7 @@ GENERATOR_MODES = ("icmp-multicast", "icmp-unicast", "udp-multicast", "udp-unica
 MODES = ("wifi_raw", "ping", "dns", "dns_tcp")
 PATH_ERRORS = (ValueError, OSError, aiohttp.ClientError, HomeAssistantError)
 MAP_REFRESH_SECONDS = 20
+BAND_RECONNECT_SECONDS = 90
 # ESPectre answers ping on its multicast group from 3.1. The component built into
 # ESPHome 2026.10 bundles SDK 3.0; ESPHome 2026.11 is the first with SDK 3.1 or later.
 ESPECTRE_MULTICAST_PING = (3, 1)
@@ -219,7 +220,9 @@ def registry_devices(inventory):
             if conflicting_association(entity_radio, radio):
                 radio.clear()
             radio.update({k: v for k, v in entity_radio.items() if v})
-            radio["band"] = band_from_channel(entity_radio["channel"]) or radio.get("band")
+            if control := row.get("band_control"):
+                radio.update({k: v for k, v in radio_metadata(control).items() if v})
+            radio["band"] = band_from_channel(radio.get("channel")) or radio.get("band")
         nodes.append({**(row or {}), "id": key, "kind": "sensor" if row else "device",
                       "name": device.get("name_by_user") or device.get("name") or key,
                       "mac": mac, "ip_address": ip, "bssid": radio.get("bssid"),
@@ -371,6 +374,9 @@ class Manager:
         self.map_ready = asyncio.Event()
         self.full_map_ready = asyncio.Event()
         self.refresh_lock = asyncio.Lock()
+        self.refresh_requested = asyncio.Event()
+        self.band_tasks = {}
+        self.band_changes = {}
         self.sensing_revision = 0
         self.meross_radio = {}
         self.ha = ha
@@ -429,11 +435,55 @@ class Manager:
         if self.refresh_task is None:
             self.refresh_task = asyncio.create_task(self.refresh_maps())
         await self.map_ready.wait()
-        return self.latest_map
+        return self.with_band_changes()
+
+    def with_band_changes(self):
+        """Keep a pending device visible even when HA temporarily drops its entities."""
+        if not self.band_changes:
+            return self.latest_map
+        now = asyncio.get_running_loop().time()
+        nodes = {n["id"]: n for n in self.latest_map["nodes"]}
+        for key, change in list(self.band_changes.items()):
+            pending = key in self.band_tasks
+            if not pending and now >= change["expires"]:
+                del self.band_changes[key]
+                continue
+            saved = change["node"]
+            node = nodes.get(key)
+            if not node or node["kind"] != "sensor":
+                node = {**saved, "unavailable": True, "can_control": False}
+            status = {"status": change["status"], "requested": change["requested"]}
+            if pending:
+                node = {**node, "can_control": False, "can_reset_raw_target": False,
+                        "band_control": saved["band_control"]}
+            elif "selected" in change:
+                status["selected"] = change["selected"]
+            nodes[key] = {**node, "band_change": status}
+        return {**self.latest_map, "nodes": list(nodes.values())}
+
+    async def watch_band(self, change):
+        node = change["node"]
+        try:
+            async with asyncio.timeout(BAND_RECONNECT_SECONDS):
+                change["selected"] = await self.ha.change_band(node, change["requested"])
+                change["status"] = "reconnected"
+        except TimeoutError:
+            change["status"] = "timeout"
+        except HomeAssistantError:
+            change["status"] = "unconfirmed"
+        finally:
+            change["expires"] = asyncio.get_running_loop().time() + 120
+            self.band_tasks.pop(node["id"], None)
+            # Invalidate any snapshot collected before the new association.
+            self.sensing_revision += 1
+            if self.latest_map is not None:
+                self.latest_map = {**self.latest_map, "enriching": True}
+            self.refresh_requested.set()
 
     async def refresh_maps(self):
         while True:
             try:
+                self.refresh_requested.clear()
                 quick = self.latest_map is None
                 state = self.state
                 revision = self.sensing_revision
@@ -460,7 +510,10 @@ class Manager:
                                    "inventory_error": "Could not refresh the sensing map. Retrying…"}
                 self.map_ready.set()
                 self.full_map_ready.set()
-            await asyncio.sleep(MAP_REFRESH_SECONDS)
+            try:
+                await asyncio.wait_for(self.refresh_requested.wait(), MAP_REFRESH_SECONDS)
+            except TimeoutError:
+                pass
             async with self.refresh_lock:
                 if asyncio.get_running_loop().time() >= self.refresh_until:
                     self.latest_map = None
@@ -486,6 +539,9 @@ class Manager:
             if edits_generator or missing_receiver:
                 await self.full_map_ready.wait()
         async with self.refresh_lock:
+            if isinstance(payload, dict) and any(
+                    isinstance(payload.get(key), str) and payload[key] in self.band_tasks for key in ("id", "peer")):
+                raise MapActionError("This sensor is reconnecting. Wait before changing its settings.")
             if action in ("reset_raw_target", "sensing"):
                 if action == "sensing":
                     await self.edit_sensing(payload)
@@ -493,7 +549,7 @@ class Manager:
                     await self.reset_raw_target(payload)
                 self.sensing_revision += 1
                 self.latest_map = {**self.latest_map, **self.build_map(*self.map_inputs)}
-                return self.latest_map
+                return self.with_band_changes()
             if self.latest_map["inventory_error"] and action in ("path", "detach", "remove"):
                 raise MapActionError(self.latest_map["inventory_error"])
             changes = await self.apply(payload, self.latest_map)
@@ -508,7 +564,7 @@ class Manager:
             self.latest_map = {**self.build_map(*self.map_inputs),
                                "enriching": self.latest_map.get("enriching", False),
                                "inventory_error": self.latest_map["inventory_error"]}
-            return self.latest_map
+            return self.with_band_changes()
 
     async def edit_sensing(self, payload):
         setting, value = payload.get("setting"), payload.get("value")
@@ -518,6 +574,15 @@ class Manager:
         node = next((n for n in self.map_inputs[1] if n["id"] == payload["id"] and n["kind"] == "sensor"), None)
         if not node or not node["can_control"] or self.latest_map["inventory_error"]:
             raise MapActionError("Sensor unavailable.")
+        if setting == "wifi_band_mode":
+            control = node.get("band_control")
+            if not control or value not in control["options"] or control.get("result") == "pending":
+                raise MapActionError("Wi-Fi band selection is unavailable.")
+            if value != control["value"]:
+                change = {"node": dict(node), "requested": value, "status": "reconnecting"}
+                self.band_changes[node["id"]] = change
+                self.band_tasks[node["id"]] = asyncio.create_task(self.watch_band(change))
+            return
         if not supports_control(node["sensing_controls"], setting, value):
             raise MapActionError("This sensor does not currently offer the requested sensing control.")
         node["sensing_controls"] = await self.ha.set_control(node["id"], setting, value)
@@ -532,6 +597,10 @@ class Manager:
         node["can_reset_raw_target"] = False
 
     async def close(self):
+        tasks = list(self.band_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self.refresh_task:
             self.refresh_task.cancel()
             await asyncio.gather(self.refresh_task, return_exceptions=True)
@@ -940,6 +1009,8 @@ class Manager:
 
     async def commit(self, state, nodes, changes, *, manage_generator=False):
         """Confirm device changes before publishing the new configuration."""
+        if self.band_tasks.keys() & changes.keys():
+            raise MapActionError("A sensor on this path is reconnecting.")
         # A failed edit must also restore a saved sender blocked by ICMP permissions.
         restart = self.generator.running or (bool(self.generator.targets) and self.generator.icmp_socket_unavailable)
         previous = (self.generator.protocol, list(self.generator.targets), restart)

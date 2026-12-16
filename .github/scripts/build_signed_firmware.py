@@ -92,6 +92,9 @@ def build_native(directory: Path, key_path: Path, args, key) -> None:
 
 
 def build_esphome(key_path: Path, args, key) -> None:
+    sys.path.insert(0, str(REPO_ROOT / "src" / "python"))
+    from espectre_cli.esphome import esphome_command_environment
+
     config = args.config.resolve()
     build_root = config.parent / ".esphome/build" / f"signed-{args.target}"
     # Keep the wrapper beside the example so relative component paths retain their meaning.
@@ -113,7 +116,7 @@ def build_esphome(key_path: Path, args, key) -> None:
             f"        signing_scheme: {'ecdsa_v1' if args.legacy else 'rsa3072'}\n"
             f"        signing_key: {json.dumps(str(key_path))}\n")
         wrapper.flush()
-        env = dict(os.environ)
+        env = esphome_command_environment(config)
         env.pop(RSA_SECRET, None)
         env.pop(ESP32_SECRET, None)
         subprocess.run([sys.executable, "-m", "esphome", "-s", "component_source", "local",

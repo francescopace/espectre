@@ -1306,6 +1306,26 @@ def test_esphome_command_environment_exports_shared_git_version(monkeypatch, tmp
     assert environment["ESPHOME_BUILD_PATH"] == str(esphome.esphome_build_root(config_path))
 
 
+@pytest.mark.parametrize(("config", "has_select", "expected"), [
+    ("espectre-c5.yaml", True, "true"),
+    ("espectre-cyd-c5.yaml", True, "true"),
+    ("espectre-c5.yaml", False, None),
+    ("espectre-c6.yaml", True, None),
+    ("custom.yaml", True, None),
+])
+def test_esphome_wifi_band_select_requires_c5_and_platform(
+    monkeypatch, tmp_path: Path, config: str, has_select: bool, expected: str | None,
+) -> None:
+    installed = {"esphome"}
+    if has_select:
+        installed.add("esphome.components.wifi.select")
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", "3.3.0")
+    monkeypatch.delenv("ESPECTRE_WIFI_BAND_SELECT", raising=False)
+    monkeypatch.setattr(esphome, "find_spec", lambda name: object() if name in installed else None)
+    environment = esphome.esphome_command_environment(tmp_path / config)
+    assert environment.get("ESPECTRE_WIFI_BAND_SELECT") == expected
+
+
 def test_esphome_command_environment_preserves_explicit_git_version(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("ESPECTRE_GIT_VERSION", "3.0.0-release")
     monkeypatch.setattr(
