@@ -1,0 +1,107 @@
+# ESPectre dashboard for Home Assistant
+#
+# In ESPectre Manager, select a sensor and choose Create dashboard.
+# To set up the same cards manually, create an empty Home Assistant dashboard
+# and paste this file into its raw configuration editor. Match each entity ID
+# to your device and remove rows for entities you do not expose.
+# https://espectre.dev/guides/home-assistant/#ha-manual
+
+views:
+  - title: ESPectre
+    type: sections
+    sections:
+      - type: grid
+        cards:
+          - type: tile
+            grid_options:
+              columns: 12
+              rows: 1
+            entity: binary_sensor.espectre_motion_detected
+            name: Motion
+            show_entity_picture: false
+            hide_state: false
+            state_content:
+              - state
+              - last_changed
+            vertical: false
+            features_position: bottom
+          - type: tile
+            grid_options:
+              columns: 12
+              rows: 2
+            entity: sensor.espectre_movement_score
+            name:
+              type: entity
+            icon: mdi:motion
+            show_entity_picture: false
+            hide_state: true
+            vertical: false
+            features:
+              - type: bar-gauge
+                max: 1
+                min: 0
+            features_position: bottom
+          - type: history-graph
+            grid_options:
+              columns: 12
+              rows: 5
+            entities:
+              - entity: sensor.espectre_movement_score
+                name: Movement
+              - entity: number.espectre_threshold
+                name: Threshold
+            hours_to_show: 0.5
+            show_names: true
+            logarithmic_scale: false
+            expand_legend: false
+      - type: grid
+        cards:
+          - color: none
+            type: entities
+            entities:
+              - entity: select.espectre_detection_profile
+                secondary_info: none
+              - entity: number.espectre_threshold
+                icon: mdi:tune-vertical-variant
+                name:
+                  type: entity
+                secondary_info: none
+              - entity: button.espectre_recalibrate
+                icon: mdi:tune-vertical
+                name:
+                  type: entity
+              - entity: binary_sensor.espectre_calibration_active
+                icon: mdi:tune-vertical
+                name:
+                  type: entity
+            show_header_toggle: false
+            grid_options:
+              columns: 12
+              rows: auto
+          - color: none
+            type: entities
+            entities:
+              - entity: button.espectre_refresh_diagnostics
+                name:
+                  type: entity
+              - entity: sensor.espectre_generator_rate
+                name:
+                  type: entity
+              - entity: sensor.espectre_traffic_tx_rate
+                secondary_info: none
+                name:
+                  type: entity
+              - entity: sensor.espectre_traffic_rx_rate
+                name:
+                  type: entity
+              - entity: sensor.espectre_csi_admitted_rate
+                name:
+                  type: entity
+              - entity: sensor.espectre_wifi_rssi
+                name:
+                  type: entity
+              - entity: sensor.espectre_wifi_channel
+                name:
+                  type: entity
+            show_header_toggle: false
+    cards: []

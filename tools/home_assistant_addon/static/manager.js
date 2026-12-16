@@ -23,6 +23,7 @@
   let connectionWarning = false;
   let model = null, picked = null, editing = false, loading = false, drag = null, suppress = false;
   let elements = new Map(), latest = null, sequence = 0, refreshed = 0;
+  const dashboards = new Map();
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let motionWires = [], animation = 0;
   const el = (tag, text) => {
@@ -193,6 +194,28 @@
       return {action: "path", id: to, peer: from, ...(mode ? {mode} : {})};
     return null;
   }
+  function dashboardControls(deviceId) {
+    const group = el("div");
+    group.className = "sensor-dashboard";
+    const {url_path: path, error} = dashboards.get(deviceId) ?? {};
+    if (path) {
+      const link = el("a", "Open dashboard");
+      link.href = "/" + encodeURIComponent(path);
+      link.target = "_top";
+      group.append(link);
+    } else {
+      const create = button("Create dashboard", () => change({action: "create_dashboard", id: deviceId}));
+      create.disabled ||= Boolean(model.inventory_error);
+      group.append(create);
+    }
+    const hint = el("small", error || (path ? "Edit the cards in Home Assistant." :
+        "Adds an editable, admin-only dashboard. Existing dashboards stay unchanged."));
+    hint.id = "dashboard-hint";
+    hint.classList.toggle("error", Boolean(error));
+    group.firstElementChild.setAttribute("aria-describedby", hint.id);
+    group.append(hint);
+    body.append(group);
+  }
   function inspector() {
     body.replaceChildren();
     $("inspector").hidden = !picked;
@@ -254,6 +277,8 @@
       body.append(form);
       return;
     }
+    if (n.kind === "sensor" && ["esphome", "mqtt"].includes(n.platform) && n.ha_device_id)
+      dashboardControls(n.ha_device_id);
     body.append(readings(n));
     if (n.kind !== "sensor") {
       if (n.kind === "device" && !n.mac)
@@ -560,7 +585,13 @@
     editing = true;
     ++sequence;
     loading = false;
-    say("Updating…");
+    const dashboard = payload.action === "create_dashboard";
+    say(dashboard ? "Preparing dashboard…" : "Updating…");
+    if (dashboard) {
+      const hint = $("dashboard-hint");
+      hint.classList.remove("error");
+      hint.textContent = "Preparing dashboard…";
+    }
     body.inert = true;
     try {
       if (!csrf)
@@ -576,6 +607,11 @@
       }
       if (result.error)
         throw new Error(result.error);
+      if (dashboard) {
+        dashboards.set(payload.id, result.dashboard);
+        say(result.dashboard.created ? "Dashboard created in Home Assistant." : "Dashboard already exists. Your cards are unchanged.");
+        return;
+      }
       model = result.topology;
       refreshed = Date.now();
       if (payload.action === "reset_raw_target")
@@ -583,6 +619,8 @@
       else
         say(payload.setting === "calibrate" ? "Calibration requested. Keep the sensing path still." : "Settings updated.");
     } catch (error) {
+      if (dashboard)
+        dashboards.set(payload.id, {error: error.message});
       if (payload.action === "add" && picked === payload.id)
         picked = "inventory";
       say(error.message, true);
@@ -590,6 +628,8 @@
       editing = false;
       body.inert = false;
       render();
+      if (dashboard && current()?.ha_device_id === payload.id)
+        body.querySelector(".sensor-dashboard :is(a, button)")?.focus();
     }
   }
   $("manage-devices").onclick = () => open(picked === "inventory" ? null : "inventory", true);

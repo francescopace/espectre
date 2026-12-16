@@ -94,6 +94,20 @@ For Native sensors, the manager fills in details Home Assistant lacks from the s
 
 Sensors connected to the same access point share one access point on the map. The manager needs each sensor's access point address (BSSID) for this. Native firmware publishes it, and the project's ESPHome examples include a **WiFi BSSID** entity. In your own ESPHome YAML, add a `wifi_info` text sensor with that name. Without a BSSID, the sensor gets its own access point on the map.
 
+### Create a dashboard for an ESPectre sensor
+
+1. Add your sensor to Home Assistant through ESPHome or ESPectre Native MQTT Discovery. Enable the traffic source selector so the sensor appears on the map, and expose **Motion** or **Movement Score**.
+2. Select the sensor on the map and choose **Create dashboard**. The manager looks up the sensor’s entity IDs in Home Assistant and skips readings and controls it cannot identify unambiguously.
+3. Choose **Open dashboard**. Home Assistant adds the dashboard to the sidebar for administrators. Change who can see it under **Settings → Dashboards**.
+
+Home Assistant uses built-in cards. Edit them in Home Assistant to change the layout or add newly enabled entities. Choosing **Create dashboard** again preserves your edits. If creation stops before the cards are saved, check **Settings → Dashboards** for an empty dashboard before retrying.
+
+With the built-in ESPHome component, use **Motion**, **Movement Score**, **Detection Profile**, **Threshold**, **Recalibrate**, and **Calibrating** for the entities you expose. See the example below for the diagnostic names. **CSI Accepted Rate** counts samples before temporal admission.
+
+The graph shows the last 30 minutes when Home Assistant records **Movement Score**. Use **Refresh Diagnostics** or configure a diagnostic `update_interval` in ESPHome for fresh readings.
+
+See the [illustrated walkthrough](https://espectre.dev/guides/home-assistant/#ha-dashboard). Without the manager, follow the [manual setup](https://espectre.dev/guides/home-assistant/#ha-manual) with the same YAML template.
+
 ### What the panel does in the background
 
 While the panel is open and visible, it presses each device's **Refresh Diagnostics** button about once a second to keep the numbers fresh. When the last panel closes or becomes hidden, diagnostic requests stop and map discovery pauses after two missed polls. The traffic keeps going either way. Devices without that button update on their own schedule. With the ESPHome `espectre` component, that means the diagnostics' `update_interval`, and without one they never update.
@@ -128,6 +142,8 @@ To show live readings in the sensor details:
 ```yaml
 sensor:
   - platform: espectre
+    movement:
+      name: Movement Score
     diagnostics:
       id: espectre_diagnostics
       generator_rate:

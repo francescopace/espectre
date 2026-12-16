@@ -12,6 +12,8 @@
 ESPectre is a motion detection platform based on Wi-Fi signal analysis.
 ESPectre Manager maps sensing paths between Home Assistant, access points, ESPectre sensors, and other Wi-Fi devices. Drag between devices to configure a path, or select a sensor to choose a protocol and inspect live diagnostics. The add-on can generate unicast or multicast ping and UDP traffic. See the [operator guide](DOCS.md) for discovery, firmware support, and upgrades.
 
+Select a sensor on the map and choose **Create dashboard** to add its motion history, controls, and diagnostics to Home Assistant. The manager uses built-in cards and keeps your edits. See the [dashboard walkthrough](https://espectre.dev/guides/home-assistant/#ha-dashboard) or [set up the same cards manually](https://espectre.dev/guides/home-assistant/#ha-manual).
+
 ## Firmware compatibility
 
 | Feature | External ESPHome component | Built-in ESPHome component |

@@ -244,7 +244,7 @@
       "group": "guides",
       "pathLabel": "Home Assistant",
       "title": "ESPectre Manager for Home Assistant",
-      "description": "Use ESPectre Manager in Home Assistant to map Wi-Fi sensing paths, choose traffic sources, and check reception. An optional dashboard shows motion history directly from Home Assistant entities.",
+      "description": "Map Wi-Fi sensing paths, check reception, and create a Home Assistant dashboard for each ESPectre sensor. Follow the steps for ESPectre Manager or use the YAML template.",
       "staticPath": "/guides/home-assistant/"
     },
     {

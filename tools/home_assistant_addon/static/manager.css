@@ -36,6 +36,11 @@
 .manager aside dt { color:var(--muted); }
 .manager aside dd { margin:0; text-align:end; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 .manager .ha-device-link { display:inline-block; margin:4px 0 8px; color:var(--accent); text-underline-offset:3px; }
+.sensor-dashboard { margin-block:8px 16px; }
+.sensor-dashboard :is(button,a) { display:inline-flex; align-items:center; justify-content:center; width:100%; min-height:48px; padding:8px 12px; color:light-dark(#005974,#8edbff); background:var(--soft); border:0; border-radius:8px; font-weight:600; text-decoration:none; }
+.sensor-dashboard :is(button,a):hover { text-decoration:underline; text-underline-offset:3px; }
+.sensor-dashboard a:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+.sensor-dashboard small { margin-block-start:6px; }
 .manager aside label { display:block; margin:8px 0; }
 .manager aside select,.manager aside input:not([type=checkbox]) { display:block; width:100%; margin-top:3px; border:1px solid var(--border); border-radius:6px; padding:8px; background:var(--card); color:var(--text); }
 .manager .peer-link,.manager .inventory-row { display:flex; justify-content:space-between; align-items:center; gap:6px; width:100%; margin:4px 0; text-align:left; overflow-wrap:anywhere; }

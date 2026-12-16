@@ -57,7 +57,9 @@ The tools work with every supported chip. If a chip has no dataset or hardware r
 
 ## ESPectre Manager for Home Assistant
 
-The add-on manages sensing paths and runs the external traffic generator on 64-bit Home Assistant OS. See the [add-on documentation](home_assistant_addon/DOCS.md) for installation and configuration. Elsewhere, use the [Docker image](traffic_generator_docker/README.md).
+The add-on manages sensing paths, creates sensor dashboards, and runs the external traffic generator on 64-bit Home Assistant OS. See the [add-on documentation](home_assistant_addon/DOCS.md) for installation and configuration. Elsewhere, use the [Docker image](traffic_generator_docker/README.md).
+
+To change the dashboard layout, edit [home-assistant-dashboard.yaml](home_assistant_addon/home-assistant-dashboard.yaml). This file also serves as the [manual template](https://espectre.dev/guides/home-assistant/#ha-manual). Source checkouts read it with PyYAML. When you rebuild the app, Docker generates `/dashboard.json` from the YAML and copies only the JSON into the final image. To test the build locally, run `docker build -t espectre-manager tools/home_assistant_addon` from the repository root. Existing Home Assistant dashboards keep their saved layout.
 
 ## Measuring CSI capture throughput
 

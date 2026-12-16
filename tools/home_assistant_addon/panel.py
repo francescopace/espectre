@@ -16,12 +16,14 @@ import time
 from aiohttp import web
 
 if __package__:
+    from .dashboard import create_dashboard
     from .espectre_traffic_generator import ExternalTrafficGenerator
     from .ha_client import HomeAssistant, HomeAssistantError, HomeAssistantFeed
     from .manager import Manager
     from .network_discovery import NetworkDiscovery
     from .traffic import validate_options
 else:
+    from dashboard import create_dashboard
     from espectre_traffic_generator import ExternalTrafficGenerator
     from ha_client import HomeAssistant, HomeAssistantError, HomeAssistantFeed
     from manager import Manager
@@ -136,7 +138,13 @@ async def map_action(request):
         raise web.HTTPConflict(text="Another action is in progress. Try again when it finishes.")
     async with lock:
         try:
-            result = await request.app[MANAGER].edit_map(payload)
+            manager = request.app[MANAGER]
+            if isinstance(payload, dict) and payload.get("action") == "create_dashboard":
+                if set(payload) != {"action", "id"}:
+                    raise ValueError("Select one ESPectre sensor for the dashboard.")
+                dashboard = await create_dashboard(manager.ha, payload["id"])
+                return web.json_response({"ok": True, "dashboard": dashboard})
+            result = await manager.edit_map(payload)
         except (ValueError, OSError, TimeoutError) as error:
             raise web.HTTPBadRequest(
                 text=json.dumps({"error": str(error) or "The operation timed out."}),

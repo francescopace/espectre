@@ -97,6 +97,8 @@ Home Assistant discovery is enabled in published firmware and can be disabled wi
 | Calibration Active | Diagnostic binary sensor that reports whether the runtime is calibrating |
 | Generator, network, CSI, and Wi-Fi diagnostics | Published on demand after Refresh Diagnostics |
 
+After MQTT discovery, select the sensor in [ESPectre Manager](https://espectre.dev/guides/home-assistant/#ha-dashboard) and choose **Create dashboard**, then **Open dashboard**. For Home Assistant installations without the manager, follow the [manual setup](https://espectre.dev/guides/home-assistant/#ha-manual) with the [same YAML template](../../../../tools/home_assistant_addon/home-assistant-dashboard.yaml).
+
 Standalone MQTT clients use the [MQTT topics](../../../../docs/API.md#mqtt-topics). Production diagnostics are available through both Direct and MQTT, including transport queues, drops, and failures; see [API diagnostics](../../../../docs/API.md#diagnostics).
 
 ## Detection and traffic

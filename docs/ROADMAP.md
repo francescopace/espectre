@@ -20,6 +20,7 @@
 - [x] Verify ESP32-S2 startup and Improv Serial over ROM USB CDC on Native and the external ESPHome component. Both returned complete device information and provisioning URLs in frames longer than 64 bytes after flashing and after restarting.
 - [x] Publish the initial motion state in Home Assistant as soon as the external ESPHome component is ready, even in an empty room ([#237](https://github.com/francescopace/espectre/issues/237)).
 - [x] Replace the Home Assistant traffic generator with ESPectre Manager so users can configure sensing paths and traffic sources on a map.
+- [x] Create an editable Home Assistant dashboard for a selected sensor in ESPectre Manager using the same YAML template as the manual setup.
 - [x] Keep the SDK’s default limit of 20 motion hits and support up to 255 in Native, Matter, and the external ESPHome component.
 - [x] Declare Wi-Fi CSI as RF sensing (`kRFSensing`) on the Matter occupancy sensor. Keep reporting motion through `OccupancySensing.Occupancy`.
 - [x] Report the manufacturer, model, and chip name in Matter Basic Information for community builds.

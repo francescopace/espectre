@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### New features
 
 - **ESPectre Manager.** The ESPectre Traffic Generator app for Home Assistant upgrades in place to ESPectre Manager 0.5.0. Drag between devices on the live map to connect sensors and senders. Choose the protocol and recipients, then check reception, movement, and detector settings. The map imports your protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings stay in **Configuration**.
+- **Home Assistant dashboards.** Select an ESPHome or Native MQTT sensor in ESPectre Manager and choose **Create dashboard**. The manager builds an editable dashboard from the sensor’s available entities and preserves existing cards. The [same YAML template](../tools/home_assistant_addon/home-assistant-dashboard.yaml) also works for manual setup.
 - **Native MQTT discovery.** Home Assistant adds a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` until sensing is ready again. The retained `wifi` payload includes the connected AP’s `bssid`.
 - **Wi-Fi Raw destinations.** Home Assistant can change the destination on supported senders using `auto` or `lltf`. Use **CSI Traffic Target MAC** on Native or **Wi-Fi Raw Destination** on the external ESPHome component.
 - **ESPHome diagnostics.** The external component adds **CSI Traffic Multicast Group** and **CSI Traffic UDP Port**. Source examples also expose **WiFi BSSID**.

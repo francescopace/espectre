@@ -81,6 +81,14 @@ class HomeAssistantError(RuntimeError):
     """A bounded HA operation failed; messages never include credentials."""
 
 
+def esphome_entity_name(domain: str, unique_id: str) -> str:
+    """Extract the firmware name from a device-aware or legacy ESPHome unique ID."""
+    kind = "(?:sensor|text_sensor)" if domain == "sensor" else domain
+    match = re.fullmatch(r"[^/]+/\d+/" + kind + r"/(.+)", unique_id)
+    legacy = re.fullmatch(r"[0-9a-fA-F:]+-" + kind + r"-(.+?)(?:@\d+)?", unique_id)
+    return (match or legacy).group(1) if (match or legacy) else ""
+
+
 def entity_role(entity, attributes):
     """Recognize MQTT IDs and ESPHome's legacy and device-aware IDs."""
     platform = entity.get("platform")
@@ -91,19 +99,16 @@ def entity_role(entity, attributes):
             and attributes.get("min") == 4 and attributes.get("max") == 17
             and attributes.get("pattern") == "^(auto|([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})$"):
         return "raw_target"
+    if platform == "esphome":
+        name = esphome_entity_name(domain, unique_id)
+        esphome_name = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
     for role, (expected_domain, suffixes) in ENTITY_ROLES.items():
         if domain != expected_domain:
             continue
         if platform == "mqtt" and unique_id.endswith(tuple("_" + suffix for suffix in suffixes)):
             return role
-        if platform == "esphome":
-            # ESPHome v3: mac/sub-device/domain/name; v1/v2: mac-domain-name.
-            kind = "(?:sensor|text_sensor)" if domain == "sensor" else domain
-            match = re.fullmatch(r"[^/]+/\d+/" + kind + r"/(.+)", unique_id)
-            legacy = re.fullmatch(r"[0-9a-fA-F:]+-" + kind + r"-(.+?)(?:@\d+)?", unique_id)
-            name = (match or legacy).group(1) if (match or legacy) else ""
-            if re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") in suffixes:
-                return role
+        if platform == "esphome" and esphome_name in suffixes:
+            return role
     return None
 
 

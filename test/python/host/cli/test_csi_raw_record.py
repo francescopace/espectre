@@ -1473,6 +1473,9 @@ class _PanelHomeAssistantServer:
 
     def __init__(self):
         self.inventory = _ha_panel_inventory()
+        self.dashboards = []
+        self.dashboard_config = None
+        self.reject_save = self.wrong_readback = self.unexpected_path = False
         self.calls = []
         self.confirm = True
         self.reject = False
@@ -1520,6 +1523,24 @@ class _PanelHomeAssistantServer:
             elif kind == "subscribe_events":
                 self.subscriptions[websocket][command["event_type"]] = command["id"]
                 result = None
+            elif kind == "lovelace/dashboards/list":
+                result = self.dashboards
+            elif kind == "lovelace/dashboards/create":
+                result = {k: v for k, v in command.items() if k not in {"type", "id"}}
+                result["id"] = command["url_path"].replace("-", "_")
+                if self.unexpected_path:
+                    result["url_path"] = "other-dashboard"
+                self.dashboards.append(result)
+            elif kind == "lovelace/config/save":
+                assert command["url_path"] == self.dashboards[0]["url_path"]
+                if self.reject_save:
+                    await websocket.send_json({"id": command["id"], "type": "result", "success": False})
+                    continue
+                self.dashboard_config = command["config"]
+                result = None
+            elif kind == "lovelace/config":
+                assert command["url_path"] == self.dashboards[0]["url_path"]
+                result = {} if self.wrong_readback else self.dashboard_config
             elif kind == "call_service":
                 if self.reject:
                     await websocket.send_json({"id": command["id"], "type": "result", "success": False,
@@ -2678,6 +2699,196 @@ def test_ha_panel_edits_finish_during_discovery_and_preserve_confirmed_paths(mon
     asyncio.run(exercise())
 
 
+_DASHBOARD_DEVICE_ID = "a1b2c3d4" * 4
+_DASHBOARD_PATH = f"espectre-{_DASHBOARD_DEVICE_ID}"
+
+
+def _dashboard_sensor() -> _PanelHomeAssistantServer:
+    fake = _PanelHomeAssistantServer()
+    devices, entities, _ = fake.inventory
+    devices[0]["id"] = _DASHBOARD_DEVICE_ID
+    for entity in entities:
+        entity["device_id"] = _DASHBOARD_DEVICE_ID
+    return fake
+
+
+def _add_dashboard_entity(fake: _PanelHomeAssistantServer, entity_id: str, name: str, **attributes: object) -> None:
+    _, entities, states = fake.inventory
+    unique_id = _upstream_unique_id(entity_id.split(".")[0], name, "legacy")
+    entities.append({"entity_id": entity_id, "device_id": _DASHBOARD_DEVICE_ID, "platform": "esphome",
+                     "unique_id": unique_id})
+    states.append({"entity_id": entity_id, "state": "unknown", "attributes": attributes})
+
+
+def _request_dashboard(fake: _PanelHomeAssistantServer, expected: int = 200) -> dict:
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def exercise() -> dict:
+        app = web.Application()
+        app.router.add_get("/core/websocket", fake.websocket)
+        async with TestServer(app) as server:
+            ha = ha_client.HomeAssistant("test-supervisor-secret",
+                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"))
+            manager = panel.create_app(ha, _MapGenerator(), allowed_peer="127.0.0.1")
+            async with TestClient(TestServer(manager)) as client:
+                headers = {"X-ESPectre-CSRF": (await (await client.get("/api/status")).json())["csrf"]}
+                payload = {"action": "create_dashboard", "id": _DASHBOARD_DEVICE_ID}
+                response = await client.post("/api/map", json=payload, headers=headers)
+                assert response.status == expected
+                assert not any(c["type"] == "call_service" for c in fake.calls)
+                return await response.json()
+
+    return asyncio.run(exercise())
+
+
+def test_ha_panel_dashboard_matches_example_and_preserves_edits() -> None:
+    from pathlib import Path
+
+    import yaml
+
+    fake = _dashboard_sensor()
+    _, entities, states = fake.inventory
+    del entities[1:], states[1:]  # Keep the existing traffic source select.
+    source = Path(panel.__file__).with_name("home-assistant-dashboard.yaml")
+    example = yaml.safe_load(source.read_text(encoding="utf-8"))
+    for section in example["views"][0]["sections"]:
+        for card in section["cards"]:
+            for row in card.get("entities", [card]):
+                eid = row["entity"]
+                if not any(item["entity_id"] == eid for item in entities):
+                    _add_dashboard_entity(fake, eid, eid.split(".espectre_")[1])
+
+    assert _request_dashboard(fake)["dashboard"] == {"url_path": _DASHBOARD_PATH, "created": True}
+    dashboard, = fake.dashboards
+    assert dashboard["show_in_sidebar"] and dashboard["require_admin"] and dashboard["mode"] == "storage"
+    assert fake.dashboard_config == example
+    assert [c["type"] for c in fake.calls if c["type"].startswith("lovelace/")] == [
+        "lovelace/dashboards/list", "lovelace/dashboards/create", "lovelace/config/save", "lovelace/config"]
+
+    view = fake.dashboard_config["views"][0]
+    view["title"] = "Custom"
+    view["sections"][0]["cards"].append({"type": "tile", "entity": "light.desk"})
+    fake.calls.clear()
+    assert _request_dashboard(fake)["dashboard"] == {"url_path": _DASHBOARD_PATH, "created": False}
+    assert [c["type"] for c in fake.calls if c["type"].startswith("lovelace/")] == [
+        "lovelace/dashboards/list", "lovelace/config"]
+
+
+def test_ha_panel_dashboard_resolves_renamed_native_entities_on_one_device() -> None:
+    fake = _dashboard_sensor()
+    _, entities, _ = fake.inventory
+    _add_dashboard_entity(fake, "binary_sensor.rilevamento", "Movimento", device_class="motion")
+    _add_dashboard_entity(fake, "number.soglia", "Threshold", min=0, max=1, step=0.009999999776)
+    _add_dashboard_entity(fake, "sensor.other_csi_admitted_rate", "CSI Admitted Rate")
+    entities[-1]["device_id"] = "b" * 32
+    _add_dashboard_entity(fake, "sensor.alt_channel", "WiFi Channel")
+    _add_dashboard_entity(fake, "button.refresh_diagnostics", "Restart")
+    next(e for e in entities if e["entity_id"] == "button.renamed_refresh")["disabled_by"] = "user"
+
+    _request_dashboard(fake)
+    sections = fake.dashboard_config["views"][0]["sections"]
+    motion, movement, graph = sections[0]["cards"]
+    assert motion["entity"] == "binary_sensor.rilevamento"
+    assert movement["entity"] == "sensor.renamed_movement"
+    assert [row["entity"] for row in graph["entities"]] == ["sensor.renamed_movement", "number.soglia"]
+    controls, diagnostics = sections[1]["cards"]
+    assert [row["entity"] for row in controls["entities"]] == [
+        "select.renamed_detector", "number.soglia", "button.renamed_calibrate", "binary_sensor.renamed_calibrating"]
+    assert [row["entity"] for row in diagnostics["entities"]] == [
+        "sensor.renamed_generator", "sensor.renamed_traffic", "sensor.renamed_traffic_rx",
+        "sensor.renamed_accepted", "sensor.renamed_rssi"]
+
+
+@pytest.mark.parametrize("mismatch", ["none", "foreign_id", "ambiguous", "missing", "foreign_source"])
+def test_ha_panel_dashboard_native_mqtt_discovery(mismatch: str) -> None:
+    fake = _dashboard_sensor()
+    devices, entities, states = fake.inventory
+    native_id = "0123456789abcdef"
+    devices[0]["identifiers"] = [["mqtt", native_id]]
+    del entities[1:], states[1:]
+    entities[0].update(platform="mqtt", unique_id=f"native_{native_id}_csi_traffic_source")
+    if mismatch == "foreign_id":
+        devices[0]["identifiers"] = [["mqtt", "a" * 16]]
+    elif mismatch == "ambiguous":
+        devices[0]["identifiers"].append(["mqtt", "b" * 16])
+    elif mismatch == "missing":
+        devices[0]["identifiers"].clear()
+    elif mismatch == "foreign_source":
+        entities[0]["unique_id"] = "native_1234567890abcdef_csi_traffic_source"
+
+    for eid, suffix in (("binary_sensor.motion", "motion_detected"), ("sensor.score", "movement_score"),
+                        ("number.limit", "threshold"), ("sensor.accepted", "csi_accepted_rate"),
+                        ("sensor.admitted", "csi_admitted_rate"), ("button.update", "refresh_diagnostics")):
+        entities.append({"entity_id": eid, "platform": "mqtt", "device_id": _DASHBOARD_DEVICE_ID,
+                         "unique_id": f"native_{native_id}_{suffix}"})
+        states.append({"entity_id": eid, "state": "unknown", "attributes": {}})
+    # A name collision from another publisher on the same registry device is not a valid control.
+    entities.append({"entity_id": "button.recalibrate", "platform": "mqtt", "device_id": _DASHBOARD_DEVICE_ID,
+                     "unique_id": "native_1234567890abcdef_recalibrate"})
+    states.append({"entity_id": "button.recalibrate", "state": "unknown"})
+    if mismatch != "none":
+        _request_dashboard(fake, 400)
+        assert not fake.dashboards
+        return
+    _request_dashboard(fake)
+    first, second = fake.dashboard_config["views"][0]["sections"]
+    motion, movement, graph = first["cards"]
+    assert motion["entity"] == "binary_sensor.motion" and movement["entity"] == "sensor.score"
+    assert [row["entity"] for row in graph["entities"]] == ["sensor.score", "number.limit"]
+    controls, diagnostics = second["cards"]
+    assert [row["entity"] for row in controls["entities"]] == ["number.limit"]
+    assert [row["entity"] for row in diagnostics["entities"]] == ["button.update", "sensor.admitted"]
+
+
+def test_ha_panel_dashboard_omits_empty_cards_and_sections() -> None:
+    fake = _dashboard_sensor()
+    _, entities, states = fake.inventory
+    del entities[1:], states[1:]
+    _add_dashboard_entity(fake, "binary_sensor.movimento", "Motion")
+    _request_dashboard(fake)
+    section, = fake.dashboard_config["views"][0]["sections"]
+    card, = section["cards"]
+    assert card["entity"] == "binary_sensor.movimento"
+
+
+@pytest.mark.parametrize("scenario", ["duplicate", "foreign", "mqtt", "disabled"])
+def test_ha_panel_dashboard_requires_one_identifiable_esphome_sensor(scenario: str) -> None:
+    fake = _dashboard_sensor()
+    devices, entities, _ = fake.inventory
+    if scenario == "duplicate":
+        _add_dashboard_entity(fake, "sensor.second_movement", "Movement Score")
+    elif scenario == "foreign":
+        devices[0]["id"] = "b" * 32
+    elif scenario == "mqtt":
+        entities[0]["platform"] = "mqtt"
+    else:
+        devices[0]["disabled_by"] = "user"
+    _request_dashboard(fake, 400)
+    assert not any(c["type"].startswith("lovelace/") for c in fake.calls)
+
+
+@pytest.mark.parametrize("scenario", ["collision", "rejected_save", "unexpected_path", "unverified"])
+def test_ha_panel_dashboard_never_overwrites_or_retries_partial_writes(scenario: str) -> None:
+    fake = _dashboard_sensor()
+    if scenario == "collision":
+        fake.dashboards.append({"url_path": _DASHBOARD_PATH, "id": _DASHBOARD_PATH.replace("-", "_"), "mode": "storage"})
+        fake.dashboard_config = {"views": [{"title": "Unrelated"}]}
+    elif scenario == "rejected_save":
+        fake.reject_save = True
+    elif scenario == "unexpected_path":
+        fake.unexpected_path = True
+    else:
+        fake.wrong_readback = True
+    _request_dashboard(fake, 503 if fake.reject_save else 400)
+    writes = [c["type"] for c in fake.calls if c["type"].startswith("lovelace/")
+              and c["type"] not in {"lovelace/dashboards/list", "lovelace/config"}]
+    expected = [] if scenario == "collision" else ["lovelace/dashboards/create"]
+    if scenario in {"rejected_save", "unverified"}:
+        expected.append("lovelace/config/save")
+    assert writes == expected
+
+
 def test_ha_panel_http_routes_restrict_ingress_csrf_and_action_scope():
     async def exercise():
         from aiohttp.test_utils import TestClient, TestServer
@@ -2695,7 +2906,9 @@ def test_ha_panel_http_routes_restrict_ingress_csrf_and_action_scope():
             headers = {"X-ESPectre-CSRF": data["csrf"]}
             payload = {"action": "add", "id": "tv"}
             assert (await client.post("/api/map", json=payload)).status == 403
-            for invalid in [[], {}, dict(payload, service="turn_on"), dict(payload, action="call_service")]:
+            for invalid in [[], {}, dict(payload, service="turn_on"), dict(payload, action="call_service"),
+                            {"action": "create_dashboard", "id": "invalid"},
+                            {"action": "create_dashboard", "id": "a" * 32, "config": {}}]:
                 assert (await client.post("/api/map", json=invalid, headers=headers)).status == 400
             async with client.app[panel.ACTION_LOCK]:
                 assert (await client.post("/api/map", json=payload, headers=headers)).status == 409

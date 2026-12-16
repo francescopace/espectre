@@ -165,21 +165,11 @@ An older installation without the MAC suffix is still at `espectre.local` for th
 
 ### Dashboard examples
 
-[home-assistant-dashboard.yaml](examples/home-assistant-dashboard.yaml) provides motion, movement score, history, controls, and diagnostics.
+In [ESPectre Manager](https://espectre.dev/guides/home-assistant/#ha-dashboard), select your sensor on the map, choose **Create dashboard**, then **Open dashboard**. The manager uses the sensor’s actual entity IDs and includes the readings and controls it can identify. You can edit the built-in cards in Home Assistant. Existing dashboards keep your changes.
 
-![ESPectre Home Assistant dashboard](../../../../docs/web/assets/images/guides/home-assistant-dashboard.png)
+![ESPectre Home Assistant dashboard with motion history, threshold, Recalibrate, and diagnostics](../../../../docs/web/assets/images/guides/home-assistant-dashboard.png)
 
-*Home Assistant dashboard with motion state, movement score, movement-versus-threshold history, detection profile, threshold, calibration, and diagnostics.*
-
-To import a dashboard:
-
-1. Go to **Settings** -> **Dashboards** -> **Add Dashboard**
-2. Open the dashboard and choose **Edit**
-3. Open the raw configuration editor
-4. Replace the default content with the YAML from the example file
-5. Save the dashboard
-
-Official images add the MAC suffix to entity IDs, so update the IDs in the dashboard to match your device (and the `espectre` prefix, if you renamed it). Check the exact IDs in Home Assistant: a name clash can add a suffix such as `_2`.
+For [manual setup](https://espectre.dev/guides/home-assistant/#ha-manual), paste the [same YAML template](../../../../tools/home_assistant_addon/home-assistant-dashboard.yaml) into the raw configuration editor of a new, empty dashboard. Match each entity ID to **Settings → Devices & services → Entities** and remove missing rows before saving. Official images add a MAC suffix, and a name clash can add a suffix such as `_2`.
 
 ## Traffic configuration
 
@@ -449,4 +439,4 @@ This section is for component maintainers. `sensing_schema.py` is generated from
 - [`traffic_mode_select.cpp`](components/espectre/traffic_mode_select.cpp): runtime traffic generator mode control
 - [`sample_spacing_select.cpp`](components/espectre/sample_spacing_select.cpp): runtime CSI sample spacing control
 - [`espectre_direct/`](components/espectre_direct/): SDK selection and Direct API support for built-in sensing
-- [`examples/`](examples/): production and local-development configurations for ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6, plus the Home Assistant dashboard
+- [`examples/`](examples/): production and local-development configurations for ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6, plus a link to the Home Assistant dashboard template
