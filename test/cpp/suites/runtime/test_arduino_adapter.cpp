@@ -201,6 +201,66 @@ void test_arduino_sensor_preserves_ready_edge_when_motion_callback_starts_raw_co
   }
 }
 
+void test_arduino_sensor_reports_both_ready_edges_when_first_motion_starts_raw_collection(void) {
+  auto &backend = frontend_runtime_shim::state;
+  backend.capabilities.supports_raw_csi = true;
+  ESPectre sensor;
+  std::vector<std::string> events;
+  sensor.onReady([&](bool ready) {
+    // The event records the original edge, even after raw collection has started.
+    TEST_ASSERT_FALSE(sensor.ready());
+    events.push_back(ready ? "ready" : "not ready");
+  });
+  sensor.onMotion([&](bool motion) {
+    events.push_back(motion ? "motion" : "idle");
+    if (motion) {
+      TEST_ASSERT_TRUE(sensor.ready());
+      TEST_ASSERT_TRUE(sensor.runtime().start_raw_collection(
+          [](void *, const RawCsiPacketView &) { return true; }, nullptr));
+    }
+  });
+  TEST_ASSERT_TRUE(sensor.begin());
+  TEST_ASSERT_FALSE(sensor.ready());
+
+  // The same capture batch fills the first window and triggers motion.
+  backend.snapshot = make_snapshot(true, true);
+  backend.emit_motion_on_next_loop = true;
+  sensor.loop();
+  TEST_ASSERT_FALSE(sensor.ready());
+  TEST_ASSERT_FALSE(sensor.motion());
+  sensor.loop();
+
+  const std::vector<std::string> expected = {"motion", "ready", "idle", "not ready"};
+  TEST_ASSERT_EQUAL(expected.size(), events.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    TEST_ASSERT_EQUAL_STRING(expected[i].c_str(), events[i].c_str());
+  }
+}
+
+void test_arduino_sensor_does_not_repeat_motion_after_inline_capture_stop(void) {
+  ESPectre sensor;
+  std::vector<bool> motions;
+  std::vector<bool> readiness;
+  sensor.onReady([&](bool ready) { readiness.push_back(ready); });
+  sensor.onMotion([&](bool motion) {
+    motions.push_back(motion);
+    if (motion) {
+      // Disarming capture reports idle before the first motion callback returns.
+      frontend_runtime_shim::state.last_listener->on_motion_state_changed(make_snapshot(false, false));
+    }
+  });
+  TEST_ASSERT_TRUE(sensor.begin());
+  frontend_runtime_shim::state.last_listener->on_motion_state_changed(make_snapshot(true, true));
+  sensor.loop();
+
+  TEST_ASSERT_EQUAL(2U, motions.size());
+  TEST_ASSERT_TRUE(motions[0]);
+  TEST_ASSERT_FALSE(motions[1]);
+  TEST_ASSERT_EQUAL(2U, readiness.size());
+  TEST_ASSERT_TRUE(readiness[0]);
+  TEST_ASSERT_FALSE(readiness[1]);
+}
+
 void test_arduino_sensor_sends_logs_to_the_core_without_a_sink(void) {
   ESPectre sensor;
   TEST_ASSERT_TRUE(sensor.begin());
@@ -274,6 +334,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_arduino_sensor_reports_idle_when_readiness_drops_during_motion);
   RUN_TEST(test_arduino_sensor_reports_held_motion_when_coverage_recovers);
   RUN_TEST(test_arduino_sensor_preserves_ready_edge_when_motion_callback_starts_raw_collection);
+  RUN_TEST(test_arduino_sensor_reports_both_ready_edges_when_first_motion_starts_raw_collection);
+  RUN_TEST(test_arduino_sensor_does_not_repeat_motion_after_inline_capture_stop);
   RUN_TEST(test_arduino_sensor_sends_logs_to_the_core_without_a_sink);
   RUN_TEST(test_arduino_sensor_keeps_a_sink_registered_by_the_sketch);
   RUN_TEST(test_arduino_sensor_forwards_readiness_and_faults);

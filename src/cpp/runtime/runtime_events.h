@@ -56,7 +56,11 @@ class IRuntimeListener {
    * unavailable when readiness clears. Publish the current motion state when
    * readiness returns, even if the detector state has stayed the same.
    *
-   * @param snapshot Current sensing state, including public readiness.
+   * If a motion callback starts another operation as sensing becomes ready,
+   * the ready event still describes the original transition. Read the
+   * controller's snapshot after loop() for the final state.
+   *
+   * @param snapshot Sensing state at the readiness transition.
    */
   virtual void on_sensing_readiness_changed(const RuntimeSnapshot &snapshot) {}
 

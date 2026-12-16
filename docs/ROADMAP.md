@@ -4,32 +4,12 @@
 
 | Milestone | Status | Product outcome |
 | --- | --- | --- |
-| **v3.2.3** | In progress | Restore ESP32-C5 sensing on 5 GHz, retain the external ESPHome component, and manage sensing paths in Home Assistant |
 | **v3.3.0** | In progress | Add stationary presence as a distinct sensing output, upgrade to Matter 1.7, and move official ESPHome images to the built-in component |
 | **v3.4.0** | Planned | Estimate room occupancy from Wi-Fi alone, add optional sensor fusion with mmWave radar and PIR, and expose the SDK to C applications |
 | **v4.0.0** | Planned | Coordinate sensing nodes on the local network |
 | **v4.1.0** | Planned | Add an optional, self-hostable relay for remote access |
 | **v4.2.0** | Demand-gated | Add optional fleet, history, update, and alert workflows |
 | **v5.0.0** | Exploratory | Adopt IEEE 802.11bf or an equivalent sensing backend |
-
-## v3.2.3 - ESP32-C5 reception and ESPHome compatibility
-
-- [x] Restore ESP32-C5 sensing on 5 GHz when traffic starts but the sensor receives too few usable CSI samples.
-- [x] Let ESPHome select the USB logger on ESP32-S2 and use the [Improv Serial fix](https://github.com/esphome/esphome/pull/24287) included in ESPHome 2026.12.0.
-- [x] Verify ESP32-S2 startup and Improv Serial over ROM USB CDC on Native and the external ESPHome component. Both returned complete device information and provisioning URLs in frames longer than 64 bytes after flashing and after restarting.
-- [x] Publish the initial motion state in Home Assistant as soon as the external ESPHome component is ready, even in an empty room ([#237](https://github.com/francescopace/espectre/issues/237)).
-- [x] Replace the Home Assistant traffic generator with ESPectre Manager so users can configure sensing paths and traffic sources on a map.
-- [x] Create an editable Home Assistant dashboard for a selected sensor in ESPectre Manager using the same YAML template as the manual setup.
-- [x] Keep the SDK’s default limit of 20 motion hits and support up to 255 in Native, Matter, and the external ESPHome component.
-- [x] Declare Wi-Fi CSI as RF sensing (`kRFSensing`) on the Matter occupancy sensor. Keep reporting motion through `OccupancySensing.Occupancy`.
-- [x] Report the manufacturer, model, and chip name in Matter Basic Information for community builds.
-- [x] Check [SDK source compatibility](SDK.md#versioning) in CI by compiling and running selected 3.2.2 tests against the candidate SDK.
-- [x] Help users diagnose missing CSI samples and dropped frames with the [ESP-IDF](../src/cpp/examples/wifi_diagnostics/README.md) and [Arduino](../src/cpp/frontend/arduino/README.md#diagnostics) examples.
-- [x] Check [free app space](SDK.md#example-build-results) in CI for both ESP-IDF examples, including builds with all optional services on ESP32-C5 and ESP32-C6.
-- [x] Check the ESPectre version in signed ESPHome images and show it in the web flasher.
-- [x] Use the SDK from the Direct add-on checkout by default and support explicit SDK versions and local directories.
-- [x] Pin ESPHome 2026.12.0 in [requirements.txt](../requirements.txt), check [mDNS and MQTT compatibility](../test/python/contracts/test_ci_pipeline.py), and generate sources for all six external component examples.
-- [x] Require IPv4 in the external component and support networks with both IPv4 and IPv6.
 
 ## v3.3.0 - Stationary presence detection
 

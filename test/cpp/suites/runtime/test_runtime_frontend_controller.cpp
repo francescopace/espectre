@@ -1081,6 +1081,41 @@ void test_runtime_frontend_controller_refreshes_snapshot_across_raw_collection(v
   TEST_ASSERT_TRUE(controller.snapshot().ready_to_publish);
 }
 
+void test_controller_preserves_first_ready_snapshot_for_both_sinks_across_inline_raw_start(void) {
+  struct Listener : IRuntimeListener {
+    RuntimeFrontendController *owner{nullptr};
+    std::string events;
+
+    void on_motion_state_changed(const RuntimeSnapshot &event) override {
+      events += "motion ";
+      if (owner) {
+        TEST_ASSERT_TRUE(owner->start_raw_collection(
+            [](void *, const RawCsiPacketView &) { return true; }, nullptr));
+        TEST_ASSERT_FALSE(owner->snapshot().ready_to_publish);
+      }
+      TEST_ASSERT_TRUE(event.ready_to_publish);
+    }
+
+    void on_sensing_readiness_changed(const RuntimeSnapshot &event) override {
+      events += event.ready_to_publish ? "ready " : "unavailable";
+    }
+  } listener, observer;
+  auto &backend = frontend_runtime_shim::state;
+  backend.capabilities.supports_raw_csi = true;
+  RuntimeFrontendController controller;
+  listener.owner = &controller;
+  TEST_ASSERT_TRUE(controller.set_observer(&observer));
+  TEST_ASSERT_TRUE(controller.setup(&listener));
+  backend.snapshot.ready_to_publish = true;
+  backend.snapshot.motion_state = MotionState::MOTION;
+  backend.emit_motion_on_next_loop = true;
+  controller.loop();
+  controller.loop();
+  TEST_ASSERT_EQUAL_STRING("motion ready unavailable", listener.events.c_str());
+  TEST_ASSERT_EQUAL_STRING(listener.events.c_str(), observer.events.c_str());
+  TEST_ASSERT_FALSE(controller.snapshot().ready_to_publish);
+}
+
 void test_runtime_frontend_controller_applies_armed_state_staged_during_raw_collection(void) {
   RuntimeFrontendController controller;
   DummyRuntimeListener listener;
@@ -1455,6 +1490,7 @@ int process(void) {
   RUN_TEST(test_controller_defers_shutdown_until_both_sinks_receive_the_new_cycle);
   RUN_TEST(test_controller_keeps_a_new_cycle_visible_during_the_previous_completion);
   RUN_TEST(test_runtime_frontend_controller_refreshes_snapshot_across_raw_collection);
+  RUN_TEST(test_controller_preserves_first_ready_snapshot_for_both_sinks_across_inline_raw_start);
   RUN_TEST(test_runtime_frontend_controller_applies_armed_state_staged_during_raw_collection);
   RUN_TEST(test_runtime_frontend_controller_quiesces_raw_collection);
   RUN_TEST(test_runtime_frontend_controller_caches_and_forwards_listener_events);

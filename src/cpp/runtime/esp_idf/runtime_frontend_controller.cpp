@@ -609,10 +609,19 @@ void RuntimeFrontendController::apply_deferred_shutdown_() {
 }
 
 void RuntimeFrontendController::on_motion_state_changed(const RuntimeSnapshot &snapshot) {
-  cache_snapshot_(snapshot);
+  // An inline command can replace both the backend snapshot and our cache.
+  const RuntimeSnapshot event = snapshot;
+  cache_snapshot_(event);
   // Stopping capture reports idle motion. A listener can rearm immediately.
-  if (snapshot.calibration_result == CalibrationResult::CANCELLED) notify_calibration_change_();
-  notify_([&](IRuntimeListener &sink) { sink.on_motion_state_changed(snapshot); });
+  if (event.calibration_result == CalibrationResult::CANCELLED) notify_calibration_change_();
+  notify_([&](IRuntimeListener &sink) { sink.on_motion_state_changed(event); });
+
+  // The first ready batch can trigger motion and start raw collection in
+  // the same callback. Preserve that rising edge so loop() can close it.
+  if (event.ready_to_publish && !last_sensing_ready_ && !snapshot_.ready_to_publish) {
+    last_sensing_ready_ = true;
+    notify_([&](IRuntimeListener &sink) { sink.on_sensing_readiness_changed(event); });
+  }
 }
 
 void RuntimeFrontendController::on_periodic_update(const RuntimeSnapshot &snapshot,

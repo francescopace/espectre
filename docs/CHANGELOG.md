@@ -2,80 +2,42 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.2.3] - work in progress
+## [3.2.3] - Unreleased - Fixes and diagnostics
 
-### New features
+ESPectre 3.2.3 is a patch release that fixes 5 GHz reception on ESP32-C5, USB provisioning on ESP32-S2, and missed Arduino callbacks. New diagnostics help you trace missing CSI samples from the Wi-Fi link to the detector.
 
-- **Diagnostics examples.** Open `Diagnostics` in Arduino IDE or create the `wifi_diagnostics` project from the ESP-IDF Component Registry. Both report Wi-Fi signal strength, calibration, CSI rates, detector window occupancy, and queue drops once a second, with suggestions for troubleshooting.
-- **ESPectre Manager.** The ESPectre Traffic Generator app for Home Assistant upgrades in place to ESPectre Manager 0.5.0. Drag between devices on the live map to connect sensors and senders. Choose the protocol and recipients, then check reception, movement, and detector settings. The map imports your protocol and recipients once, including IPv4 addresses outside Home Assistant. Network settings stay in **Configuration**.
-- **Home Assistant dashboards.** Select an ESPHome or Native MQTT sensor in ESPectre Manager and choose **Create dashboard**. The manager builds an editable dashboard from the sensor’s available entities and preserves existing cards. The [same YAML template](../tools/home_assistant_addon/home-assistant-dashboard.yaml) also works for manual setup.
-- **Native MQTT discovery.** Home Assistant adds a **Sensing** switch. **Motion Detected** and **Movement Score** show `unknown` until sensing is ready again. The retained `wifi` payload includes the connected AP’s `bssid`.
-- **Wi-Fi Raw destinations.** Home Assistant can change the destination on supported senders using `auto` or `lltf`. Use **CSI Traffic Target MAC** on Native or **Wi-Fi Raw Destination** on the external ESPHome component.
-- **ESPHome diagnostics.** The external component adds **CSI Traffic Multicast Group** and **CSI Traffic UDP Port**. Source examples also expose **WiFi BSSID**.
-- **ESPHome Direct add-on.** With the add-on from this release and SDK 3.2.2 or later, Device settings can scan for access points and set or clear a BSSID pin. New raw CSI streams return HTTP `409` during verification or rollback.
-- **Direct SDK selection.** The add-on uses its checkout when available. It checks the final SDK during code generation, including `ref` and `path` overrides in `esp32.framework.components`. A built-in component that supports 255 motion hits requires SDK 3.2.3 or later, even with default counts. Older components still work with SDK 3.2.0 or later and keep their original limits.
-- **Built-in ESPHome component.** On ESPHome 2026.12 or later, add **WiFi Channel** with the `wifi_info` sensor to check the channel in ESPectre Manager. Wi-Fi Raw senders can expose **CSI Traffic Target MAC** to change the destination in Home Assistant or through Direct.
-- **Motion settings.** Native, Matter, and the external ESPHome component raise the consecutive reading limit from 20 to 255. Defaults stay at 4 to detect motion and 3 to clear it. At 250 ms per reading, `motion_off_hits: 240` clears motion after one idle minute. MicroPython caps higher values at 255. Motion detection uses the limits reported over Direct and MQTT.
-- **Matter occupancy sensor.** ESPectre now identifies Wi-Fi CSI as RF sensing. The `Occupancy` attribute still reports motion with the same hold time.
-- **Matter device information.** Community builds report Francesco Pace as the manufacturer, ESPectre as the model, and the chip name (for example, `ESP32_S3`) as the hardware version string.
-- **Calibration status.** On devices with live sensing updates, Monitor asks you to stay still and blocks duplicate requests during Lightweight calibration. This also applies when Home Assistant or a settings change triggers calibration. The SDK and the `sensing` resource expose the ID, trigger, and result of the current or last cycle. Monitor uses the ID to ignore late results and still supports older firmware.
-- **Auto-tuning.** **Auto-tune** under **Motion settings** tests traffic sources and packet spacing in High Accuracy mode. It discards measurements affected by settings changes and verifies the restored settings before offering to apply a recommendation. If it detects a conflict with another controller's changes, it waits for you to select **Restore settings**.
-- **Diagnostic report.** **Generate report** in Motion detection samples CSI rates and Wi-Fi signal for 30 seconds. It includes recent motion and faults. Preview, copy, or download the redacted report.
-- **CSI collection.** `collect` shows CSI packets received per second. Use `--no-udp` for an external sender or `--transport usb --usb-port PORT` for native USB Serial/JTAG. You can combine both options.
-- **Offline CSI analysis.** [analyze_presence_phase.py](../tools/analyze_presence_phase.py) compares phase measurements from HT20 recordings of empty rooms and stationary occupants. Add `--motion-features` to compare motion features on the same recordings. The device detector is unchanged.
+We now build the official ESPHome images with **ESPHome 2026.12.0** and the external component. Native, Matter, and all six Micro-ESPectre targets use **ESP-IDF 6.1.1**. The SDK still supports ESP-IDF 5.5.3 and later.
 
-### SDK additions
-
-The [SDK versioning policy](SDK.md#versioning) now allows opt-in API additions in patch releases. SDK 3.2.3 keeps the default motion hit range of 1 through 20. Rebuild the SDK and your firmware together. CI compiles and runs selected SDK 3.2.2 tests against the current SDK.
-
-- **MQTT on ESP-IDF 6.** The SDK and Native accept `espressif/mqtt` 1.x again. Versions 1.1.0 and 1.2.0 build on ESP32-C5 with ESP-IDF 6.1.1. Applications can still select 1.0.0.
-- **Traffic replies.** `CsiTrafficService` adds `track_replies()` and `reply_count()`. Custom generators can implement `ICsiTrafficGenerator::track_csi_traffic_replies()` and `csi_traffic_reply_count()`. Existing generators keep the callback-based startup check and can still define their own `reply_count()`.
-- **Raw Wi-Fi lifecycle.** Custom generators can override `ICsiTrafficGenerator::on_raw_link_state_changed(RawLinkState)` to pause raw transmissions on Wi-Fi events. Existing generators can keep their own `set_raw_link_ready(bool)` methods. Integrations that manage Wi-Fi directly can forward `WiFiLifecycleManager::set_raw_link_callback()` notifications to `CsiTrafficService::set_raw_link_ready(bool)`.
-- **Home Assistant MQTT discovery.** Custom frontends opt in to the Sensing switch and Wi-Fi Raw destination discovery by setting both `sensing_state_topic` and `command_request_topic`. The SDK leaves both discovery records untouched by default. Native opts in.
-- **Raw CSI over USB.** Enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG` on supported targets. Direct clients can select USB when `capabilities.csi.usb_serial_jtag` is true. HTTP remains the default. Both use V1 framing and V8 records.
-- **Raw CSI buffers.** `ESPECTRE_RAW_CSI_BATCH_RECORDS` and `ESPECTRE_RAW_CSI_QUEUE_DEPTH` expose the existing limits of 4 records per batch and 16 queued records.
-- **Native diagnostics.** Native joins Bridge in reporting `csi_accepted_total`, the cumulative count of accepted CSI samples.
-- **Motion hit limits.** Set `RuntimeConfig::motion_hits_max` to accept up to 255 readings. Use the same [`EspectreCommandProfile`](SDK.md) for discovery and parsing. The original five-field `EspectreCapabilityProfile` and parsers keep the limit of 20. Direct uses the lower of the runtime limit and `RuntimeControlSink::motion_hits_max` (default 20). It validates both counts before applying any field.
+In Home Assistant, [ESPectre Manager 0.5.0](https://espectre.dev/guides/home-assistant/#ha-traffic-generator) replaces Traffic Generator in place and imports your protocol and recipients. You can connect senders and sensors on a live map, check reception, and [create an editable dashboard](https://espectre.dev/guides/home-assistant/#ha-dashboard).
 
 ### Fixes
 
-- **Matter startup.** On restart, ESPectre avoids a duplicate Wi-Fi connection request and waits for the network before starting discovery and restoring saved subscriptions. If DNS-SD initialization fails, ESPectre retries up to three times. First-time Bluetooth pairing is unchanged.
-- **Calibration and replay.** Exhausted calibration budgets stay exhausted even when packet weights exceed the range of a 32-bit counter. Python replay now uses one byte per time slot to track occupancy, matching the C++ sampler.
-- **Native MQTT credentials.** Changing the scheme, host, or port clears any username or password omitted from the update. For the same broker, omitted credentials keep their saved values.
-- **SDK registry package.** The ESP-IDF component archive now includes its own `idf_component.yml` manifest.
-- **ESP-IDF example flash space.** Both [SDK examples](SDK.md#example-build-results) now reserve 2 MiB for the app on 4 MiB of flash. This leaves more room for optional services on ESP32-C5 and ESP32-C6. Applications that import the SDK keep their own partition tables.
-- **ESP32-C5 reception on 5 GHz.** At startup, `auto` scans the current channel once if verified traffic yields too few accepted CSI samples. Unrelated frames and isolated samples no longer prevent recovery. Capture stays on VHT20.
-- **ESP32-C5 direct transmission.** With automatic band selection, `wifi_raw` can send VHT20 frames to a peer on 5 GHz. The workaround covers ESP-IDF 5.5.3 through 5.5.6 and 6.1.1.
-- **Wi-Fi Raw recovery.** The `wifi_raw` generator pauses when the station disconnects, stops, or reassociates. It rebuilds the frame using the current connection before resuming. This reduces transmission errors during band changes, radio restarts, and roaming. A send already in progress can still fail.
-- **ESP32-S2 startup.** On ESP-IDF 6.1.1 with Log V2, the SDK component and Native route early logs through ROM so the device can boot before the heap is ready. This also covers the SDK example. Projects that use the SDK source lists directly can call `espectre_apply_s2_log_v2_fix()` after `idf_component_register()`.
-- **ESP32-S2 USB.** Native and the ESPHome external component now use the chip's ROM USB CDC console by default. Both drop the TinyUSB dependency. Native keeps ESP-IDF logs out of multi-packet Improv replies. ESPHome selects the logger UART, fixing a build error with 2026.12. The external component requires ESPHome 2026.12.0b4 or later when Improv shares the USB CDC console.
-- **ESPHome networking.** The external component now rejects IPv6-only configurations during YAML validation. You can enable IPv6 alongside IPv4.
-- **ESPHome motion after reboot.** The external component reports **Motion Detected** as soon as sensing is ready. In an empty room, Home Assistant now shows `off` without waiting for the first movement.
-- **ESPHome S3 examples.** Device Builder imports the LED, Touch LCD, or Web Server configuration that the device runs. The LED shows the first motion reading, including green for an idle room.
-- **CYD-C5 display.** The header follows the active detection profile. The graph records every published movement score, including repeated values and peaks between screen refreshes.
-- **ESPHome firmware versions.** CI checks the version in signed OTA images. The web flasher checks the OTA slot selection before reporting an installed version from flash.
-- **Traffic management.** ESPectre Manager checks known recipients through their Home Assistant controls and pauses discovery when the map is idle. The standalone traffic generator keeps manually saved addresses visible when the device list fills up.
-- **Device selection.** Web tools and the standalone traffic generator verify device identity before making changes. The CLI checks the ID of devices selected through discovery. Select the device again if another device takes its IP address. Disconnecting clears unsaved MQTT credentials in **Device settings**.
-- **CSI collection.** `collect` handles hostnames, preserves explicit HTTP ports, and catalogs concurrent recordings. The SDK blocks new sessions during shutdown and checks that reception resumes after collection.
-- **Sensing recovery.** Matter refreshes occupancy when sensing resumes. Arduino reports ongoing motion after interruptions. Micro-ESPectre marks sensing unavailable during recalibration or after a full detector window without admitted samples.
-- **CSI freshness and diagnostics.** The C++ runtime measures sample age from arrival and processes queued frames before checking readiness. This avoids false interruptions at low packet rates. Disarming sensing, losing Wi-Fi, or starting raw CSI collection clears cached rates and window occupancy immediately. Disconnecting also clears the last Wi-Fi signal strength and channel.
-- **Motion callbacks.** The SDK reports the last detector transition in each batch of queued frames with the score and threshold from that evaluation, even with live telemetry off. When readiness and motion change in the same loop, the [SDK integration example](SDK.md#add-sensing-to-your-firmware) and the Arduino `MotionDetection` sketch report the final state once. The sketch distinguishes unavailable sensing from idle and prints the score and threshold. Arduino preserves the original `onReady()` event when `onMotion()` starts another operation.
-- **Native events.** MQTT and Direct HTTP publish Lightweight threshold updates without triggering an extra MQTT motion event.
-- **Browser tools.** You can retry failed connection handshakes. Game threshold sliders work even if you open the game before Motion detection.
-- **MicroPython startup.** `micro deploy` verifies filenames and bytecode before installing the app and launcher. After a power loss during the switch, the launcher restores the previous app on restart.
-- **Collection timing.** `collect` waits for fresh CSI. It schedules UDP markers independently so decoding no longer delays them.
-- **USB collection on macOS.** After a board reset, `collect` can rediscover the selected USB Serial/JTAG receiver.
-- **USB after flashing.** With `--chip` set to C3, C5, C6, S2, or S3, the CLI waits for native USB during Improv provisioning and Micro-ESPectre deployment, startup, and verification. It checks each port's USB metadata during the same scan and rejects incompatible consoles. An explicit `--port` takes priority. On POSIX systems, closing `monitor` or `provision` on a Native or ESPHome USB CDC console leaves the modem control lines alone.
-- **Provisioning timeout.** Port selection, password entry, and serial requests share one deadline. ESPHome can switch to an available UART bridge after half the timeout or 10 seconds, whichever comes first.
-- **Raw CSI buffer.** Standard captures use 1,536 fewer bytes of device RAM.
-- **Firmware benchmarks.** The runner checks the serial port, duration, and Matter controller before flashing. Passing requires complete heap and CSI samples, advancing timestamps, nondecreasing uptime, and a continuous Direct SSE motion stream. Runtime load, loop timing, and detector timing use complete performance windows. Reports show the initial loop peak separately, preserve partition percentages across runs, and leave interrupted `--update` cases pending for `--resume`.
-- **Micro-ESPectre CORS.** Direct responses now specify a single valid origin. Browsers can display live motion events and generate diagnostic reports.
-- **Motion detection demo.** Calibration, Auto-tune, and diagnostic reports require a connected device.
-- **Website performance.** Loading browser tools on demand cuts initial homepage JavaScript by 47% before compression.
-- **Browser accessibility.** Improved keyboard navigation, confirmation dialogs for destructive actions, progress indicators, and text input. You can simulate motion with the keyboard in Monitor and Theremin.
-- **Firmware builds.** Native, Matter, and all six Micro-ESPectre targets now use ESP-IDF 6.1.1. Micro-ESPectre's automatic backend skips incompatible local installations before trying Docker. CI also tests Arduino-ESP32 4.0.0. ESPHome builds use 2026.12.0. [Update Home Assistant to 2026.9.0 or later](https://esphome.io/blog/2026/12/16/esphome-2026-12/#home-assistant-compatibility) before installing the firmware to preserve existing entities.
-- **Micro-ESPectre.** Development builds pin [upstream MicroPython commit `d7af18cf8077`](https://github.com/micropython/micropython/commit/d7af18cf8077fff38365961bd4d5ac8d17cd0212).
-- **Dependencies.** Updated the web flasher to Improv Serial SDK 3.1.1. Updated `minimatch` and `cross-spawn` to fix vulnerabilities in JavaScript quality checks.
+- **ESP32-C5.** In `auto` mode, the sensor scans the current channel once if too few usable CSI samples arrive on 5 GHz at startup. Wi-Fi Raw supports direct VHT20 transmission and resumes after roaming or switching bands.
+- **ESP32-S2.** Fixed startup with ESP-IDF 6.1.1 and Log V2. Native and external ESPHome builds now use ROM USB CDC by default and return complete Improv Serial replies.
+- **SDK and Arduino.** Motion callbacks report the score and threshold from the last transition in each batch. Arduino preserves both `onReady()` events when `onMotion()` starts raw collection. Processing queued samples before checking readiness prevents false interruptions at low packet rates.
+- **Home Assistant.** After a restart, the external ESPHome component reports an idle room as soon as the sensor is ready. Native MQTT shows motion and score as `unknown` while the sensor is unavailable.
+- **Matter.** The device waits for Wi-Fi before restoring discovery and subscriptions on restart. It refreshes occupancy when the sensor recovers.
+- **Deployment.** The CLI waits for native USB to reconnect after flashing. Micro-ESPectre restores the previous app if power fails during an update.
+
+### Diagnostics
+
+- **[Arduino Diagnostics](https://espectre.dev/guides/arduino/#arduino-diagnostics)** and **[ESP-IDF `wifi_diagnostics`](https://espectre.dev/sdk/examples/#wifi-diagnostics)** report signal strength, calibration, CSI rates, window occupancy, and queue drops. Both ESP-IDF examples reserve 2 MiB for the app on 4 MiB of flash. Existing projects keep their partition tables.
+- **[Motion detection](https://espectre.dev/tools/monitor/)** shows calibration status and generates a redacted 30-second diagnostic report. **Auto-tune** compares traffic sources and packet spacing in High Accuracy mode.
+- **CSI collection.** `collect` reports packet rates. Use `--no-udp` with an external sender or `--transport usb --usb-port PORT` on supported receivers. USB sessions still need Wi-Fi to start and stop.
+
+### Before you upgrade
+
+- **Home Assistant.** [Update to 2026.9.0 or later](https://esphome.io/blog/2026/12/16/esphome-2026-12/#upgrade-checklist) before installing ESPHome 2026.12 firmware. Older versions can recreate entities and delete helpers that depend on them.
+- **ESPHome.** The external component requires IPv4 and still supports dual-stack networks. On ESP32-S2, sharing USB CDC with Improv Serial requires ESPHome 2026.12.0b4 or later.
+- **Native MQTT.** Re-enter your credentials if you change the broker scheme, host, or port. Native clears omitted credentials when any of these changes.
+- **SDK.** Rebuild the SDK and firmware together. The new APIs are optional. The SDK still accepts 1 to 20 consecutive readings by default. Set `RuntimeConfig::motion_hits_max` to opt in to 255.
+- **ESPHome Direct.** The add-on uses the SDK from its checkout when available. Scanning for access points and pinning a BSSID require SDK 3.2.2 or later. Built-in components that support 255 readings require SDK 3.2.3 or later, even at default settings.
+
+### Integration updates
+
+- Native, Matter, and the external ESPHome component accept up to 255 consecutive readings. Defaults remain 4 to detect motion and 3 to clear it.
+- Native MQTT adds a **Sensing** switch. Home Assistant can change the Wi-Fi Raw destination on supported senders. Matter identifies Wi-Fi CSI as RF sensing and keeps the existing motion hold time.
+- The SDK supports `espressif/mqtt` 1.x again on ESP-IDF 6, exposes calibration IDs and results, and lets custom traffic generators track replies and pause raw transmissions during Wi-Fi changes.
 
 ---
 

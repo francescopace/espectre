@@ -52,9 +52,9 @@ def render_changelog() -> str:
             raise ValueError(f"Invalid or duplicate changelog version: {version}")
         seen_versions.add(version)
         release_id = f"release-{version.replace('.', '-')}"
-        unreleased = metadata.lower() in {"work in progress", "unreleased"}
-        label = f"{version} (Unreleased)" if unreleased else version
         date, _, title = metadata.partition(" - ")
+        unreleased = date.lower() in {"work in progress", "unreleased"}
+        label = f"{version} (Unreleased)" if unreleased else version
         heading = [f'<span class="changelog-version">{escape(version)}</span>']
         if unreleased:
             heading.append('<span class="changelog-meta">Unreleased</span>')
