@@ -126,6 +126,25 @@ void test_sensing_reports_the_same_calibration_on_reads_and_events(void) {
   }
 }
 
+void test_guest_threshold_acknowledgement_distinguishes_small_values_from_zero(void) {
+  RuntimeFrontendController owner;
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  TEST_ASSERT_TRUE(owner.set_threshold(0.0f));
+  service_mock::MockDirectHttpService service;
+  RuntimeDirectHttpBridge bridge;
+  OwnerRequests requests;
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, bridge_config(), queued_sink(&requests)));
+  service.emit_client_count(1U);
+  const DirectRequest update{"", "update_sensing", R"({"threshold":0.0000004})", "/espectre/v1/sensing", "PATCH"};
+  for (const bool applied : {false, true}) {
+    TEST_ASSERT_TRUE(service.emit_deferred_request(applied ? 2U : 1U, update).deferred);
+    if (applied) TEST_ASSERT_TRUE(owner.set_threshold(requests.threshold));
+    bridge.loop();
+    TEST_ASSERT_TRUE(contains(service_mock::state.last_deferred_response,
+                              applied ? R"("accepted":true)" : R"("accepted":false)"));
+  }
+}
+
 void test_guest_bridge_leaves_changes_to_the_owner_and_answers_after_it(void) {
   RuntimeFrontendController owner;
   TEST_ASSERT_TRUE(owner.setup(nullptr));
@@ -756,6 +775,7 @@ int process(void) {
   RUN_TEST(test_raw_capture_reports_paused_sensing);
   RUN_TEST(test_guest_bridge_needs_a_set_up_runtime);
   RUN_TEST(test_sensing_reports_the_same_calibration_on_reads_and_events);
+  RUN_TEST(test_guest_threshold_acknowledgement_distinguishes_small_values_from_zero);
   RUN_TEST(test_guest_bridge_leaves_changes_to_the_owner_and_answers_after_it);
   RUN_TEST(test_guest_bridge_reports_a_change_the_owner_did_not_apply);
   RUN_TEST(test_guest_bridge_with_an_immediate_sink_answers_at_once);

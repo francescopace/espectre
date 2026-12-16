@@ -5,6 +5,9 @@
  */
 #include "native_frontend_test_support.h"
 #include "esp_timer.h"
+#include "protocol_json.h"
+
+#include <cstdlib>
 
 void test_native_frontend_mqtt_connect_enables_live_telemetry(void) {
   MockMqttTransport mqtt;
@@ -474,21 +477,36 @@ void test_native_frontend_adaptive_threshold_publishes_sensing_without_extra_mot
   auto &events = direct_http_service_mock::state.published_events;
 
   // Lightweight can lower its threshold with or without a live sample in this loop.
-  for (bool telemetry : {false, true}) {
+  struct Sample {
+    bool telemetry;
+    float threshold;
+    const char *legacy_token;
+  };
+  const Sample samples[] = {{false, 0.5f, "0.500000"}, {true, 0.4f, "0.400000"},
+                            {false, 0.23701996f, nullptr}, {false, 4e-7f, nullptr}};
+  backend.snapshot.calibration_id = 7U;
+  backend.snapshot.calibration_reason = CalibrationReason::MANUAL;
+  backend.snapshot.calibration_result = CalibrationResult::SUCCESS;
+  for (const auto &sample : samples) {
     publishes.clear();
     events.clear();
-    backend.snapshot.threshold = telemetry ? 0.4f : 0.5f;
+    backend.snapshot.threshold = sample.threshold;
     backend.emit_threshold_on_next_loop = true;
-    if (telemetry) frontend.on_live_telemetry(backend.snapshot);
+    if (sample.telemetry) frontend.on_live_telemetry(backend.snapshot);
     frontend.loop();
     const auto sensing = direct.emit_request(DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
-    TEST_ASSERT_TRUE(sensing.find(telemetry ? R"("threshold":0.4)" : R"("threshold":0.5)") != std::string::npos);
+    const auto token = extract_json_number_token(sensing, "threshold");
+    if (sample.legacy_token) TEST_ASSERT_EQUAL_STRING(sample.legacy_token, token.c_str());
+    TEST_ASSERT_TRUE(std::strtof(token.c_str(), nullptr) == sample.threshold);
+    TEST_ASSERT_TRUE(sensing.find(R"("calibration_id":7,)") != std::string::npos);
+    TEST_ASSERT_TRUE(sensing.find(R"("calibration_reason":"manual")") != std::string::npos);
+    TEST_ASSERT_TRUE(sensing.find(R"("calibration_result":"success")") != std::string::npos);
     for (const char *name : {"sensing", "motion"}) {
       const auto topic = espectre_topic(config, name);
       const auto matches = [&](const auto &publish) { return publish.topic == topic; };
       const auto event_matches = [&](const auto &event) { return event.event_name == name; };
       const bool config_event = std::string(name) == "sensing";
-      const int expected = config_event || telemetry ? 1 : 0;
+      const int expected = config_event || sample.telemetry ? 1 : 0;
       TEST_ASSERT_EQUAL(expected, std::count_if(publishes.begin(), publishes.end(), matches));
       TEST_ASSERT_EQUAL(expected, std::count_if(events.begin(), events.end(), event_matches));
       if (!expected) continue;

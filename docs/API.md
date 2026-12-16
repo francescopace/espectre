@@ -106,7 +106,7 @@ Clients must ignore resources, operations, events, and fields they do not know.
 | `mode` | string | `sensing` or `csi_collection` |
 | `derived_events_paused` | boolean | Motion and other derived events are suspended |
 | `detector` | string | `lightweight` or `high_accuracy` |
-| `threshold` | number | Current detector threshold in `[0.0, 1.0]` |
+| `threshold` | number | Current detector threshold in `[0.0, 1.0]`. The C++ runtime sends enough digits to restore its single-precision value. Clients that save settings for later restoration should keep the full number and compare confirmations at single precision. |
 | `motion_on_hits`, `motion_off_hits` | integer | Consecutive evaluations required for each state transition |
 | `traffic_generator_mode` | string | `ping`, `dns`, `dns_tcp`, or `wifi_raw` (see [compatibility limits](CSI.md#compatibility-limits)) for the device's own traffic, or `external` when another host sends it |
 | `traffic_generator_target_mac` | string, optional | Configured `wifi_raw` destination: `auto` (currently associated AP) or a fixed unicast MAC. A fixed MAC uses AP-directed frames while it matches the associated BSSID |
@@ -238,7 +238,7 @@ Operations reject unknown fields. Routes described as taking no parameters accep
 | --- | --- |
 | `enabled` | boolean |
 | `detector` | `lightweight` or `high_accuracy` |
-| `threshold` | finite number in `[0.0, 1.0]` |
+| `threshold` | finite number in `[0.0, 1.0]`. The C++ runtime accepts representable subnormal values and rejects nonzero values that round to zero at single precision. |
 | `motion_on_hits`, `motion_off_hits` | integers within `limits.motion_hits`, at most `1` through `255`; both must be present together |
 | `traffic_generator_mode` | `ping`, `dns`, `dns_tcp`, `wifi_raw` (see [compatibility limits](CSI.md#compatibility-limits)), or `external` |
 | `traffic_generator_target_mac` | `auto` or a nonzero, colon-separated unicast MAC; requires `features.traffic_generator_target_mac` |

@@ -22,9 +22,53 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <string>
 
 using namespace espectre;
+
+void test_sensing_threshold_round_trips_through_the_command_parser(void) {
+  const RuntimeConfig config;
+  const auto check = [&config](float threshold) {
+    RuntimeSnapshot snapshot;
+    snapshot.threshold = threshold;
+    const auto json = espectre_sensing_payload(config, snapshot, true, false, true);
+    const auto token = extract_json_number_token(json, "threshold");
+    const std::string update = "{\"threshold\":" + token + "}";
+    EspectreCommand command;
+    std::string error;
+    TEST_ASSERT_TRUE(parse_espectre_command_request("restore", "update_sensing", update, &command, &error));
+    TEST_ASSERT_TRUE(command.has_threshold);
+    // Restoring a saved value must preserve every bit, including near zero.
+    TEST_ASSERT_TRUE(command.threshold == threshold);
+    EspectreCommand mqtt;
+    TEST_ASSERT_TRUE(parse_espectre_command(
+        espectre_command_request_payload("restore", "update_sensing", update), &mqtt, &error));
+    TEST_ASSERT_TRUE(mqtt.has_threshold && mqtt.threshold == threshold);
+  };
+  using Limits = std::numeric_limits<float>;
+  for (const float value : {0.0f, Limits::denorm_min(), std::nextafter(Limits::min(), 0.0f),
+                            Limits::min(), 4e-7f, 0.1f, std::nextafter(0.5f, 0.0f), 0.5f,
+                            std::nextafter(0.5f, 1.0f), 0.73701996f, 1.0f}) {
+    check(value);
+  }
+  // Sample mantissas down to the smallest representable subnormal.
+  uint32_t seed = 0x9186acf3U;
+  for (int exponent = Limits::min_exponent - Limits::digits + 1; exponent <= 0; ++exponent) {
+    for (unsigned sample = 0; sample < 32; ++sample) {
+      seed = seed * 1664525U + 1013904223U;
+      check(std::ldexp(0.5f + static_cast<float>(seed >> 9) / 16777216.0f, exponent));
+    }
+  }
+  // Exponent digits do not change a zero significand.
+  for (const char *zero : {"0e-60", "-0.00E+1"}) {
+    EspectreCommand command;
+    std::string error;
+    const std::string update = std::string("{\"threshold\":") + zero + "}";
+    TEST_ASSERT_TRUE(parse_espectre_command_request("restore", "update_sensing", update, &command, &error));
+    TEST_ASSERT_TRUE(command.has_threshold && command.threshold == 0.0f);
+  }
+}
 
 void test_frontend_protocol_extensions_share_capabilities_routing_and_validation(void) {
   static size_t validation_calls = 0U;
@@ -115,6 +159,8 @@ void test_sdk_validators_reject_out_of_range_parameters_before_dispatch(void) {
   }
   for (const std::string &parameters : std::initializer_list<std::string>{
            "{\"threshold\":-0.01}", "{\"threshold\":1.01}",
+           "{\"threshold\":-1e-40}", "{\"threshold\":1e-60}", "{\"threshold\":-1e-60}",
+           "{\"threshold\":1e-999}", "{\"threshold\":1e40}", "{\"threshold\":1e999}",
            "{\"motion_on_hits\":0,\"motion_off_hits\":1}",
            motion_hit_parameters(RUNTIME_MOTION_HITS_MAX + 1U, RUNTIME_MOTION_HITS_MIN),
            motion_hit_parameters(RUNTIME_MOTION_HITS_MIN, RUNTIME_MOTION_HITS_MAX + 1U),
@@ -1714,6 +1760,7 @@ int process(void) {
   RUN_TEST(test_engine_label_mqtt_and_recalibrate_commands_report_their_outcome);
   RUN_TEST(test_engine_rejects_unknown_commands_and_commands_forbidden_over_mqtt);
   RUN_TEST(test_frontend_protocol_extensions_share_capabilities_routing_and_validation);
+  RUN_TEST(test_sensing_threshold_round_trips_through_the_command_parser);
   RUN_TEST(test_sdk_validators_reject_out_of_range_parameters_before_dispatch);
   RUN_TEST(test_ota_version_ordering_blocks_downgrades_and_divergent_builds);
   RUN_TEST(test_device_id_helpers_format_and_parse_canonical_hex_consistently);

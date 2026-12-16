@@ -18,6 +18,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <utility>
 
 #include "core/base_detector.h"
@@ -179,6 +180,19 @@ void append_json_float_field(std::string *out, const char *key, float value) {
   out->append(text);
 }
 
+void append_json_threshold(std::string *out, float threshold) {
+  // Keep the established six decimals when lossless. Clients can replay this
+  // setting verbatim, so small and adaptive thresholds must round-trip too.
+  char text[48];
+  std::snprintf(text, sizeof(text), "%.6f", static_cast<double>(threshold));
+  if (std::strtof(text, nullptr) != threshold) {
+    std::snprintf(text, sizeof(text), "%.*g", std::numeric_limits<float>::max_digits10,
+                  static_cast<double>(threshold));
+  }
+  append_json_field_prefix(out, "threshold");
+  out->append(text);
+}
+
 void append_json_null_field(std::string *out, const char *key) {
   append_json_field_prefix(out, key);
   out->append("null");
@@ -287,10 +301,11 @@ bool parse_float_value(const std::string &value, float *out) {
     return false;
   }
   char *end_ptr = nullptr;
-  errno = 0;
   const float parsed = std::strtof(value.c_str(), &end_ptr);
-  if (end_ptr == value.c_str() || end_ptr == nullptr || *end_ptr != '\0' || errno == ERANGE ||
-      !std::isfinite(parsed)) {
+  // strtof may report ERANGE for a usable subnormal. For a zero result,
+  // distinguish a literal zero from a nonzero significand lost to underflow.
+  const bool underflow = parsed == 0.0f && value.find_first_of("123456789") < value.find_first_of("eE");
+  if (end_ptr == nullptr || end_ptr == value.c_str() || *end_ptr != '\0' || !std::isfinite(parsed) || underflow) {
     return false;
   }
   *out = parsed;
@@ -924,7 +939,7 @@ std::string espectre_sensing_payload(const RuntimeConfig &config, const RuntimeS
   out += ",\"derived_events_paused\":";
   out += collecting ? "true" : "false";
   append_json_pair(&out, "detector", detection_algorithm_name(config.detection_algorithm));
-  out += ",\"threshold\":" + std::to_string(snapshot.threshold);
+  append_json_threshold(&out, snapshot.threshold);
   out += ",\"motion_on_hits\":" + std::to_string(config.motion_on_hits);
   out += ",\"motion_off_hits\":" + std::to_string(config.motion_off_hits);
   append_json_pair(&out, "traffic_generator_mode", traffic_generator_mode_name(config.traffic_generator_mode));

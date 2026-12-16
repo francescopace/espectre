@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -229,7 +228,7 @@ bool RuntimeDirectHttpBridge::owner_applied_(const EspectreCommand &command) con
   const RuntimeConfig &config = runtime_->effective_config();
   return (!command.has_detector ||
           config.detection_algorithm == parse_detection_algorithm(command.detector.c_str())) &&
-         (!command.has_threshold || std::fabs(runtime_->snapshot().threshold - command.threshold) < 0.0001f) &&
+         (!command.has_threshold || runtime_->snapshot().threshold == command.threshold) &&
          (!command.has_motion_hits || (config.motion_on_hits == command.motion_on_hits &&
                                        config.motion_off_hits == command.motion_off_hits)) &&
          (!command.has_traffic_generator_mode ||
