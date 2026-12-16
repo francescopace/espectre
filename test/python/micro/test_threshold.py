@@ -488,6 +488,9 @@ def test_device_calibration_has_a_deadline(monkeypatch, stream, start_ms):
     assert result is (stream == "healthy")
     assert runtime.g_state.calibration_rejected is (stream == "motion")
     assert runtime.g_state.calibration_mode is False
+    assert runtime.g_state.calibration_id == 1
+    assert runtime.g_state.calibration_reason == "boot"
+    assert runtime.g_state.calibration_result == ("success" if stream == "healthy" else "failure")
     assert detector.reset.call_count >= 2
     if stream == "sparse":
         assert elapsed == 21_000

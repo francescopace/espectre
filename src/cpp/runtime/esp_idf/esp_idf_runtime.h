@@ -41,6 +41,19 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   EspIdfRuntime(const RuntimeConfig &config,
                 ICsiTrafficGenerator &traffic_generator,
                 ICsiTrafficIngress &traffic_ingress);
+  // Replacing a controller backend must not reuse an ID a client already
+  // saw. Only carry over the last cycle, never the old detector's live data.
+  EspIdfRuntime(const RuntimeConfig &config,
+                ICsiTrafficGenerator &traffic_generator,
+                ICsiTrafficIngress &traffic_ingress,
+                const RuntimeSnapshot &previous)
+      : EspIdfRuntime(config, traffic_generator, traffic_ingress) {
+    if (previous.calibration_id != 0U) {
+      snapshot_.calibration_id = previous.calibration_id;
+      snapshot_.calibration_reason = previous.calibration_reason;
+      snapshot_.calibration_result = previous.calibration_result;
+    }
+  }
 
   /** Configuration actually applied after persisted overrides are loaded. */
   const RuntimeConfig &effective_config() const { return config_; }
@@ -111,13 +124,14 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   static bool capture_action_disables_(DeferredCaptureAction action);
   DeferredCaptureAction disable_capture_for_(DeferredCaptureAction action);
   bool traffic_config_can_start_() const;
+  bool traffic_source_pending_() const;
   bool finish_traffic_apply_(bool recalibrate_if_active);
   void service_deferred_capture_action_();
   void on_csi_channel_changed_(uint8_t previous_channel, uint8_t current_channel);
   bool apply_traffic_runtime_config_(bool restart_service, bool recalibrate_if_active);
   void restore_traffic_runtime_config_(const RuntimeConfig &previous_config);
   void recalibrate_for_traffic_change_();
-  bool start_calibration_(bool reset_high_accuracy_threshold = true,
+  bool start_calibration_(CalibrationReason reason, bool reset_high_accuracy_threshold = true,
                           std::unique_ptr<StartupThresholdCalibrator> prepared = nullptr);
   bool handle_threshold_calibration_packet_(const int8_t *csi_data, size_t csi_len,
                                             int8_t rssi_dbm, bool evaluation_due,
@@ -131,6 +145,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
                                                      uint32_t packets_in_window,
                                                      bool temporal_reset);
   void finish_threshold_calibration_(bool success);
+  void notify_calibration_finished_(bool success, bool threshold_changed);
   void refresh_csi_local_identity_(uint32_t local_ip_addr);
   void update_sensing_readiness_();
   void log_periodic_status_(uint32_t packets_received);
@@ -163,7 +178,8 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
     TrafficGeneratorMode traffic_generator_mode{};
   } calibrated_setup_{};
   std::atomic<bool> threshold_calibration_active_{false};
-  // Posted from the CSI callback with the outcome, completed from the loop.
+  bool notifying_calibration_cancellation_{false};
+  // Posted while draining CSI frames and completed on the following loop.
   PendingEvent<bool> calibration_finished_event_;
   bool wifi_ready_{false};
   esp_netif_ip_info_t wifi_ip_info_{};

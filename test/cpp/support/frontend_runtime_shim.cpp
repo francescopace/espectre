@@ -144,6 +144,9 @@ bool EspIdfRuntime::set_detection_algorithm(DetectionAlgorithm algorithm) {
 
 bool EspIdfRuntime::trigger_recalibration() {
   frontend_runtime_shim::state.trigger_recalibration_calls++;
+  if (!frontend_runtime_shim::state.services_armed && config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
+    return false;
+  }
   frontend_runtime_shim::state.calibrating = true;
   snapshot_.calibrating = true;
   frontend_runtime_shim::state.snapshot.calibrating = true;

@@ -59,7 +59,7 @@ const occupancyComparison = (() => {
 
     const transient = error => ['timeout', 'connection_failed', 'http_503', 'http_429'].includes(error.code);
 
-    async function read(run, { requireResponse = true } = {}) {
+    async function read(run, { requireResponse = true, readiness = false } = {}) {
         for (let attempt = 0; ; attempt++) {
             check(run);
             try {
@@ -67,7 +67,8 @@ const occupancyComparison = (() => {
                     timeoutMs: 4500, refreshControls: run.action === 'apply' || run.restoring, requireResponse
                 });
                 check(run);
-                if (requireResponse && state && rawDestinations.has(run)
+                if (state && (run.restoring || readiness)) observeSensing(run, state);
+                if (!readiness && requireResponse && state && rawDestinations.has(run)
                         && (run.action === 'apply' || state.traffic_generator_mode === 'wifi_raw' || run.winner?.traffic_generator_mode === 'wifi_raw')) {
                     checkRawDestination(run, state);
                 }
@@ -107,11 +108,39 @@ const occupancyComparison = (() => {
     function checkRawDestination(run, state) {
         const target = state.traffic_generator_target_mac;
         if (!rawDestinations.has(run)) rawDestinations.set(run, target);
-        else if (rawDestinations.get(run) !== target) {
+        else if (run.destinationChanged || rawDestinations.get(run) !== target) {
             // This invalidates raw measurements. Restoration does not write the
             // destination, so it can safely continue if the other fields match.
             run.destinationChanged = true;
             if (!run.restoring) throw failure('settings_changed', destinationChanged);
+        }
+    }
+
+    function awaitingNewCycle(run, state) {
+        return run.previousCalibrationId !== undefined && state.calibration_id === run.previousCalibrationId;
+    }
+
+    function observeSensing(run, state, { event = false } = {}) {
+        // A change can revert before the final GET. Watch every accepted
+        // snapshot, allowing the preceding pair's events to drain during setup.
+        const measurement = run.measurement;
+        if (measurement?.expected && (!event || measurement.end !== null)) {
+            if (!matches(state, measurement.expected)) measurement.interrupted = true;
+            if (measurement.expected.traffic_generator_mode === 'wifi_raw' && state.traffic_generator_mode === 'wifi_raw'
+                    && rawDestinations.get(run) !== state.traffic_generator_target_mac) {
+                run.destinationChanged = true;
+            }
+        }
+        // The stream can report both the completed calibration and another
+        // controller's edit before the next poll. Keep the first settled
+        // threshold as a conflict guard. Only a GET can authorize a write.
+        const expected = run.pending ?? run.verified;
+        if (!run.restoring || expected?.detector !== 'lightweight' || 'threshold' in expected
+                || awaitingNewCycle(run, state) || !matches(state, expected)) return;
+        if (state.calibrating) run.sawCalibrationStart = true;
+        else if (Number.isFinite(state.threshold) && (run.sawCalibrationStart || state.ready === true
+                || state.calibration_result === 'success' || state.calibration_result === 'failure')) {
+            expected.threshold = state.threshold;
         }
     }
 
@@ -147,7 +176,15 @@ const occupancyComparison = (() => {
         const expected = { ...run.verified, ...fields };
         // Changing spacing alone leaves both the detector and its threshold intact.
         if (fields.detector || (before.detector === 'lightweight'
-                && expected.traffic_generator_mode !== before.traffic_generator_mode)) delete expected.threshold;
+                && expected.traffic_generator_mode !== before.traffic_generator_mode)) {
+            delete expected.threshold;
+            // ESPHome and Matter can publish the detector default with the
+            // previous cycle's result before Lightweight starts calibrating.
+            if (run.restoring) {
+                run.previousCalibrationId = before.enabled && expected.detector === 'lightweight' ? before.calibration_id : undefined;
+                run.sawCalibrationStart = false;
+            }
+        }
         let writeError;
         const previouslyChanged = run.changed;
         // A timeout can hide a committed write. Only a definite rejection or
@@ -186,7 +223,7 @@ const occupancyComparison = (() => {
         // Detector and threshold events can both report idle just before Lightweight
         // starts calibrating. Only an uninterrupted GET can confirm restoration.
         const deadline = Date.now() + 90000;
-        const idle = state => state && !state.calibrating && !calibrationActive();
+        const idle = state => state && !state.calibrating && !calibrationActive() && !awaitingNewCycle(run, state);
         let verified;
         for (;;) {
             const state = await read(run);
@@ -349,10 +386,12 @@ const occupancyComparison = (() => {
                 return { ...settings, reason: 'Unsupported on this device' };
             throw error;
         }
+        const expected = { ...run.verified, csi_target_pps: run.target };
+        run.measurement.expected = expected;
         // The longest supported CSI window is 2 s. Allow one more diagnostic tick for the cache.
         await pause(settleMs);
         const readyDeadline = Date.now() + 15000;
-        while (!(await read(run, { requireResponse: false })).ready && Date.now() < readyDeadline) {
+        while (!(await read(run, { readiness: true }))?.ready && Date.now() < readyDeadline) {
             await pause(1000);
         }
         const values = [];
@@ -375,8 +414,14 @@ const occupancyComparison = (() => {
             await pause(Math.max(0, Math.min(1000 - (Date.now() - started), end - Date.now())));
         } while (Date.now() < end);
         const final = await confirmedRead(run);
-        if (!matches(final, { ...run.verified, csi_target_pps: run.target }))
-            throw failure('settings_changed', 'Sensing settings changed during the measurement.');
+        const unchanged = matches(final, expected);
+        if (!unchanged || run.measurement.interrupted) {
+            // A transient change invalidates the score, but if the final
+            // GET matches again, recovery can recheck before writing.
+            const error = failure('settings_changed', 'Sensing settings changed during the measurement.');
+            error.canRestore = unchanged;
+            throw error;
+        }
         return values.length >= 20 ? { ...settings, ...score(values), ready: final.ready } : { ...settings, reason: 'Insufficient fresh samples' };
     }
 
@@ -495,6 +540,7 @@ const occupancyComparison = (() => {
             run.status = action === 'apply' ? 'Applying and verifying the recommended settings…' : 'Restoring original settings…';
         }
         active = view = run;
+        run.session.sensing.onSnapshot = (state, options) => observeSensing(run, state, options);
         stopDiagnosticsPolling();
         sync();
         let state;
@@ -548,7 +594,7 @@ const occupancyComparison = (() => {
                 const stage = Object.keys(run.steps).find(step => run.steps[step] === 'active');
                 run.failure = { stage: stage || 'prepare', error_type: errorType(error) };
             }
-            run.conflict = error.code === 'settings_changed' && !run.destinationChanged;
+            run.conflict = error.code === 'settings_changed' && !run.destinationChanged && !error.canRestore;
             run.winner = null;
             run.status = error.message || 'Comparison could not finish.';
         } finally {
@@ -591,6 +637,7 @@ const occupancyComparison = (() => {
                     run.status = 'Restoration pending. Reconnect to this device and select Restore settings.';
                 }
             }
+            run.session.sensing.onSnapshot = null;
             active = null;
             sync();
             syncDiagnosticsPolling();

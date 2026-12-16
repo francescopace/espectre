@@ -359,6 +359,15 @@ class RuntimeFrontendController : private IRuntimeListener {
   void on_runtime_fault(const char *message) override;
 
   void cache_snapshot_(const RuntimeSnapshot &snapshot);
+  struct CalibrationEvent {
+    RuntimeSnapshot snapshot;
+    bool started{false};
+    bool success{false};
+
+    void deliver(IRuntimeListener &sink) const;
+  };
+  void deliver_calibration_(const CalibrationEvent &event);
+  void notify_calibration_change_();
   void adopt_effective_threshold_(float threshold);
   void adopt_effective_detector_(DetectionAlgorithm algorithm);
   void begin_callback_();
@@ -379,12 +388,15 @@ class RuntimeFrontendController : private IRuntimeListener {
   std::unique_ptr<IEspectreRuntime> runtime_;
   IRuntimeListener *listener_{nullptr};
   IRuntimeListener *observer_{nullptr};
+  const CalibrationEvent *pending_calibration_observer_{nullptr};
   bool setup_complete_{false};
   std::weak_ptr<void> wifi_update_reservation_;
   // The session's threshold came from RUNTIME_THRESHOLD_DETECTOR_DEFAULT and no
   // setter has replaced it, so shutdown() returns the staged value to it.
   bool threshold_follows_detector_{false};
   bool last_sensing_ready_{false};
+  uint32_t notified_calibration_id_{0U};
+  uint8_t traffic_update_depth_{0U};
   bool services_armed_{true};
   bool live_telemetry_enabled_{true};
   uint8_t callback_depth_{0U};

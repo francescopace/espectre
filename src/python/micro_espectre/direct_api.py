@@ -147,11 +147,14 @@ class DirectApi:
         return payload
 
     def _config(self, signature=None):
-        ready, calibrating, threshold, mode = signature or self._sensing_signature()
+        ready, calibrating, threshold, mode, cycle, reason, result = signature or self._sensing_signature()
         return {
             "enabled": True,
             "ready": ready,
             "calibrating": calibrating,
+            "calibration_id": cycle,
+            "calibration_reason": reason,
+            "calibration_result": result,
             "mode": "sensing",
             "derived_events_paused": False,
             "threshold": threshold,
@@ -174,6 +177,9 @@ class DirectApi:
             calibrating,
             self.detector.get_threshold(),
             self._traffic_generator_mode(),
+            self.global_state.calibration_id,
+            self.global_state.calibration_reason,
+            self.global_state.calibration_result,
         )
 
     def _wifi(self):

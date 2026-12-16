@@ -465,6 +465,7 @@ def test_direct_facade_starts_and_publishes_canonical_motion(monkeypatch):
     traffic.is_running.return_value = True
     traffic.get_mode.return_value = "dns"
     state = SimpleNamespace(chip_type="C3", current_channel=6, calibration_mode=False,
+                            calibration_id=1, calibration_reason="boot", calibration_result="success",
                             last_detector_input_ms=time.ticks_ms())
     config = SimpleNamespace(
         WIFI_SSID="lab",
@@ -559,11 +560,16 @@ def test_direct_sensing_requires_fresh_admitted_input_outside_calibration(monkey
     detector = MagicMock()
     detector.is_ready.return_value = True
     detector.get_threshold.return_value = 0.4
-    state = SimpleNamespace(calibration_mode=False, last_detector_input_ms=None)
+    state = SimpleNamespace(calibration_mode=False, last_detector_input_ms=None,
+                            calibration_id=1, calibration_reason="boot", calibration_result="failure")
     policy = SimpleNamespace(motion_on_hits=4, motion_off_hits=3, segmentation_window_size_ms=500)
     facade = DirectApi(SimpleNamespace(), wlan, detector, state, policy, MagicMock())
     facade.start()
-    assert native.start.call_args.kwargs["config"]["ready"] is False
+    initial = native.start.call_args.kwargs["config"]
+    assert initial["ready"] is False
+    assert initial["calibration_id"] == 1
+    assert initial["calibration_reason"] == "boot"
+    assert initial["calibration_result"] == "failure"
 
     state.last_detector_input_ms = period - 200
     facade.refresh_status(299)
@@ -574,9 +580,30 @@ def test_direct_sensing_requires_fresh_admitted_input_outside_calibration(monkey
     facade.refresh_status(310)
     assert native.update_config.call_args.args[0]["ready"] is True
     state.calibration_mode = True
+    state.calibration_id = 2
+    state.calibration_reason = "manual"
+    state.calibration_result = "running"
     facade.refresh_status(311)
     during = native.update_config.call_args.args[0]
     assert during["calibrating"] is True and during["ready"] is False
+    assert during["calibration_id"] == 2
+    assert during["calibration_reason"] == "manual"
+    assert during["calibration_result"] == "running"
+    state.calibration_mode = False
+    state.calibration_result = "success"
+    facade.refresh_status(312)
+    completed = native.update_config.call_args.args[0]
+    assert completed["calibrating"] is False and completed["ready"] is True
+    assert completed["calibration_id"] == 2
+    assert completed["calibration_reason"] == "manual"
+    assert completed["calibration_result"] == "success"
+
+    # A complete cycle between status updates can leave every other field unchanged.
+    native.update_config.reset_mock()
+    state.calibration_id = 3
+    facade.refresh_status(313)
+    facade.refresh_status(314)
+    native.update_config.assert_called_once_with(dict(completed, calibration_id=3))
 
 
 def test_direct_facade_uptime_accumulates_across_tick_wrap(monkeypatch):

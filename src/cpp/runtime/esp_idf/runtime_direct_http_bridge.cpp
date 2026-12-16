@@ -62,18 +62,6 @@ void append_uint(std::string *out, const char *key, uint64_t value, bool first =
   *out += "\":" + std::to_string(value);
 }
 
-void append_float(std::string *out, const char *key, float value) {
-  if (out == nullptr || key == nullptr) {
-    return;
-  }
-  char text[32];
-  std::snprintf(text, sizeof(text), "%.6g", static_cast<double>(value));
-  *out += ",\"";
-  *out += key;
-  *out += "\":";
-  *out += text;
-}
-
 }  // namespace
 
 RuntimeDirectHttpBridge::~RuntimeDirectHttpBridge() { shutdown(); }
@@ -851,29 +839,7 @@ std::string RuntimeDirectHttpBridge::health_payload_() const {
 }
 
 std::string RuntimeDirectHttpBridge::sensing_payload_() const {
-  const RuntimeConfig &config = runtime_->effective_config();
-  std::string out{"{"};
-  const RuntimeSnapshot &snapshot = runtime_->snapshot();
-  const bool collecting = runtime_->operation_state() == RuntimeOperationState::RAW_COLLECTION;
-  append_bool(&out, "enabled", runtime_->services_armed(), true);
-  append_bool(&out, "ready", snapshot.ready_to_publish && !collecting);
-  append_bool(&out, "calibrating", runtime_->is_calibrating());
-  append_json_pair(&out, "mode", collecting ? "csi_collection" : "sensing");
-  append_bool(&out, "derived_events_paused", collecting);
-  append_json_pair(&out, "detector", detection_algorithm_name(config.detection_algorithm));
-  append_float(&out, "threshold", snapshot.threshold);
-  append_uint(&out, "motion_on_hits", config.motion_on_hits);
-  append_uint(&out, "motion_off_hits", config.motion_off_hits);
-  append_json_pair(&out, "traffic_generator_mode", traffic_generator_mode_name(config.traffic_generator_mode));
-  append_json_pair(&out, "traffic_generator_target_mac", config.traffic_generator_target_mac.c_str());
-  append_uint(&out, "csi_target_pps", config.csi_target_pps);
-  if (runtime_->capabilities().supports_csi_sample_spacing) {
-    append_json_pair(&out, "csi_sample_spacing", csi_sample_spacing_name(config.csi_sample_spacing));
-  }
-  append_uint(&out, "csi_traffic_udp_port", config.csi_traffic_udp_port);
-  append_json_pair(&out, "csi_traffic_multicast_group", config.csi_traffic_multicast_group.c_str());
-  out += "}";
-  return out;
+  return runtime_sensing_payload(*runtime_);
 }
 
 std::string RuntimeDirectHttpBridge::wifi_payload_() const {

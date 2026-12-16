@@ -658,13 +658,23 @@ void test_native_frontend_ha_calibrate_command_triggers_runtime(void) {
   mqtt_transport_mock::state.publishes.clear();
   RuntimeSnapshot snapshot = make_ready_snapshot();
   snapshot.calibrating = true;
+  snapshot.calibration_id = 42U;
+  snapshot.calibration_reason = espectre::CalibrationReason::MANUAL;
+  snapshot.calibration_result = espectre::CalibrationResult::RUNNING;
   frontend_runtime_shim::state.last_listener->on_calibration_started(snapshot);
   TEST_ASSERT_TRUE(has_mqtt_publish("espectre/v1/devices/0000abcdeffedcba/ha/calibrate/state", "ON"));
   TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
                                                "\"calibrating\":true"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
+                                               R"("calibration_id":42)"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
+                                               R"("calibration_reason":"manual")"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
+                                               R"("calibration_result":"running")"));
 
   mqtt_transport_mock::state.publishes.clear();
   snapshot.calibrating = false;
+  snapshot.calibration_result = espectre::CalibrationResult::SUCCESS;
   snapshot.threshold = 0.42f;
   frontend_runtime_shim::state.calibrating = false;
   frontend_runtime_shim::state.last_listener->on_calibration_finished(snapshot, true);
@@ -672,6 +682,12 @@ void test_native_frontend_ha_calibrate_command_triggers_runtime(void) {
   TEST_ASSERT_TRUE(has_mqtt_publish("espectre/v1/devices/0000abcdeffedcba/ha/threshold/state", "0.4200"));
   TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
                                                "\"calibrating\":false"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
+                                               R"("calibration_id":42)"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
+                                               R"("calibration_reason":"manual")"));
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
+                                               R"("calibration_result":"success")"));
   TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/sensing",
                                                "\"threshold\":0.420000"));
 }

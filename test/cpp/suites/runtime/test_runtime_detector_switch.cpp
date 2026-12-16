@@ -67,10 +67,14 @@ class DetectorListener : public IRuntimeListener {
     threshold_changes++;
     last_threshold = snapshot.threshold;
   }
-  void on_calibration_started(const RuntimeSnapshot &) override { calibration_starts++; }
-  void on_calibration_finished(const RuntimeSnapshot &, bool success) override {
+  void on_calibration_started(const RuntimeSnapshot &snapshot) override {
+    calibration_starts++;
+    last_start = snapshot;
+  }
+  void on_calibration_finished(const RuntimeSnapshot &snapshot, bool success) override {
     calibration_finishes++;
     last_calibration_success = success;
+    last_finish = snapshot;
   }
   void on_runtime_fault(const char *) override { faults++; }
 
@@ -85,7 +89,16 @@ class DetectorListener : public IRuntimeListener {
   std::string last_detector;
   float last_threshold{0.0f};
   bool last_calibration_success{true};
+  RuntimeSnapshot last_start{};
+  RuntimeSnapshot last_finish{};
 };
+
+void assert_calibration(const RuntimeSnapshot &snapshot, uint32_t id, const char *reason, const char *result) {
+  TEST_ASSERT_EQUAL(id, snapshot.calibration_id);
+  TEST_ASSERT_EQUAL_STRING(reason, calibration_reason_name(snapshot.calibration_reason));
+  TEST_ASSERT_EQUAL_STRING(result, calibration_result_name(snapshot.calibration_result));
+  TEST_ASSERT_EQUAL(snapshot.calibration_result == CalibrationResult::RUNNING, snapshot.calibrating);
+}
 
 bool accept_raw_packet(void *, const RawCsiPacketView &) { return true; }
 
@@ -798,11 +811,15 @@ void test_runtime_calibration_can_restart_from_completion_callback(void) {
       runtime.finish_threshold_calibration_(success);
       TEST_ASSERT_TRUE(listener.restarted);
       TEST_ASSERT_TRUE(runtime.is_calibrating());
+      assert_calibration(listener.last_finish, 1U, "manual", success ? "success" : "failure");
+      assert_calibration(listener.last_start, 2U, "manual", "running");
+      assert_calibration(runtime.get_snapshot(), 2U, "manual", "running");
       int8_t csi[HT20_CSI_LEN]{};
       TEST_ASSERT_TRUE(runtime.handle_threshold_calibration_packet_(
           csi, sizeof(csi), -50, false, 1U, false));
       runtime.finish_threshold_calibration_(false);
       TEST_ASSERT_FALSE(runtime.is_calibrating());
+      assert_calibration(listener.last_finish, 2U, "manual", "failure");
       TEST_ASSERT_EQUAL(2, listener.calibration_starts);
       TEST_ASSERT_EQUAL(2, listener.calibration_finishes);
     }
@@ -821,10 +838,25 @@ void test_runtime_calibration_allocation_failure_does_not_emit_started(void) {
   reject_calibrator_allocation = false;
   TEST_ASSERT_FALSE(started);
   TEST_ASSERT_FALSE(runtime.is_calibrating());
+  assert_calibration(runtime.get_snapshot(), 0U, "none", "none");
   TEST_ASSERT_EQUAL_FLOAT(before.threshold, runtime.get_snapshot().threshold);
   TEST_ASSERT_EQUAL(0, listener.calibration_starts);
   TEST_ASSERT_EQUAL(1, listener.faults);
   TEST_ASSERT_TRUE(runtime.trigger_recalibration());
+  assert_calibration(runtime.get_snapshot(), 1U, "manual", "running");
+}
+
+void test_runtime_calibration_id_wrap_skips_the_uninitialized_value(void) {
+  EspIdfRuntime runtime(RuntimeConfig{});
+  TEST_ASSERT_TRUE(runtime.configure_detector_());
+  runtime.csi_pipeline_.init(runtime.detector_.get());
+  runtime.snapshot_.calibration_id = UINT32_MAX - 1U;
+  TEST_ASSERT_TRUE(runtime.trigger_recalibration());
+  assert_calibration(runtime.get_snapshot(), UINT32_MAX, "manual", "running");
+  runtime.cancel_calibration_(true);
+  assert_calibration(runtime.get_snapshot(), UINT32_MAX, "manual", "cancelled");
+  TEST_ASSERT_TRUE(runtime.trigger_recalibration());
+  assert_calibration(runtime.get_snapshot(), 1U, "manual", "running");
 }
 
 void test_runtime_detector_switch_updates_pipeline_threshold_and_calibration(void) {
@@ -832,7 +864,15 @@ void test_runtime_detector_switch_updates_pipeline_threshold_and_calibration(voi
   config.runtime_detector_selection_enabled = true;
   config.detection_algorithm = DetectionAlgorithm::LIGHTWEIGHT;
   EspIdfRuntime runtime(config);
-  DetectorListener listener;
+  class RetryOnCancellation : public DetectorListener {
+   public:
+    EspIdfRuntime *runtime{nullptr};
+    void on_calibration_finished(const RuntimeSnapshot &snapshot, bool success) override {
+      DetectorListener::on_calibration_finished(snapshot, success);
+      if (!success) TEST_ASSERT_FALSE(runtime->trigger_recalibration());
+    }
+  } listener;
+  listener.runtime = &runtime;
   runtime.set_listener(&listener);
   TEST_ASSERT_TRUE(runtime.configure_detector_());
   runtime.csi_pipeline_.init(runtime.detector_.get());
@@ -841,6 +881,7 @@ void test_runtime_detector_switch_updates_pipeline_threshold_and_calibration(voi
   TEST_ASSERT_EQUAL_STRING("high_accuracy", runtime.get_snapshot().detector_name);
   TEST_ASSERT_EQUAL_FLOAT(HIGH_ACCURACY_DEFAULT_THRESHOLD, runtime.get_snapshot().threshold);
   TEST_ASSERT_FALSE(runtime.is_calibrating());
+  assert_calibration(runtime.get_snapshot(), 0U, "none", "none");
   TEST_ASSERT_EQUAL(1, listener.detector_changes);
   TEST_ASSERT_EQUAL(1, listener.threshold_changes);
 
@@ -850,9 +891,12 @@ void test_runtime_detector_switch_updates_pipeline_threshold_and_calibration(voi
   TEST_ASSERT_EQUAL_FLOAT(LIGHTWEIGHT_DEFAULT_THRESHOLD, runtime.get_snapshot().threshold);
   TEST_ASSERT_TRUE(runtime.is_calibrating());
   TEST_ASSERT_EQUAL(1, listener.calibration_starts);
+  assert_calibration(listener.last_start, 1U, "settings_change", "running");
 
   TEST_ASSERT_TRUE(runtime.set_detection_algorithm(DetectionAlgorithm::HIGH_ACCURACY));
   TEST_ASSERT_FALSE(runtime.is_calibrating());
+  assert_calibration(listener.last_finish, 1U, "settings_change", "cancelled");
+  assert_calibration(runtime.get_snapshot(), 1U, "settings_change", "cancelled");
   TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
   TEST_ASSERT_FALSE(listener.last_calibration_success);
 
@@ -861,6 +905,9 @@ void test_runtime_detector_switch_updates_pipeline_threshold_and_calibration(voi
   TEST_ASSERT_TRUE(runtime.trigger_recalibration());
   TEST_ASSERT_EQUAL_FLOAT(HIGH_ACCURACY_DEFAULT_THRESHOLD, runtime.get_snapshot().threshold);
   TEST_ASSERT_TRUE(listener.last_calibration_success);
+  // High Accuracy resets the threshold synchronously and never starts a new
+  // Lightweight calibration.
+  assert_calibration(runtime.get_snapshot(), 1U, "settings_change", "cancelled");
 }
 
 void test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality_gap(void) {
@@ -1100,10 +1147,14 @@ void feed_calibration_evaluation(EspIdfRuntime &runtime, bool motion, uint32_t &
   }
 }
 
-float run_quiet_startup_calibration(EspIdfRuntime &runtime, uint32_t &packet_index) {
+void feed_quiet_calibration(EspIdfRuntime &runtime, uint32_t &packet_index) {
   for (uint32_t guard = 0U; guard < 400U && runtime.threshold_calibration_active_.load(); ++guard) {
     feed_calibration_evaluation(runtime, false, packet_index);
   }
+}
+
+float run_quiet_startup_calibration(EspIdfRuntime &runtime, uint32_t &packet_index) {
+  feed_quiet_calibration(runtime, packet_index);
   runtime.loop();
   TEST_ASSERT_FALSE(runtime.is_calibrating());
   return runtime.detector_->get_threshold();
@@ -1130,6 +1181,9 @@ void test_runtime_recalibration_during_motion_keeps_the_live_threshold(void) {
   uint32_t packet_index = 0U;
   const float live_threshold = run_quiet_startup_calibration(runtime, packet_index);
   TEST_ASSERT_TRUE(listener.last_calibration_success);
+  assert_calibration(listener.last_start, 1U, "boot", "running");
+  assert_calibration(listener.last_finish, 1U, "boot", "success");
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "success");
   TEST_ASSERT_TRUE(live_threshold < 0.5f);
 
   // Someone keeps moving after pressing Recalibrate: every window restarts
@@ -1144,6 +1198,8 @@ void test_runtime_recalibration_during_motion_keeps_the_live_threshold(void) {
   TEST_ASSERT_FALSE(runtime.is_calibrating());
   TEST_ASSERT_EQUAL_FLOAT(live_threshold, runtime.detector_->get_threshold());
   TEST_ASSERT_FALSE(listener.last_calibration_success);
+  assert_calibration(listener.last_finish, 2U, "manual", "failure");
+  assert_calibration(runtime.get_snapshot(), 2U, "manual", "failure");
   TEST_ASSERT_TRUE(evaluations * kCalibrationStep <= CALIBRATION_MOTION_BUDGET_WINDOWS * target);
   TEST_ASSERT_EQUAL_FLOAT(live_threshold, runtime.get_snapshot().threshold);
 
@@ -1153,8 +1209,10 @@ void test_runtime_recalibration_during_motion_keeps_the_live_threshold(void) {
     feed_calibration_evaluation(runtime, true, packet_index);
   }
   TEST_ASSERT_TRUE(runtime.calibration_motion_guard_.restarts() > 0U);
+  assert_calibration(runtime.get_snapshot(), 3U, "manual", "running");
   const float recalibrated = run_quiet_startup_calibration(runtime, packet_index);
   TEST_ASSERT_TRUE(listener.last_calibration_success);
+  assert_calibration(listener.last_finish, 3U, "manual", "success");
   TEST_ASSERT_FLOAT_WITHIN(1e-4f, live_threshold, recalibrated);
   TEST_ASSERT_FALSE(runtime.calibration_motion_guard_.active());
 
@@ -1189,7 +1247,9 @@ void test_runtime_traffic_change_restarts_a_running_calibration(void) {
 
   // PING and DNS share the capture profile, so nothing else cancels the
   // calibration: its ping evidence must not become the DNS baseline.
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "running");
   TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "running");
   runtime.loop();
   TEST_ASSERT_TRUE(runtime.is_calibrating());
   TEST_ASSERT_EQUAL(0, runtime.get_snapshot().calibration_packets);
@@ -1197,11 +1257,302 @@ void test_runtime_traffic_change_restarts_a_running_calibration(void) {
   TEST_ASSERT_EQUAL(0, listener.calibration_finishes);
   // A manual request during calibration is still refused.
   TEST_ASSERT_FALSE(runtime.trigger_recalibration());
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "running");
 
   run_quiet_startup_calibration(runtime, packet_index);
   TEST_ASSERT_TRUE(listener.last_calibration_success);
   TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
   TEST_ASSERT_TRUE(runtime.calibrated_setup_.traffic_generator_mode == TrafficGeneratorMode::DNS);
+  assert_calibration(listener.last_finish, 2U, "settings_change", "success");
+  TEST_ASSERT_FALSE(listener.last_finish.ready_to_publish);
+  TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+  runtime.shutdown();
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "success");
+}
+
+void test_runtime_calibration_id_follows_only_effective_source_changes(void) {
+  RuntimeConfig config;
+  config.detection_algorithm = DetectionAlgorithm::LIGHTWEIGHT;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+  assert_calibration(runtime.get_snapshot(), 0U, "none", "none");
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "running");
+  const char *target = "10:b4:1d:e8:ec:00";
+  TEST_ASSERT_EQUAL(kSupportsWifiRaw, runtime.set_traffic_generator_target_mac(target));
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "running");
+  if (kSupportsWifiRaw) {
+    TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::WIFI_RAW));
+    assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "running");
+    TEST_ASSERT_TRUE(runtime.set_traffic_generator_target_mac("auto"));
+    assert_calibration(runtime.get_snapshot(), 3U, "settings_change", "running");
+    TEST_ASSERT_TRUE(runtime.set_traffic_generator_target_mac("auto"));
+    assert_calibration(runtime.get_snapshot(), 3U, "settings_change", "running");
+  }
+  const uint32_t id = runtime.get_snapshot().calibration_id;
+  TEST_ASSERT_TRUE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+  assert_calibration(runtime.get_snapshot(), id, kSupportsWifiRaw ? "settings_change" : "boot", "cancelled");
+  TEST_ASSERT_TRUE(runtime.stop_raw_collection(RawCsiStopReason::REQUESTED));
+  assert_calibration(runtime.get_snapshot(), id + 1U, "automatic", "running");
+  TEST_ASSERT_TRUE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+  assert_calibration(runtime.get_snapshot(), id + 1U, "automatic", "cancelled");
+  runtime.shutdown();
+  assert_calibration(runtime.get_snapshot(), id + 1U, "automatic", "cancelled");
+}
+
+void test_runtime_detector_cancellation_rejects_reentrant_source_changes(void) {
+  class ChangeSource : public DetectorListener {
+   public:
+    EspIdfRuntime *runtime{nullptr};
+    void on_calibration_finished(const RuntimeSnapshot &snapshot, bool success) override {
+      DetectorListener::on_calibration_finished(snapshot, success);
+      if (success) return;
+      if (kSupportsWifiRaw) {
+        TEST_ASSERT_FALSE(runtime->set_traffic_generator_target_mac("10:b4:1d:e8:ec:00"));
+      }
+      TEST_ASSERT_FALSE(runtime->set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+    }
+  } listener;
+  RuntimeConfig config;
+  config.runtime_detector_selection_enabled = true;
+  if (kSupportsWifiRaw) config.traffic_generator_mode = TrafficGeneratorMode::WIFI_RAW;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  listener.runtime = &runtime;
+  runtime.set_listener(&listener);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  TEST_ASSERT_TRUE(runtime.set_detection_algorithm(DetectionAlgorithm::HIGH_ACCURACY));
+  TEST_ASSERT_EQUAL(config.traffic_generator_mode, runtime.effective_config().traffic_generator_mode);
+  TEST_ASSERT_EQUAL_STRING(config.traffic_generator_target_mac.c_str(),
+                           runtime.effective_config().traffic_generator_target_mac.c_str());
+  TEST_ASSERT_EQUAL_STRING("high_accuracy", runtime.get_snapshot().detector_name);
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "cancelled");
+  TEST_ASSERT_EQUAL(1, listener.calibration_starts);
+  TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+  runtime.shutdown();
+}
+
+void test_runtime_high_accuracy_reset_preserves_completion_across_a_detector_switch(void) {
+  class SwitchOnThreshold : public DetectorListener {
+   public:
+    EspIdfRuntime *runtime{nullptr};
+    void on_threshold_changed(const RuntimeSnapshot &snapshot) override {
+      if (std::strcmp(snapshot.detector_name, "high_accuracy") == 0) {
+        TEST_ASSERT_TRUE(runtime->set_detection_algorithm(DetectionAlgorithm::LIGHTWEIGHT));
+      }
+    }
+  } listener;
+  RuntimeConfig config;
+  config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+  config.runtime_detector_selection_enabled = true;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  listener.runtime = &runtime;
+  runtime.set_listener(&listener);
+  TEST_ASSERT_TRUE(runtime.trigger_recalibration());
+  TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
+  TEST_ASSERT_TRUE(listener.last_calibration_success);
+  TEST_ASSERT_EQUAL_STRING("high_accuracy", listener.last_finish.detector_name);
+  assert_calibration(listener.last_finish, 0U, "none", "none");
+  TEST_ASSERT_EQUAL(1, listener.calibration_starts);
+  assert_calibration(runtime.get_snapshot(), 1U, "settings_change", "running");
+  runtime.shutdown();
+}
+
+class DeferredTrafficGenerator : public FakeCsiTrafficGenerator {
+ public:
+  bool stopping{false};
+  bool ready{true};
+  bool is_quiescent() const override { return !stopping && !running; }
+  bool has_live_worker() const override { return running && ready; }
+  bool consume_start_failure() override {
+    if (ready || !running || start_result) return false;
+    running = false;
+    return true;
+  }
+};
+
+void test_runtime_discards_previous_source_evidence_during_deferred_traffic_changes(void) {
+  for (const bool change_target : {false, true}) {
+    if (change_target && !kSupportsWifiRaw) continue;
+    for (const bool completed_before_change : {true, false}) {
+      RuntimeConfig config;
+      if (change_target) config.traffic_generator_mode = TrafficGeneratorMode::WIFI_RAW;
+      DeferredTrafficGenerator generator;
+      FakeCsiTrafficIngress ingress;
+      DetectorListener listener;
+      EspIdfRuntime runtime(config, generator, ingress);
+      runtime.set_listener(&listener);
+      TEST_ASSERT_TRUE(runtime.setup());
+      esp_netif_ip_info_t ip{};
+      ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+      runtime.on_wifi_connected_(ip);
+      const float threshold = runtime.get_snapshot().threshold;
+      uint32_t packet_index = 0U;
+      if (completed_before_change) {
+        // The last packet posted the result. loop() has not consumed it yet.
+        feed_quiet_calibration(runtime, packet_index);
+        TEST_ASSERT_FALSE(runtime.threshold_calibration_active_.load());
+      }
+      generator.stopping = true;
+      if (change_target) {
+        TEST_ASSERT_TRUE(runtime.set_traffic_generator_target_mac("10:b4:1d:e8:ec:00"));
+      } else {
+        TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+      }
+      TEST_ASSERT_FALSE(generator.is_quiescent());
+      if (!completed_before_change) {
+        feed_quiet_calibration(runtime, packet_index);
+        TEST_ASSERT_EQUAL(0U, runtime.get_snapshot().calibration_packets);
+      }
+      runtime.loop();
+      TEST_ASSERT_EQUAL(0, listener.calibration_finishes);
+      TEST_ASSERT_EQUAL_FLOAT(threshold, runtime.get_snapshot().threshold);
+      TEST_ASSERT_FALSE(runtime.calibrated_setup_.valid);
+      generator.stopping = false;
+      TEST_ASSERT_TRUE(generator.is_quiescent());
+      runtime.loop();
+      assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "running");
+      TEST_ASSERT_EQUAL(0U, runtime.get_snapshot().calibration_packets);
+      run_quiet_startup_calibration(runtime, packet_index);
+      assert_calibration(listener.last_finish, 2U, "settings_change", "success");
+      TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
+      runtime.shutdown();
+    }
+  }
+}
+
+void test_runtime_cancels_the_previous_calibration_when_a_traffic_change_fails(void) {
+  enum class Failure { START, WORKER, ALLOCATION };
+  for (const auto failure : {Failure::START, Failure::WORKER, Failure::ALLOCATION}) {
+    DeferredTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    DetectorListener listener;
+    EspIdfRuntime runtime(RuntimeConfig{}, generator, ingress);
+    runtime.set_listener(&listener);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_netif_ip_info_t ip{};
+    ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+    runtime.on_wifi_connected_(ip);
+    uint32_t packet_index = 0U;
+    feed_quiet_calibration(runtime, packet_index);
+    generator.stopping = failure != Failure::WORKER;
+    generator.ready = failure != Failure::WORKER;
+    TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+    TEST_ASSERT_FALSE(generator.is_quiescent());
+    TEST_ASSERT_FALSE(generator.has_live_worker());
+    generator.stopping = false;
+    generator.start_result = failure == Failure::ALLOCATION;
+    reject_calibrator_allocation = failure == Failure::ALLOCATION;
+    runtime.loop();
+    reject_calibrator_allocation = false;
+    TEST_ASSERT_EQUAL(1, listener.faults);
+    TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
+    assert_calibration(listener.last_finish, 1U, "boot", "cancelled");
+    TEST_ASSERT_FALSE(runtime.calibrated_setup_.valid);
+    TEST_ASSERT_EQUAL(failure == Failure::ALLOCATION, runtime.trigger_recalibration());
+    runtime.shutdown();
+  }
+}
+
+void test_runtime_rejects_recalibration_with_stopped_capture(void) {
+  for (const bool disarm : {false, true}) {
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(RuntimeConfig{}, generator, ingress);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_netif_ip_info_t ip{};
+    ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+    runtime.on_wifi_connected_(ip);
+    if (disarm) runtime.set_services_armed(false);
+    else runtime.on_wifi_disconnected_();
+    TEST_ASSERT_FALSE(runtime.trigger_recalibration());
+    assert_calibration(runtime.get_snapshot(), 1U, "boot", "cancelled");
+    if (disarm) runtime.set_services_armed(true);
+    else runtime.on_wifi_connected_(ip);
+    assert_calibration(runtime.get_snapshot(), 2U, "automatic", "running");
+    runtime.shutdown();
+  }
+}
+
+void test_runtime_applies_only_the_latest_source_when_traffic_changes_overlap(void) {
+  DeferredTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(RuntimeConfig{}, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  generator.stopping = true;
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+  TEST_ASSERT_FALSE(generator.is_quiescent());
+  // The old worker stops before loop() can run the first pending change.
+  generator.stopping = false;
+  TEST_ASSERT_TRUE(generator.is_quiescent());
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS_TCP));
+  runtime.loop();
+  TEST_ASSERT_TRUE(generator.has_live_worker());
+  TEST_ASSERT_EQUAL(TrafficGeneratorMode::DNS_TCP, generator.mode);
+  TEST_ASSERT_EQUAL(2U, generator.start_calls);
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "running");
+  uint32_t packet_index = 0U;
+  run_quiet_startup_calibration(runtime, packet_index);
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "success");
+  runtime.shutdown();
+}
+
+void test_runtime_defers_new_calibration_id_until_the_new_source_is_live(void) {
+  DeferredTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  RuntimeConfig config;
+  config.runtime_detector_selection_enabled = true;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "running");
+  generator.ready = false;
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::DNS));
+  TEST_ASSERT_FALSE(generator.has_live_worker());
+  runtime.loop();
+  assert_calibration(runtime.get_snapshot(), 1U, "boot", "running");
+  generator.ready = true;
+  TEST_ASSERT_TRUE(generator.has_live_worker());
+  runtime.loop();
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "running");
+  runtime.loop();
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "running");
+
+  // Changing the detector while a second source waits must not start a
+  // calibration on the previous source, then replace it on the next loop.
+  generator.ready = false;
+  TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::PING));
+  TEST_ASSERT_FALSE(generator.has_live_worker());
+  TEST_ASSERT_TRUE(runtime.set_detection_algorithm(DetectionAlgorithm::HIGH_ACCURACY));
+  TEST_ASSERT_TRUE(runtime.set_detection_algorithm(DetectionAlgorithm::LIGHTWEIGHT));
+  assert_calibration(runtime.get_snapshot(), 2U, "settings_change", "cancelled");
+  TEST_ASSERT_FALSE(runtime.trigger_recalibration());
+  generator.ready = true;
+  TEST_ASSERT_TRUE(generator.has_live_worker());
+  runtime.loop();
+  assert_calibration(runtime.get_snapshot(), 3U, "settings_change", "running");
   runtime.shutdown();
 }
 
@@ -1550,9 +1901,12 @@ void test_runtime_services_armed_preserves_wifi_ip_and_restarts_capture(void) {
     TEST_ASSERT_TRUE(g_esp_wifi_mock.csi_enabled);
     TEST_ASSERT_TRUE(runtime.is_calibrating());
     TEST_ASSERT_EQUAL(cycle + 1U, generator.start_calls);
+    const char *reason = cycle == 0U ? "boot" : "automatic";
+    assert_calibration(runtime.get_snapshot(), cycle + 1U, reason, "running");
     TEST_ASSERT_TRUE(runtime.csi_receive_path_check_pending_);
     TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.scan_start_call_count);
     runtime.set_services_armed(false);
+    assert_calibration(runtime.get_snapshot(), cycle + 1U, reason, "cancelled");
     TEST_ASSERT_FALSE(runtime.csi_receive_path_check_pending_);
     TEST_ASSERT_FALSE(g_esp_wifi_mock.csi_enabled);
     TEST_ASSERT_TRUE(runtime.wifi_ready_);
@@ -1911,11 +2265,14 @@ void test_controller_setup_after_shutdown_waits_for_the_previous_traffic_task(vo
   g_esp_netif_mock.ip_addr = 0x3701A8C0U;
   g_esp_netif_mock.gw_addr = 0x0101A8C0U;
   use_sensing_protocols();
+  DetectorListener listener;
   RuntimeFrontendController controller;
   ControllerTrafficTaskScope scope(controller);
   TEST_ASSERT_TRUE(controller.traffic_allows_radio_work());
-  TEST_ASSERT_TRUE(controller.setup(nullptr));
+  TEST_ASSERT_TRUE(controller.setup(&listener));
   controller.loop();
+  assert_calibration(controller.snapshot(), 1U, "boot", "running");
+  TEST_ASSERT_EQUAL(1, listener.calibration_starts);
   TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.create_calls);
   const int first_sock = last_traffic_socket;
   TEST_ASSERT_TRUE(socket_is_open(first_sock));
@@ -1924,6 +2281,9 @@ void test_controller_setup_after_shutdown_waits_for_the_previous_traffic_task(vo
   // call. The backend goes away; the sender keeps its owner and its socket.
   g_freertos_delay_hook = count_traffic_delay;
   controller.shutdown();
+  assert_calibration(controller.snapshot(), 1U, "boot", "cancelled");
+  TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
+  assert_calibration(listener.last_finish, 1U, "boot", "cancelled");
   TEST_ASSERT_EQUAL(0U, traffic_delay_calls);
   g_freertos_delay_hook = nullptr;
   TEST_ASSERT_TRUE(socket_is_open(first_sock));
@@ -1931,9 +2291,11 @@ void test_controller_setup_after_shutdown_waits_for_the_previous_traffic_task(vo
   TEST_ASSERT_FALSE(controller.traffic_allows_radio_work());
 
   // A new backend waits for that sender: no second task and no second socket.
-  TEST_ASSERT_TRUE(controller.setup(nullptr));
+  TEST_ASSERT_TRUE(controller.setup(&listener));
   controller.loop();
   controller.loop();
+  assert_calibration(controller.snapshot(), 1U, "boot", "cancelled");
+  TEST_ASSERT_EQUAL(1, listener.calibration_finishes);
   TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.create_calls);
   TEST_ASSERT_EQUAL(1U, traffic_sockets_opened);
   TEST_ASSERT_FALSE(controller.traffic_allows_radio_work());
@@ -1941,13 +2303,19 @@ void test_controller_setup_after_shutdown_waits_for_the_previous_traffic_task(vo
   run_pending_traffic_task();
   TEST_ASSERT_FALSE(socket_is_open(first_sock));
   controller.loop();
+  assert_calibration(controller.snapshot(), 2U, "automatic", "running");
+  TEST_ASSERT_EQUAL(2, listener.calibration_starts);
   TEST_ASSERT_EQUAL(1U, g_freertos_task_mock.delete_calls);
   TEST_ASSERT_EQUAL(2U, g_freertos_task_mock.create_calls);
   TEST_ASSERT_EQUAL(2U, traffic_sockets_opened);
   TEST_ASSERT_TRUE(socket_is_open(last_traffic_socket));
 
   // Without a backend, the controller loop still reaps the last sender.
+  controller.set_services_armed(false);
+  TEST_ASSERT_EQUAL(2, listener.calibration_finishes);
+  assert_calibration(listener.last_finish, 2U, "automatic", "cancelled");
   controller.shutdown();
+  TEST_ASSERT_EQUAL(2, listener.calibration_finishes);
   TEST_ASSERT_FALSE(controller.traffic_allows_radio_work());
   run_pending_traffic_task();
   // The worker has left its send. The radio may move before loop() deletes it.
@@ -2535,6 +2903,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_detector_switch_preserves_state_when_calibrator_allocation_fails);
   RUN_TEST(test_runtime_calibration_can_restart_from_completion_callback);
   RUN_TEST(test_runtime_calibration_allocation_failure_does_not_emit_started);
+  RUN_TEST(test_runtime_calibration_id_wrap_skips_the_uninitialized_value);
   RUN_TEST(test_traffic_source_target_support_applies_to_config_controls_persistence_and_discovery);
   RUN_TEST(test_runtime_traffic_destination_tracks_config_across_restarts_and_gateway_changes);
   RUN_TEST(test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality_gap);
@@ -2556,6 +2925,14 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_calibration_consumes_evaluations_resets_on_gaps_and_finishes);
   RUN_TEST(test_runtime_recalibration_during_motion_keeps_the_live_threshold);
   RUN_TEST(test_runtime_traffic_change_restarts_a_running_calibration);
+  RUN_TEST(test_runtime_calibration_id_follows_only_effective_source_changes);
+  RUN_TEST(test_runtime_detector_cancellation_rejects_reentrant_source_changes);
+  RUN_TEST(test_runtime_high_accuracy_reset_preserves_completion_across_a_detector_switch);
+  RUN_TEST(test_runtime_discards_previous_source_evidence_during_deferred_traffic_changes);
+  RUN_TEST(test_runtime_cancels_the_previous_calibration_when_a_traffic_change_fails);
+  RUN_TEST(test_runtime_rejects_recalibration_with_stopped_capture);
+  RUN_TEST(test_runtime_applies_only_the_latest_source_when_traffic_changes_overlap);
+  RUN_TEST(test_runtime_defers_new_calibration_id_until_the_new_source_is_live);
   RUN_TEST(test_runtime_startup_calibration_during_motion_keeps_the_default);
   RUN_TEST(test_runtime_rejects_invalid_detector_geometry_before_starting_services);
   RUN_TEST(test_runtime_default_threshold_follows_the_configured_detector);

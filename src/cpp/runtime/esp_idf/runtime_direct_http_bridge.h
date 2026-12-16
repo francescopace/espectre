@@ -16,6 +16,7 @@
 #include "runtime/direct_http_service.h"
 #include "direct_wifi_snapshot_esp_idf.h"
 #include "standalone_wifi_service.h"
+#include "runtime/espectre_protocol.h"
 #include "runtime/frontend_command_engine.h"
 #include "runtime/peer_discovery.h"
 #include "raw_csi_session_controller.h"
@@ -31,6 +32,13 @@
 #define ESPECTRE_DIRECT_HAS_FRONTEND_WIFI_STATUS 1
 
 namespace espectre {
+
+/** Serialize the controller's effective sensing configuration and latest runtime snapshot. */
+inline std::string runtime_sensing_payload(const RuntimeFrontendController &runtime) {
+  return espectre_sensing_payload(runtime.effective_config(), runtime.snapshot(), runtime.services_armed(),
+                                  runtime.operation_state() == RuntimeOperationState::RAW_COLLECTION,
+                                  runtime.capabilities().supports_csi_sample_spacing);
+}
 
 /**
  * What RuntimeDirectHttpBridge reports about the device, and the optional

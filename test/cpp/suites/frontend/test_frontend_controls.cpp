@@ -1109,12 +1109,22 @@ void test_motion_threshold_and_calibration_callbacks_publish_expected_state(void
   TEST_ASSERT_EQUAL_FLOAT(6.75f, threshold_number.get_state());
   TEST_ASSERT_EQUAL(1, movement_sensor.get_publish_count());
 
+  motion_snapshot.calibration_id = 8U;
+  motion_snapshot.calibration_reason = espectre::CalibrationReason::AUTOMATIC;
+  motion_snapshot.calibration_result = espectre::CalibrationResult::RUNNING;
+  motion_snapshot.calibrating = frontend_runtime_shim::state.calibrating = true;
   frontend_runtime_shim::state.last_listener->on_calibration_started(motion_snapshot);
   TEST_ASSERT_TRUE(calibration_active_sensor.get_state());
   TEST_ASSERT_TRUE(component.sensor_publisher_.has_motion_binary_sensor());
   TEST_ASSERT_TRUE(component.sensor_publisher_.has_movement_sensor());
+  motion_snapshot.calibration_result = espectre::CalibrationResult::FAILURE;
+  motion_snapshot.calibrating = frontend_runtime_shim::state.calibrating = false;
   frontend_runtime_shim::state.last_listener->on_calibration_finished(motion_snapshot, false);
   TEST_ASSERT_FALSE(calibration_active_sensor.get_state());
+  const auto state = component.direct_bridge_.handle_request_(DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
+  TEST_ASSERT_TRUE(state.find(R"("calibration_id":8,)") != std::string::npos);
+  TEST_ASSERT_TRUE(state.find(R"("calibration_reason":"automatic")") != std::string::npos);
+  TEST_ASSERT_TRUE(state.find(R"("calibration_result":"failure")") != std::string::npos);
 }
 
 void test_esphome_wifi_bssid_pin_persists_across_setup(void) {

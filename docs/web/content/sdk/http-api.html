@@ -34,6 +34,8 @@
   </table></div>
   <p>Add <code>/espectre/v1</code> before each path. The <a href="https://github.com/francescopace/espectre/blob/main/docs/API.md#resources" target="_blank" rel="noopener">API reference</a> defines every field and which firmware supports each resource.</p>
 
+  <p>When <code>/sensing</code> includes <code>calibration_id</code>, match reads and events by that ID within the current connection. <code>calibration_reason</code> explains what started the cycle. Check <code>calibration_result</code> for success and <code>ready</code> before using detector output. Older firmware reports only <code>calibrating</code> for the cycle.</p>
+
   <p>Without <code>fields</code>, diagnostics lists the available values with their types and units. Pass a URL-encoded JSON array in the <code>fields</code> query parameter to select values, or use <code>["*"]</code> for all. The response includes <code>timestamp_ms</code> and <code>uptime</code>. Missing values are <code>null</code>.</p>
   <pre class="code"><code>curl -G -H 'Origin: https://espectre.dev' \
   --data-urlencode 'fields=["traffic_tx_pps","csi_hw_error_total"]' \

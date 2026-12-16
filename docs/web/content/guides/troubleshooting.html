@@ -5,14 +5,14 @@
 <article class="article guide-article" data-page-toc data-page-path="guides">
     <span class="guide-tag">TROUBLESHOOTING · 5 MIN READ</span>
     <h1>Troubleshoot your sensor</h1>
-    <p class="article-lead">Find your symptom, check what the device reports, and fix the most common problems: calibration that never finishes, false or missed motion, and devices you cannot reach.</p>
+    <p class="article-lead">Use the device diagnostics to troubleshoot calibration, interrupted Auto-tune comparisons, false or missed motion, and connection problems.</p>
     <figure>
       <img src="/assets/images/guides/troubleshooting-card.avif" alt="An ESP32 connected to a laptop showing signal diagnostics, with a magnifying glass inspecting a waveform" width="1068" height="600" loading="eager">
     </figure>
 
     <details class="page-toc">
       <summary>Sections</summary>
-      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#trouble-diagnostics">Read the diagnostics</a><a href="#trouble-calibration">Calibration never finishes</a><a href="#trouble-occupancy">Low CSI occupancy</a><a href="#trouble-false-motion">False motion</a><a href="#trouble-missed-motion">Missed movement</a><a href="#trouble-reach">Device not reachable</a><a href="#trouble-other">Other guides</a><a href="#trouble-help">Still stuck</a></nav>
+      <nav aria-label="Guide sections"><strong>On this page</strong><a href="#trouble-diagnostics">Read the diagnostics</a><a href="#trouble-calibration">Calibration takes too long or fails</a><a href="#trouble-auto-tune">Auto-tune stops</a><a href="#trouble-occupancy">Low CSI occupancy</a><a href="#trouble-false-motion">False motion</a><a href="#trouble-missed-motion">Missed movement</a><a href="#trouble-reach">Device not reachable</a><a href="#trouble-other">Other guides</a><a href="#trouble-help">Still stuck</a></nav>
     </details>
 
     <h2 id="trouble-diagnostics">Start with the diagnostics</h2>
@@ -33,16 +33,23 @@
     <p>In Home Assistant, the same values are diagnostic sensors. Select <em>Refresh Diagnostics</em> to update them; see the <a href="/guides/home-assistant/">Home Assistant guide</a>.</p>
     <div class="note">Lowering the threshold does not fix missing input. Fix the diagnostics first, then tune.</div>
 
-    <h2 id="trouble-calibration">Calibration never finishes</h2>
-    <p>Lightweight Detection calibrates on about ten seconds of clean input, and without input it never finishes. The usual cause is a router that blocks or limits ping, the traffic the sensor uses by default. <em>Traffic RX</em> is then far below <em>Traffic TX</em>, and <em>CSI occupancy</em> stays low. Change the traffic source:</p>
+    <h2 id="trouble-calibration">Calibration takes too long or fails</h2>
+    <p>If <em>Please stay still</em> appears without you pressing <em>Calibrate</em>, Home Assistant or a settings change may have started calibration. Ask everyone nearby to stay still until it finishes. <em>Hide</em> closes the reminder while calibration continues. Select <em>Show details</em> in the connection bar to reopen it.</p>
+    <p>If you see <em>Calibration failed</em>, the previous threshold may still be in use. Wait until the room is still, then select <em>Calibrate</em> under <em>Motion settings</em>.</p>
+    <p>Lightweight Detection needs about ten seconds of clean input. If calibration keeps running or fails again, check <em>Diagnostics</em>. With the default ping source, a router that limits replies can leave <em>Traffic RX</em> far below <em>Traffic TX</em>. If <em>CSI occupancy</em> also stays low, try another traffic source.</p>
     <ol class="steps-list">
       <li><h3>Open the advanced settings</h3><p>In Motion detection, open <em>Advanced sensing settings</em> under <em>Motion settings</em>.</p></li>
       <li><h3>Switch to Wi-Fi raw</h3><p>Set <em>Wi-Fi traffic source</em> to <em>Wi-Fi raw</em>. With <em>Destination MAC</em> set to <em>Automatic (AP)</em>, it talks to the access point directly, so routers rarely block it. It is not offered on ESP32-C6.</p></li>
       <li><h3>Check occupancy</h3><p>In <em>Diagnostics</em>, <em>CSI occupancy</em> should rise above 70%. With Wi-Fi raw, judge by occupancy only.</p></li>
       <li><h3>Try DNS if needed</h3><p>If occupancy stays low, try <em>DNS (UDP)</em>, then <em>DNS (TCP)</em>, and keep the one with the highest occupancy.</p></li>
-      <li><h3>Let it calibrate</h3><p>Keep the room still for about ten seconds. Calibration restarts on its own after each change.</p></li>
+      <li><h3>Let it calibrate</h3><p>Changing the traffic source restarts Lightweight calibration. Keep the room still until it finishes.</p></li>
     </ol>
     <p>The device remembers the traffic source and never changes it on its own. If Traffic RX matches Traffic TX but occupancy is still low, see <a href="#trouble-occupancy">low CSI occupancy</a>. High-Accuracy Detection does not calibrate, but it also waits for enough input before it detects motion.</p>
+
+    <h2 id="trouble-auto-tune">Auto-tune stops or needs recovery</h2>
+    <p>If the traffic source, packet spacing, or active Wi-Fi raw destination changes during a measurement, Auto-tune discards that measurement. Even a temporary change can mix samples from different settings. Pause any automation that changes these settings and avoid editing them in another tab during the comparison.</p>
+    <p>When Auto-tune switches back to Lightweight, stay still while it calibrates. Auto-tune waits for calibration to finish before restoring the original threshold. If you see <em>Original settings restored</em>, select <em>Run again</em> to repeat the comparison.</p>
+    <p>Recovery can remain pending if the connection drops or another controller changes the settings. If disconnected, reconnect to the same device in the same browser. Under <em>Motion settings</em>, select <em>View recovery</em>. Choose <em>Restore settings</em> only if you want to replace newer changes with the settings saved before the comparison. The Wi-Fi raw destination stays unchanged.</p>
 
     <h2 id="trouble-occupancy">Low CSI occupancy</h2>
     <p>Occupancy is the share of the detector window filled with usable measurements. Detection needs at least 70%. Measurements that arrive in bursts lower it even when the packet rate looks fine.</p>

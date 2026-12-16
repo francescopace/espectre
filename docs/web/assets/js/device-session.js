@@ -275,10 +275,7 @@
         const detectorSelect = document.getElementById('sense-detector');
         const trafficGeneratorSelect = document.getElementById('sense-generator-mode');
         const sampleSpacingSelect = document.getElementById('sense-sample-spacing');
-        if (Number.isFinite(threshold) && threshold >= 0 && threshold <= 1
-                && !deferSensingNumber(document.getElementById('sense-threshold'), threshold)) {
-            applyRemoteThreshold(threshold);
-        }
+        applySensingThreshold(threshold);
         if (detector && detectorSelect) {
             detectorSelect.value = detector;
         }
@@ -417,14 +414,39 @@
     }
 
     function recordCalibrationWrite(state, fields) {
-        clearPendingThreshold(state);
-        if (state.active) state.active.excludeThreshold = true;
-        if (state.request) state.request.excludeThreshold = true;
-        // An acknowledgement can overtake an external start on the stream.
-        // Keep the edit until observed at rest or attributed to a running cycle.
-        if ('threshold' in fields && !state.active && !state.request) {
-            state.manualThreshold = fields.threshold;
+        // A detector switch can cancel an unseen start before the stream
+        // catches up. Switching to Lightweight starts a legitimate new cycle.
+        const owner = state.active || state.request || state;
+        if (owner === state && fields.detector === 'lightweight' && !('threshold' in fields)) return null;
+        const field = 'threshold' in fields ? 'threshold' : 'detector';
+        const edit = { field, value: fields[field], pending: true };
+        (owner.edits ??= []).push(edit);
+        state.pendingThreshold?.edits.push(edit);
+        return edit;
+    }
+
+    function settleCalibrationWrite(session, edit, rejected) {
+        const state = session.calibration;
+        edit.pending = false;
+        edit.rejected = rejected;
+        // While idle, retain the last write per field until the device echoes
+        // it. A later rejection cannot erase that write or its earlier echo.
+        const index = state.edits.indexOf(edit);
+        if (index >= 0) {
+            if (rejected) state.edits.splice(index, 1);
+            else state.edits = state.edits.filter((other, i) => i >= index || other.field !== edit.field);
         }
+        if (state.pendingThreshold?.edits.includes(edit)) checkPendingThreshold(session);
+    }
+
+    function checkPendingThreshold(session) {
+        const state = session.calibration;
+        const pending = state.pendingThreshold;
+        // Only definite rejections preserve an observation. A lost ACK can
+        // still mean the device applied the edit.
+        if (pending.edits.some(edit => !edit.pending && !edit.rejected)) return clearPendingThreshold(state);
+        if (!pending.confirmed) return checkThresholdReadiness(state, pending);
+        if (!pending.edits.some(edit => edit.pending)) reportCalibrationThreshold(session, pending.sample);
     }
 
     function sameCalibrationSource(left, right) {
@@ -435,15 +457,15 @@
 
     // The detector refills its window after calibration. If its ready event is
     // lost, check once without keeping the dialog open or polling an idle device.
-    function checkThresholdReadiness(state, sample) {
+    function checkThresholdReadiness(state, pending) {
         if (state.thresholdTimer) return;
         const client = directClient;
         state.thresholdTimer = setTimeout(async () => {
-            if (state !== calibrationSessionFor(client)?.calibration || state.pendingThreshold !== sample) return;
+            if (state !== calibrationSessionFor(client)?.calibration || state.pendingThreshold !== pending) return;
             try {
                 await readSensing(client, { refreshControls: true, retryTransportErrors: false });
             } catch { /* Without confirmation there is no threshold to report. */ }
-            if (state.pendingThreshold === sample) clearPendingThreshold(state);
+            if (state.pendingThreshold === pending && !pending.confirmed) clearPendingThreshold(state);
         }, CALIBRATION_READY_CHECK_MS);
     }
 
@@ -451,25 +473,30 @@
         const state = session.calibration;
         // A detector switch can publish an idle Lightweight snapshot before the
         // new detector. Keep the end value only if the same detector becomes ready.
-        if (previous && !previous.excludeThreshold && sameCalibrationSource(previous.source, snapshot)) {
-            state.pendingThreshold = snapshot;
+        if (previous && !previous.excludeThreshold
+                && sameCalibrationSource(previous.source, snapshot)
+                && previous.source.calibration_id === snapshot.calibration_id) {
+            state.pendingThreshold = { sample: snapshot, edits: previous.edits };
         }
-        const sample = state.pendingThreshold;
-        if (!sample) return;
+        const pending = state.pendingThreshold;
+        if (!pending) return;
+        const { sample } = pending;
         if (restoring || !supportsRoomCalibration(snapshot)
+                || sample.calibration_id !== snapshot.calibration_id
+                || (snapshot.calibration_id !== undefined && snapshot.calibration_result !== 'success')
                 || !sameCalibrationSource(sample, snapshot)
                 || snapshot.threshold !== sample.threshold || !Number.isFinite(sample.threshold)
                 || sample.threshold < 0 || sample.threshold > 1) {
             clearPendingThreshold(state);
             return;
         }
-        if (snapshot.ready === false) {
-            checkThresholdReadiness(state, sample);
-            return;
-        }
-        clearPendingThreshold(state);
-        // Readiness confirms the active detector, not the success of calibration.
-        if (snapshot.ready !== true) return;
+        if (typeof snapshot.ready !== 'boolean') return clearPendingThreshold(state);
+        pending.confirmed = snapshot.ready;
+        checkPendingThreshold(session);
+    }
+
+    function reportCalibrationThreshold(session, sample) {
+        clearPendingThreshold(session.calibration);
         // The handshake verifies the device before the connection UI refreshes.
         const device = session.snapshots.get('device');
         const firmware = device ? device.firmware_version || device.firmware || device.version : conn.firmwareVersion;
@@ -487,14 +514,44 @@
         state.streamGap = null;
     }
 
-    // GET and SSE have independent delivery order and no common cycle ID.
-    // Only the stream can close a stream-confirmed start without another GET.
+    // The counter belongs to one device boot. A new Direct session starts
+    // without a high-water mark, including after a reconnect or firmware change.
+    function acceptCalibrationSnapshot(session, snapshot, client, event) {
+        if (typeof snapshot?.calibrating !== 'boolean') return false;
+        const state = session.calibration;
+        const { calibration_id: id, calibration_result: result, calibration_reason: reason } = snapshot;
+        if (id === undefined && result === undefined && reason === undefined) {
+            return !state.cycle && (!event || !deferCalibrationEvent(session, client, snapshot));
+        }
+        if (!Number.isInteger(id) || id < 0 || id > 0xffffffff
+                || snapshot.calibrating !== (result === 'running')) return false;
+        if (id === 0) {
+            if (reason !== 'none' || result !== 'none') return false;
+        } else if (!['boot', 'manual', 'automatic', 'settings_change'].includes(reason)
+                || !['running', 'success', 'failure', 'cancelled'].includes(result)) return false;
+        const last = state.cycle;
+        if (last && last.id === id) {
+            // A completed cycle cannot restart or change its outcome.
+            if (last.reason !== reason || (last.result !== 'running' && last.result !== result)) return false;
+            if (event && state.request && !snapshot.calibrating) return false;
+        } else if (last?.id && (!id || ((id - last.id) >>> 0) >= 0x80000000)) {
+            return false;
+        }
+        state.cycle = { id, reason, result };
+        return true;
+    }
+
+    // Older firmware has no common cycle ID for GET and SSE. Only the
+    // stream can close a stream-confirmed start without another GET.
     function deferCalibrationEvent(session, client, snapshot) {
         const { active, request, streamGap } = session.calibration;
         if (snapshot.calibrating && supportsRoomCalibration(snapshot)) {
-            if (!streamGap) return false;
+            // Until the first idle event, repeated starts from the same
+            // source can all belong to the cycle already measured by GET.
+            if (!streamGap) return active?.awaitingStreamEnd && sameCalibrationSource(active.source, snapshot);
             // A whole cycle completed via GET. The stream may be replaying it.
-            streamGap.start = snapshot;
+            session.sensing.ambiguousStarts++;
+            streamGap.start = true;
             streamGap.ended = false;
             verifyCalibrationEvent(session, client, streamGap);
             return true;
@@ -506,12 +563,18 @@
         }
         if (request) return true;
         if (!active || active.seenActiveEvent) return false;
+        active.awaitingStreamEnd = false;
         verifyCalibrationEvent(session, client, active);
         return true;
     }
 
     async function verifyCalibrationEvent(session, client, transition, retry = false) {
-        if (transition.checking || transition.retryTimer) return;
+        if (transition.checking) {
+            // The pending GET may predate a newer start as well as a real end.
+            transition.checkAgain = true;
+            return;
+        }
+        if (transition.retryTimer) return;
         transition.checking = true;
         const state = session.calibration;
         try {
@@ -519,22 +582,32 @@
             // event. Coalesce the burst and recheck only if still ambiguous.
             const earlier = currentSensingRead(session.sensing);
             if (earlier?.inFlight) await earlier.result.catch(() => {});
-            if (calibrationSessionFor(client) !== session
-                    || (state.active !== transition && state.streamGap !== transition)
-                    || transition.seenActiveEvent) return;
-            await readSensing(client, { refreshControls: true, retryTransportErrors: false });
-        } catch {
-            // An unconfirmed start has no periodic check yet. Retry it once.
-            if (!retry && state.streamGap === transition && !transition.ended
-                    && calibrationSessionFor(client) === session) {
-                transition.retryTimer = setTimeout(() => {
-                    transition.retryTimer = null;
-                    return verifyCalibrationEvent(session, client, transition, true);
-                }, CALIBRATION_RETRY_MS);
+            for (let attempt = 0; attempt < 2; attempt++) {
+                if (calibrationSessionFor(client) !== session
+                        || (state.active !== transition && state.streamGap !== transition)
+                        || transition.seenActiveEvent) return;
+                transition.checkAgain = false;
+                try {
+                    await readSensing(client, { refreshControls: true, retryTransportErrors: false });
+                } catch (error) {
+                    // A newer idle event also warrants a fresh read when
+                    // the previous check lost its response.
+                    if (!transition.checkAgain) throw error;
+                }
+                if (!transition.checkAgain) return;
             }
+        } catch {
+            // Handle a lost response just like two interrupted reads below.
         } finally {
             transition.checking = false;
             if (state.streamGap === transition && transition.ended) clearCalibrationGap(state);
+        }
+        // An unconfirmed start has no periodic check yet. Retry it once.
+        if (!retry && state.streamGap === transition && calibrationSessionFor(client) === session) {
+            transition.retryTimer = setTimeout(() => {
+                transition.retryTimer = null;
+                return verifyCalibrationEvent(session, client, transition, true);
+            }, CALIBRATION_RETRY_MS);
         }
     }
 
@@ -546,25 +619,31 @@
         if (active) {
             clearPendingThreshold(state);
             // Changing the active traffic source restarts calibration in place.
-            if (!previous || !sameCalibrationSource(previous.source, snapshot)) {
-                const excludeThreshold = restoring || state.manualThreshold !== null || !!state.request?.excludeThreshold;
-                state.active = { source: snapshot, hidden: false, delayed: false, excludeThreshold };
+            if (!previous || previous.source.calibration_id !== snapshot.calibration_id
+                    || !sameCalibrationSource(previous.source, snapshot)) {
+                const edits = state.request?.edits || state.edits;
+                state.active = { source: snapshot, hidden: false, delayed: false, excludeThreshold: restoring, edits };
                 clearCalibrationTimer();
             }
             const gap = state.streamGap;
-            if (event || (gap?.start && !gap.ended && sameCalibrationSource(gap.start, snapshot))) {
-                state.active.seenActiveEvent = true;
-            }
-            state.manualThreshold = null;
+            if (gap?.start && !gap.ended) state.active.awaitingStreamEnd = true;
+            if (event || state.cycle) state.active.seenActiveEvent = true;
+            state.edits = [];
             clearCalibrationGap(state);
             state.request = null;
             scheduleCalibrationCheck(client, CALIBRATION_RECHECK_MS);
             if (gap?.ended) verifyCalibrationEvent(session, client, state.active);
         } else {
-            if ((previous && !previous.seenActiveEvent) || (!event && state.manualThreshold !== null)) {
+            if (!state.cycle && ((previous && !previous.seenActiveEvent)
+                    || (!event && state.edits.some(edit => edit.field === 'threshold')))) {
                 state.streamGap ??= {};
             }
-            if (!event || snapshot.threshold === state.manualThreshold) state.manualThreshold = null;
+            if (state.edits.length) state.edits = event
+                ? state.edits.filter(edit => snapshot[edit.field] !== edit.value) : [];
+            if (previous && previous.source.calibration_id === snapshot.calibration_id
+                    && snapshot.calibration_result === 'failure' && !restoring && !previous.excludeThreshold) {
+                toast('Calibration failed. Keep the room still and try again.');
+            }
             observeCalibrationThreshold(session, snapshot, previous, restoring);
             // An idle event alone cannot cancel a scheduled post-acceptance check.
             if (!previous && (!monitor.calibrating || monitor.calibrationTimer || state.starting)) return;
@@ -927,6 +1006,13 @@
         paintThresholdControls(threshold);
     }
 
+    function applySensingThreshold(threshold) {
+        if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) return;
+        const pending = directClient && directResourceSessions.get(directClient)?.thresholdEdit;
+        if (pending) pending.conflict = threshold !== pending.value;
+        else if (!deferSensingNumber(document.getElementById('sense-threshold'), threshold)) applyRemoteThreshold(threshold);
+    }
+
     function applyRemoteThreshold(threshold) {
         if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) return;
         if (thresholdControlActive()) return;
@@ -948,12 +1034,42 @@
             return false;
         }
         applyLocalThreshold(threshold);
-        runSensingCommand(
+        void saveThreshold(threshold);
+    }
+
+    async function saveThreshold(threshold) {
+        const client = directClient;
+        const session = conn.mode === 'direct' && client?.connected ? directResourceSession(client) : null;
+        const edit = { value: threshold };
+        if (session) session.thresholdEdit = edit;
+        const saved = await runSensingCommand(
             { command: 'update_sensing', threshold },
             'Saving motion threshold…',
             'Motion threshold updated.',
             () => { conn.threshold = threshold; renderTelemetry(); }
         );
+        const current = () => session?.thresholdEdit === edit && client === directClient
+            && client.connected && directResourceSessions.get(client) === session;
+        if (!current()) return;
+        // A pre-acknowledgement value may predate the edit. Never replay it
+        // on blur without checking the device after the write has settled.
+        let snapshot;
+        if (!saved || edit.conflict) {
+            // A concurrent PATCH invalidates the GET even if it only changes
+            // motion counts. Retry after those writes, once per revision.
+            while (current()) {
+                const revision = session.sensing.revision;
+                try {
+                    snapshot = await readConfirmedSensing(client, { refreshControls: true });
+                    break;
+                } catch (error) {
+                    if (error?.code !== 'settings_changed' || revision === session.sensing.revision) break;
+                }
+            }
+            if (!current()) return;
+        }
+        session.thresholdEdit = null;
+        if (snapshot) applySensingThreshold(snapshot.threshold);
     }
 
     function bindThresholdControls() {

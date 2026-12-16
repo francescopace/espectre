@@ -90,6 +90,42 @@ void test_guest_bridge_needs_a_set_up_runtime(void) {
   TEST_ASSERT_TRUE(bridge.running());
 }
 
+void test_sensing_reports_the_same_calibration_on_reads_and_events(void) {
+  RuntimeFrontendController owner;
+  TEST_ASSERT_TRUE(owner.setup(nullptr));
+  service_mock::MockDirectHttpService service;
+  RuntimeDirectHttpBridge bridge;
+  TEST_ASSERT_TRUE(bridge.setup_guest(&service, bridge_config(), {}));
+  service.emit_client_count(1U);
+  const DirectRequest read{"", "sensing", "{}", "/espectre/v1/sensing", "GET"};
+  const auto initial = service.emit_request(read);
+  TEST_ASSERT_TRUE(contains(initial, R"("calibration_id":0,)"));
+  TEST_ASSERT_TRUE(contains(initial, R"("calibration_reason":"none")"));
+  TEST_ASSERT_TRUE(contains(initial, R"("calibration_result":"none")"));
+
+  RuntimeSnapshot snapshot{};
+  snapshot.calibration_id = UINT32_MAX;
+  snapshot.calibration_reason = CalibrationReason::SETTINGS_CHANGE;
+  for (const auto outcome : {CalibrationResult::RUNNING, CalibrationResult::CANCELLED}) {
+    snapshot.calibration_result = outcome;
+    snapshot.calibrating = outcome == CalibrationResult::RUNNING;
+    frontend_runtime_shim::state.calibrating = snapshot.calibrating;
+    auto *listener = frontend_runtime_shim::state.last_listener;
+    if (snapshot.calibrating) listener->on_calibration_started(snapshot);
+    else listener->on_calibration_finished(snapshot, false);
+    const auto json = service.emit_request(read);
+    TEST_ASSERT_TRUE(contains(json, R"("calibration_id":4294967295,)"));
+    TEST_ASSERT_TRUE(contains(json, R"("calibration_reason":"settings_change")"));
+    TEST_ASSERT_TRUE(contains(json, snapshot.calibrating ? R"("calibration_result":"running")"
+                                                       : R"("calibration_result":"cancelled")"));
+    TEST_ASSERT_TRUE(bridge.publish_changes(FrontendCommandChange::SENSING));
+    TEST_ASSERT_FALSE(service_mock::state.published_events.empty());
+    const auto &event = service_mock::state.published_events.back();
+    TEST_ASSERT_EQUAL_STRING("sensing", event.event_name.c_str());
+    TEST_ASSERT_EQUAL_STRING(json.c_str(), event.data_json.c_str());
+  }
+}
+
 void test_guest_bridge_leaves_changes_to_the_owner_and_answers_after_it(void) {
   RuntimeFrontendController owner;
   TEST_ASSERT_TRUE(owner.setup(nullptr));
@@ -719,6 +755,7 @@ int process(void) {
   RUN_TEST(test_destroyed_bridge_leaves_no_callback_in_the_service);
   RUN_TEST(test_raw_capture_reports_paused_sensing);
   RUN_TEST(test_guest_bridge_needs_a_set_up_runtime);
+  RUN_TEST(test_sensing_reports_the_same_calibration_on_reads_and_events);
   RUN_TEST(test_guest_bridge_leaves_changes_to_the_owner_and_answers_after_it);
   RUN_TEST(test_guest_bridge_reports_a_change_the_owner_did_not_apply);
   RUN_TEST(test_guest_bridge_with_an_immediate_sink_answers_at_once);

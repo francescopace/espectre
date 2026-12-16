@@ -47,7 +47,9 @@ DIAGNOSTIC_MAX_DRAIN_DEFERRAL_MS = 500
 # Global state for calibration mode and performance metrics
 class GlobalState:
     def __init__(self):
-        self.calibration_mode = False  # Authoritative calibration status
+        self.calibration_id = 0
+        self.calibration_reason = "none"
+        self.calibration_result = "none"
         self.last_detector_input_ms = None  # Admitted CSI, independent of raw frame arrivals
         self.chip_type = None  # Detected chip type (S3, C6, etc.)
         self.csi_phy_metadata_missing = False  # C5/C6 RX metadata omits legacy PHY fields
@@ -58,6 +60,10 @@ class GlobalState:
         self.calibration_rejected = False
         # (channel, capture profile) of the last successful calibration.
         self.calibrated_setup = None
+
+    @property
+    def calibration_mode(self):
+        return self.calibration_result == "running"
 
 
 g_state = GlobalState()
@@ -153,7 +159,32 @@ def create_detector(detection_algorithm, window_packets):
     return detector
 
 
-def run_startup_calibration(wlan, detector, traffic_gen, reference_threshold=None):
+def run_startup_calibration(wlan, detector, traffic_gen, reference_threshold=None,
+                            reason="boot", on_start=None):
+    """Track one calibration cycle across boot, Direct requests, and Wi-Fi recovery."""
+    g_state.calibration_id = ((g_state.calibration_id + 1) & 0xFFFFFFFF) or 1
+    g_state.calibration_reason = reason
+    g_state.calibration_result = "running"
+    g_state.calibration_rejected = False
+    g_state.last_detector_input_ms = None
+    result = "failure"
+    try:
+        if on_start is not None:
+            on_start(time.ticks_ms())
+        success = _calibrate_threshold(
+            wlan, detector, traffic_gen, reference_threshold=reference_threshold,
+        )
+        if success:
+            result = "success"
+        return success
+    except KeyboardInterrupt:
+        result = "cancelled"
+        raise
+    finally:
+        g_state.calibration_result = result
+
+
+def _calibrate_threshold(wlan, detector, traffic_gen, reference_threshold):
     """
     Run startup calibration with fixed subcarriers.
 
@@ -171,8 +202,6 @@ def run_startup_calibration(wlan, detector, traffic_gen, reference_threshold=Non
         a CSI failure.
     """
     detector_name = detector.get_name()
-    g_state.calibration_mode = True
-    g_state.calibration_rejected = False
 
     gc.collect()
     detector.reset()
@@ -311,7 +340,6 @@ def run_startup_calibration(wlan, detector, traffic_gen, reference_threshold=Non
             if callable(abandon_calibration):
                 abandon_calibration()
             detector.reset()
-            g_state.calibration_mode = False
             return False
         frame = csi_read_frame(wlan, frame_result)
         if frame:
@@ -542,7 +570,6 @@ def run_startup_calibration(wlan, detector, traffic_gen, reference_threshold=Non
         print('='*60)
         print('')
 
-    g_state.calibration_mode = False
     return success
 
 
@@ -863,14 +890,13 @@ def main(wlan=None):
             if status_due and direct_api.take_recalibration_request():
                 recalibration_ok = False
                 try:
-                    g_state.calibration_mode = True
-                    g_state.last_detector_input_ms = None
-                    direct_api.refresh_status(current_time)
                     recalibration_ok = run_startup_calibration(
                         wlan,
                         detector,
                         traffic_gen,
                         reference_threshold=recalibration_reference_threshold(detector),
+                        reason="manual",
+                        on_start=direct_api.refresh_status,
                     )
                     # The calibration helper is imported only for calibration;
                     # release its module mapping again before steady state.
@@ -923,7 +949,6 @@ def main(wlan=None):
                     last_diagnostic_time = completed_time
                     last_csi_frame_time = completed_time
                 finally:
-                    g_state.calibration_mode = False
                     try:
                         direct_api.refresh_config()
                         direct_api.refresh_status(time.ticks_ms())
@@ -1254,6 +1279,7 @@ def main(wlan=None):
                                 detector,
                                 traffic_gen,
                                 reference_threshold=recalibration_reference_threshold(detector),
+                                reason="automatic",
                             )
                             and not g_state.calibration_rejected
                         ):

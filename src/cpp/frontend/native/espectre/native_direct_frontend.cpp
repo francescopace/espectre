@@ -322,32 +322,7 @@ std::string NativeDirectFrontend::health_payload(bool online) const {
 }
 
 std::string NativeDirectFrontend::sensing_payload() const {
-  const RuntimeConfig &runtime_config = owner_.runtime_.effective_config();
-  std::string out{"{"};
-  const bool collecting = owner_.runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION;
-  out += "\"enabled\":";
-  out += owner_.runtime_.services_armed() ? "true" : "false";
-  out += ",\"ready\":";
-  out += owner_.runtime_.snapshot().ready_to_publish && !collecting ? "true" : "false";
-  out += ",\"calibrating\":";
-  out += owner_.runtime_.is_calibrating() ? "true" : "false";
-  append_json_pair(&out, "mode", collecting ? "csi_collection" : "sensing");
-  out += ",\"derived_events_paused\":";
-  out += collecting ? "true" : "false";
-  append_json_pair(&out, "detector", detection_algorithm_name(runtime_config.detection_algorithm));
-  out += ",\"threshold\":" + std::to_string(owner_.runtime_.snapshot().threshold);
-  out += ",\"motion_on_hits\":" + std::to_string(runtime_config.motion_on_hits);
-  out += ",\"motion_off_hits\":" + std::to_string(runtime_config.motion_off_hits);
-  append_json_pair(&out, "traffic_generator_mode", traffic_generator_mode_name(runtime_config.traffic_generator_mode));
-  append_json_pair(&out, "traffic_generator_target_mac", runtime_config.traffic_generator_target_mac.c_str());
-  out += ",\"csi_target_pps\":" + std::to_string(runtime_config.csi_target_pps);
-  if (owner_.runtime_.capabilities().supports_csi_sample_spacing) {
-    append_json_pair(&out, "csi_sample_spacing", csi_sample_spacing_name(runtime_config.csi_sample_spacing));
-  }
-  out += ",\"csi_traffic_udp_port\":" + std::to_string(runtime_config.csi_traffic_udp_port);
-  append_json_pair(&out, "csi_traffic_multicast_group", runtime_config.csi_traffic_multicast_group.c_str());
-  out += "}";
-  return out;
+  return runtime_sensing_payload(owner_.runtime_);
 }
 
 std::string NativeDirectFrontend::wifi_payload(bool mqtt_safe) const {

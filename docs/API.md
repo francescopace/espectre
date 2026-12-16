@@ -100,6 +100,9 @@ Clients must ignore resources, operations, events, and fields they do not know.
 | `enabled` | boolean | Desired sensing state |
 | `ready` | boolean | Detector output may be consumed: calibration is complete, the detector window is valid, and admitted input is newer than one detector window |
 | `calibrating` | boolean | Calibration is active |
+| `calibration_id` | uint32, optional | Current or most recent Lightweight cycle. Zero before the first start |
+| `calibration_reason` | string, optional | `none`, `boot`, `manual`, `settings_change`, or `automatic` |
+| `calibration_result` | string, optional | `none`, `running`, `success`, `failure`, or `cancelled` |
 | `mode` | string | `sensing` or `csi_collection` |
 | `derived_events_paused` | boolean | Motion and other derived events are suspended |
 | `detector` | string | `lightweight` or `high_accuracy` |
@@ -111,6 +114,10 @@ Clients must ignore resources, operations, events, and fields they do not know.
 | `csi_sample_spacing` | string, optional | Configured `half_slot` (default) or `distinct`; it applies to every traffic source. See [temporal admission](ALGORITHMS.md#temporal-admission) |
 | `csi_traffic_udp_port` | integer, optional | External CSI traffic UDP port |
 | `csi_traffic_multicast_group` | string, optional | External CSI traffic multicast group |
+
+The three calibration fields appear together. Older firmware exposes only `calibrating`. Before the first cycle both labels are `none`. Every accepted Lightweight start increments the ID, including a restart during calibration. The counter wraps from 4294967295 to 1. Compare IDs only within the same device session and discard the previous ID on reconnect. A High Accuracy reset leaves the last Lightweight cycle unchanged.
+
+The first automatic start uses `boot`. Explicit requests from any controller use `manual`. Changes to the detector or traffic source can trigger `settings_change`. Automatic recovery uses `automatic`. While `calibrating` is true the result is `running`. The ID, reason, and final result remain available until the next start. A failed or cancelled calibration can leave the previous threshold in effect. Check `ready` separately before using detector output.
 
 `detector`, `threshold`, `motion_on_hits`, and `motion_off_hits` always describe motion detection. Future sensing outputs use prefixed fields.
 
@@ -245,7 +252,7 @@ The raw destination is independent of `traffic_generator_mode`: it can be saved 
 
 `csi_sample_spacing` applies to the next packets without clearing the detector window, and the device remembers it like the other sensing controls. It applies to every traffic source.
 
-`POST /sensing/calibrations` takes no parameters. It returns `202` when calibration starts, or `409` with code `busy` if one is already running.
+`POST /sensing/calibrations` takes no parameters. It returns `202` when calibration starts. The device returns `409` with code `busy` if another calibration is running. On ESP-IDF, a Lightweight request can also return `busy` while sensing is disarmed, the traffic source is unavailable or restarting, or a previous calibration is being cancelled. Wait for sensing to resume before retrying.
 
 ### Wi-Fi scan and BSSID selection
 

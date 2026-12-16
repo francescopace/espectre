@@ -306,7 +306,8 @@ def sensing(boot, monkeypatch):
     runtime.recover_wifi.return_value = True
     monkeypatch.setattr(runtime.config, "CSI_TARGET_PPS", 100)
     monkeypatch.setattr(runtime, "create_detector", lambda *_args: boot.detector)
-    monkeypatch.setattr(runtime, "run_startup_calibration", Mock(return_value=True))
+    boot.calibrate = Mock(return_value=True)
+    monkeypatch.setattr(runtime, "_calibrate_threshold", boot.calibrate)
     runtime.g_state.calibrated_setup = (6, "ht20")
     monkeypatch.setitem(sys.modules, "src.branding", SimpleNamespace(ASCII_BANNER=""))
     monkeypatch.setitem(sys.modules, "src.runtime_diagnostics", importlib.import_module("runtime_diagnostics"))
@@ -385,22 +386,51 @@ def test_rejected_frames_do_not_extend_detector_freshness(sensing, monkeypatch):
     assert diagnostics["csi_occupancy"] == 0
 
 
-def test_manual_recalibration_reports_progress_and_reuses_the_live_threshold(sensing):
+def _cycle(state):
+    return state.calibration_id, state.calibration_reason, state.calibration_result
+
+
+@pytest.mark.parametrize("outcome, result", [
+    (True, "success"), (False, "failure"), (KeyboardInterrupt, "cancelled"),
+])
+def test_manual_recalibration_reports_progress_and_reuses_the_live_threshold(sensing, outcome, result):
     runtime = sensing.runtime
+    assert _cycle(runtime.g_state) == (0, "none", "none")
     sensing.now_ms = runtime.HEARTBEAT_INTERVAL_MS
     sensing.direct.take_recalibration_request.side_effect = [True]
+    sensing.calibrate.side_effect = [True, outcome]
     calibration_states = []
-    sensing.direct.refresh_status.side_effect = lambda _: calibration_states.append(runtime.g_state.calibration_mode)
+    sensing.direct.start.side_effect = lambda: calibration_states.append(_cycle(runtime.g_state))
+    sensing.direct.refresh_status.side_effect = lambda _: calibration_states.append(
+        (runtime.g_state.calibration_mode, *_cycle(runtime.g_state))
+    )
 
     sensing.run()
 
-    runtime.run_startup_calibration.assert_called_with(
+    sensing.calibrate.assert_called_with(
         sensing.wlan, sensing.detector, sensing.traffic_gen, reference_threshold=0.42,
     )
-    assert calibration_states == [True, False]
-    sensing.detector.reset.assert_called_once()
+    assert calibration_states == [
+        (1, "boot", "success"),
+        (True, 2, "manual", "running"),
+        (False, 2, "manual", result),
+    ]
+    if outcome is not KeyboardInterrupt:
+        sensing.detector.reset.assert_called_once()
     sensing.direct.refresh_config.assert_called_once()
     sensing.direct.complete_recalibration.assert_called_once()
+
+
+def test_calibration_counter_skips_zero_and_clears_running_on_error(sensing):
+    runtime = sensing.runtime
+    runtime.g_state.calibration_id = 0xFFFFFFFE
+    sensing.calibrate.side_effect = [True, OSError("CSI failure")]
+    assert runtime.run_startup_calibration(sensing.wlan, sensing.detector, sensing.traffic_gen)
+    assert _cycle(runtime.g_state) == (0xFFFFFFFF, "boot", "success")
+    with pytest.raises(OSError, match="CSI failure"):
+        runtime.run_startup_calibration(sensing.wlan, sensing.detector, sensing.traffic_gen, reason="automatic")
+    assert _cycle(runtime.g_state) == (1, "automatic", "failure")
+    assert runtime.g_state.calibration_mode is False
 
 
 def test_persistent_stall_rearms_then_reconnects_before_restarting_direct(sensing):
@@ -412,10 +442,11 @@ def test_persistent_stall_rearms_then_reconnects_before_restarting_direct(sensin
     lifecycle.attach_mock(sensing.direct.start, "start")
     lifecycle.attach_mock(sensing.direct.stop, "stop")
     lifecycle.attach_mock(runtime.recover_wifi, "recover")
-    lifecycle.attach_mock(runtime.run_startup_calibration, "calibrate")
+    lifecycle.attach_mock(sensing.calibrate, "calibrate")
 
     sensing.run(None, None, idle_ms=timeout)
 
+    assert _cycle(runtime.g_state) == (2, "automatic", "success")
     lifecycle.assert_has_calls([
         call.start(),
         call.recover(sensing.wlan, force_reconnect=False),
@@ -432,12 +463,13 @@ def test_failed_recalibration_after_channel_change_keeps_direct_offline(sensing)
     sensing.now_ms = runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
     sensing.wlan.isconnected = lambda: False
     sensing.wlan.config = Mock(side_effect=[6, 11])
-    runtime.run_startup_calibration.side_effect = [True, False]
+    sensing.calibrate.side_effect = [True, False]
 
     with pytest.raises(RuntimeError, match="recovery calibration failed"):
         sensing.run(None)
 
-    runtime.run_startup_calibration.assert_called_with(
+    assert _cycle(runtime.g_state) == (2, "automatic", "failure")
+    sensing.calibrate.assert_called_with(
         sensing.wlan, sensing.detector, sensing.traffic_gen, reference_threshold=None,
     )
     sensing.direct.start.assert_called_once()

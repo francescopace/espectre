@@ -772,30 +772,7 @@ FrontendCommandResult ESpectreComponent::execute_entity_command_(const std::stri
         if (read.command == "health") {
           return espectre_health_payload(device, true, millis());
         }
-        if (read.command == "sensing") {
-          const RuntimeConfig &config = this->runtime_.config();
-          const bool collecting = this->runtime_.operation_state() == RuntimeOperationState::RAW_COLLECTION;
-          std::string out{"{\"enabled\":"};
-          out += this->runtime_.services_armed() ? "true" : "false";
-          out += ",\"ready\":";
-          out += this->runtime_.snapshot().ready_to_publish && !collecting ? "true" : "false";
-          out += ",\"calibrating\":";
-          out += this->runtime_.is_calibrating() ? "true" : "false";
-          append_json_pair(&out, "mode", collecting ? "csi_collection" : "sensing");
-          out += ",\"derived_events_paused\":";
-          out += collecting ? "true" : "false";
-          out += ",\"threshold\":" + std::to_string(this->runtime_.snapshot().threshold);
-          append_json_pair(&out, "detector", detection_algorithm_name(config.detection_algorithm));
-          out += ",\"motion_on_hits\":" + std::to_string(config.motion_on_hits);
-          out += ",\"motion_off_hits\":" + std::to_string(config.motion_off_hits);
-          append_json_pair(&out, "traffic_generator_mode", traffic_generator_mode_name(config.traffic_generator_mode));
-          append_json_pair(&out, "traffic_generator_target_mac", config.traffic_generator_target_mac.c_str());
-          if (capabilities.supports(Method::SET_CSI_SAMPLE_SPACING)) {
-            append_json_pair(&out, "csi_sample_spacing", csi_sample_spacing_name(config.csi_sample_spacing));
-          }
-          out += "}";
-          return out;
-        }
+        if (read.command == "sensing") return runtime_sensing_payload(this->runtime_);
         return std::string{};
       },
       {},

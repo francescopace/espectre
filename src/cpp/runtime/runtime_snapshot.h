@@ -136,6 +136,48 @@ struct RuntimeDiagnosticsSnapshot {
   Performance performance{};
 };
 
+/** What started the current or most recent Lightweight calibration. */
+enum class CalibrationReason : uint8_t {
+  NONE,             ///< No Lightweight calibration has started.
+  BOOT,             ///< Initial sensing startup.
+  MANUAL,           ///< Explicit recalibration request from any controller.
+  SETTINGS_CHANGE,  ///< Detector, traffic source, or active raw destination changed.
+  AUTOMATIC,        ///< Sensing resumed or the capture path restarted.
+};
+
+/** Whether the current Lightweight calibration is running or how it ended. */
+enum class CalibrationResult : uint8_t {
+  NONE,       ///< No Lightweight calibration has started.
+  RUNNING,    ///< Collecting or evaluating calibration data.
+  SUCCESS,    ///< Calibration completed successfully.
+  FAILURE,    ///< The detector could not establish a baseline.
+  CANCELLED,  ///< Sensing stopped or switched away from the running calibration.
+};
+
+/** Stable protocol label for the trigger of a Lightweight calibration. */
+inline const char *calibration_reason_name(CalibrationReason reason) {
+  switch (reason) {
+    case CalibrationReason::BOOT: return "boot";
+    case CalibrationReason::MANUAL: return "manual";
+    case CalibrationReason::SETTINGS_CHANGE: return "settings_change";
+    case CalibrationReason::AUTOMATIC: return "automatic";
+    case CalibrationReason::NONE: return "none";
+  }
+  return "none";
+}
+
+/** Stable protocol label for the progress or outcome of a Lightweight calibration. */
+inline const char *calibration_result_name(CalibrationResult result) {
+  switch (result) {
+    case CalibrationResult::RUNNING: return "running";
+    case CalibrationResult::SUCCESS: return "success";
+    case CalibrationResult::FAILURE: return "failure";
+    case CalibrationResult::CANCELLED: return "cancelled";
+    case CalibrationResult::NONE: return "none";
+  }
+  return "none";
+}
+
 /**
  * A consistent view of the sensing state at one instant.
  *
@@ -205,6 +247,19 @@ struct RuntimeSnapshot {
    * names, not `BaseDetector::get_name()`, which is capitalized for logs.
    */
   const char *detector_name{"unknown"};
+  /**
+   * Identifier of the current or last Lightweight calibration within this controller.
+   *
+   * Zero before the first start. New cycles, including a change of active
+   * traffic source, increment it from 1 through UINT32_MAX and wrap to 1.
+   * The sequence survives shutdown and setup on the same controller.
+   * Retrying a quiet window within one cycle keeps the same identifier.
+   */
+  uint32_t calibration_id{0U};
+  /** Trigger associated with `calibration_id`, retained after completion. */
+  CalibrationReason calibration_reason{CalibrationReason::NONE};
+  /** Outcome associated with `calibration_id`, independent of detector readiness. */
+  CalibrationResult calibration_result{CalibrationResult::NONE};
 };
 
 }  // namespace espectre

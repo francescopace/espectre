@@ -219,10 +219,10 @@
         if (!directResourceSessions.has(client)) {
             directResourceSessions.set(client, {
                 snapshots: new Map(), pending: new Map(), faults: [],
-                sensing: { revision: 0, writes: new Set(), latest: null },
+                sensing: { revision: 0, ambiguousStarts: 0, writes: new Set(), latest: null },
                 calibration: {
                     active: null, request: null, starting: false, streamGap: null,
-                    manualThreshold: null, pendingThreshold: null, thresholdTimer: null
+                    cycle: null, edits: [], pendingThreshold: null, thresholdTimer: null
                 }
             });
         }
@@ -254,27 +254,34 @@
         io.latest = null;
         session.snapshots.delete('sensing');
         session.pending.delete('sensing');
-        if (('threshold' in fields || 'detector' in fields) && calibrationSessionFor(client)) {
-            recordCalibrationWrite(session.calibration, fields);
-        }
+        const edit = ('threshold' in fields || 'detector' in fields) && calibrationSessionFor(client)
+            ? recordCalibrationWrite(session.calibration, fields) : null;
         let request;
+        let rejected = false;
         try {
             request = client.request('patch', 'sensing', fields, options);
             io.writes.add(request);
             return await request;
+        } catch (error) {
+            // Withdraw only this edit on a definite rejection. A lost
+            // acknowledgement can still mean the setting changed.
+            rejected = /^http_4\d\d$/.test(error?.code)
+                || ['busy', 'busy_raw_collection', 'invalid_params', 'unsupported'].includes(error?.code);
+            throw error;
         } finally {
             io.writes.delete(request);
+            if (edit && calibrationSessionFor(client) === session) settleCalibrationWrite(session, edit, rejected);
         }
     }
 
     function acceptSensing(client, snapshot, { event = false } = {}) {
         // An incomplete event cannot supersede a pending GET or change the controls.
         const live = calibrationSessionFor(client);
-        if (live && typeof snapshot?.calibrating !== 'boolean') return false;
-        if (live && event && deferCalibrationEvent(live, client, snapshot)) return false;
+        if (live && !acceptCalibrationSnapshot(live, snapshot, client, event)) return false;
         const session = live || directResourceSession(client);
         session.sensing.latest = null;
         session.snapshots.set('sensing', snapshot);
+        session.sensing.onSnapshot?.(snapshot, { event });
         if (live) observeCalibration(session, snapshot, client, event);
         return true;
     }
@@ -304,6 +311,9 @@
         }
         if (io.writes.size) await Promise.allSettled(io.writes);
         checkCurrent();
+        // A cancelled read can uncover an older one. Both must be newer
+        // than the last unconfirmed calibration start to authorize a write.
+        const starts = io.ambiguousStarts;
         const read = { signal, inFlight: true, previous: signal && currentSensingRead(io) };
         io.latest = read;
         read.result = requestSnapshot();
@@ -311,7 +321,8 @@
         // still use the winning snapshot, even when they share this promise.
         const snapshot = await read.result;
         checkCurrent();
-        if (requireResponse && (!read.accepted || currentSensingRead(io) || session.snapshots.get('sensing') !== snapshot)) {
+        if (requireResponse && (!read.accepted || starts !== io.ambiguousStarts || currentSensingRead(io)
+                || session.snapshots.get('sensing') !== snapshot)) {
             return null;
         }
         return snapshot;

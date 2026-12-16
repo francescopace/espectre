@@ -436,7 +436,7 @@
                 }
                 if (snapshot.calibrating) return;
             }
-            if (session) state.request = { excludeThreshold: false };
+            if (session) state.request = {};
             posted = true;
             const result = await monitorPublishCommand({ command: 'recalibrate' }, {
                 pendingMessage: 'Starting calibration…',
@@ -1189,8 +1189,12 @@
         const session = directClient && directResourceSessions.get(directClient);
         const edits = session?.motionEdits;
         if (edits?.reading) return;
-        if ((edits?.awaiting || edits?.unconfirmed) && validMotionHit(snapshot.motion_on_hits)
-                && validMotionHit(snapshot.motion_off_hits)) {
+        const complete = validMotionHit(snapshot.motion_on_hits) && validMotionHit(snapshot.motion_off_hits);
+        if (edits?.write && complete) {
+            edits.write.reported = snapshot;
+            if (sameMotionHits(edits.write.counts, snapshot)) edits.write.echo = true;
+        }
+        if ((edits?.awaiting || edits?.unconfirmed) && complete) {
             if (!edits.awaiting || !sameMotionHits(edits.awaiting, snapshot)) {
                 void reconcileMotionHits(directClient, session);
                 return;
@@ -1231,12 +1235,25 @@
     async function flushMotionHits(client, session) {
         const edits = session.motionEdits;
         const current = () => client === directClient && client.connected && directResourceSessions.get(client) === session;
+        let before = edits.awaiting || session.snapshots.get('sensing');
+        edits.awaiting = null;
         while (edits.next && current()) {
             const counts = edits.next;
             edits.next = null;
+            const write = edits.write = { counts, queued: {} };
             if (!await saveMotionHits(counts)) {
                 // Replaying the next pair could also repeat the rejected setting.
                 if (current()) await reconcileMotionHits(client, session);
+                return;
+            }
+            if (!current()) return;
+            edits.write = null;
+            // Before the echo, the old pair can still be in transit. After the
+            // echo, even a return to the original pair is a concurrent edit.
+            const reported = write.reported;
+            if (reported && (write.echo || !before || !sameMotionHits(before, reported))
+                    && !sameMotionHits(edits.next || counts, { ...reported, ...write.queued })) {
+                await reconcileMotionHits(client, session, write.queued);
                 return;
             }
             if (!edits.next && client.capabilities?.events?.includes('sensing')
@@ -1244,6 +1261,7 @@
                 edits.awaiting = counts;
                 return;
             }
+            before = counts;
         }
         session.motionEdits = null;
     }
@@ -1301,8 +1319,8 @@
                 return;
             }
             edits.next = counts;
+            if (edits.write) edits.write.queued[field] = value;
             if (!pending || edits.awaiting) {
-                edits.awaiting = null;
                 session.motionEdits = edits;
                 void flushMotionHits(directClient, session);
             }

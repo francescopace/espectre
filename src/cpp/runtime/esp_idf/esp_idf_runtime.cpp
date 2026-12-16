@@ -274,10 +274,12 @@ void EspIdfRuntime::shutdown() {
     return;
   }
 
+  // A synchronous raw stop would otherwise resume sensing and start a
+  // calibration just before the backend shuts down.
+  set_services_armed(false);
   if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
     (void) stop_raw_collection(RawCsiStopReason::SHUTDOWN);
   }
-  set_services_armed(false);
   on_wifi_disconnected_();
   deferred_capture_action_ = DeferredCaptureAction::None;
   sensing_start_pending_ = false;
@@ -302,7 +304,9 @@ void EspIdfRuntime::loop() {
   }
   loop_step_timer_.mark("wifi_events");
   bool calibration_success = false;
-  if (calibration_finished_event_.take(calibration_success)) {
+  // A settings change can supersede a result queued by the previous loop.
+  // Never publish that result or credit it to the replacement source.
+  if (calibration_finished_event_.take(calibration_success) && !deferred_traffic_recalibrate_) {
     finish_threshold_calibration_(calibration_success);
   }
   loop_step_timer_.mark("calibration");
@@ -521,7 +525,7 @@ bool EspIdfRuntime::set_traffic_generator_mode(TrafficGeneratorMode mode) {
     ESPECTRE_LOGW(RUNTIME_TAG, "wifi_raw requires auto or lltf CSI capture profile");
     return false;
   }
-  if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
+  if (operation_state() == RuntimeOperationState::RAW_COLLECTION || notifying_calibration_cancellation_) {
     return false;
   }
   if (!runtime_traffic_generator_mode_supported(mode)) {
@@ -544,11 +548,7 @@ bool EspIdfRuntime::set_traffic_generator_mode(TrafficGeneratorMode mode) {
     restore_traffic_runtime_config_(previous_config);
     return false;
   }
-  if (deferred_capture_action_ == DeferredCaptureAction::FinishTrafficApply) {
-    if (config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
-      deferred_traffic_recalibrate_ = true;
-    }
-  } else if (config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
+  if (config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
     recalibrate_for_traffic_change_();
   }
   ESPECTRE_LOGI(RUNTIME_TAG, "Traffic generator mode updated to %s", traffic_generator_mode_name(mode));
@@ -557,7 +557,7 @@ bool EspIdfRuntime::set_traffic_generator_mode(TrafficGeneratorMode mode) {
 
 bool EspIdfRuntime::set_traffic_generator_target_mac(const std::string &requested_target) {
   const std::string target = canonical_traffic_generator_target_mac(requested_target);
-  if (!capabilities_.supports_traffic_target_mac ||
+  if (!capabilities_.supports_traffic_target_mac || notifying_calibration_cancellation_ ||
       operation_state() == RuntimeOperationState::RAW_COLLECTION ||
       !validate_traffic_generator_target_mac(target) || traffic_target_mac_is_station(target)) return false;
   if (target == config_.traffic_generator_target_mac) return true;
@@ -577,11 +577,7 @@ bool EspIdfRuntime::set_traffic_generator_target_mac(const std::string &requeste
   }
   if (active_raw) calibrated_setup_.valid = false;
   if (active_raw && config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
-    if (deferred_capture_action_ == DeferredCaptureAction::FinishTrafficApply) {
-      deferred_traffic_recalibrate_ = true;
-    } else {
-      recalibrate_for_traffic_change_();
-    }
+    recalibrate_for_traffic_change_();
   }
   return true;
 }
@@ -605,7 +601,7 @@ bool EspIdfRuntime::set_csi_sample_spacing(TemporalCsiSpacing spacing) {
 }
 
 bool EspIdfRuntime::set_detection_algorithm(DetectionAlgorithm algorithm) {
-  if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
+  if (operation_state() == RuntimeOperationState::RAW_COLLECTION || notifying_calibration_cancellation_) {
     return false;
   }
   if (!capabilities_.supports_runtime_detector_selection ||
@@ -624,8 +620,12 @@ bool EspIdfRuntime::set_detection_algorithm(DetectionAlgorithm algorithm) {
     notify_fault_("Failed to configure runtime detector");
     return false;
   }
+  const auto needs_calibration = [this](DetectionAlgorithm detector) {
+    return detector == DetectionAlgorithm::LIGHTWEIGHT && csi_pipeline_.is_enabled() &&
+           services_armed_ && !capture_updates_suppressed_ && operation_state() == RuntimeOperationState::SENSING;
+  };
   std::unique_ptr<StartupThresholdCalibrator> next_calibrator;
-  if (algorithm == DetectionAlgorithm::LIGHTWEIGHT && csi_pipeline_.is_enabled()) {
+  if (needs_calibration(algorithm) && !traffic_source_pending_()) {
     next_calibrator.reset(new (std::nothrow) StartupThresholdCalibrator());
     if (!next_calibrator) {
       notify_fault_("Failed to allocate startup calibrator");
@@ -657,23 +657,37 @@ bool EspIdfRuntime::set_detection_algorithm(DetectionAlgorithm algorithm) {
   }
   ESPECTRE_LOGI(RUNTIME_TAG, "Detector changed to %s", detection_algorithm_name(algorithm));
 
-  if (algorithm == DetectionAlgorithm::LIGHTWEIGHT && csi_pipeline_.is_enabled()) {
-    return start_calibration_(true, std::move(next_calibrator));
+  if (needs_calibration(config_.detection_algorithm) && !snapshot_.calibrating) {
+    if (traffic_source_pending_()) {
+      // The pending start will calibrate once with the new detector.
+      deferred_traffic_recalibrate_ = true;
+      return true;
+    }
+    return start_calibration_(CalibrationReason::SETTINGS_CHANGE, true, std::move(next_calibrator));
   }
   return true;
 }
 
 bool EspIdfRuntime::trigger_recalibration() {
-  if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
+  // A cancellation callback still sees the detector being replaced. A
+  // normal completion, by contrast, may start the next cycle immediately.
+  if (operation_state() == RuntimeOperationState::RAW_COLLECTION || notifying_calibration_cancellation_) {
     return false;
   }
   if (snapshot_.calibrating) {
     ESPECTRE_LOGW(RUNTIME_TAG, "Calibration already in progress");
     return false;
   }
+  // A frontend may request a retry as soon as it observes cancellation.
+  // Lightweight needs a live source, including after a deferred restart.
+  if (config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT &&
+      (!services_armed_ || capture_updates_suppressed_ || traffic_source_pending_() ||
+       (setup_complete_ && !csi_traffic_service_.source_is_active()))) {
+    return false;
+  }
 
   ESPECTRE_LOGI(RUNTIME_TAG, "Manual recalibration triggered");
-  return start_calibration_();
+  return start_calibration_(CalibrationReason::MANUAL);
 }
 
 bool EspIdfRuntime::is_calibrating() const { return snapshot_.calibrating; }
@@ -760,6 +774,10 @@ bool EspIdfRuntime::traffic_config_can_start_() const {
          !capture_updates_suppressed_ && csi_pipeline_.is_enabled();
 }
 
+bool EspIdfRuntime::traffic_source_pending_() const {
+  return sensing_start_pending_ || deferred_capture_action_ == DeferredCaptureAction::FinishTrafficApply;
+}
+
 bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
   deferred_traffic_recalibrate_ = false;
   if (!traffic_config_can_start_()) {
@@ -783,6 +801,7 @@ bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
   refresh_csi_local_identity_(wifi_ip_info_.ip.addr);
   if (!csi_traffic_service_.is_running() &&
       !csi_traffic_service_.start(runtime_traffic_target_addr(config_, wifi_ip_info_.gw.addr))) {
+    if (recalibrate_if_active) cancel_calibration_(true);
     notify_fault_("Failed to start CSI traffic service");
     return false;
   }
@@ -796,29 +815,25 @@ bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
   if (profile_changed || verify_vht_reception_()) {
     request_csi_receive_path_check_(false);
   }
-  if (!csi_traffic_service_.source_is_active()) {
-    return true;
-  }
-  if (recalibrate_if_active && !sensing_start_pending_ &&
-      config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
+  if (recalibrate_if_active && config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
     recalibrate_for_traffic_change_();
   }
   return true;
 }
 
 void EspIdfRuntime::recalibrate_for_traffic_change_() {
-  if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
+  if (operation_state() == RuntimeOperationState::RAW_COLLECTION || !traffic_config_can_start_()) {
     return;
   }
-  if (!snapshot_.calibrating) {
-    (void) trigger_recalibration();
+  if (traffic_source_pending_()) {
+    deferred_traffic_recalibrate_ = true;
     return;
   }
   // A profile change has already cancelled calibration. With the same profile,
   // the running calibration holds evidence from the previous traffic source,
   // so restart it in place for the new one.
   ESPECTRE_LOGI(RUNTIME_TAG, "Restarting calibration for the new traffic source");
-  (void) start_calibration_();
+  (void) start_calibration_(CalibrationReason::SETTINGS_CHANGE);
 }
 
 bool EspIdfRuntime::apply_traffic_runtime_config_(bool restart_service, bool recalibrate_if_active) {
@@ -830,7 +845,11 @@ bool EspIdfRuntime::apply_traffic_runtime_config_(bool restart_service, bool rec
   if (!traffic_config_can_start_()) {
     return true;
   }
-  if (!csi_traffic_service_.is_quiescent()) {
+  // A second change can arrive after the worker stops but before loop()
+  // releases the first pending apply. Let that action start the latest
+  // source once, or its new worker would keep the action waiting forever.
+  if (!csi_traffic_service_.is_quiescent() ||
+      deferred_capture_action_ == DeferredCaptureAction::FinishTrafficApply) {
     deferred_traffic_recalibrate_ = recalibrate_if_active;
     deferred_capture_action_ = DeferredCaptureAction::FinishTrafficApply;
     return true;
@@ -908,10 +927,13 @@ void EspIdfRuntime::cancel_calibration_(bool notify_listener) {
     detector_->on_startup_calibration_abandoned();
   }
   snapshot_.calibrating = false;
+  if (was_calibrating) snapshot_.calibration_result = CalibrationResult::CANCELLED;
   snapshot_.calibration_packets = 0U;
   snapshot_.calibration_target_packets = 0U;
   if (was_calibrating && notify_listener && listener_ != nullptr) {
+    notifying_calibration_cancellation_ = true;
     listener_->on_calibration_finished(get_snapshot(), false);
+    notifying_calibration_cancellation_ = false;
   }
 }
 
@@ -1239,13 +1261,14 @@ void EspIdfRuntime::start_sensing_services_(const esp_netif_ip_info_t &ip_info) 
   }
 
   sensing_start_pending_ = false;
-  start_calibration_(false);
+  start_calibration_(CalibrationReason::AUTOMATIC, false);
   snapshot_.ready_to_publish = true;
   reset_periodic_status_logger_();
 }
 
 void EspIdfRuntime::begin_capture_shutdown_(bool notify_listener) {
   end_csi_receive_path_check_();
+  deferred_traffic_recalibrate_ = false;
   cancel_calibration_(false);
   csi_pipeline_.set_traffic_filter({});
   csi_pipeline_.set_motion_state_callback({});
@@ -1290,8 +1313,10 @@ void EspIdfRuntime::finish_pending_sensing_start_() {
     return;
   }
   sensing_start_pending_ = false;
+  const auto reason = deferred_traffic_recalibrate_ ? CalibrationReason::SETTINGS_CHANGE
+                                                    : CalibrationReason::AUTOMATIC;
   deferred_traffic_recalibrate_ = false;
-  start_calibration_(false);
+  start_calibration_(reason, false);
   snapshot_.ready_to_publish = true;
   reset_periodic_status_logger_();
   if (!arm_receive_path_check_when_traffic_starts_) {
@@ -1399,6 +1424,8 @@ void EspIdfRuntime::service_deferred_capture_action_() {
   csi_traffic_service_.loop();
   if (csi_traffic_service_.consume_generator_start_failure()) {
     sensing_start_pending_ = false;
+    if (deferred_traffic_recalibrate_) cancel_calibration_(true);
+    deferred_traffic_recalibrate_ = false;
     arm_receive_path_check_when_traffic_starts_ = false;
     notify_fault_("Failed to start CSI traffic service");
   }
@@ -1460,11 +1487,12 @@ void EspIdfRuntime::on_csi_channel_changed_(uint8_t previous_channel, uint8_t cu
   on_wifi_connected_(ip_info);
 }
 
-bool EspIdfRuntime::start_calibration_(bool reset_high_accuracy_threshold,
+bool EspIdfRuntime::start_calibration_(CalibrationReason reason, bool reset_high_accuracy_threshold,
                                       std::unique_ptr<StartupThresholdCalibrator> prepared) {
   if (config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT && !prepared) {
     prepared.reset(new (std::nothrow) StartupThresholdCalibrator());
     if (!prepared) {
+      if (snapshot_.calibrating && reason == CalibrationReason::SETTINGS_CHANGE) cancel_calibration_(true);
       notify_fault_("Failed to allocate startup calibrator");
       return false;
     }
@@ -1483,10 +1511,7 @@ bool EspIdfRuntime::start_calibration_(bool reset_high_accuracy_threshold,
     snapshot_.calibrating = false;
     snapshot_.calibration_packets = 0U;
     snapshot_.calibration_target_packets = 0U;
-    if (listener_ != nullptr) {
-      listener_->on_threshold_changed(get_snapshot());
-      listener_->on_calibration_finished(get_snapshot(), true);
-    }
+    notify_calibration_finished_(true, true);
     return true;
   }
 
@@ -1529,6 +1554,14 @@ bool EspIdfRuntime::start_calibration_(bool reset_high_accuracy_threshold,
     calibration_motion_guard_.disable();
   }
   calibration_finished_event_.clear();
+  // Only an accepted Lightweight cycle consumes an ID. A traffic change can
+  // supersede an active cycle without an intervening idle notification.
+  if (reason == CalibrationReason::AUTOMATIC && snapshot_.calibration_id == 0U) {
+    reason = CalibrationReason::BOOT;
+  }
+  if (++snapshot_.calibration_id == 0U) snapshot_.calibration_id = 1U;
+  snapshot_.calibration_reason = reason;
+  snapshot_.calibration_result = CalibrationResult::RUNNING;
   snapshot_.calibrating = true;
   snapshot_.calibration_packets = 0U;
   snapshot_.calibration_target_packets = static_cast<uint16_t>(calibration_target_packets);
@@ -1550,6 +1583,9 @@ bool EspIdfRuntime::handle_threshold_calibration_packet_(const int8_t *csi_data,
                                                          int8_t rssi_dbm, bool evaluation_due,
                                                          uint32_t packets_in_window,
                                                          bool temporal_reset) {
+  // While the old source stops or its replacement launches, keep the current
+  // ID visible but let neither calibration nor detection consume its packets.
+  if (deferred_traffic_recalibrate_) return true;
   if (!threshold_calibration_active_.load(std::memory_order_relaxed) || detector_ == nullptr ||
       !threshold_calibrator_) {
     return false;
@@ -1634,6 +1670,7 @@ void EspIdfRuntime::finish_threshold_calibration_(bool success) {
   threshold_calibration_active_.store(false, std::memory_order_relaxed);
   csi_pipeline_.set_packet_interceptor(nullptr, nullptr);
   snapshot_.calibrating = false;
+  snapshot_.calibration_result = success ? CalibrationResult::SUCCESS : CalibrationResult::FAILURE;
   snapshot_.calibration_packets = 0U;
   snapshot_.calibration_target_packets = 0U;
 
@@ -1682,6 +1719,12 @@ void EspIdfRuntime::finish_threshold_calibration_(bool success) {
   // Finish this operation before callbacks can start another calibration.
   threshold_calibrator_.reset();
   reset_periodic_status_logger_();
+  notify_calibration_finished_(success, threshold_changed);
+}
+
+void EspIdfRuntime::notify_calibration_finished_(bool success, bool threshold_changed) {
+  // Both detectors publish one snapshot even if a threshold listener
+  // immediately starts a new cycle or unregisters itself.
   const RuntimeSnapshot completed_snapshot = get_snapshot();
   if (threshold_changed && listener_ != nullptr) {
     listener_->on_threshold_changed(completed_snapshot);

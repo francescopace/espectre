@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "runtime_config.h"
 #include "runtime_snapshot.h"
 #include "protocol_json.h"
 
@@ -551,6 +552,9 @@ bool espectre_mqtt_configured(const EspectreDeviceConfig &config);
 std::string espectre_topic(const EspectreDeviceConfig &config, const char *suffix);
 /** Availability payload. Publish it retained so late subscribers see it. */
 std::string espectre_health_payload(const EspectreDeviceConfig &config, bool online, uint32_t timestamp_ms);
+/** Build the sensing resource shared by Direct reads, events, and retained MQTT state. */
+std::string espectre_sensing_payload(const RuntimeConfig &config, const RuntimeSnapshot &snapshot,
+                                    bool enabled, bool collecting, bool supports_sample_spacing);
 /** Stable device identity and build description. Publish retained on connect. */
 std::string espectre_device_payload(const EspectreDeviceConfig &config, const EspectreDeviceInfo &info);
 /**
