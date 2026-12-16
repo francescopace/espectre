@@ -76,7 +76,7 @@
 
     <h3 id="ha-tv-path">Create a sensing path to a Wi-Fi TV</h3>
     <p>To reproduce the <em>Office sensor → Office TV</em> path on the map, connect the TV by Wi-Fi on the same band and channel as the ESPectre sensor. The sensor sends the traffic and reports motion. The TV only needs its Wi-Fi connection.</p>
-    <p>Use a sensor that supports Wi-Fi Raw transmission. ESP32-C6 supports Wi-Fi Raw only as a receiver. With Native or the external ESPHome component, the sender needs ESPectre 3.2.3 or later to let Home Assistant change its destination MAC. For the built-in component, use ESPHome 2026.12 or later and add the traffic source select and destination text entity from the <a href="/guides/esphome/#esphome-entities">ESPHome entity examples</a> to your YAML, then update the device.</p>
+    <p>Use a sensor that supports Wi-Fi Raw transmission. ESP32-C6 can only receive Wi-Fi Raw traffic. To change the destination MAC in Home Assistant, use ESPectre Native 3.2.3 or later, or ESPHome 2026.12 or later with the built-in component. For custom ESPHome YAML, add the traffic source select and destination text entity from the <a href="/guides/esphome/#esphome-entities">ESPHome entity examples</a>, then update the device.</p>
     <ol class="steps-list">
       <li><h3>Place the TV on the map</h3><p>If its card is missing, <a href="#ha-add-devices">add the TV from the Devices panel</a>.</p></li>
       <li><h3>Connect the sensor to the TV</h3><p>Drag from the sensor to the TV, or open the sensor’s details and choose the TV under <em>Sensing path</em>. The arrow should point from the sensor to the TV, and the sensor card should show <em>Wi-Fi Raw</em>.</p></li>
@@ -85,7 +85,8 @@
     <p>If the TV is on the map but unavailable as a path, check its Wi-Fi MAC, band, and channel. In Home Assistant, enable the sensor’s <em>CSI Traffic Source</em> and <em>CSI Traffic Target MAC</em> entities.</p>
 
     <h3 id="ha-band">Change the Wi-Fi band on ESP32-C5</h3>
-    <p>Select the sensor, then find <strong>Wi-Fi Band</strong> below <em>Protocol</em>. Choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em>, read the warning, and choose <strong>Apply</strong>. The control appears when Home Assistant exposes the sensor’s <em>WiFi Band Mode</em> select through Native MQTT Discovery or the <a href="/guides/esphome/#esphome-entities">built-in ESPHome Wi-Fi component</a>.</p>
+    <p>The control appears when Home Assistant exposes the sensor’s <em>WiFi Band Mode</em> select. Use ESPectre Native 3.3.0 or later with MQTT Discovery, or ESPHome 2027.1 or later with the <a href="/guides/esphome/#esphome-entities">built-in Wi-Fi band selector</a> enabled.</p>
+    <p>Select the sensor, then find <strong>Wi-Fi Band</strong> below <em>Protocol</em>. Choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em>, read the warning, and choose <strong>Apply</strong>.</p>
     <p><em>Auto</em> lets the radio choose. Check <strong>Connected band</strong> and <strong>Wi-Fi channel</strong> for the current link. Choosing a band leaves the access point selection to Wi-Fi. A BSSID pin restricts the connection to one access point radio and may prevent switching bands.</p>
     <div class="multipath-sequence">
       <figure>

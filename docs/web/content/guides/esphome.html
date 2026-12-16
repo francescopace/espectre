@@ -5,7 +5,7 @@
 <article class="article guide-article" data-page-toc data-page-path="guides">
   <span class="guide-tag">ESPHOME · 5 MIN READ</span>
   <h1>Use the ESPectre component built into ESPHome</h1>
-  <p class="article-lead">ESPectre is part of ESPHome. Add motion sensing to any ESPHome YAML, with no external component.</p>
+  <p class="article-lead">Add Wi-Fi motion sensing to your ESPHome configuration or install an official ESPectre image.</p>
   <figure>
     <img src="/assets/images/guides/esphome-component-card.avif" alt="An ESP32 board connected to an abstract YAML configuration panel and a smart-home motion icon" width="1068" height="600" loading="eager">
     <figcaption>The component turns an ESPHome configuration into a Wi-Fi motion sensor for your home.</figcaption>
@@ -30,7 +30,7 @@
     </tbody>
   </table></div>
   <p>Start with your own YAML when you already maintain an ESPHome configuration and want motion as one more entity. Use an <a href="/guides/setup/">official image</a> for a ready-made sensor with the browser tools.</p>
-  <p>Earlier ESPectre releases loaded an external component from the ESPectre repository, and ESPectre 3.3 removes it. The <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-from-the-external-component" target="_blank" rel="noopener">ESPHome guide</a> shows how to move a configuration and how to add the browser tools with <code>espectre_direct</code>.</p>
+  <p id="esphome-migration"><strong>Upgrading an existing configuration?</strong> ESPectre 3.3 removes the external <code>espectre</code> component. Follow the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-from-the-external-component" target="_blank" rel="noopener">migration guide</a> to update your YAML and map your existing entities to the built-in component.</p>
 
   <h2 id="esphome-start">Your first configuration</h2>
   <p>Use ESP-IDF 5.5.3 or later on ESP32-C5 and ESP32-C6. On ESP32, ESP32-S2, ESP32-S3, and ESP32-C3, you can also use Arduino 3.3.7 or later.</p>

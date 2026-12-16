@@ -47,7 +47,7 @@ espectre&gt; update_sensing detector=high_accuracy</code></pre>
         <p>Check that the shell reports an accepted result, then open <a href="/tools/monitor/">Motion &amp; presence</a> on the same device and verify <em>Detection mode</em>. MQTT clients can also read <code>detector</code> from the retained <code>sensing</code> topic. Use <code>update_sensing detector=lightweight</code> to switch back.</p>
       </div>
       <div class="code-tab-panel" id="detectors-esphome-panel" role="tabpanel" aria-labelledby="detectors-esphome-tab" data-detector-interface="esphome" hidden>
-        <p>The external ESPHome component provides a <em>Detection Profile</em> selector in Home Assistant. With the built-in component, add a <a href="/guides/esphome/#esphome-entities">detector selector</a> under <code>select</code> to change profiles at runtime. In both cases, <code>detection_algorithm</code> under <code>espectre</code> sets the starting profile.</p>
+        <p>With ESPHome’s built-in <code>espectre</code> component, use <em>Detection Profile</em> in Home Assistant to switch profiles at runtime. Official ESPectre images include this selector. In custom YAML, add the <a href="/guides/esphome/#esphome-entities">profile selector</a> under <code>select</code>. Set the initial profile with <code>detection_algorithm</code> under <code>espectre</code>.</p>
         <pre class="code"><code>espectre:
   detection_algorithm: lightweight  # or high_accuracy</code></pre>
       </div>
