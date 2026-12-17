@@ -106,7 +106,7 @@ Check that resolved MQTT and mDNS versions fall within the [SDK manifest ranges]
 
 Each packaged example includes its own `partitions.csv` for a 2 MiB factory app on 4 MiB of flash, with no OTA slots. The SDK verifier checks each built app image and fails CI if fewer than 256 KiB (262,144 bytes) remain in the app partition. This allows an image of up to 1,835,008 bytes.
 
-The [3.2.3 example builds](SDK.md#example-build-results) passed all 24 ESP-IDF 6.1.1 combinations on 2026-12-16 with the previous 1,536,000-byte app partition. Both projects triggered size warnings on ESP32-C5 and ESP32-C6 with `--profile all`. The `minimal` builds had no size warnings. The ESP32-S2 builds also passed the Log V2 configuration check. The 2 MiB figures are estimates until both examples are rebuilt. Replace them with measured results for the release revision.
+The [3.2.3 example builds](SDK.md#example-build-results) passed all 24 ESP-IDF 6.1.1 combinations on 2026-12-16 with the previous 1,536,000-byte app partition. The ESP32-S2 builds also passed the Log V2 configuration check. With the 2 MiB partition, CI confirmed that both examples clear the free space minimum on ESP32-C5 and ESP32-C6 with `--profile all`. Replace the remaining estimates with measurements from the release revision.
 
 These are build checks only. Before publishing, verify on hardware that the device ID stays the same after upgrading to 6.x, and check boot, Wi-Fi reconnection, sensing readiness, MQTT, and Direct on 5.5.3, on both C5 bands, and on C6. Host tests cover both SHA-256 identity backends, but not ESP-IDF's crypto drivers.
 

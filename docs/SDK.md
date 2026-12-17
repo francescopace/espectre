@@ -19,7 +19,7 @@ For **ESP32-C5**, we recommend ESP-IDF 5.5.5 or later. On C5 revision 1.0 with U
 
 ### ESP-IDF compatibility validation
 
-This table tracks the packaged `wifi_motion_detection` example with all optional services enabled. The [3.2.3 example builds](#example-build-results) used ESP-IDF 6.1.1. The 5.5.3 row covers an earlier 3.2.3 development build from the same day. The October checks used an older SDK revision. A pass means the example compiled and linked. These checks predate the change to a 2 MiB app partition.
+This table tracks the packaged `wifi_motion_detection` example with all optional services enabled. A pass means the example compiled and linked. The six-chip checks used the previous app partition. The December checks used 3.2.3 development builds, and the October checks used an older SDK revision. See the [example build results](#example-build-results) for ESP32-C5 and ESP32-C6 measurements with the 2 MiB partition.
 
 | ESP-IDF image | Last checked | ESP32 | ESP32-S2 | ESP32-S3 | ESP32-C3 | ESP32-C5 | ESP32-C6 |
 |---------------|--------------|-------|----------|----------|----------|----------|----------|
@@ -92,7 +92,7 @@ All 52 builds of the 3.2.3 development packages compiled and linked on 2026-12-1
 - **ESP-IDF 6.1.1** passed all 24 builds. Both `wifi_motion_detection` and `wifi_diagnostics` built on all six chips. The `minimal` profile builds only the components the example needs. The `all` profile also links every optional service group, including mDNS 1.15.1 and MQTT 1.2.0.
 - **Arduino-ESP32 3.3.13 and 4.0.0** passed all 28 builds. On each core, `MotionDetection` and `Diagnostics` built on all six chips, and `FeatherReverseTFT` and `WaveshareTouchLCD147` built for their respective ESP32-S3 boards. See [Arduino flash usage](../src/cpp/frontend/arduino/README.md#example-builds-and-flash-usage).
 
-The table **estimates free space in bytes** by subtracting each recorded app image size from 2,097,152 bytes. The examples have not yet been rebuilt with the new layout.
+The table shows bytes free in the 2 MiB app partition with ESP-IDF 6.1.1. **Bold values** come from [CI builds with the new partition](https://github.com/francescopace/espectre/actions/runs/49903342975/attempts/2) on 2026-12-16. The remaining values are estimates calculated by subtracting the earlier image sizes from 2,097,152 bytes.
 
 | Chip | Motion, `minimal` | Motion, `all` | Diagnostics, `minimal` | Diagnostics, `all` |
 |------|------------------:|--------------:|-----------------------:|-------------------:|
@@ -100,10 +100,10 @@ The table **estimates free space in bytes** by subtracting each recorded app ima
 | ESP32-S2 | 1,270,080 | 794,816 | 1,268,320 | 793,136 |
 | ESP32-S3 | 1,245,632 | 770,896 | 1,243,872 | 769,216 |
 | ESP32-C3 | 1,186,192 | 676,272 | 1,184,224 | 674,384 |
-| ESP32-C5 | 1,090,688 | 574,080 | 1,088,720 | 572,192 |
-| ESP32-C6 | 1,099,280 | 580,800 | 1,097,296 | 578,912 |
+| ESP32-C5 | **1,090,464** | **573,856** | 1,088,720 | **571,968** |
+| ESP32-C6 | 1,099,280 | **580,576** | 1,097,296 | **578,688** |
 
-With the previous layout, both `all` builds triggered size warnings on **ESP32-C5 and ESP32-C6**. Run `idf.py partition-table` to check your layout and `idf.py build` to see how much space your app leaves free.
+Both examples cleared the 256 KiB minimum on ESP32-C5 and ESP32-C6 with all services enabled. Run `idf.py partition-table` to check your layout and `idf.py build` to see how much space your app leaves free.
 
 ## Add sensing to your firmware
 

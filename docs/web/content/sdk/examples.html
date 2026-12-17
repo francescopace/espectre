@@ -29,20 +29,21 @@ idf.py -p YOUR_PORT flash monitor</code></pre>
   <h2 id="example-build-results" data-toc-label="Build results">Check app partition space</h2>
   <p>Both examples now use <code>partitions.csv</code> for a single <strong>2 MiB factory app</strong> on 4 MiB of flash, with no OTA slots. Adding the SDK to your own project leaves its partition table unchanged. CI requires at least 256 KiB free in each ESP-IDF example it builds.</p>
   <p>All 52 builds of the 3.2.3 development packages compiled and linked on December 16, 2026. The 24 ESP-IDF 6.1.1 builds covered all six chips using the previous 1,536,000-byte app partition. The checks also covered <a href="/guides/arduino/#arduino-build-results">28 Arduino builds</a>. They did not run the examples on hardware.</p>
-  <p>The table shows <strong>estimated bytes free</strong> in the 2 MiB partition using the recorded image sizes. The examples have not yet been rebuilt with the new layout. The <code>all</code> profile links every optional service group, including mDNS 1.15.1 and MQTT 1.2.0.</p>
+  <p>The table shows bytes free in the 2 MiB app partition with ESP-IDF 6.1.1. The <code>all</code> profile links every optional service group, including mDNS 1.15.1 and MQTT 1.2.0. <a href="https://github.com/francescopace/espectre/actions/runs/49903342975/attempts/2" target="_blank" rel="noopener">CI measured both examples on ESP32-C5 and ESP32-C6</a> on December 16, 2026. Figures for the other four chips are estimates based on the earlier image sizes.</p>
   <div class="table-wrap"><table>
-    <caption class="sr-only">Estimated bytes free in the 2 MiB app partition with all optional services enabled</caption>
+    <caption class="sr-only">Bytes free in the 2 MiB app partition with all optional services enabled, measured on ESP32-C5 and ESP32-C6 and estimated for the other chips</caption>
     <thead><tr><th scope="col">Chip</th><th scope="col">Motion</th><th scope="col">Diagnostics</th></tr></thead>
     <tbody>
       <tr><th scope="row">ESP32</th><td>768,736</td><td>767,072</td></tr>
       <tr><th scope="row">ESP32-S2</th><td>794,816</td><td>793,136</td></tr>
       <tr><th scope="row">ESP32-S3</th><td>770,896</td><td>769,216</td></tr>
       <tr><th scope="row">ESP32-C3</th><td>676,272</td><td>674,384</td></tr>
-      <tr><th scope="row">ESP32-C5</th><td>574,080</td><td>572,192</td></tr>
-      <tr><th scope="row">ESP32-C6</th><td>580,800</td><td>578,912</td></tr>
+      <tr><th scope="row">ESP32-C5</th><td><strong>573,856</strong></td><td><strong>571,968</strong></td></tr>
+      <tr><th scope="row">ESP32-C6</th><td><strong>580,576</strong></td><td><strong>578,688</strong></td></tr>
     </tbody>
   </table></div>
-  <p>With the previous layout, both <code>all</code> builds triggered size warnings on <strong>ESP32-C5 and ESP32-C6</strong>. Run <code>idf.py partition-table</code> to check your layout and <code>idf.py build</code> to see how much space your app leaves free. Compare the <a href="https://github.com/francescopace/espectre/blob/main/docs/SDK.md#example-build-results" target="_blank" rel="noopener">estimates for the minimal and full builds</a>.</p>
+  <p>Both examples cleared the 256 KiB minimum on ESP32-C5 and ESP32-C6. With the <code>minimal</code> profile, Motion left 1,090,464 bytes free on ESP32-C5. Compare the <a href="https://github.com/francescopace/espectre/blob/main/docs/SDK.md#example-build-results" target="_blank" rel="noopener">minimal and full builds</a>.</p>
+  <p>Run <code>idf.py partition-table</code> to check your layout and <code>idf.py build</code> to see how much space your app leaves free.</p>
 
   <h2 id="motion-hit-limits" data-toc-label="Motion hit limits">Set the number of consecutive readings</h2>
   <p>The motion detection project uses <code>make_runtime_sensing_config_from_kconfig()</code>, which accepts 1 through 20 readings to report or clear motion. If you enter a higher count in menuconfig, the SDK uses the default for that setting (4 to report motion or 3 to clear it).</p>
