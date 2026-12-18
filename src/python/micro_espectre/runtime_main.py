@@ -32,7 +32,7 @@ from src.detector_interface import (
     load_detector_class,
 )
 from src.runtime_motion_policy import RuntimeMotionPolicy
-from src.wifi_bootstrap import cleanup_wifi, connect_wifi, print_wifi_status, recover_wifi
+from src.wifi_bootstrap import cleanup_wifi, print_wifi_status, recover_wifi
 
 try:
     from src.console_output import format_detection_publish_line, print_log
@@ -58,6 +58,7 @@ class GlobalState:
         # The last calibration failed only because motion kept crossing its
         # reference; the threshold in force stays and sensing continues.
         self.calibration_rejected = False
+        self.calibration_timeout = None
         # (channel, capture profile) of the last successful calibration.
         self.calibrated_setup = None
 
@@ -166,6 +167,7 @@ def run_startup_calibration(wlan, detector, traffic_gen, reference_threshold=Non
     g_state.calibration_reason = reason
     g_state.calibration_result = "running"
     g_state.calibration_rejected = False
+    g_state.calibration_timeout = None
     g_state.last_detector_input_ms = None
     result = "failure"
     try:
@@ -198,8 +200,8 @@ def _calibrate_threshold(wlan, detector, traffic_gen, reference_threshold):
             quiet window keeps the threshold in force.
     Returns:
         bool: True if startup calibration completed. On False,
-        ``g_state.calibration_rejected`` tells a motion rejection apart from
-        a CSI failure.
+        ``g_state.calibration_rejected`` indicates motion rejection, and
+        ``g_state.calibration_timeout`` distinguishes Wi-Fi loss, a stall, and sparse coverage.
     """
     detector_name = detector.get_name()
 
@@ -300,6 +302,12 @@ def _calibrate_threshold(wlan, detector, traffic_gen, reference_threshold):
     next_progress_report = 100
     last_packet_time = time.ticks_ms()
     calibration_started_ms = last_packet_time
+    # A short disconnection can reset the sampler and end before the coverage
+    # deadline. Check association periodically only for recoverable attempts.
+    is_connected = None
+    if g_state.calibration_reason in ("boot", "automatic"):
+        is_connected = getattr(wlan, "isconnected", None)
+    last_wifi_check_ms = 0
     rate_report_time = last_packet_time
     rate_previous_accepted = 0
     rate_previous_admitted = 0
@@ -328,13 +336,23 @@ def _calibrate_threshold(wlan, detector, traffic_gen, reference_threshold):
             or calibration_tracker.target_packets > calibration_tracker.base_target_packets
             else calibration_timeout_ms
         )
-        if (time.ticks_diff(now_ms, calibration_started_ms) >= deadline_ms
-                or time.ticks_diff(now_ms, last_packet_time) >= max_timeout_ms):
+        elapsed_ms = time.ticks_diff(now_ms, calibration_started_ms)
+        wifi_lost = False
+        if is_connected is not None and elapsed_ms - last_wifi_check_ms >= 250:
+            last_wifi_check_ms = elapsed_ms
+            wifi_lost = not is_connected()
+        stalled = time.ticks_diff(now_ms, last_packet_time) >= max_timeout_ms
+        if wifi_lost or stalled or elapsed_ms >= deadline_ms:
+            if wifi_lost:
+                g_state.calibration_timeout = "wifi"
+                reason = "WiFi disconnected"
+            else:
+                g_state.calibration_timeout = "stall" if stalled else "coverage"
+                reason = "timed out waiting for sufficient CSI coverage"
             print_log(
                 "WARN",
-                "Startup calibration aborted: timed out waiting for sufficient CSI coverage "
-                "(collected {}/{})".format(
-                    calibration_progress, calibration_target_packets,
+                "Startup calibration aborted: {} (collected {}/{})".format(
+                    reason, calibration_progress, calibration_target_packets,
                 ),
             )
             if callable(abandon_calibration):
@@ -601,6 +619,48 @@ def restart_traffic_generator(traffic_gen):
         traffic_gen.start(target_pps)
 
 
+def _recover_capture(wlan, traffic_gen, target_pps, force_reconnect=False):
+    """Rebuild the capture ring and managed traffic with Direct offline."""
+    while True:
+        gc.collect()
+        if recover_wifi(wlan, force_reconnect=force_reconnect):
+            if refresh_csi_capture_context(wlan):
+                print_log("INFO", "CSI capture profile changed to {}".format(
+                    g_state.csi_capture_profile,
+                ))
+            print_wifi_status(wlan)
+            if not getattr(config, 'TRAFFIC_GENERATOR_ENABLED', True) or traffic_gen.start(target_pps):
+                return
+            if wlan.isconnected():
+                raise RuntimeError('CSI traffic generator recovery failed')
+        print_log("WARN", "WiFi unavailable; retrying in 5 seconds")
+        time.sleep(5)
+        # The station may have associated during the wait.
+        force_reconnect = False
+
+
+def _calibrate_when_online(wlan, detector, traffic_gen, target_pps, reason):
+    """Retry a stalled capture without accepting a partial calibration."""
+    while True:
+        reference = recalibration_reference_threshold(detector) if reason == "automatic" else None
+        if run_startup_calibration(
+            wlan, detector, traffic_gen, reference_threshold=reference, reason=reason,
+        ):
+            return True
+        if g_state.calibration_rejected:
+            return True  # Motion rejection keeps the threshold in force.
+        if g_state.calibration_timeout is None:
+            return False
+        if g_state.calibration_timeout == "coverage" and wlan.isconnected():
+            return False
+        if getattr(config, 'TRAFFIC_GENERATOR_ENABLED', True):
+            traffic_gen.stop()
+        print_log("WARN", "CSI interrupted during calibration; retrying in 5 seconds")
+        time.sleep(5)
+        force_reconnect = g_state.calibration_timeout == "stall" and wlan.isconnected()
+        _recover_capture(wlan, traffic_gen, target_pps, force_reconnect=force_reconnect)
+
+
 def main(wlan=None):
     """Main application loop"""
     print_log("INFO", "Micro-ESPectre starting...")
@@ -615,7 +675,8 @@ def main(wlan=None):
 
     # Connect to WiFi
     if wlan is None:
-        wlan = connect_wifi()
+        from src.wifi_bootstrap import wait_for_wifi
+        wlan = wait_for_wifi()
     refresh_csi_capture_context(wlan)
     print_log("INFO", "CSI capture profile: {}".format(g_state.csi_capture_profile))
     collect_and_print_heap('after_connect_wifi')
@@ -643,7 +704,10 @@ def main(wlan=None):
     )
     collect_and_print_heap('after_traffic_gen_init')
     if getattr(config, 'TRAFFIC_GENERATOR_ENABLED', True):
-        if not traffic_gen.start(target_pps):
+        started = traffic_gen.start(target_pps)
+        if not started and not wlan.isconnected():
+            _recover_capture(wlan, traffic_gen, target_pps)
+        elif not started:
             print_log(
                 "ERROR",
                 "Traffic generator failed to start - CSI will not work; "
@@ -664,7 +728,8 @@ def main(wlan=None):
 
         # Verify CSI packets are flowing with retry logic
         max_tg_retries = 3
-        for tg_attempt in range(max_tg_retries):
+        tg_attempt = 0
+        while tg_attempt < max_tg_retries:
             time.sleep(2)  # Wait for traffic to start generating CSI packets
 
             print_log("INFO", "Waiting for CSI packets...")
@@ -682,6 +747,11 @@ def main(wlan=None):
             if csi_received >= 17:
                 break  # Success
 
+            if not wlan.isconnected():
+                traffic_gen.stop()
+                _recover_capture(wlan, traffic_gen, target_pps)
+                tg_attempt = 0
+                continue
             if tg_attempt < max_tg_retries - 1:
                 print_log(
                     "WARN",
@@ -694,6 +764,7 @@ def main(wlan=None):
                 traffic_gen.stop()
                 time.sleep(1)
                 traffic_gen.start(target_pps)
+                tg_attempt += 1
             else:
                 print_log(
                     "ERROR",
@@ -706,19 +777,23 @@ def main(wlan=None):
 
     else:
         print_log("INFO", "Waiting for external CSI packets...")
-        csi_timestamps = []
-        frame_result = None
-        for _ in range(100):
-            frame = csi_read_frame(wlan, frame_result)
-            if frame:
-                frame_result = frame
-                csi_timestamps.append(int(frame[4]))
-                if len(csi_timestamps) >= 17:
-                    break
-            time.sleep(0.05)
+        while True:
+            csi_timestamps = []
+            frame_result = None
+            for _ in range(100):
+                frame = csi_read_frame(wlan, frame_result)
+                if frame:
+                    frame_result = frame
+                    csi_timestamps.append(int(frame[4]))
+                    if len(csi_timestamps) >= 17:
+                        break
+                time.sleep(0.05)
+            if wlan.isconnected():
+                break
+            _recover_capture(wlan, traffic_gen, target_pps)
         deltas = []
-        for previous, current in zip(csi_timestamps, csi_timestamps[1:], strict=False):
-            delta = (current - previous) % (1 << 32)
+        for index in range(1, len(csi_timestamps)):
+            delta = (csi_timestamps[index] - csi_timestamps[index - 1]) % (1 << 32)
             if 0 < delta < (1 << 31):
                 deltas.append(delta)
         if not deltas:
@@ -745,8 +820,10 @@ def main(wlan=None):
         time.sleep(1)
         gc.collect()
         if not traffic_gen.start(target_pps):
-            cleanup_wifi(wlan)
-            raise RuntimeError("Traffic generator restart failed after detector initialization")
+            if wlan.isconnected():
+                cleanup_wifi(wlan)
+                raise RuntimeError("Traffic generator restart failed after detector initialization")
+            _recover_capture(wlan, traffic_gen, target_pps)
         time.sleep(1)
 
     runtime_policy = RuntimeMotionPolicy(
@@ -755,15 +832,7 @@ def main(wlan=None):
         motion_off_hits=getattr(config, 'MOTION_OFF_HITS', 3),
         segmentation_window_size_ms=getattr(config, 'SEGMENTATION_WINDOW_SIZE_MS', 1000),
     )
-    calibration_ok = run_startup_calibration(
-        wlan,
-        detector,
-        traffic_gen,
-    )
-    # Motion that never let a quiet window through keeps the default threshold,
-    # which the detector's settled-level rule can still lower; only a CSI
-    # failure stops the runtime.
-    if not calibration_ok and not g_state.calibration_rejected:
+    if not _calibrate_when_online(wlan, detector, traffic_gen, target_pps, "boot"):
         if traffic_gen.is_running():
             traffic_gen.stop()
         cleanup_wifi(wlan)
@@ -1247,6 +1316,8 @@ def main(wlan=None):
                     action = 'reconnecting WiFi' if station_reconnect else 'rearming CSI'
                     print_log("WARN", "CSI link stalled; {}".format(action))
                     g_state.last_detector_input_ms = None
+                    if not station_reconnect:
+                        station_reconnect = not recover_wifi(wlan, force_reconnect=False)
                     if station_reconnect:
                         if traffic_enabled:
                             traffic_gen.stop()
@@ -1254,36 +1325,13 @@ def main(wlan=None):
                         # Keeping Direct alive while its netif disappears can
                         # retain scarce lwIP and heap resources on small chips.
                         direct_api.stop()
-                        gc.collect()
-                    if not recover_wifi(wlan, force_reconnect=force_reconnect):
-                        raise RuntimeError('CSI link recovery failed')
-                    if station_reconnect:
-                        profile_changed = refresh_csi_capture_context(wlan)
-                        if profile_changed:
-                            print_log(
-                                "INFO",
-                                "CSI capture profile changed to {}".format(
-                                    g_state.csi_capture_profile
-                                ),
-                            )
-                        use_lltf = g_state.csi_capture_profile == 'lltf20'
-                        print_wifi_status(wlan)
-                        if traffic_enabled and not traffic_gen.start(target_pps):
-                            raise RuntimeError('CSI traffic generator recovery failed')
-                        # Under the setup that produced the live threshold,
-                        # recalibrate against it as the C++ runtime does after
-                        # a reconnect. A motion rejection keeps the threshold.
-                        if (
-                            not run_startup_calibration(
-                                wlan,
-                                detector,
-                                traffic_gen,
-                                reference_threshold=recalibration_reference_threshold(detector),
-                                reason="automatic",
-                            )
-                            and not g_state.calibration_rejected
+                        _recover_capture(wlan, traffic_gen, target_pps, force_reconnect)
+                        if not _calibrate_when_online(
+                            wlan, detector, traffic_gen, target_pps, "automatic",
                         ):
                             raise RuntimeError('CSI link recovery calibration failed')
+                        use_lltf = g_state.csi_capture_profile == 'lltf20'
+                        latest_threshold = detector.get_threshold()
                         import sys
                         # Release the calibration-only module mapping again.
                         sys.modules.pop("src.threshold", None)

@@ -88,7 +88,11 @@ The `first_word_invalid` flag is at index 22 of the native CSI frame list. Firmw
 
 The diagnostics fields `csi_hw_error_total` and `csi_hw_error_pps` use the dedicated native hardware counter. Older firmware without that counter reports these measurements as unavailable and prints `hwerr:--` in the periodic sensing log. Rebuild and flash the firmware to enable them.
 
-When no frame arrives for `CSI_LINK_RECOVERY_TIMEOUT_MS`, Micro first rearms CSI. If the stall persists, it stops Direct, reconnects Wi-Fi, creates a fresh capture ring, recalibrates, and republishes discovery. This recovery is implemented in [runtime_main.py](runtime_main.py) and [wifi_bootstrap.py](wifi_bootstrap.py).
+At boot, Micro waits up to 30 seconds for Wi-Fi on each attempt. If the access point is unavailable, the application pauses for five seconds and retries until it connects. If Wi-Fi drops during the initial traffic probe, Micro reconnects and repeats the probe. Press `Ctrl-C` over serial to interrupt retries.
+
+When no frame arrives for `CSI_LINK_RECOVERY_TIMEOUT_MS`, Micro first rearms CSI if Wi-Fi is still connected. If the station disconnected or the stall persists, Micro stops Direct and the traffic generator. It repeats Wi-Fi recovery with a five-second pause between failed rounds. After reconnecting, it creates a fresh capture ring, restarts managed traffic, recalibrates, and republishes discovery. See [runtime_main.py](runtime_main.py) and [wifi_bootstrap.py](wifi_bootstrap.py).
+
+During boot and automatic recalibration, Micro checks the Wi-Fi connection every 250 ms. If it detects a disconnection or receives no usable CSI for 15 seconds, it discards the partial calibration. It waits five seconds, restores capture, and starts a fresh attempt, even if Wi-Fi has already returned. Direct and motion detection stay offline through these retries. The time limit for sparse CSI on a connected network still applies. A motion rejection keeps the threshold in force.
 
 <a id="direct-http-surface"></a>
 

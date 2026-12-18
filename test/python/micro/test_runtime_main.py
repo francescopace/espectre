@@ -306,6 +306,7 @@ def sensing(boot, monkeypatch):
     runtime.recover_wifi.return_value = True
     monkeypatch.setattr(runtime.config, "CSI_TARGET_PPS", 100)
     monkeypatch.setattr(runtime, "create_detector", lambda *_args: boot.detector)
+    boot.real_calibration = runtime._calibrate_threshold
     boot.calibrate = Mock(return_value=True)
     monkeypatch.setattr(runtime, "_calibrate_threshold", boot.calibrate)
     runtime.g_state.calibrated_setup = (6, "ht20")
@@ -456,6 +457,240 @@ def test_persistent_stall_rearms_then_reconnects_before_restarting_direct(sensin
         call.start(),
         call.stop(),
     ])
+
+
+def test_outage_keeps_services_stopped_until_wifi_and_calibration_recover(sensing):
+    runtime = sensing.runtime
+    sensing.now_ms = runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
+    sensing.wlan.isconnected = lambda: False
+    runtime.recover_wifi.side_effect = [False, False, True]
+    lifecycle = Mock()
+    lifecycle.attach_mock(sensing.traffic_gen.stop, "stop_traffic")
+    lifecycle.attach_mock(sensing.traffic_gen.start, "start_traffic")
+    lifecycle.attach_mock(sensing.direct.stop, "stop_direct")
+    lifecycle.attach_mock(sensing.direct.start, "start_direct")
+    lifecycle.attach_mock(runtime.recover_wifi, "recover")
+    lifecycle.attach_mock(sensing.calibrate, "calibrate")
+    runtime.time.sleep = lifecycle.sleep
+
+    sensing.run(None, _frame(10_000), _frame(20_000))
+
+    lifecycle.assert_has_calls([
+        call.start_direct(),
+        call.stop_traffic(),
+        call.stop_direct(),
+        call.recover(sensing.wlan, force_reconnect=False),
+        call.sleep(5),
+        call.recover(sensing.wlan, force_reconnect=False),
+        call.sleep(5),
+        call.recover(sensing.wlan, force_reconnect=False),
+        call.start_traffic(100),
+        call.calibrate(sensing.wlan, sensing.detector, sensing.traffic_gen, reference_threshold=0.42),
+        call.start_direct(),
+    ])
+    sensing.detector.process_packet.assert_called_once()
+    sensing.machine.reset.assert_not_called()
+
+
+def test_wifi_retry_is_interruptible_and_releases_resources(sensing):
+    runtime = sensing.runtime
+    sensing.now_ms = runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
+    sensing.wlan.isconnected = lambda: False
+    runtime.recover_wifi.side_effect = [False, KeyboardInterrupt]
+
+    sensing.run(None)
+
+    sensing.direct.start.assert_called_once()
+    sensing.detector.close.assert_called_once()
+    runtime.cleanup_wifi.assert_called_once_with(sensing.wlan)
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_wifi_loss_during_boot_probe_retries_before_calibration(sensing, monkeypatch, managed):
+    runtime = sensing.runtime
+    monkeypatch.setattr(runtime.config, "TRAFFIC_GENERATOR_ENABLED", managed)
+    # MicroPython's zip accepts positional arguments only.
+    monkeypatch.setattr(runtime, "zip", lambda *streams: zip(*streams, strict=False), raising=False)
+    sensing.wlan.isconnected = lambda: runtime.recover_wifi.called
+    timestamps = iter(range(10_000, 180_000, 10_000))
+
+    def read_frame(*_):
+        if sensing.direct.start.called:
+            raise KeyboardInterrupt
+        if sensing.wlan.isconnected():
+            return _frame(next(timestamps))
+        return None
+
+    monkeypatch.setattr(runtime, "csi_read_frame", read_frame)
+    runtime.main(sensing.wlan)
+
+    runtime.recover_wifi.assert_called_once()
+    assert _cycle(runtime.g_state) == (1, "boot", "success")
+    sensing.direct.start.assert_called_once()
+    sensing.machine.reset.assert_not_called()
+    if not managed:
+        sensing.traffic_gen.start.assert_not_called()
+
+
+@pytest.mark.parametrize("socket_starts, expected_recoveries", [
+    pytest.param([False, True, True], [1], id="probe"),
+    pytest.param([True, False, True], [1], id="detector"),
+    pytest.param([True, True, False, True], [0, 2], id="reconnect"),
+])
+def test_wifi_loss_while_opening_traffic_socket_retries_offline(
+    sensing, socket_starts, expected_recoveries,
+):
+    runtime = sensing.runtime
+    sensing.wlan.isconnected = lambda: False
+    sensing.traffic_gen.start.side_effect = socket_starts
+    if len(expected_recoveries) > 1:
+        sensing.now_ms = runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
+    starts = []
+    sensing.direct.start.side_effect = lambda: starts.append(runtime.recover_wifi.call_count)
+
+    sensing.run(None)
+
+    assert starts == expected_recoveries
+    sensing.machine.reset.assert_not_called()
+
+
+@pytest.mark.parametrize("outage_cycle, channel", [(1, 6), (2, 6), (2, 11)])
+def test_csi_outage_during_calibration_retries_before_direct(
+    sensing, monkeypatch, outage_cycle, channel,
+):
+    runtime = sensing.runtime
+    state = runtime.g_state
+    monkeypatch.setattr(runtime.config, "CALIBRATION_DURATION_MS", 100)
+    monkeypatch.setattr(runtime.config, "EVALUATION_INTERVAL_MS", 50)
+    sensing.detector.STARTUP_THRESHOLD_FACTOR = 1.0
+    sensing.detector.CALIBRATION_MOTION_CEILING = 0.99
+    sensing.detector.NOISY_LINK_THRESHOLD = 0.89
+    sensing.detector.STARTUP_GATE = False
+    sensing.detector.get_motion_metric.return_value = 0.1
+    sensing.calibrate.side_effect = sensing.real_calibration
+    runtime.time.ticks_ms = lambda: sensing.now_ms
+    # A second stall can occur even while the station reports an association.
+    sensing.wlan.isconnected = lambda: runtime.recover_wifi.called or not sensing.direct.start.called
+    sensing.wlan.config = lambda _: channel if runtime.recover_wifi.call_count == outage_cycle else 6
+    starts = []
+
+    def start_direct():
+        starts.append((_cycle(state), state.last_detector_input_ms))
+        sensing.now_ms += runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
+
+    def sleep(seconds):
+        if seconds == 5:
+            assert sensing.traffic_gen.method_calls[-1] == call.stop()
+            assert sensing.direct.start.call_count == sensing.direct.stop.call_count
+            assert state.calibration_result == "failure"
+
+    def read_frame(*_):
+        if state.calibration_mode:
+            assert state.calibration_id <= outage_cycle + 1
+            if state.calibration_id == outage_cycle:
+                sensing.now_ms += 15_000
+                return None
+            sensing.now_ms += 10
+            return _frame(sensing.now_ms * 1000, state.current_channel)
+        if not starts:
+            return _frame(1)
+        if state.calibration_id < outage_cycle:
+            return None
+        raise KeyboardInterrupt
+
+    sensing.direct.start.side_effect = start_direct
+    runtime.time.sleep = Mock(side_effect=sleep)
+    monkeypatch.setattr(runtime, "csi_read_frame", read_frame)
+    runtime.main(sensing.wlan)
+
+    if outage_cycle == 1:
+        assert starts == [((2, "boot", "success"), None)]
+    else:
+        assert starts == [((1, "boot", "success"), None), ((3, "automatic", "success"), None)]
+    assert runtime.recover_wifi.call_count == outage_cycle
+    runtime.time.sleep.assert_any_call(5)
+    assert state.calibrated_setup == (channel, "ht20")
+    reference = 0.42 if outage_cycle == 2 and channel == 6 else None
+    assert sensing.calibrate.call_args.kwargs["reference_threshold"] == reference
+    assert sensing.detector.set_adaptive_threshold.call_count == outage_cycle
+    sensing.detector.on_startup_calibration_abandoned.assert_called_once()
+    sensing.direct.publish_motion.assert_not_called()
+    sensing.machine.reset.assert_not_called()
+
+
+@pytest.mark.parametrize("outage_cycle, wifi_drops", [(1, True), (2, True), (1, False)])
+def test_short_gap_late_in_calibration_retries_only_after_wifi_loss(
+    sensing, monkeypatch, outage_cycle, wifi_drops,
+):
+    runtime = sensing.runtime
+    state = runtime.g_state
+    sensing.detector.STARTUP_THRESHOLD_FACTOR = 1.0
+    sensing.detector.CALIBRATION_MOTION_CEILING = 0.99
+    sensing.detector.NOISY_LINK_THRESHOLD = 0.89
+    sensing.detector.STARTUP_GATE = False
+    sensing.detector.get_motion_metric.return_value = 0.1
+    sensing.calibrate.side_effect = sensing.real_calibration
+    runtime.time.ticks_ms = lambda: sensing.now_ms
+    starts = []
+    attempt_start = {}
+
+    def in_gap():
+        return (
+            outage_cycle in attempt_start
+            and 9000 <= sensing.now_ms - attempt_start[outage_cycle] < 12_000
+        )
+
+    def connected():
+        if starts and not runtime.recover_wifi.called:
+            return False  # Trigger the automatic calibration after a successful boot.
+        return not (wifi_drops and in_gap())
+
+    def start_direct():
+        starts.append((_cycle(state), sensing.now_ms - attempt_start[state.calibration_id]))
+        sensing.now_ms += runtime.config.CSI_LINK_RECOVERY_TIMEOUT_MS
+
+    def sleep(seconds):
+        if seconds == 5:
+            assert in_gap()
+            assert sensing.direct.start.call_count == sensing.direct.stop.call_count
+            assert sensing.traffic_gen.method_calls[-1] == call.stop()
+            sensing.now_ms += 5000  # Reassociated before the retry.
+
+    def read_frame(*_):
+        if state.calibration_mode:
+            assert state.calibration_id <= outage_cycle + 1
+            attempt_start.setdefault(state.calibration_id, sensing.now_ms)
+            sensing.now_ms += 10
+            return None if in_gap() else _frame(sensing.now_ms * 1000)
+        if not starts:
+            return _frame(1)
+        if state.calibration_id < outage_cycle:
+            return None
+        raise KeyboardInterrupt
+
+    sensing.wlan.isconnected = connected
+    sensing.direct.start.side_effect = start_direct
+    runtime.time.sleep = sleep
+    monkeypatch.setattr(runtime, "csi_read_frame", read_frame)
+    if not wifi_drops:
+        with pytest.raises(RuntimeError, match="Startup calibration failed"):
+            runtime.main(sensing.wlan)
+        assert state.calibration_timeout == "coverage"
+        deadline = 2 * runtime.config.CALIBRATION_DURATION_MS + runtime.config.SEGMENTATION_WINDOW_SIZE_MS
+        assert sensing.now_ms - attempt_start[1] == deadline
+        runtime.recover_wifi.assert_not_called()
+        sensing.detector.set_adaptive_threshold.assert_not_called()
+        assert not starts
+        return
+
+    runtime.main(sensing.wlan)
+    assert len(starts) == outage_cycle
+    reason = "boot" if outage_cycle == 1 else "automatic"
+    assert starts[-1][0] == (outage_cycle + 1, reason, "success")
+    assert starts[-1][1] >= runtime.config.CALIBRATION_DURATION_MS
+    runtime.recover_wifi.assert_called_with(sensing.wlan, force_reconnect=False)
+    sensing.detector.on_startup_calibration_abandoned.assert_called_once()
+    assert sensing.detector.set_adaptive_threshold.call_count == outage_cycle
 
 
 def test_failed_recalibration_after_channel_change_keeps_direct_offline(sensing):

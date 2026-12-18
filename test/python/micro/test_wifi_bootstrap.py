@@ -366,6 +366,40 @@ def test_main_releases_wifi_when_the_application_fails(bootstrap, monkeypatch):
     assert wlan.active() is False
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_main_waits_for_a_late_access_point_before_starting_the_runtime(bootstrap, monkeypatch, busy):
+    wlan = wlan_with(bootstrap, active=False, join_after=90)
+    if busy:
+        original_connect = wlan.connect
+
+        def busy_once(*args, **kwargs):
+            wlan.connect = original_connect
+            raise OSError("station busy")
+
+        wlan.connect = busy_once
+    bootstrap.network_stub.WLAN.return_value = wlan
+    runtime = SimpleNamespace(main=Mock())
+    monkeypatch.setitem(sys.modules, "src.runtime_main", runtime)
+
+    bootstrap.main()
+
+    assert wlan.names().count("connect") >= 2
+    assert wlan.names().count("csi_enable") == 1
+    assert wlan.isconnected()
+    runtime.main.assert_called_once_with(wlan)
+
+
+def test_main_does_not_retry_radio_policy_errors(bootstrap):
+    wlan = wlan_with(bootstrap, active=False, join_after=1)
+    bootstrap.network_stub.WLAN.return_value = wlan
+    bootstrap.native.apply_tx_rate.side_effect = [OSError("rate failed"), AssertionError("unexpected retry")]
+
+    with pytest.raises(OSError, match="rate failed"):
+        bootstrap.main()
+
+    assert "csi_enable" not in wlan.names()
+
+
 def test_main_hands_the_connected_station_to_the_application(bootstrap, monkeypatch):
     wlan = wlan_with(bootstrap, connected=True)
     connect = Mock(return_value=wlan)

@@ -15,6 +15,10 @@ except ImportError:
     from console_output import print_log
 
 
+class _StationUnavailable(RuntimeError):
+    """Wi-Fi could not join the configured network within one boot attempt."""
+
+
 def cleanup_wifi(wlan):
     """Disable CSI and reset the station interface when it is active."""
     if not wlan.active():
@@ -109,16 +113,20 @@ def _connect_station(wlan, timeout_seconds, *, rearm_csi=False):
     bssid = _configured_bssid()
     channel = int(getattr(config, "WIFI_CHANNEL", 0)) if bssid else 0
     espectre_native_wifi.prepare_tx_rate()
-    wlan.connect(
-        config.WIFI_SSID,
-        config.WIFI_PASSWORD,
-        bssid=bssid,
-        channel=channel,
-    )
-    while not wlan.isconnected() and timeout_seconds > 0:
-        time.sleep(1)
-        timeout_seconds -= 1
-    if not wlan.isconnected():
+    try:
+        wlan.connect(
+            config.WIFI_SSID,
+            config.WIFI_PASSWORD,
+            bssid=bssid,
+            channel=channel,
+        )
+        while not wlan.isconnected() and timeout_seconds > 0:
+            time.sleep(1)
+            timeout_seconds -= 1
+        if not wlan.isconnected():
+            return False
+    except OSError as error:
+        print_log("WARN", "WiFi association failed: {}".format(error))
         return False
     wlan.config(pm=wlan.PM_NONE)
     espectre_native_wifi.apply_tx_rate()
@@ -180,7 +188,7 @@ def connect_wifi():
 
     wlan.active(True)
     if not wlan.active():
-        raise RuntimeError("WiFi failed to activate")
+        raise _StationUnavailable("WiFi failed to activate")
     time.sleep(2)
 
     _configure_station_radio(wlan)
@@ -190,15 +198,26 @@ def connect_wifi():
     bssid_info = f" (BSSID: {bssid_hex})" if bssid else ""
     print_log("INFO", "Connecting to WiFi{}...".format(bssid_info))
     if not _connect_station(wlan, 30):
-        raise RuntimeError("Connection timeout")
+        cleanup_wifi(wlan)
+        raise _StationUnavailable("Connection timeout")
 
     print_wifi_status(wlan)
     return wlan
 
 
+def wait_for_wifi():
+    """Keep boot interruptible while waiting for the configured access point."""
+    while True:
+        try:
+            return connect_wifi()
+        except _StationUnavailable as error:
+            print_log("WARN", "{}; retrying WiFi in 5 seconds".format(error))
+        time.sleep(5)
+
+
 def main():
     """Reserve Wi-Fi resources, then load and run the full application."""
-    wlan = connect_wifi()
+    wlan = wait_for_wifi()
     try:
         from src.runtime_main import main as run_application
 
