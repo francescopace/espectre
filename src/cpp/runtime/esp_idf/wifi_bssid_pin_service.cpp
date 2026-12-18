@@ -31,6 +31,10 @@ constexpr const char *kPendingKey = "pin_pending";
 constexpr const char *kPendingSsidKey = "pin_p_ssid";
 constexpr const char *kPendingBssidKey = "pin_p_bssid";
 
+bool has_ipv4_on_pin(const WifiBssidPinStationState &station, const std::string &pin) {
+  return station.connected && station.has_ipv4 && (pin.empty() || station.bssid == pin);
+}
+
 esp_err_t read_string(nvs_handle_t handle, const char *key, std::string *value) {
   size_t length = 0U;
   esp_err_t err = nvs_get_str(handle, key, nullptr, &length);
@@ -112,8 +116,7 @@ bool WifiBssidPinService::request_update(const std::string &bssid,
       if (message != nullptr) *message = esp_err_to_name(clear_err);
       return false;
     }
-    apply_state_ = WifiBssidPinApplyState::APPLIED;
-    apply_message_ = "Wi-Fi BSSID pin verified and saved";
+    finish_apply_(WifiBssidPinApplyState::APPLIED, "Wi-Fi BSSID pin verified and saved");
     if (message != nullptr) *message = apply_message_;
     return true;
   }
@@ -131,8 +134,10 @@ void WifiBssidPinService::loop() {
     if (apply_state_ == WifiBssidPinApplyState::VERIFYING) {
       begin_rollback_("association or address acquisition timed out");
     } else {
-      finish_apply_(WifiBssidPinApplyState::RECOVERY_REQUIRED,
-                    "Wi-Fi BSSID rollback timed out; automatic association may require recovery");
+      // The stack may still reconnect. Keep the rollback identity and
+      // resume hook until a station event confirms the previous network.
+      apply_state_ = WifiBssidPinApplyState::RECOVERY_REQUIRED;
+      apply_message_ = "Wi-Fi BSSID rollback timed out; automatic association may require recovery";
     }
   }
 
@@ -168,9 +173,16 @@ bool WifiBssidPinService::begin_apply_(const WifiBssidPinStationState &station,
       return false;
     }
   }
+  const bool recovering = apply_state_ == WifiBssidPinApplyState::RECOVERY_REQUIRED;
+  // A retry can fail before the driver touches the station. Keep the original
+  // rollback identity, including an empty SSID after a journal failure.
+  auto rollback_ssid = std::move(candidate_ssid_);
+  auto rollback_bssid = std::move(previous_bssid_);
+  const bool rollback_link_unchanged = previous_link_unchanged_ && has_ipv4_on_pin(station, rollback_bssid);
   candidate_ssid_ = station.ssid;
   candidate_bssid_ = target_bssid;
   previous_bssid_ = stored_ssid_ == candidate_ssid_ ? stored_bssid_ : std::string{};
+  previous_link_unchanged_ = has_ipv4_on_pin(station, previous_bssid_);
   persist_on_success_ = persist_on_success;
   apply_started_ms_ = monotonic_now_ms();
   apply_state_ = WifiBssidPinApplyState::VERIFYING;
@@ -195,6 +207,7 @@ bool WifiBssidPinService::begin_apply_(const WifiBssidPinStationState &station,
         }
       }
       apply_state_ = WifiBssidPinApplyState::ROLLING_BACK;
+      previous_link_unchanged_ = false;
       apply_message_ = apply_error.empty()
                            ? "Wi-Fi BSSID update failed; waiting for the previous station config"
                            : apply_error;
@@ -207,9 +220,14 @@ bool WifiBssidPinService::begin_apply_(const WifiBssidPinStationState &station,
       finish_apply_(WifiBssidPinApplyState::RECOVERY_REQUIRED,
                     "Wi-Fi BSSID update did not start, and the pending journal could not be cleared");
     } else {
-      finish_apply_(WifiBssidPinApplyState::IDLE,
+      finish_apply_(recovering ? WifiBssidPinApplyState::RECOVERY_REQUIRED : WifiBssidPinApplyState::IDLE,
                     apply_error.empty() ? "Wi-Fi BSSID update could not be started"
                                         : apply_error.c_str());
+      if (recovering) {
+        candidate_ssid_ = std::move(rollback_ssid);
+        previous_bssid_ = std::move(rollback_bssid);
+        previous_link_unchanged_ = rollback_link_unchanged;
+      }
     }
     if (message != nullptr) *message = apply_message_;
     return false;
@@ -233,8 +251,8 @@ void WifiBssidPinService::process_station_state_(const WifiBssidPinStationState 
   }
 
   if (apply_state_ == WifiBssidPinApplyState::VERIFYING) {
-    const bool target_matches = candidate_bssid_.empty() || station.bssid == candidate_bssid_;
-    if (!station.connected || !station.has_ipv4 || !target_matches) return;
+    if (!has_ipv4_on_pin(station, previous_bssid_)) previous_link_unchanged_ = false;
+    if (!has_ipv4_on_pin(station, candidate_bssid_)) return;
 
     if (persist_on_success_) {
       const esp_err_t persist_err = commit_candidate_pin_();
@@ -268,12 +286,18 @@ void WifiBssidPinService::process_station_state_(const WifiBssidPinStationState 
     return;
   }
 
-  if (apply_state_ == WifiBssidPinApplyState::ROLLING_BACK) {
-    const bool rollback_matches = previous_bssid_.empty() || station.bssid == previous_bssid_;
-    if (station.connected && station.has_ipv4 && rollback_matches) {
-      finish_apply_(WifiBssidPinApplyState::ROLLED_BACK,
-                    "previous Wi-Fi BSSID configuration restored");
+  const bool late_rollback = apply_state_ == WifiBssidPinApplyState::RECOVERY_REQUIRED;
+  if (late_rollback || apply_state_ == WifiBssidPinApplyState::ROLLING_BACK) {
+    // A journal error invalidates the rollback identity in finish_apply_().
+    if (!has_ipv4_on_pin(station, previous_bssid_)) {
+      previous_link_unchanged_ = false;
+      return;
     }
+    if (late_rollback &&
+        (previous_link_unchanged_ || candidate_ssid_.empty() || !station.configured ||
+         station.ssid != candidate_ssid_)) return;
+    finish_apply_(WifiBssidPinApplyState::ROLLED_BACK,
+                  "previous Wi-Fi BSSID configuration restored");
     return;
   }
 
@@ -300,13 +324,20 @@ void WifiBssidPinService::begin_rollback_(const char *reason) {
   persist_on_success_ = false;
 
   std::string rollback_error;
-  if (!config_.apply_callback(previous_bssid_, &rollback_error, nullptr)) {
+  const bool started = config_.apply_callback(previous_bssid_, &rollback_error, nullptr);
+  if (clear_err != ESP_OK) {
     finish_apply_(WifiBssidPinApplyState::RECOVERY_REQUIRED,
-                  rollback_error.empty() ? "previous Wi-Fi BSSID configuration could not be restored"
-                                         : rollback_error.c_str());
-  } else if (clear_err != ESP_OK) {
-    finish_apply_(WifiBssidPinApplyState::RECOVERY_REQUIRED,
-                  "previous Wi-Fi BSSID configuration was restored, but the pending journal could not be cleared");
+                  "the pending Wi-Fi BSSID journal could not be cleared during rollback");
+  } else if (!started) {
+    // A rejected rollback can leave the old association visible. Require
+    // evidence of a rejoin or an explicit verification of the current AP.
+    previous_link_unchanged_ = previous_link_unchanged_ &&
+                               has_ipv4_on_pin(config_.station_state_getter(), previous_bssid_);
+    apply_state_ = WifiBssidPinApplyState::RECOVERY_REQUIRED;
+    apply_message_ = rollback_error.empty() ? "previous Wi-Fi BSSID configuration could not be restored"
+                                            : rollback_error;
+  } else {
+    previous_link_unchanged_ = false;
   }
 }
 
@@ -318,10 +349,9 @@ void WifiBssidPinService::finish_apply_(WifiBssidPinApplyState state, const char
   previous_bssid_.clear();
   apply_started_ms_ = 0U;
   persist_on_success_ = false;
-  if (state != WifiBssidPinApplyState::RECOVERY_REQUIRED && reconfigure_active_ &&
-      config_.resume_callback) {
-    config_.resume_callback();
-  }
+  // Keep the resume hook for a subsequent explicitly verified update.
+  if (state == WifiBssidPinApplyState::RECOVERY_REQUIRED) return;
+  if (reconfigure_active_ && config_.resume_callback) config_.resume_callback();
   reconfigure_active_ = false;
 }
 

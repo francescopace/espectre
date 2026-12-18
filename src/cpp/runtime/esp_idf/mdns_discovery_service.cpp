@@ -8,6 +8,7 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "mdns_discovery_service.h"
+#include "mdns_peer_discovery.h"
 
 #include "core/espectre_log.h"
 #include "esp_err.h"
@@ -119,6 +120,7 @@ void MdnsDiscoveryService::shutdown() {
     }
   }
   if (mdns_initialized_ && owns_mdns_) {
+    detail::drain_peer_queries(true);
     mdns_free();
   }
   mdns_initialized_ = false;

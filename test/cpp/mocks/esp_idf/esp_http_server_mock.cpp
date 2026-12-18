@@ -86,6 +86,7 @@ void httpd_mock_reset(void) {
   g_httpd_mock.register_result = ESP_OK;
   g_httpd_mock.receive_result = ESP_OK;
   g_httpd_mock.send_result = ESP_OK;
+  g_httpd_mock.async_begin_result = ESP_OK;
 }
 
 void httpd_mock_set_header(const char *name, const char *value) {
@@ -203,14 +204,16 @@ esp_err_t httpd_resp_send_chunk(httpd_req_t *request, const char *payload, size_
 
 esp_err_t httpd_req_async_handler_begin(httpd_req_t *request, httpd_req_t **out) {
   if (request == nullptr || out == nullptr) return ESP_ERR_INVALID_ARG;
-  auto *copy = new httpd_req_t(*request);
-  copy->async_copy = true;
-  *out = copy;
+  if (g_httpd_mock.async_begin_result == ESP_OK) {
+    auto *copy = new httpd_req_t(*request);
+    copy->async_copy = true;
+    *out = copy;
+  }
   g_httpd_mock.async_begin_calls++;
   if (g_httpd_mock.async_begin_callback != nullptr) {
     g_httpd_mock.async_begin_callback(g_httpd_mock.async_begin_callback_context);
   }
-  return ESP_OK;
+  return g_httpd_mock.async_begin_result;
 }
 
 esp_err_t httpd_req_async_handler_complete(httpd_req_t *request) {

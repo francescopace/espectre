@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <deque>
+#include <list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -131,6 +132,10 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
 #endif
     httpd_req *request{nullptr};
     std::string origin;
+    // Only the owner task records the callback result. Keep it until the
+    // request can be bound or rejected under the service mutex.
+    enum class Result : uint8_t { PENDING, STARTED, REJECTED } result{Result::PENDING};
+    std::string message;
   };
 
   static esp_err_t request_uri_handler_(httpd_req *request);
@@ -152,6 +157,8 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
   bool read_header_(httpd_req *request, const char *name, std::string *value) const;
   bool request_allowed_locked_(uint64_t now_us);
   bool mutation_allowed_locked_(const std::string &method, uint64_t now_us);
+  size_t deferred_count_() const;
+  bool flush_deferred_locked_();
   bool enqueue_event_locked_(EventClient *client, OutboundEvent event);
   void enqueue_completed_response_locked_(PendingRequest request,
                                           std::string response,
@@ -186,9 +193,13 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
   ClientCountCallback client_count_callback_{};
   PendingEvent<size_t> pending_client_count_event_{};
   std::vector<EventClient> event_clients_;
-  size_t pending_event_connections_{0U};
+  // Only the opening handler releases its slot, even on lock timeout or shutdown.
+  std::atomic<size_t> pending_event_connections_{0U};
   std::deque<PendingRequest> inbound_;
-  std::vector<PendingRequest> deferred_;
+  // Keep the response in its original slot until the service mutex is available.
+  // Only swap strings and splice existing nodes under this short critical section.
+  mutable detail::PendingEventLock deferred_lock_{};
+  std::list<CompletedResponse> deferred_;
   std::deque<CompletedResponse> completed_;
   std::deque<ResponseCompletion> response_completions_;
   DirectHttpServiceDiagnostics diagnostics_{};

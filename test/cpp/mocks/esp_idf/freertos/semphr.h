@@ -26,6 +26,10 @@ static inline BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t 
     mutex->lock();
     return pdTRUE;
   }
+  if (g_freertos_fail_next_take) {
+    g_freertos_fail_next_take = false;
+    return pdFALSE;
+  }
   return mutex->try_lock_for(std::chrono::milliseconds(ticks * portTICK_PERIOD_MS)) ? pdTRUE : pdFALSE;
 }
 static inline BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore) {

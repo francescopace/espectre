@@ -127,6 +127,7 @@ typedef struct {
   httpd_uri_t registered_uri;
   httpd_uri_t registered_uris[16];
   httpd_config_t last_config;
+  esp_err_t async_begin_result;
 } httpd_mock_state_t;
 
 extern httpd_mock_state_t g_httpd_mock;

@@ -14,9 +14,12 @@
 
 mdns_mock_state_t g_mdns_mock{};
 struct mdns_search_once_s {
-  int active;
+  bool active;
+  bool consumed;
+  uint16_t type;
+  char name[MDNS_NAME_BUF_LEN];
 };
-static mdns_search_once_t g_mdns_search{1};
+static mdns_search_once_t g_mdns_searches[16]{};
 static mdns_ip_addr_t g_delegated_address{};
 static mdns_host_item_t g_delegated_host{};
 static mdns_out_answer_t g_private_answer{};
@@ -24,6 +27,7 @@ static mdns_tx_packet_t g_private_packet{};
 
 void mdns_mock_reset(void) {
   g_mdns_mock = {};
+  for (auto &search : g_mdns_searches) search = {};
   g_mdns_mock.init_result = ESP_OK;
   g_mdns_mock.hostname_set_result = ESP_OK;
   g_mdns_mock.instance_name_set_result = ESP_OK;
@@ -114,7 +118,16 @@ esp_err_t mdns_service_remove(const char *service_type, const char *proto) {
   return g_mdns_mock.service_remove_result;
 }
 
-void mdns_free(void) { g_mdns_mock.free_call_count++; }
+void mdns_free(void) {
+  ++g_mdns_mock.free_call_count;
+  for (auto &search : g_mdns_searches) {
+    // The responder owns unfinished searches still on its active list.
+    if (search.active && !search.consumed) {
+      search.active = false;
+      --g_mdns_mock.async_active_count;
+    }
+  }
+}
 
 esp_err_t mdns_netif_action(esp_netif_t *esp_netif, mdns_event_actions_t action) {
   (void)esp_netif;
@@ -130,7 +143,6 @@ mdns_search_once_t *mdns_query_async_new(const char *name,
                                          uint32_t timeout,
                                          size_t max_results,
                                          mdns_query_notify_t notifier) {
-  (void)name;
   (void)notifier;
   if (service_type != nullptr) {
     strncpy(g_mdns_mock.service_type, service_type, sizeof(g_mdns_mock.service_type) - 1U);
@@ -142,32 +154,52 @@ mdns_search_once_t *mdns_query_async_new(const char *name,
   g_mdns_mock.last_query_type = type;
   g_mdns_mock.last_query_timeout_ms = timeout;
   g_mdns_mock.last_query_max_results = max_results;
-  return g_mdns_mock.async_new_succeeds ? &g_mdns_search : nullptr;
+  strncpy(g_mdns_mock.last_query_name, name != nullptr ? name : "", MDNS_NAME_BUF_LEN - 1U);
+  if (!g_mdns_mock.async_new_succeeds) return nullptr;
+  for (auto &search : g_mdns_searches) {
+    if (search.active) continue;
+    search.active = true;
+    search.consumed = false;
+    ++g_mdns_mock.async_active_count;
+    search.type = type;
+    memcpy(search.name, g_mdns_mock.last_query_name, sizeof(search.name));
+    return &search;
+  }
+  return nullptr;
 }
 
 bool mdns_query_async_get_results(mdns_search_once_t *search,
                                   uint32_t timeout,
                                   mdns_result_t **results,
                                   uint8_t *num_results) {
-  (void)search;
   g_mdns_mock.async_get_results_call_count++;
   g_mdns_mock.last_get_results_timeout_ms = timeout;
-  if (!g_mdns_mock.async_get_results_finished) {
+  // A blocking wait normally completes at the query deadline. Simulate a
+  // delayed mDNS task separately from a zero-timeout owner-loop poll.
+  if (!search->active || search->consumed ||
+      (!g_mdns_mock.async_get_results_finished && (timeout == 0U || g_mdns_mock.async_wait_expires))) {
     return false;
   }
+  search->consumed = true;
+  mdns_result_t *result = g_mdns_mock.lookup_result != nullptr && search->type != MDNS_TYPE_PTR
+                              ? g_mdns_mock.lookup_result(search->name, search->type)
+                              : g_mdns_mock.async_results;
   if (results != nullptr) {
-    *results = g_mdns_mock.async_results;
+    *results = result;
   }
   if (num_results != nullptr) {
-    *num_results = g_mdns_mock.async_results == nullptr ? 0U : 1U;
+    *num_results = result == nullptr ? 0U : 1U;
   }
   return true;
 }
 
 esp_err_t mdns_query_async_delete(mdns_search_once_t *search) {
-  (void)search;
   g_mdns_mock.async_delete_call_count++;
-  return g_mdns_mock.async_delete_result;
+  if (!search->active || !search->consumed) return ESP_ERR_INVALID_STATE;
+  if (g_mdns_mock.async_delete_result != ESP_OK) return g_mdns_mock.async_delete_result;
+  search->active = false;
+  --g_mdns_mock.async_active_count;
+  return ESP_OK;
 }
 
 void mdns_query_results_free(mdns_result_t *results) {

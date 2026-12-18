@@ -282,6 +282,44 @@ void test_sse_initial_send_failure_releases_the_client_slot() {
   service.shutdown();
 }
 
+void test_sse_open_lock_timeouts_release_all_pending_slots() {
+  enum class Phase { BEGIN_FAILURE, AFTER_BEGIN, SEND_FAILURE, AFTER_SEND };
+  for (auto phase : {Phase::BEGIN_FAILURE, Phase::AFTER_BEGIN, Phase::SEND_FAILURE, Phase::AFTER_SEND}) {
+    httpd_mock_reset();
+    EspIdfDirectHttpService service;
+    TEST_ASSERT_TRUE(service.setup(config(), [](const auto &) { return std::string("{}"); }, {}));
+    httpd_mock_set_header("Origin", "https://espectre.dev");
+    auto fail_lock = [](void *) { g_freertos_fail_next_take = true; };
+    if (phase == Phase::BEGIN_FAILURE || phase == Phase::AFTER_BEGIN) {
+      g_httpd_mock.async_begin_callback = fail_lock;
+      if (phase == Phase::BEGIN_FAILURE) g_httpd_mock.async_begin_result = ESP_FAIL;
+    } else {
+      g_httpd_mock.before_chunk = fail_lock;
+      if (phase == Phase::SEND_FAILURE) g_httpd_mock.send_result = ESP_FAIL;
+    }
+    for (int fd : {11, 12}) {
+      httpd_req_t failed = request_for(1U, fd);
+      TEST_ASSERT_EQUAL(ESP_FAIL, dispatch_request(&failed));
+    }
+    TEST_ASSERT_EQUAL(phase == Phase::BEGIN_FAILURE ? 0 : 2, g_httpd_mock.async_complete_calls);
+    TEST_ASSERT_EQUAL(0U, service.event_client_count());
+
+    g_httpd_mock.async_begin_callback = nullptr;
+    g_httpd_mock.before_chunk = nullptr;
+    g_httpd_mock.async_begin_result = ESP_OK;
+    g_httpd_mock.send_result = ESP_OK;
+    for (int fd : {13, 14}) {
+      httpd_req_t retry = request_for(1U, fd);
+      TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&retry));
+    }
+    TEST_ASSERT_EQUAL(2U, service.event_client_count());
+    httpd_req_t extra = request_for(1U, 15);
+    TEST_ASSERT_EQUAL(ESP_FAIL, dispatch_request(&extra));
+    TEST_ASSERT_EQUAL_STRING(HTTPD_503_SERVICE_UNAVAILABLE, g_httpd_mock.response_status);
+    service.shutdown();
+  }
+}
+
 void test_destructor_does_not_dispatch_application_callbacks() {
   httpd_mock_reset();
   size_t client_count_callbacks = 0U;
@@ -634,6 +672,28 @@ void test_raw_open_rejection_releases_request_and_permits_retry() {
   service.shutdown();
 }
 
+void test_raw_open_preserves_rejection_across_bind_lock_timeout() {
+  httpd_mock_reset();
+  EspIdfDirectHttpService service;
+  TEST_ASSERT_TRUE(service.setup(config(), [](const auto &) { return std::string("{}"); }, {}));
+  unsigned attempts = 0U;
+  service.set_raw_session_requested_callback([&](std::string *message) {
+    *message = "runtime busy";
+    if (++attempts == 1U) g_freertos_fail_next_take = true;
+    return false;
+  });
+  prepare_json("");
+  httpd_req_t request = request_for(2U);
+  TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+  service.loop();
+  service.loop();
+  TEST_ASSERT_EQUAL(1U, attempts);
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", g_httpd_mock.response_status);
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.send_calls);
+  TEST_ASSERT_TRUE(sent_payload(0).find("runtime busy") != std::string::npos);
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.async_complete_calls);
+}
+
 void test_sse_peer_close_is_not_a_send_failure() {
   httpd_mock_reset();
   EspIdfDirectHttpService service;
@@ -703,6 +763,50 @@ void test_deferred_post_completes_only_once() {
   TEST_ASSERT_EQUAL(1, g_httpd_mock.send_calls);
   TEST_ASSERT_EQUAL(0U, service.diagnostics().queued_messages);
   TEST_ASSERT_EQUAL(1, g_httpd_mock.async_complete_calls);
+}
+
+void test_deferred_responses_survive_lock_timeouts_and_release_their_slots() {
+  httpd_mock_reset();
+  EspIdfDirectHttpService service;
+  std::vector<uint64_t> tokens;
+  const auto settings = config();
+  TEST_ASSERT_TRUE(service.setup_deferred(
+      settings,
+      [&](uint64_t token, const DirectRequest &) {
+        tokens.push_back(token);
+        return IDirectHttpService::DeferredRequestResult{true, {}, {}};
+      },
+      {}));
+  prepare_json("");
+  for (size_t i = 0U; i < settings.max_pending_requests; ++i) {
+    httpd_req_t request = request_for_route(HTTP_GET, "/espectre/v1/devices", 61 + i);
+    TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+    service.loop();
+  }
+  TEST_ASSERT_EQUAL(settings.max_pending_requests, tokens.size());
+  for (uint64_t token : tokens) {
+    g_freertos_fail_next_take = true;
+    TEST_ASSERT_TRUE(service.complete_deferred_response(token, "{\"devices\":[]}"));
+    TEST_ASSERT_FALSE(service.complete_deferred_response(token, "{}"));
+  }
+  TEST_ASSERT_EQUAL(0, g_httpd_mock.send_calls);
+  for (size_t i = 0U; i < tokens.size(); ++i) {
+    service.loop();
+    TEST_ASSERT_EQUAL_STRING("{\"devices\":[]}", sent_payload(i).c_str());
+  }
+  TEST_ASSERT_EQUAL(tokens.size(), g_httpd_mock.async_complete_calls);
+  TEST_ASSERT_EQUAL(0U, service.diagnostics().queued_messages);
+
+  httpd_req_t request = request_for_route(HTTP_GET, "/espectre/v1/sensing");
+  TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+  service.loop();
+  TEST_ASSERT_EQUAL(settings.max_pending_requests + 1U, tokens.size());
+  g_freertos_fail_next_take = true;
+  TEST_ASSERT_TRUE(service.complete_deferred_response(tokens.back(), "{}"));
+  service.shutdown();
+  TEST_ASSERT_EQUAL(g_httpd_mock.async_begin_calls, g_httpd_mock.async_complete_calls);
+  TEST_ASSERT_FALSE(service.complete_deferred_response(tokens.back(), "{}"));
+  TEST_ASSERT_EQUAL(0U, service.diagnostics().queued_messages);
 }
 
 void test_discovery_releases_its_socket_and_other_resources_keep_alive() {
@@ -1093,6 +1197,40 @@ void test_raw_session_has_no_bind_timeout() {
                     static_cast<uint8_t>(stopped_reason));
 }
 
+void test_raw_open_retries_binding_without_starting_capture_twice() {
+  httpd_mock_reset();
+  EspIdfDirectHttpService service;
+  TEST_ASSERT_TRUE(service.setup(config(), [](const auto &) { return std::string("{}"); }, {}));
+  RawCsiSessionConfig session{};
+  session.session_id[0] = 1U;
+  unsigned starts = 0U;
+  unsigned stops = 0U;
+  service.set_raw_session_requested_callback([&](std::string *) {
+    ++starts;
+    const bool started = service.start_raw_session(session, [&](RawCsiStopReason) { ++stops; });
+    if (starts == 1U) g_freertos_fail_next_take = true;  // Fail the post-callback bind.
+    return started;
+  });
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  for (unsigned attempt = 1U; attempt <= 2U; ++attempt) {
+    int sockets[2];
+    TEST_ASSERT_EQUAL(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    httpd_req_t request = request_for(2U, sockets[0]);
+    TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+    service.loop();
+    service.loop();
+    TEST_ASSERT_EQUAL(attempt, starts);
+    TEST_ASSERT_TRUE(service.raw_diagnostics().binary_bound);
+    close(sockets[1]);
+    service.loop();
+    service.loop();
+    TEST_ASSERT_FALSE(service.raw_diagnostics().active);
+    TEST_ASSERT_EQUAL(attempt, stops);
+    TEST_ASSERT_EQUAL(attempt, g_httpd_mock.async_complete_calls);
+    close(sockets[0]);
+  }
+}
+
 void test_empty_raw_session_closes_when_peer_disconnects() {
   httpd_mock_reset();
   EspIdfDirectHttpService service;
@@ -1291,6 +1429,7 @@ int main() {
   RUN_TEST(test_empty_and_oversized_application_responses_return_bounded_command_errors);
   RUN_TEST(test_incomplete_request_never_reaches_application_handler);
   RUN_TEST(test_sse_initial_send_failure_releases_the_client_slot);
+  RUN_TEST(test_sse_open_lock_timeouts_release_all_pending_slots);
   RUN_TEST(test_destructor_does_not_dispatch_application_callbacks);
   RUN_TEST(test_shutdown_releases_the_client_count_callback_before_reuse);
   RUN_TEST(test_post_does_not_enqueue_after_shutdown_starts);
@@ -1304,8 +1443,10 @@ int main() {
   RUN_TEST(test_sse_peer_close_is_not_a_send_failure);
   RUN_TEST(test_sse_queue_preserves_control_events_when_telemetry_fills_capacity);
   RUN_TEST(test_raw_open_rejection_releases_request_and_permits_retry);
+  RUN_TEST(test_raw_open_preserves_rejection_across_bind_lock_timeout);
   RUN_TEST(test_sse_retries_backpressure_before_disconnect);
   RUN_TEST(test_deferred_post_completes_only_once);
+  RUN_TEST(test_deferred_responses_survive_lock_timeouts_and_release_their_slots);
   RUN_TEST(test_discovery_releases_its_socket_and_other_resources_keep_alive);
   RUN_TEST(test_response_completion_runs_after_send_and_reports_delivery);
   RUN_TEST(test_raw_get_opens_automatic_session_and_emits_v2_frame);
@@ -1318,6 +1459,7 @@ int main() {
   RUN_TEST(test_second_raw_get_is_rejected_while_the_first_open_is_pending);
   RUN_TEST(test_raw_ring_drops_new_record_and_accounts_every_offer);
   RUN_TEST(test_raw_session_has_no_bind_timeout);
+  RUN_TEST(test_raw_open_retries_binding_without_starting_capture_twice);
   RUN_TEST(test_empty_raw_session_closes_when_peer_disconnects);
   RUN_TEST(test_raw_send_failure_accounts_batch_and_stops_slow_client);
   RUN_TEST(test_raw_stop_closes_socket_when_final_chunk_fails);

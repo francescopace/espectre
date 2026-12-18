@@ -1140,6 +1140,15 @@ void test_peer_results_reject_every_malformed_and_nonlocal_boundary() {
   reject([](auto &candidate) { candidate.hostname = "bad.host"; });
   reject([](auto &candidate) { candidate.device_id = "ABCDEF0123456789"; });
   reject([](auto &candidate) { candidate.name = "bad\nname"; });
+  reject([](auto &candidate) { candidate.name = "Caffè\n"; });
+  reject([](auto &candidate) { candidate.instance = std::string(62U, 'x') + "è"; });
+  reject([](auto &candidate) { candidate.name = "bad\xc3"; });
+  reject([](auto &candidate) { candidate.name = "bad\xc3!"; });
+  reject([](auto &candidate) { candidate.instance = "bad\x80"; });
+  reject([](auto &candidate) { candidate.name = "bad\xc2\x85"; });  // C1 control
+  reject([](auto &candidate) { candidate.name = "bad\xe0\x80\x80"; });  // Overlong NUL
+  reject([](auto &candidate) { candidate.instance = "bad\xed\xa0\x80"; });  // Surrogate
+  reject([](auto &candidate) { candidate.name = "bad\xf4\x90\x80\x80"; });  // Above U+10FFFF
   reject([](auto &candidate) { candidate.frontend = "unknown"; });
   reject([](auto &candidate) { candidate.txt_version = "2"; });
   reject([](auto &candidate) { candidate.protocol_version = "2"; });
@@ -1159,6 +1168,67 @@ void test_peer_results_reject_every_malformed_and_nonlocal_boundary() {
       validate_peer_discovery_candidates(candidates, station, netmask, 1U, false);
   TEST_ASSERT_EQUAL(1U, snapshot.devices.size());
   TEST_ASSERT_EQUAL(candidates.size() - 1U, snapshot.rejected_results);
+}
+
+void test_peer_results_use_ascii_defaults_for_utf8_labels() {
+  const uint32_t station = ipv4(192U, 168U, 1U, 100U);
+  auto self = peer("1111111111abcdef", "espectre-self", station);
+  self.name = "Caffè";
+  self.instance = self.name + " " + self.device_id;
+  auto remote = peer("2222222222222222", "espectre-office", ipv4(192U, 168U, 1U, 42U));
+  remote.name = "書房";
+  remote.instance = "Office sensor";
+  auto other = peer("3333333333333333", "espectre-desk", ipv4(192U, 168U, 1U, 43U));
+  other.name = "Desk";
+  other.instance = "Desk 👻";
+
+  const auto snapshot = validate_peer_discovery_candidates(
+      {self, remote, other}, station, ipv4(255U, 255U, 255U, 0U), 3000U, false);
+  TEST_ASSERT_EQUAL(0U, snapshot.rejected_results);
+  TEST_ASSERT_EQUAL(3U, snapshot.devices.size());
+  TEST_ASSERT_EQUAL_STRING("ESPectre C3 abcdef", snapshot.devices[0].name.c_str());
+  TEST_ASSERT_EQUAL_STRING("ESPectre 1111111111abcdef", snapshot.devices[0].instance.c_str());
+  TEST_ASSERT_EQUAL_STRING("ESPectre C3 222222", snapshot.devices[1].name.c_str());
+  TEST_ASSERT_EQUAL_STRING("Office sensor", snapshot.devices[1].instance.c_str());
+  TEST_ASSERT_EQUAL_STRING("Desk", snapshot.devices[2].name.c_str());
+  TEST_ASSERT_EQUAL_STRING("ESPectre 3333333333333333", snapshot.devices[2].instance.c_str());
+  const auto payload = peer_discovery_snapshot_json(snapshot);
+  TEST_ASSERT_TRUE(std::all_of(payload.begin(), payload.end(), [](unsigned char ch) {
+    return ch >= 0x20U && ch <= 0x7eU;
+  }));
+}
+
+void test_peer_serialization_counts_separator_at_exact_byte_limit() {
+  for (const bool already_truncated : {false, true}) {
+    PeerDiscoverySnapshot snapshot;
+    snapshot.truncated = already_truncated;
+    for (size_t i = 0; i < ESPECTRE_PEER_DISCOVERY_MAX_DEVICES; ++i) {
+      const auto id = format_espectre_device_id(i + 1U);
+      auto candidate = peer(id.c_str(), "espectre-peer", ipv4(192, 168, 1, 10U + i));
+      candidate.mac_address = "02:ab:cd:ef:12:34";
+      snapshot.devices.push_back(std::move(candidate));
+    }
+
+    // Pad valid names up to the exact response budget, including the final comma and closing brackets.
+    const size_t initial_size = peer_discovery_snapshot_json(snapshot).size();
+    TEST_ASSERT_TRUE(initial_size < ESPECTRE_PEER_DISCOVERY_MAX_RESULT_SIZE);
+    size_t room = ESPECTRE_PEER_DISCOVERY_MAX_RESULT_SIZE - initial_size;
+    for (auto &candidate : snapshot.devices) {
+      const size_t padding = std::min(room, 63U - candidate.name.size());
+      candidate.name.append(padding, 'X');
+      room -= padding;
+    }
+    auto &last = snapshot.devices.back();
+    const auto exact = peer_discovery_snapshot_json(snapshot);
+    TEST_ASSERT_EQUAL(ESPECTRE_PEER_DISCOVERY_MAX_RESULT_SIZE, exact.size());
+    TEST_ASSERT_TRUE(exact.find(last.device_id) != std::string::npos);
+    TEST_ASSERT_TRUE(last.name.size() < 63U);
+    last.name += "X";
+    const auto overflow = peer_discovery_snapshot_json(snapshot);
+    TEST_ASSERT_TRUE(overflow.size() <= ESPECTRE_PEER_DISCOVERY_MAX_RESULT_SIZE);
+    TEST_ASSERT_TRUE(overflow.find(last.device_id) == std::string::npos);
+    TEST_ASSERT_TRUE(overflow.find(R"("truncated":true)") != std::string::npos);
+  }
 }
 
 void test_peer_results_enforce_address_device_and_serialized_size_limits() {
@@ -1232,6 +1302,355 @@ void test_peer_query_uses_fixed_bounds_and_frees_results_exactly_once() {
   TEST_ASSERT_EQUAL(1, g_mdns_mock.async_delete_call_count);
 }
 
+std::vector<uint8_t> peer_ptr_response(const std::string &instance, uint8_t ttl = 120U) {
+  std::vector<uint8_t> packet{0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0};
+  packet.insert(packet.end(), {9, '_', 'E', 's', 'p', 'e', 'c', 't', 'r', 'e'});
+  append_dns_name(&packet, "_tcp");
+  packet.insert(packet.end(), {0, MDNS_TYPE_PTR, 0, 1, 0, 0, 0, ttl, 0,
+                               static_cast<uint8_t>(instance.size() + 3U),
+                               static_cast<uint8_t>(instance.size())});
+  packet.insert(packet.end(), instance.begin(), instance.end());
+  packet.insert(packet.end(), {0xc0, 0x0c});  // Compressed _espectre._tcp.local.
+  return packet;
+}
+
+void receive_mdns(const std::vector<uint8_t> &packet) {
+  mdns_rx_packet_t rx{};
+  rx.ip_protocol = MDNS_IP_PROTOCOL_V4;
+  rx.src_port = 5353U;
+  rx.mock_data = packet.data();
+  rx.mock_length = packet.size();
+  mdns_action_t action{};
+  action.type = ACTION_RX_HANDLE;
+  action.data.rx_handle.packet = &rx;
+  const int forwarded = g_mdns_mock.receive_real_call_count;
+  __wrap_mdns_priv_receive_action(&action, ACTION_RUN);
+  TEST_ASSERT_EQUAL(forwarded + 1, g_mdns_mock.receive_real_call_count);
+}
+
+void test_peer_query_recovers_filtered_ptr_from_wire_only_during_matching_browse() {
+  reset_mocks();
+  esp_timer_mock::reset(0, 0);
+  MdnsDiscoveryService responder;
+  TEST_ASSERT_TRUE(responder.setup(direct_config()));
+  responder.on_wifi_connected();
+  PeerMdnsFixture peer;
+  const auto packet = peer_ptr_response(peer.result.instance_name);
+  EspIdfPeerDiscoveryService service;
+  service.set_wifi_ready(true);
+  g_mdns_mock.async_get_results_finished = true;
+  size_t completions = 0U;
+  PeerDiscoverySnapshot delivered;
+  auto capture = [&](PeerDiscoverySnapshot snapshot) {
+    ++completions;
+    delivered = std::move(snapshot);
+  };
+  receive_mdns(peer_ptr_response("Previous scan"));
+  TEST_ASSERT_TRUE(service.start(capture));
+  // The locally advertised service causes Espressif to filter the PTR.
+  // No result at all is returned by the one-shot query.
+  receive_mdns(packet);
+  receive_mdns(peer_ptr_response("espectre 2222222222222222"));
+  receive_mdns(peer_ptr_response("Withdrawn"));
+  receive_mdns(peer_ptr_response("Withdrawn", 0U));
+  auto invalid = peer_ptr_response("Foreign service");
+  invalid[14] = 'x';
+  receive_mdns(invalid);
+  invalid = peer_ptr_response("Known answer");
+  invalid[2] = 0;
+  receive_mdns(invalid);
+  invalid = peer_ptr_response("Malformed tail");
+  invalid.push_back(1);
+  receive_mdns(invalid);
+  invalid = peer_ptr_response("Bad pointer");
+  invalid.back() = 0;
+  receive_mdns(invalid);
+  service.loop();
+  TEST_ASSERT_EQUAL(3, g_mdns_mock.async_new_call_count);
+  TEST_ASSERT_EQUAL_STRING(peer.result.instance_name, g_mdns_mock.last_query_name);
+  TEST_ASSERT_EQUAL(0U, completions);
+  g_mdns_mock.async_results = &peer.result;
+  service.loop();
+  TEST_ASSERT_EQUAL(1U, completions);
+  TEST_ASSERT_EQUAL(1U, delivered.devices.size());
+  TEST_ASSERT_EQUAL(0U, delivered.rejected_results);
+  TEST_ASSERT_EQUAL_STRING("2222222222222222", delivered.devices.front().device_id.c_str());
+
+  // A full result takes precedence over a duplicate wire hint.
+  TEST_ASSERT_TRUE(service.start(capture));
+  receive_mdns(packet);
+  service.loop();
+  TEST_ASSERT_EQUAL(2U, completions);
+  TEST_ASSERT_EQUAL(4, g_mdns_mock.async_new_call_count);
+  TEST_ASSERT_EQUAL(1U, delivered.devices.size());
+  // The latest announcement also applies to previously complete records.
+  for (const bool reannounced : {false, true}) {
+    TEST_ASSERT_TRUE(service.start(capture));
+    receive_mdns(peer_ptr_response(peer.result.instance_name, 0U));
+    if (reannounced) receive_mdns(packet);
+    service.loop();
+    TEST_ASSERT_EQUAL(reannounced ? 1U : 0U, delivered.devices.size());
+  }
+  g_mdns_mock.async_results = nullptr;
+  TEST_ASSERT_TRUE(service.start(capture));
+  receive_mdns(packet);
+  service.shutdown();
+  service.set_wifi_ready(true);
+  TEST_ASSERT_TRUE(service.start(capture));
+  service.loop();
+  TEST_ASSERT_EQUAL(5U, completions);
+  TEST_ASSERT_TRUE(delivered.devices.empty());
+  TEST_ASSERT_EQUAL(8, g_mdns_mock.async_new_call_count);
+  responder.shutdown();
+}
+
+void test_peer_wire_browse_excludes_self_and_has_a_single_owner() {
+  reset_mocks();
+  EspIdfPeerDiscoveryService first, second;
+  auto self = peer("1111111111111111", "office", ipv4(192, 168, 1, 100));
+  const auto advertised = peer_ptr_response(self.instance);
+  self.instance = "My office " + self.device_id;
+  first.set_local_candidate(self);
+  first.set_wifi_ready(true);
+  second.set_wifi_ready(true);
+  g_mdns_mock.async_get_results_finished = true;
+  PeerDiscoverySnapshot delivered;
+  TEST_ASSERT_TRUE(first.start([&](PeerDiscoverySnapshot snapshot) { delivered = std::move(snapshot); }));
+  TEST_ASSERT_FALSE(second.ready());
+  TEST_ASSERT_FALSE(second.start([](PeerDiscoverySnapshot) {}));
+  second.shutdown();
+  TEST_ASSERT_FALSE(second.ready());
+  receive_mdns(advertised);
+  receive_mdns(peer_ptr_response(self.instance));
+  first.loop();
+  TEST_ASSERT_EQUAL(1, g_mdns_mock.async_new_call_count);
+  TEST_ASSERT_EQUAL(1U, delivered.devices.size());
+  TEST_ASSERT_EQUAL(0U, delivered.rejected_results);
+  second.set_wifi_ready(true);
+  TEST_ASSERT_TRUE(second.start([](PeerDiscoverySnapshot) {}));
+  second.loop();
+  TEST_ASSERT_TRUE(second.ready());
+}
+
+void test_peer_wire_browse_caps_distinct_names_and_reports_truncation() {
+  reset_mocks();
+  esp_timer_mock::reset(0, 0);
+  EspIdfPeerDiscoveryService service;
+  service.set_wifi_ready(true);
+  g_mdns_mock.async_get_results_finished = true;
+  PeerDiscoverySnapshot delivered;
+  TEST_ASSERT_TRUE(service.start([&](PeerDiscoverySnapshot snapshot) { delivered = std::move(snapshot); }));
+  const size_t limit = g_mdns_mock.last_query_max_results;
+  for (size_t i = 0U; i <= limit; ++i) {
+    receive_mdns(peer_ptr_response("sensor-" + std::to_string(i)));
+  }
+  esp_timer_mock::advance(4200000);
+  service.loop();
+  TEST_ASSERT_EQUAL(1, g_mdns_mock.async_new_call_count);
+  TEST_ASSERT_TRUE(delivered.timed_out);
+  TEST_ASSERT_TRUE(delivered.truncated);
+  TEST_ASSERT_EQUAL(limit, delivered.rejected_results);
+}
+
+void test_peer_query_resolves_ptr_only_instance_and_chains_address_lookup() {
+  reset_mocks();
+  esp_timer_mock::reset(0, 0);
+  PeerMdnsFixture browse;
+  browse.result.hostname = nullptr;
+  browse.result.port = 0;
+  browse.result.txt = nullptr;
+  browse.result.txt_count = 0;
+  browse.result.addr = nullptr;
+  g_mdns_mock.async_results = &browse.result;
+  g_mdns_mock.async_get_results_finished = true;
+  g_mdns_mock.lookup_result = [](const char *name, uint16_t type) -> mdns_result_t * {
+    static PeerMdnsFixture source;
+    static mdns_result_t srv{}, txt{}, address{};
+    if (type == MDNS_TYPE_A && std::strcmp(name, source.result.hostname) == 0) {
+      address.hostname = source.result.hostname;
+      address.addr = source.result.addr;
+      return &address;
+    }
+    if (std::strcmp(name, source.result.instance_name) != 0) return nullptr;
+    if (type == MDNS_TYPE_SRV) {
+      srv.instance_name = source.result.instance_name;
+      srv.hostname = source.result.hostname;
+      srv.port = source.result.port;
+      return &srv;
+    }
+    if (type == MDNS_TYPE_TXT) {
+      // The standalone ESP-IDF TXT result contains only the TXT items.
+      txt.txt = source.result.txt;
+      txt.txt_count = source.result.txt_count;
+      return &txt;
+    }
+    return nullptr;
+  };
+  EspIdfPeerDiscoveryService service;
+  service.set_wifi_ready(true);
+  PeerDiscoverySnapshot delivered;
+  size_t completions = 0;
+  TEST_ASSERT_TRUE(service.start([&](PeerDiscoverySnapshot snapshot) {
+    delivered = std::move(snapshot);
+    ++completions;
+  }));
+  esp_timer_mock::advance(3000000);
+  service.loop();
+  TEST_ASSERT_TRUE(service.active());
+  TEST_ASSERT_FALSE(service.start([](PeerDiscoverySnapshot) {}));
+  TEST_ASSERT_EQUAL(3, g_mdns_mock.async_new_call_count);
+  g_mdns_mock.async_get_results_finished = false;
+  service.loop();
+  TEST_ASSERT_EQUAL(0U, g_mdns_mock.last_get_results_timeout_ms);
+  TEST_ASSERT_EQUAL(0U, completions);
+  g_mdns_mock.async_get_results_finished = true;
+  service.loop();
+  TEST_ASSERT_EQUAL(MDNS_TYPE_A, g_mdns_mock.last_query_type);
+  TEST_ASSERT_EQUAL_STRING("espectre-2222222222222222", g_mdns_mock.last_query_name);
+  service.loop();
+  TEST_ASSERT_EQUAL(1U, completions);
+  TEST_ASSERT_TRUE(service.ready());
+  TEST_ASSERT_FALSE(delivered.timed_out);
+  TEST_ASSERT_EQUAL(1U, delivered.devices.size());
+  TEST_ASSERT_EQUAL_STRING("2222222222222222", delivered.devices[0].device_id.c_str());
+  TEST_ASSERT_EQUAL_STRING("Office sensor", delivered.devices[0].name.c_str());
+  TEST_ASSERT_EQUAL(80, delivered.devices[0].port);
+  TEST_ASSERT_EQUAL(ipv4(192, 168, 1, 42), delivered.devices[0].ipv4_addresses.at(0));
+  TEST_ASSERT_EQUAL(4, g_mdns_mock.query_results_free_call_count);
+  TEST_ASSERT_EQUAL(4, g_mdns_mock.async_delete_call_count);
+}
+
+void test_peer_query_recovers_only_missing_records_and_revalidates_addresses() {
+  for (const auto type : {MDNS_TYPE_A, MDNS_TYPE_SRV, MDNS_TYPE_TXT}) {
+    reset_mocks();
+    PeerMdnsFixture browse, answer;
+    if (type == MDNS_TYPE_A) {
+      browse.result.addr = nullptr;
+    } else if (type == MDNS_TYPE_SRV) {
+      browse.result.hostname = nullptr;
+      browse.result.port = 0;
+      browse.result.addr = nullptr;
+    } else {
+      browse.result.txt = nullptr;
+      browse.result.txt_count = 0;
+    }
+    EspIdfPeerDiscoveryService service;
+    service.set_wifi_ready(true);
+    PeerDiscoverySnapshot delivered;
+    g_mdns_mock.async_get_results_finished = true;
+    for (bool on_link : {true, false}) {
+      answer.address.addr.u_addr.ip4.addr = ipv4(192, 168, on_link ? 1 : 2, 42);
+      g_mdns_mock.async_results = &browse.result;
+      TEST_ASSERT_TRUE(service.start([&](PeerDiscoverySnapshot snapshot) { delivered = std::move(snapshot); }));
+      service.loop();
+      TEST_ASSERT_EQUAL(type, g_mdns_mock.last_query_type);
+      TEST_ASSERT_EQUAL_STRING(type == MDNS_TYPE_A ? browse.result.hostname : browse.result.instance_name,
+                               g_mdns_mock.last_query_name);
+      g_mdns_mock.async_results = &answer.result;
+      service.loop();
+      TEST_ASSERT_FALSE(service.active());
+      TEST_ASSERT_FALSE(delivered.timed_out);
+      // TXT resolution must not replace the address from the original response.
+      TEST_ASSERT_EQUAL(on_link || type == MDNS_TYPE_TXT ? 1U : 0U, delivered.devices.size());
+    }
+    TEST_ASSERT_EQUAL(4, g_mdns_mock.async_new_call_count);
+    TEST_ASSERT_EQUAL(4, g_mdns_mock.async_delete_call_count);
+  }
+}
+
+void test_peer_query_keeps_complete_results_on_resolution_failure_and_cleans_up() {
+  for (const auto failure : {"timeout", "budget", "allocation", "shutdown", "disconnect"}) {
+    reset_mocks();
+    esp_timer_mock::reset(0, 0);
+    PeerMdnsFixture complete, incomplete;
+    incomplete.result.instance_name = const_cast<char *>("Other sensor");
+    incomplete.result.hostname = const_cast<char *>("other");
+    incomplete.txt[0].value = "3333333333333333";
+    incomplete.result.addr = nullptr;
+    complete.result.next = &incomplete.result;
+    g_mdns_mock.async_get_results_finished = true;
+    g_mdns_mock.async_results = &complete.result;
+    EspIdfPeerDiscoveryService service;
+    service.set_wifi_ready(true);
+    PeerDiscoverySnapshot delivered;
+    size_t completions = 0;
+    TEST_ASSERT_TRUE(service.start([&](PeerDiscoverySnapshot snapshot) {
+      delivered = std::move(snapshot);
+      ++completions;
+    }));
+    const std::string mode(failure);
+    if (mode == "allocation") g_mdns_mock.async_new_succeeds = false;
+    esp_timer_mock::advance(mode == "budget" ? 4500000 : 3000000);
+    service.loop();
+    g_mdns_mock.async_results = nullptr;
+    if (mode == "shutdown") service.shutdown();
+    if (mode == "disconnect") service.set_wifi_ready(false);
+    service.loop();
+    TEST_ASSERT_FALSE(service.active());
+    TEST_ASSERT_EQUAL(mode == "budget" || mode == "allocation" ? 1 : 2, g_mdns_mock.async_delete_call_count);
+    TEST_ASSERT_EQUAL(g_mdns_mock.async_delete_call_count, g_mdns_mock.query_results_free_call_count);
+    if (mode == "shutdown" || mode == "disconnect") {
+      TEST_ASSERT_EQUAL(0U, completions);
+    } else {
+      TEST_ASSERT_EQUAL(1U, completions);
+      TEST_ASSERT_EQUAL(1U, delivered.devices.size());
+      TEST_ASSERT_EQUAL_STRING("2222222222222222", delivered.devices[0].device_id.c_str());
+      TEST_ASSERT_EQUAL(1U, delivered.rejected_results);
+      TEST_ASSERT_EQUAL(mode != "allocation", delivered.timed_out);
+    }
+  }
+}
+
+void test_peer_query_limits_concurrent_lookups_and_drains_late_answers_after_delivery() {
+  reset_mocks();
+  esp_timer_mock::reset(0, 0);
+  PeerMdnsFixture complete;
+  PeerMdnsFixture incomplete[6];
+  char hosts[6][24]{};
+  char ids[6][17]{};
+  mdns_result_t *last = &complete.result;
+  for (size_t index = 0U; index < std::size(incomplete); ++index) {
+    auto &entry = incomplete[index];
+    std::snprintf(hosts[index], sizeof(hosts[index]), "sensor-%u", static_cast<unsigned>(index));
+    std::snprintf(ids[index], sizeof(ids[index]), "%016x", static_cast<unsigned>(index + 1U));
+    entry.result.hostname = hosts[index];
+    entry.result.instance_name = hosts[index];
+    entry.txt[0].value = ids[index];
+    entry.result.addr = nullptr;
+    last->next = &entry.result;
+    last = last->next;
+  }
+  g_mdns_mock.async_results = &complete.result;
+  g_mdns_mock.async_get_results_finished = true;
+  EspIdfPeerDiscoveryService service;
+  service.set_wifi_ready(true);
+  size_t completions = 0U;
+  PeerDiscoverySnapshot delivered;
+  TEST_ASSERT_TRUE(service.start([&](PeerDiscoverySnapshot snapshot) {
+    ++completions;
+    delivered = std::move(snapshot);
+  }));
+  esp_timer_mock::advance(3000000);
+  service.loop();
+  TEST_ASSERT_EQUAL(5, g_mdns_mock.async_new_call_count);  // One PTR and four active A queries.
+  g_mdns_mock.async_get_results_finished = false;
+  esp_timer_mock::advance(1200000);
+  service.loop();
+  TEST_ASSERT_EQUAL(1U, completions);
+  TEST_ASSERT_TRUE(delivered.timed_out);
+  TEST_ASSERT_EQUAL(1U, delivered.devices.size());
+  TEST_ASSERT_EQUAL(6U, delivered.rejected_results);
+  TEST_ASSERT_EQUAL(0U, g_mdns_mock.last_get_results_timeout_ms);
+  TEST_ASSERT_TRUE(service.active());
+  g_mdns_mock.async_get_results_finished = true;
+  service.loop();
+  TEST_ASSERT_TRUE(service.ready());
+  TEST_ASSERT_EQUAL(1U, completions);
+  TEST_ASSERT_EQUAL(5, g_mdns_mock.async_new_call_count);
+  TEST_ASSERT_EQUAL(5, g_mdns_mock.async_delete_call_count);
+  TEST_ASSERT_EQUAL(5, g_mdns_mock.query_results_free_call_count);
+}
+
 void test_peer_query_rejects_allocation_failure_without_leaking_state() {
   reset_mocks();
   EspIdfPeerDiscoveryService service;
@@ -1265,6 +1684,101 @@ void test_peer_query_suppresses_delivery_after_wifi_loss() {
   TEST_ASSERT_FALSE(service.active());
   TEST_ASSERT_EQUAL(1, g_mdns_mock.query_results_free_call_count);
   TEST_ASSERT_EQUAL(1, g_mdns_mock.async_delete_call_count);
+}
+
+void test_peer_shutdown_retains_late_queries_and_retries_delete_without_retaking_results() {
+  for (const bool resolving : {false, true}) {
+    reset_mocks();
+    esp_timer_mock::reset(0, 0);
+    PeerMdnsFixture partial;
+    partial.result.hostname = nullptr;
+    partial.result.txt_count = 0U;
+    g_mdns_mock.async_results = &partial.result;
+    EspIdfPeerDiscoveryService service;
+    service.set_wifi_ready(true);
+    size_t completions = 0;
+    TEST_ASSERT_TRUE(service.start([&](PeerDiscoverySnapshot) { ++completions; }));
+    if (resolving) {
+      g_mdns_mock.async_get_results_finished = true;
+      service.loop();
+      g_mdns_mock.async_get_results_finished = false;
+    }
+    const int pending = resolving ? 2 : 1;
+    const int freed = g_mdns_mock.query_results_free_call_count;
+    g_mdns_mock.async_wait_expires = true;
+    service.shutdown();
+    TEST_ASSERT_TRUE(service.active());
+    TEST_ASSERT_EQUAL(pending, g_mdns_mock.async_active_count);
+    TEST_ASSERT_EQUAL(freed, g_mdns_mock.async_delete_call_count);
+    TEST_ASSERT_EQUAL(freed, g_mdns_mock.query_results_free_call_count);
+    service.set_wifi_ready(true);
+    TEST_ASSERT_FALSE(service.start([](PeerDiscoverySnapshot) {}));
+    g_mdns_mock.async_get_results_finished = true;
+    g_mdns_mock.async_delete_result = ESP_ERR_INVALID_STATE;
+    service.loop();
+    const int polls = g_mdns_mock.async_get_results_call_count;
+    TEST_ASSERT_EQUAL(pending, g_mdns_mock.async_active_count);
+    TEST_ASSERT_EQUAL(freed, g_mdns_mock.query_results_free_call_count);
+    g_mdns_mock.async_delete_result = ESP_OK;
+    service.loop();
+    TEST_ASSERT_TRUE(service.ready());
+    TEST_ASSERT_EQUAL(polls, g_mdns_mock.async_get_results_call_count);
+    TEST_ASSERT_EQUAL(0, g_mdns_mock.async_active_count);
+    TEST_ASSERT_EQUAL(freed + pending, g_mdns_mock.query_results_free_call_count);
+    TEST_ASSERT_EQUAL(0U, completions);
+    service.shutdown();
+    TEST_ASSERT_EQUAL(freed + pending, g_mdns_mock.query_results_free_call_count);
+  }
+}
+
+void test_peer_destructor_hands_late_queries_to_responder_without_blocking() {
+  reset_mocks();
+  size_t completions = 0U;
+  MdnsBootstrapResponder responder;
+  TEST_ASSERT_TRUE(responder.setup());
+  {
+    EspIdfPeerDiscoveryService service;
+    service.set_wifi_ready(true);
+    TEST_ASSERT_TRUE(service.start([&](PeerDiscoverySnapshot) { ++completions; }));
+    g_mdns_mock.async_wait_expires = true;
+  }
+  EspIdfPeerDiscoveryService next;
+  next.set_wifi_ready(true);
+  TEST_ASSERT_FALSE(next.start([](PeerDiscoverySnapshot) {}));
+  TEST_ASSERT_EQUAL(1, g_mdns_mock.async_active_count);
+  g_mdns_mock.async_get_results_finished = true;
+  responder.loop();
+  responder.loop();
+  TEST_ASSERT_TRUE(next.ready());
+  TEST_ASSERT_EQUAL(0U, completions);
+  TEST_ASSERT_EQUAL(0, g_mdns_mock.async_active_count);
+  TEST_ASSERT_EQUAL(1, g_mdns_mock.async_delete_call_count);
+  TEST_ASSERT_EQUAL(1, g_mdns_mock.query_results_free_call_count);
+}
+
+void test_owned_responder_releases_late_search_before_restart() {
+  reset_mocks();
+  MdnsDiscoveryService responder;
+  TEST_ASSERT_TRUE(responder.setup(direct_config()));
+  {
+    EspIdfPeerDiscoveryService service;
+    service.set_wifi_ready(true);
+    TEST_ASSERT_TRUE(service.start([](PeerDiscoverySnapshot) {}));
+    g_mdns_mock.async_wait_expires = true;
+  }
+  TEST_ASSERT_EQUAL(1, g_mdns_mock.async_active_count);
+  responder.shutdown();
+  TEST_ASSERT_EQUAL(0, g_mdns_mock.async_active_count);
+  const int polls = g_mdns_mock.async_get_results_call_count;
+  TEST_ASSERT_TRUE(responder.setup(direct_config()));
+  EspIdfPeerDiscoveryService next;
+  next.set_wifi_ready(true);
+  TEST_ASSERT_TRUE(next.start([](PeerDiscoverySnapshot) {}));
+  TEST_ASSERT_EQUAL(polls, g_mdns_mock.async_get_results_call_count);
+  g_mdns_mock.async_get_results_finished = true;
+  next.loop();
+  TEST_ASSERT_TRUE(next.ready());
+  responder.shutdown();
 }
 
 void test_peer_query_repeated_cancellation_releases_each_operation_once() {
@@ -1320,10 +1834,22 @@ int main() {
   RUN_TEST(test_peer_results_are_bounded_validated_sorted_and_serializable);
   RUN_TEST(test_discovery_station_mac_is_optional_normalized_and_conflict_checked);
   RUN_TEST(test_peer_results_reject_every_malformed_and_nonlocal_boundary);
+  RUN_TEST(test_peer_results_use_ascii_defaults_for_utf8_labels);
+  RUN_TEST(test_peer_serialization_counts_separator_at_exact_byte_limit);
   RUN_TEST(test_peer_results_enforce_address_device_and_serialized_size_limits);
   RUN_TEST(test_peer_query_uses_fixed_bounds_and_frees_results_exactly_once);
+  RUN_TEST(test_peer_query_recovers_filtered_ptr_from_wire_only_during_matching_browse);
+  RUN_TEST(test_peer_wire_browse_excludes_self_and_has_a_single_owner);
+  RUN_TEST(test_peer_wire_browse_caps_distinct_names_and_reports_truncation);
+  RUN_TEST(test_peer_query_resolves_ptr_only_instance_and_chains_address_lookup);
+  RUN_TEST(test_peer_query_recovers_only_missing_records_and_revalidates_addresses);
+  RUN_TEST(test_peer_query_keeps_complete_results_on_resolution_failure_and_cleans_up);
+  RUN_TEST(test_peer_query_limits_concurrent_lookups_and_drains_late_answers_after_delivery);
   RUN_TEST(test_peer_query_rejects_allocation_failure_without_leaking_state);
   RUN_TEST(test_peer_query_suppresses_delivery_after_wifi_loss);
+  RUN_TEST(test_peer_shutdown_retains_late_queries_and_retries_delete_without_retaking_results);
+  RUN_TEST(test_peer_destructor_hands_late_queries_to_responder_without_blocking);
+  RUN_TEST(test_owned_responder_releases_late_search_before_restart);
   RUN_TEST(test_peer_query_repeated_cancellation_releases_each_operation_once);
   return espectre::test::end_suite();
 }

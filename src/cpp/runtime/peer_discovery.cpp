@@ -30,8 +30,8 @@ constexpr size_t kMaxChipLength = 16U;
 constexpr size_t kMaxCapabilitiesLength = 128U;
 constexpr size_t kMaxCapabilities = 8U;
 
-bool printable_text(const std::string &value, size_t max_length, bool allow_empty = false) {
-  if ((!allow_empty && value.empty()) || value.size() > max_length) {
+bool printable_text(const std::string &value, size_t max_length) {
+  if (value.empty() || value.size() > max_length) {
     return false;
   }
   return std::all_of(value.begin(), value.end(), [](unsigned char character) {
@@ -46,10 +46,35 @@ bool token(const std::string &value, size_t max_length) {
          });
 }
 
-bool device_id(const std::string &value) {
-  return value.size() == 16U && std::all_of(value.begin(), value.end(), [](unsigned char character) {
-    return std::isdigit(character) || (character >= 'a' && character <= 'f');
-  });
+// DNS-SD labels can be UTF-8. Only well-formed labels without control
+// characters qualify for an ASCII fallback in the v2 devices resource.
+enum class LabelEncoding { INVALID, ASCII, UTF8 };
+
+LabelEncoding label_encoding(const std::string &label, size_t maximum) {
+  if (label.size() > maximum) return LabelEncoding::INVALID;
+  LabelEncoding encoding = LabelEncoding::ASCII;
+  for (size_t i = 0; i < label.size();) {
+    const uint8_t first = label[i++];
+    if (first < 0x20U || first == 0x7fU) return LabelEncoding::INVALID;
+    if (first < 0x80U) continue;
+    if (first < 0xc2U || first > 0xf4U) return LabelEncoding::INVALID;
+
+    const size_t extra = first < 0xe0U ? 1U : first < 0xf0U ? 2U : 3U;
+    if (label.size() - i < extra) return LabelEncoding::INVALID;
+    uint32_t codepoint = first & (0x3fU >> extra);
+    for (size_t j = 0; j < extra; ++j) {
+      const uint8_t next = label[i++];
+      if ((next & 0xc0U) != 0x80U) return LabelEncoding::INVALID;
+      codepoint = (codepoint << 6U) | (next & 0x3fU);
+    }
+    // Exclude C1 controls, overlong encodings, surrogates, and out-of-range values.
+    if (codepoint < 0xa0U || (extra == 2U && codepoint < 0x800U) || (extra == 3U && codepoint < 0x10000U) ||
+        (codepoint >= 0xd800U && codepoint <= 0xdfffU) || codepoint > 0x10ffffU) {
+      return LabelEncoding::INVALID;
+    }
+    encoding = LabelEncoding::UTF8;
+  }
+  return encoding;
 }
 
 bool on_link_unicast(uint32_t address, uint32_t station_address, uint32_t netmask) {
@@ -85,9 +110,16 @@ std::vector<std::string> capability_tokens(const std::string &value) {
   return out;
 }
 
-bool valid_candidate(const PeerDiscoveryCandidate &candidate) {
-  return printable_text(candidate.instance, kMaxInstanceLength) && token(candidate.hostname, kMaxHostnameLength) &&
-         device_id(candidate.device_id) && printable_text(candidate.name, kMaxNameLength, true) &&
+bool validate_candidate(PeerDiscoveryCandidate &candidate) {
+  uint64_t id = 0U;
+  if (!parse_espectre_device_id(candidate.device_id, &id) || !token(candidate.chip, kMaxChipLength) ||
+      candidate.instance.empty()) return false;
+  const auto instance = label_encoding(candidate.instance, kMaxInstanceLength);
+  const auto name = label_encoding(candidate.name, kMaxNameLength);
+  if (instance == LabelEncoding::INVALID || name == LabelEncoding::INVALID) return false;
+  if (instance == LabelEncoding::UTF8) candidate.instance = "ESPectre " + candidate.device_id;
+  if (name == LabelEncoding::UTF8) candidate.name = espectre_device_name(id, candidate.chip.c_str());
+  return token(candidate.hostname, kMaxHostnameLength) &&
          token(candidate.frontend, kMaxFrontendLength) &&
          (candidate.frontend == "native" || candidate.frontend == "esphome" ||
           candidate.frontend == "matter" || candidate.frontend == "micro") &&
@@ -95,7 +127,7 @@ bool valid_candidate(const PeerDiscoveryCandidate &candidate) {
          candidate.protocol_version == ESPECTRE_PROTOCOL_VERSION &&
          candidate.transport == ESPECTRE_DIRECT_HTTP_TRANSPORT &&
          candidate.path == ESPECTRE_DIRECT_HTTP_BASE_ENDPOINT &&
-         printable_text(candidate.firmware, kMaxFirmwareLength) && token(candidate.chip, kMaxChipLength) &&
+         printable_text(candidate.firmware, kMaxFirmwareLength) &&
          printable_text(candidate.capabilities, kMaxCapabilitiesLength) &&
          !capability_tokens(candidate.capabilities).empty() && candidate.port != 0U;
 }
@@ -157,7 +189,7 @@ PeerDiscoverySnapshot validate_peer_discovery_candidates(
       std::transform(candidate.mac_address.begin(), candidate.mac_address.end(), candidate.mac_address.begin(),
                      [](char c) { return c >= 'A' && c <= 'F' ? c + ('a' - 'A') : c; });
     }
-    if (!valid_candidate(candidate)) {
+    if (!validate_candidate(candidate)) {
       snapshot.rejected_results += 1U;
       continue;
     }
@@ -238,7 +270,8 @@ std::string peer_discovery_snapshot_json(const PeerDiscoverySnapshot &snapshot) 
   bool size_truncated = false;
   for (const PeerDiscoveryCandidate &device : snapshot.devices) {
     const std::string item = device_json(device);
-    if (out.size() + item.size() + 2U > ESPECTRE_PEER_DISCOVERY_MAX_RESULT_SIZE) {
+    const size_t separator_size = first ? 0U : 1U;
+    if (out.size() + separator_size + item.size() + 2U > ESPECTRE_PEER_DISCOVERY_MAX_RESULT_SIZE) {
       size_truncated = true;
       break;
     }

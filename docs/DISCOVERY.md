@@ -58,7 +58,7 @@ The service is published only while the device has an IPv4 address. It is withdr
 
 ## Browser bootstrap
 
-A web page cannot browse DNS-SD. Instead, the portal resolves a special host name that ESPectre devices answer, then asks one of them to browse for the others. Each attempt uses a new random name (96 bits from Web Crypto, as 24 lowercase hexadecimal characters):
+A web page cannot browse DNS-SD. The portal makes two searches and combines the devices it finds. For each search it resolves a special host name and asks the responding device to browse for peers. The same device may handle both searches. Each attempt uses a new random name (96 bits from Web Crypto, as 24 lowercase hexadecimal characters).
 
 ```text
 espectre-devices-{nonce}.local
@@ -68,7 +68,7 @@ A new name every time means no cached answer can be reused. The fixed name `espe
 
 ### Bootstrap DNS behavior
 
-Native, ESPHome, and commissioned Matter devices answer the bootstrap name. Micro does not answer it, but still shows up in results found by another device.
+Native, ESPHome, and commissioned Matter devices listening on the default Direct port answer the bootstrap name. Micro and ESPHome devices on custom ports can appear in another device’s scan, but do not answer that name.
 
 - The answer is the device's IPv4 address with a 10-second TTL. Several devices may answer the same name.
 - The answer includes an NSEC record saying there is no IPv6 address (see [Limits](#limits)).
@@ -81,15 +81,19 @@ The portal calls `GET /espectre/v1/devices` on the responding device at the defa
 
 On the device:
 
-- It browses `_espectre._tcp.local.` for 3,000 ms and returns what it found.
-- If a scan is already running, it returns `409` with code `conflict`; if it cannot start one, code `unavailable`.
+- It browses `_espectre._tcp.local.` for 3,000 ms. It also reads instance names from PTR replies that the mDNS responder may filter because it advertises the same service.
+- It requests missing SRV, TXT, or IPv4 address records asynchronously. Up to four lookups run at once, with a shared deadline of 4,200 ms from the start of the browse. An SRV reply can supply the IPv4 address or trigger a separate A query.
+- A lookup timeout leaves the other results available. The response sets `status` to `timeout` and counts unresolved instances in `rejected_results`.
+- If a scan is already running, it returns `409` with code `conflict`. If it cannot start a scan or loses its IPv4 address during the search, it releases the request and reports `unavailable` when the connection is still open.
 - It closes the connection after each response, so repeated searches do not use up sockets. It keeps no list of peers afterwards.
 
 In the browser:
 
-- The whole search has a 10-second deadline.
-- If the first request has no answer after 4 seconds, or fails at the network level, the browser tries once more with a new random name. The first valid result wins and the other request is cancelled. A `409` from one request does not cancel the other.
+- Both searches share a 10-second deadline. The second starts as soon as the first returns a valid result, fails at the network level, receives a `409`, or reports `unavailable`. If the first request is still pending after 5 seconds, the second starts anyway.
+- The browser waits for both attempts or the deadline. It keeps a valid response if the other request times out, fails at the network level, receives a `409`, or reports `unavailable`.
 - An invalid response, a denied permission, or any other HTTP error ends the search.
+- The browser validates each response separately and merges up to 16 distinct devices by `device_id`, using the same identity and MAC conflict rules as the firmware. It keeps up to two distinct addresses per device in request order. Each individual response still has the limits below.
+- The portal warns when a scan failed, timed out, reached a limit, or rejected records. In this case, even a single match by name or short ID requires explicit selection. An exact full ID still identifies one device.
 
 The result schema is:
 
@@ -155,7 +159,9 @@ Each device object uses this schema:
 
 How the device builds the list:
 
-- The answering device always includes itself.
+- The answering device adds its own entry before validation and size limits, even when no other device responds.
+- If an ESPHome friendly name and the device ID together exceed the 63-byte instance limit, the local entry uses `ESPectre {device_id}`. The entry keeps the friendly name for display when it fits the 63-byte name limit and uses the generated name otherwise.
+- When a well-formed UTF-8 label contains non-ASCII characters, the device uses the generated display name or `ESPectre {device_id}` for the affected `name` or `instance` field. The saved label stays unchanged. Malformed UTF-8 and control characters are rejected.
 - Devices are merged by `device_id` and sorted by it. Addresses of the same device are merged and sorted numerically. Host names are compared without regard to case, keeping the first spelling.
 - If two records for one `device_id` disagree on host name, frontend, port, path, or two valid station MACs, that device is rejected. A valid MAC enriches a matching record that has no usable MAC.
 - Only unicast IPv4 addresses on the device's own subnet are kept.
@@ -169,7 +175,7 @@ The response contains no credentials, settings, motion data, CSI, or broker deta
 
 ## Client validation and fallback
 
-The portal checks the whole result before showing any device. It remembers only the address you pick, never the bootstrap name or the list. After you pick a device, it reads `GET /device` and `GET /capabilities` and checks that `device_id`, frontend, protocol version, and base path match the discovery data.
+The portal checks the whole result before showing any device. It remembers only the address you pick, never the bootstrap name or the list. After you pick a device, it uses the advertised port, including HTTP port 80, to read `GET /device` and `GET /capabilities`. It checks that `device_id`, frontend, protocol version, and base path match the discovery data.
 
 In Motion detection → Advanced sensing settings, the Destination MAC refresh button starts a new `/devices` search through the connected device. Opening the page or changing the traffic source does not start discovery. The menu lists other devices with valid station MACs, alongside Automatic (AP) and an entry for typing any unicast MAC. It never reuses Find devices results, retains no peer cache, and clears the options found by the search when leaving the view, hiding the page, or changing the connection. The configured destination stays selected even when a search fails or no longer finds it; without a configured MAC, the default is `auto`. Discovery does not verify that a peer is in `external` mode or on the same radio channel.
 
@@ -177,7 +183,7 @@ Routers, multicast filtering, client isolation, and browser permissions can bloc
 
 ## Limits
 
-- Multicast filtering, client isolation, and packet loss can hide a device that still answers on its IP. Devices sometimes went missing on a mesh network. Retries help but cannot guarantee a result; see [mesh Wi-Fi instability](TROUBLESHOOTING.md#mesh-wi-fi-instability).
+- Multicast filtering, client isolation, and packet loss can hide a device that still answers on its IP. A follow-up lookup requires an instance name from the initial browse. Both scans can miss the same device, especially on [mesh Wi-Fi](TROUBLESHOOTING.md#mesh-wi-fi-instability).
 - Only IPv4 is supported.
 - The bootstrap name has several responders but still carries an NSEC record, which deviates from [RFC 6762, section 6.1](https://www.rfc-editor.org/rfc/rfc6762.html#section-6.1). Removing it is still experimental.
 - Espressif's own host-name responder has known deviations (invalid RCODE queries, class ANY, negative AAAA answers, and legacy-unicast TTLs). ESPectre's bootstrap responder does not change them.

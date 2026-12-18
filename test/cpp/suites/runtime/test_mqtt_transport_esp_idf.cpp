@@ -205,6 +205,82 @@ void test_command_results_overtake_replaceable_snapshots() {
   TEST_ASSERT_EQUAL(1U, transport.diagnostics().queued_publishes);
 }
 
+void test_command_burst_preserves_accepted_retained_state_during_discovery() {
+  mqtt_client_mock_reset();
+  EspIdfMqttTransport transport;
+  TEST_ASSERT_TRUE(transport.setup(config()));
+  connect(transport);
+  g_mqtt_client_mock.outbox_size = 2048;
+  TEST_ASSERT_TRUE(transport.publish_suffix("health", "online", true));
+  TEST_ASSERT_TRUE(transport.publish_suffix("sensing", "old", true));
+  const auto discovery_topic = [](size_t index) {
+    return "homeassistant/sensor/" + std::to_string(index) + "/config";
+  };
+  size_t accepted = 0U;
+  while (accepted < 14U && transport.publish(discovery_topic(accepted), "{}", true)) ++accepted;
+  TEST_ASSERT_TRUE(accepted > 0U);
+  for (int i = 0; i < 3; ++i) {
+    transport.loop();
+    TEST_ASSERT_FALSE(transport.publish(discovery_topic(accepted), "{}", true));
+  }
+  TEST_ASSERT_EQUAL(0U, transport.diagnostics().dropped_publishes);
+  TEST_ASSERT_TRUE(transport.publish_suffix("sensing", "latest", true));
+
+  // All four inbound command slots can be ready before a single loop.
+  transport.set_command_callback([&transport](const std::string &payload) {
+    TEST_ASSERT_TRUE(transport.publish_suffix("commands/result", payload, false));
+  });
+  const auto request = espectre_topic(config(), "commands/request");
+  const auto result = espectre_topic(config(), "commands/result");
+  for (int i = 0; i < 4; ++i) {
+    mqtt_client_mock_emit(MQTT_EVENT_DATA, request.c_str(), std::to_string(i).c_str(), 1, 0);
+  }
+  for (int i = 0; i < 4; ++i) {
+    transport.loop();
+    TEST_ASSERT_EQUAL_STRING(result.c_str(), g_mqtt_client_mock.enqueued_topics[i]);
+    TEST_ASSERT_EQUAL_STRING(std::to_string(i).c_str(), g_mqtt_client_mock.enqueued_payloads[i]);
+  }
+  TEST_ASSERT_EQUAL(accepted + 2U, transport.diagnostics().queued_publishes);
+  TEST_ASSERT_EQUAL(0U, transport.diagnostics().dropped_publishes);
+
+  g_mqtt_client_mock.outbox_size = 0;
+  // Resume discovery at the first rejected topic, as the frontend does.
+  for (size_t i = 0U; i < 16U; ++i) {
+    transport.loop();
+    if (accepted < 14U && transport.publish(discovery_topic(accepted), "{}", true)) ++accepted;
+  }
+  TEST_ASSERT_EQUAL(20, g_mqtt_client_mock.enqueue_calls);
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config(), "health").c_str(), g_mqtt_client_mock.enqueued_topics[4]);
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config(), "sensing").c_str(), g_mqtt_client_mock.enqueued_topics[5]);
+  TEST_ASSERT_EQUAL_STRING("latest", g_mqtt_client_mock.enqueued_payloads[5]);
+  for (size_t i = 0U; i < 14U; ++i) {
+    TEST_ASSERT_EQUAL_STRING(discovery_topic(i).c_str(), g_mqtt_client_mock.enqueued_topics[6U + i]);
+    TEST_ASSERT_TRUE(g_mqtt_client_mock.enqueued_retain[6U + i]);
+  }
+  TEST_ASSERT_EQUAL(0U, transport.diagnostics().queued_publishes);
+  TEST_ASSERT_EQUAL(0U, transport.diagnostics().dropped_publishes);
+}
+
+void test_full_queue_evicts_only_transient_telemetry_for_a_command_result() {
+  mqtt_client_mock_reset();
+  EspIdfMqttTransport transport;
+  TEST_ASSERT_TRUE(transport.setup(config()));
+  connect(transport);
+  TEST_ASSERT_TRUE(transport.publish_suffix("health", "online", true));
+  for (int i = 0; i < 15; ++i) {
+    const auto suffix = "telemetry/" + std::to_string(i);
+    TEST_ASSERT_TRUE(transport.publish_suffix(suffix.c_str(), "{}", false));
+  }
+  TEST_ASSERT_TRUE(transport.publish_suffix("commands/result", "{}", false));
+  TEST_ASSERT_EQUAL(16U, transport.diagnostics().queued_publishes);
+  TEST_ASSERT_EQUAL(1U, transport.diagnostics().dropped_publishes);
+  transport.loop();
+  transport.loop();
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config(), "commands/result").c_str(), g_mqtt_client_mock.enqueued_topics[0]);
+  TEST_ASSERT_EQUAL_STRING(espectre_topic(config(), "health").c_str(), g_mqtt_client_mock.enqueued_topics[1]);
+  TEST_ASSERT_TRUE(g_mqtt_client_mock.enqueued_retain[1]);
+}
+
 void test_replaceable_publishes_use_available_outbox_capacity() {
   mqtt_client_mock_reset();
   EspIdfMqttTransport transport;
@@ -323,6 +399,8 @@ int main() {
   RUN_TEST(test_invalid_endpoint_is_rejected_before_client_initialization);
   RUN_TEST(test_publish_is_deferred_and_latest_snapshot_replaces_stale_data);
   RUN_TEST(test_command_results_overtake_replaceable_snapshots);
+  RUN_TEST(test_command_burst_preserves_accepted_retained_state_during_discovery);
+  RUN_TEST(test_full_queue_evicts_only_transient_telemetry_for_a_command_result);
   RUN_TEST(test_replaceable_publishes_use_available_outbox_capacity);
   RUN_TEST(test_queue_rejects_overflow_without_discarding_critical_messages);
   RUN_TEST(test_full_outbox_retries_without_growing_the_frontend_queue);

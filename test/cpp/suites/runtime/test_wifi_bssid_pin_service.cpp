@@ -293,6 +293,68 @@ void test_wifi_bssid_pin_service_keeps_services_stopped_when_rollback_transition
   TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
   TEST_ASSERT_EQUAL(2, apply_calls);
   TEST_ASSERT_EQUAL(0, g_resume_calls);
+  TEST_ASSERT_FALSE(service.apply_pending());
+
+  // A repeated snapshot alone does not establish that the station rejoined.
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+  TEST_ASSERT_EQUAL(0, g_resume_calls);
+
+  const WifiBssidPinStationState restored = g_station;
+  for (const auto &station : {
+           WifiBssidPinStationState{true, false, false, restored.ssid, ""},
+           WifiBssidPinStationState{true, true, true, "OtherNet", restored.bssid},
+           WifiBssidPinStationState{true, true, true, restored.ssid, "AA:BB:CC:DD:EE:FF"},
+           WifiBssidPinStationState{true, true, false, restored.ssid, restored.bssid},
+       }) {
+    g_station = station;
+    service.notify_station_changed();
+    service.loop();
+    TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+    TEST_ASSERT_EQUAL(0, g_resume_calls);
+  }
+  g_station = restored;
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::ROLLED_BACK);
+  TEST_ASSERT_EQUAL(1, g_resume_calls);
+  TEST_ASSERT_EQUAL(2, apply_calls);
+}
+
+void test_wifi_bssid_pin_service_preserves_late_rollback_after_rejected_retry(void) {
+  seed_pin("MatterLab", "11:22:33:44:55:66");
+  WifiBssidPinServiceConfig config = make_config();
+  int apply_calls = 0;
+  config.apply_callback = [&](const std::string &, std::string *, bool *) { return ++apply_calls == 1; };
+  WifiBssidPinService service;
+  TEST_ASSERT_EQUAL(ESP_OK, service.setup(std::move(config)));
+  TEST_ASSERT_TRUE(service.request_update("AA:BB:CC:DD:EE:FF", nullptr));
+  esp_timer_mock::advance(30000000);
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+
+  TEST_ASSERT_FALSE(service.request_update("02:AA:BB:CC:DD:EE", nullptr));
+  const WifiBssidPinStationState restored = g_station;
+  for (const auto &station : {
+           restored,
+           WifiBssidPinStationState{true, false, false, restored.ssid, ""},
+           WifiBssidPinStationState{true, true, true, restored.ssid, "02:AA:BB:CC:DD:EE"},
+       }) {
+    g_station = station;
+    service.notify_station_changed();
+    service.loop();
+    TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+    TEST_ASSERT_EQUAL(0, g_resume_calls);
+  }
+  g_station = restored;
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::ROLLED_BACK);
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_EQUAL(1, g_resume_calls);
+  TEST_ASSERT_EQUAL(3, apply_calls);
 }
 
 void test_wifi_bssid_pin_service_keeps_services_stopped_when_rollback_times_out(void) {
@@ -310,12 +372,40 @@ void test_wifi_bssid_pin_service_keeps_services_stopped_when_rollback_times_out(
   service.loop();
   TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
   TEST_ASSERT_EQUAL(0, g_resume_calls);
+  TEST_ASSERT_FALSE(service.apply_pending());
+
+  const WifiBssidPinStationState restored = g_station;
+  for (const auto &station : {
+           WifiBssidPinStationState{false, true, true, restored.ssid, restored.bssid},
+           WifiBssidPinStationState{true, false, true, restored.ssid, restored.bssid},
+           WifiBssidPinStationState{true, true, false, restored.ssid, restored.bssid},
+           WifiBssidPinStationState{true, true, true, "OtherNet", restored.bssid},
+           WifiBssidPinStationState{true, true, true, restored.ssid, "AA:BB:CC:DD:EE:FF"},
+       }) {
+    g_station = station;
+    service.notify_station_changed();
+    service.loop();
+    TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+    TEST_ASSERT_EQUAL(0, g_resume_calls);
+  }
+
+  g_station = restored;
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::ROLLED_BACK);
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_EQUAL(1, g_resume_calls);
+  TEST_ASSERT_EQUAL(2, static_cast<int>(g_applied_pins.size()));
 }
 
 void test_wifi_bssid_pin_service_requires_recovery_when_rollback_journal_cannot_clear(void) {
   seed_pin("MatterLab", "11:22:33:44:55:66");
+  WifiBssidPinServiceConfig config = make_config();
+  bool reject_retry = false;
+  config.apply_callback = [&](const std::string &, std::string *, bool *) { return !reject_retry; };
   WifiBssidPinService service;
-  TEST_ASSERT_EQUAL(ESP_OK, service.setup(make_config()));
+  TEST_ASSERT_EQUAL(ESP_OK, service.setup(std::move(config)));
 
   std::string message;
   TEST_ASSERT_TRUE(service.request_update("AA:BB:CC:DD:EE:FF", &message));
@@ -326,13 +416,46 @@ void test_wifi_bssid_pin_service_requires_recovery_when_rollback_journal_cannot_
   TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
   TEST_ASSERT_EQUAL(0, g_resume_calls);
 
+  TEST_ASSERT_FALSE(service.request_update(g_station.bssid, &message));
+  TEST_ASSERT_EQUAL(0, g_resume_calls);
   nvs_mock_set_open_result(ESP_OK);
+  g_station.connected = g_station.has_ipv4 = false;
+  service.notify_station_changed();
+  service.loop();
+  g_station.connected = g_station.has_ipv4 = true;
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+  TEST_ASSERT_EQUAL(0, g_resume_calls);
+
   WifiBssidPinService reloaded;
   TEST_ASSERT_EQUAL(ESP_OK, reloaded.setup(make_config()));
   reloaded.notify_station_changed();
   reloaded.loop();
   TEST_ASSERT_TRUE(reloaded.apply_pending());
   TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", g_applied_pins.back().c_str());
+
+  // A rejected retry cannot establish a trusted rollback identity.
+  reject_retry = true;
+  TEST_ASSERT_FALSE(service.request_update("02:AA:BB:CC:DD:EE", &message));
+  g_station.connected = g_station.has_ipv4 = false;
+  service.notify_station_changed();
+  service.loop();
+  g_station.connected = g_station.has_ipv4 = true;
+  service.notify_station_changed();
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+  TEST_ASSERT_EQUAL(0, g_resume_calls);
+
+  TEST_ASSERT_TRUE(service.request_update(g_station.bssid, &message));
+  TEST_ASSERT_TRUE(service.apply_state() == WifiBssidPinApplyState::APPLIED);
+  TEST_ASSERT_EQUAL(1, g_resume_calls);
+  WifiBssidPinService verified;
+  TEST_ASSERT_EQUAL(ESP_OK, verified.setup(make_config()));
+  verified.notify_station_changed();
+  verified.loop();
+  TEST_ASSERT_FALSE(verified.apply_pending());
+  TEST_ASSERT_EQUAL_STRING(g_station.bssid.c_str(), verified.stored_bssid().c_str());
 }
 
 int main() {
@@ -347,6 +470,7 @@ int main() {
   RUN_TEST(test_wifi_bssid_pin_service_persists_an_explicit_clear);
   RUN_TEST(test_wifi_bssid_pin_service_waits_for_restored_station_after_partial_apply_failure);
   RUN_TEST(test_wifi_bssid_pin_service_keeps_services_stopped_when_rollback_transition_fails);
+  RUN_TEST(test_wifi_bssid_pin_service_preserves_late_rollback_after_rejected_retry);
   RUN_TEST(test_wifi_bssid_pin_service_keeps_services_stopped_when_rollback_times_out);
   RUN_TEST(test_wifi_bssid_pin_service_requires_recovery_when_rollback_journal_cannot_clear);
   return UNITY_END();

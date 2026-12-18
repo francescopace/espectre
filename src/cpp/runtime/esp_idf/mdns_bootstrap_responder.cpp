@@ -1,8 +1,8 @@
 /*
  * ESPectre - Shared mDNS Bootstrap Responder
  *
- * This extension observes bootstrap mDNS questions before the Espressif responder
- * filters unregistered hostnames. Matching one-shot bootstrap questions are
+ * This extension observes mDNS questions and peer PTR replies before filtering
+ * by the Espressif responder. Matching one-shot bootstrap questions are
  * answered through the responder's existing socket without registering or
  * retaining the queried nonce beyond bounded pending work and send history.
  *
@@ -11,6 +11,7 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "mdns_bootstrap_responder.h"
+#include "mdns_peer_discovery.h"
 
 #include <algorithm>
 #include <array>
@@ -112,6 +113,8 @@ int64_t response_delay(bool truncated) {
          static_cast<int64_t>((static_cast<uint64_t>(esp_random()) * range_us) >> 32U);
 }
 
+enum class NameKind { BOOTSTRAP, SERVICE, INSTANCE };
+
 struct ParsedName {
   std::array<char, 64U> host{};
   std::array<char, 6U> domain{};
@@ -119,14 +122,16 @@ struct ParsedName {
   bool matchable{false};
 };
 
-// Decode only the two labels we serve, but validate the entire expanded name.
+// Match bootstrap names and DNS-SD labels without flattening embedded dots.
 // A packet-wide work budget also bounds repeated compression chains.
 bool parse_name(const uint8_t *packet, size_t length, size_t offset,
-                size_t *work, ParsedName *name) {
+                size_t *work, ParsedName *name, NameKind kind = NameKind::BOOTSTRAP) {
   *name = {};
   size_t labels = 0U;
   size_t expanded = 1U;
   bool exact = true;
+  constexpr const char *suffix[] = {espectre::detail::kPeerService, espectre::detail::kPeerProtocol, LOCAL_LABEL};
+  const size_t expected = kind == NameKind::BOOTSTRAP ? 2U : (kind == NameKind::SERVICE ? 3U : 4U);
   bool jumped = false;
   while (offset < length && *work != 0U) {
     --*work;
@@ -145,20 +150,22 @@ bool parse_name(const uint8_t *packet, size_t length, size_t offset,
     if ((count & 0xc0U) != 0U || offset + count > length) return false;
     if (count == 0U) {
       if (!jumped) name->next_offset = offset;
-      name->matchable = exact && labels == 2U;
+      name->matchable = exact && labels == expected;
       return true;
     }
     expanded += count + 1U;
     if (expanded > 255U) return false;
-    if (labels == 0U) {
-      std::memcpy(name->host.data(), packet + offset, count);
-      exact = valid_bootstrap_label(name->host.data(), count);
-    } else if (labels == 1U) {
-      exact = exact && equal_ascii_case_insensitive(
-          reinterpret_cast<const char *>(packet + offset), count, LOCAL_LABEL);
-      if (count == 5U) std::memcpy(name->domain.data(), packet + offset, count);
+    const char *label = reinterpret_cast<const char *>(packet + offset);
+    if (labels == 0U && kind != NameKind::SERVICE) {
+      std::memcpy(name->host.data(), label, count);
+      exact = kind == NameKind::BOOTSTRAP ? valid_bootstrap_label(label, count)
+                                           : std::memchr(label, '\0', count) == nullptr;
+    } else if (kind == NameKind::BOOTSTRAP) {
+      exact = exact && labels == 1U && equal_ascii_case_insensitive(label, count, LOCAL_LABEL);
+      if (exact) std::memcpy(name->domain.data(), label, count);
     } else {
-      exact = false;
+      const size_t index = kind == NameKind::SERVICE ? labels : labels - 1U;
+      exact = exact && index < 3U && equal_ascii_case_insensitive(label, count, suffix[index]);
     }
     offset += count;
     ++labels;
@@ -202,9 +209,9 @@ struct ParsedRecord {
 };
 
 bool parse_record(const uint8_t *packet, size_t length, size_t *offset,
-                  size_t *work, ParsedRecord *record) {
+                  size_t *work, ParsedRecord *record, NameKind kind = NameKind::BOOTSTRAP) {
   *record = {};
-  if (!parse_name(packet, length, *offset, work, &record->name)) return false;
+  if (!parse_name(packet, length, *offset, work, &record->name, kind)) return false;
   *offset = record->name.next_offset;
   if (*offset + 10U > length) return false;
   record->type = read_u16(packet + *offset);
@@ -213,7 +220,7 @@ bool parse_record(const uint8_t *packet, size_t length, size_t *offset,
   record->rdata = *offset + 10U;
   record->end = record->rdata + read_u16(packet + *offset + 8U);
   if (record->end > length) return false;
-  if (record->type == DNS_TYPE_NSEC) {
+  if (kind == NameKind::BOOTSTRAP && record->type == DNS_TYPE_NSEC) {
     ParsedName next;
     if (!parse_name(packet, length, record->rdata, work, &next) ||
         next.next_offset > record->end) return false;
@@ -232,6 +239,45 @@ bool parse_record(const uint8_t *packet, size_t length, size_t *offset,
   }
   *offset = record->end;
   return true;
+}
+
+// Espressif can classify the PTR owner as local when we advertise the same
+// service. Retain only the instance label, never an address or TXT payload.
+void observe_peer_response(const uint8_t *packet, size_t length, uint32_t generation) {
+  if (packet == nullptr || length < DNS_HEADER_SIZE || length > MAX_QUERY_BYTES) return;
+  const uint16_t flags = read_u16(packet + 2U);
+  if ((flags & (DNS_FLAG_RESPONSE | DNS_OPCODE_MASK | DNS_RCODE_MASK)) != DNS_FLAG_RESPONSE) return;
+  size_t offset = DNS_HEADER_SIZE;
+  size_t work = MAX_PARSE_WORK;
+  for (size_t i = 0; i < read_u16(packet + 4U); ++i) {
+    ParsedQuestion question;
+    if (!parse_question(packet, length, &offset, &work, &question)) return;
+  }
+  const size_t answers = read_u16(packet + 6U);
+  const size_t additional_start = answers + read_u16(packet + 8U);
+  const size_t records = additional_start + read_u16(packet + 10U);
+  // Validate the full packet before publishing any labels. Skip the
+  // second pass entirely for responses without an ESPectre PTR.
+  const size_t records_offset = offset;
+  bool has_ptr = false;
+  for (size_t i = 0; i < records; ++i) {
+    ParsedRecord record;
+    if (!parse_record(packet, length, &offset, &work, &record, NameKind::SERVICE)) return;
+    if (record.type == MDNS_TYPE_PTR && record.name.matchable) has_ptr = true;
+  }
+  if (offset != length || !has_ptr) return;
+  offset = records_offset;
+  for (size_t i = 0; i < records; ++i) {
+    ParsedRecord record;
+    if (!parse_record(packet, length, &offset, &work, &record, NameKind::SERVICE)) return;
+    if ((i >= answers && i < additional_start) || record.type != MDNS_TYPE_PTR ||
+        record.clas != DNS_CLASS_IN || !record.name.matchable) continue;
+    ParsedName target;
+    if (parse_name(packet, record.end, record.rdata, &work, &target, NameKind::INSTANCE) &&
+        target.next_offset == record.end && target.matchable) {
+      espectre::detail::observe_peer_ptr(generation, target.host, record.ttl);
+    }
+  }
 }
 
 uint8_t known_record(const uint8_t *packet, const ParsedRecord &record, uint32_t ipv4_address) {
@@ -315,16 +361,19 @@ extern "C" void __wrap_mdns_priv_receive_action(mdns_action_t *action,
   g_bootstrap_callbacks_in_flight.fetch_add(1U, std::memory_order_acquire);
   espectre::MdnsBootstrapResponder *responder =
       g_bootstrap_responder.load(std::memory_order_acquire);
-  if (responder != nullptr && action != nullptr && type == ACTION_RUN &&
+  if (action != nullptr && type == ACTION_RUN &&
       action->type == ACTION_RX_HANDLE && action->data.rx_handle.packet != nullptr) {
     mdns_rx_packet_t *packet = action->data.rx_handle.packet;
-    if (packet->ip_protocol == MDNS_IP_PROTOCOL_V4) {
-      responder->ingest_query(
-          static_cast<const uint8_t *>(mdns_priv_get_packet_data(packet)),
-          mdns_priv_get_packet_len(packet),
-          packet->tcpip_if,
-          packet->src.u_addr.ip4.addr,
-          packet->src_port);
+    const uint32_t generation = espectre::detail::peer_browse_generation();
+    if (packet->ip_protocol == MDNS_IP_PROTOCOL_V4 && (responder != nullptr || generation != 0U)) {
+      const auto *data = static_cast<const uint8_t *>(mdns_priv_get_packet_data(packet));
+      const size_t length = mdns_priv_get_packet_len(packet);
+      if (generation != 0U && packet->src_port == MDNS_PORT) {
+        observe_peer_response(data, length, generation);
+      }
+      if (responder != nullptr) {
+        responder->ingest_query(data, length, packet->tcpip_if, packet->src.u_addr.ip4.addr, packet->src_port);
+      }
     }
   }
   g_bootstrap_callbacks_in_flight.fetch_sub(1U, std::memory_order_release);
@@ -623,6 +672,7 @@ void MdnsBootstrapResponder::finish_send_() {
 }
 
 void MdnsBootstrapResponder::loop() {
+  detail::drain_peer_queries();
   if (mutex_ == nullptr) return;
   // Bound both sends and scans per invocation, including partial ANY answers.
   for (size_t attempt = 0U; attempt <= MAX_PENDING_RESPONSES; ++attempt) {

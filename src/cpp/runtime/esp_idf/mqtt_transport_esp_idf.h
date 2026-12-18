@@ -27,8 +27,8 @@ namespace espectre {
 /**
  * IMqttTransport over the ESP-IDF `esp-mqtt` client.
  *
- * Publishes at QoS 0 through a bounded local queue, in which state messages
- * take precedence over replaceable telemetry. Callbacks run from loop().
+ * Publishes at QoS 0 through a bounded local queue. Command results take
+ * priority without evicting retained state. Callbacks run from loop().
  */
 class EspIdfMqttTransport : public IMqttTransport {
  public:
@@ -69,7 +69,7 @@ class EspIdfMqttTransport : public IMqttTransport {
   void handle_event_(esp_mqtt_event_handle_t event);
   bool enqueue_message_(const char *topic, size_t topic_len, const char *payload, size_t payload_len);
   void dispatch_message_(const PendingMessage &message);
-  bool enqueue_publish_(std::string topic, const std::string &payload, bool retain, bool replaceable);
+  bool enqueue_publish_(const std::string &topic, const std::string &payload, bool retain, bool replaceable);
   void drain_publish_queue_();
   void reset_message_slots_();
   bool subscribe_topic_(const std::string &topic);

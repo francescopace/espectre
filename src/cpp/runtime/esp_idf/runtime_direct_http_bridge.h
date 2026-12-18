@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "runtime/direct_http_service.h"
@@ -90,6 +91,10 @@ struct RuntimeDirectHttpBridgeConfig {
   std::function<void()> wifi_scan_started{};
   /** Read frontend-owned scan results. Return true while the requested scan is in progress. */
   std::function<bool(const std::string &ssid, std::vector<StandaloneWifiAccessPoint> &results)> wifi_scan_results_getter{};
+  /** With setup(), report the desired sensing state during a frontend-managed pause. Defaults to services_armed(). */
+  std::function<bool()> sensing_enabled_getter{};
+  /** With setup(), let the frontend apply the desired sensing state. Defaults to set_services_armed(). */
+  FrontendSensingControlCallback sensing_enabled_setter{};
 };
 
 /**
@@ -251,6 +256,12 @@ class RuntimeDirectHttpBridge {
   RawCsiSessionController raw_session_controller_{};
   std::atomic<size_t> event_client_count_{0U};
   bool deferred_requests_enabled_{false};
+  // The resolver drops its completion on IP loss, but HTTP still owns the request.
+  struct PendingPeerRequest {
+    uint64_t token{0U};
+    std::string command_id;
+  };
+  std::optional<PendingPeerRequest> pending_peer_request_;
   // Guest mode: the runtime belongs to another component.
   bool guest_{false};
   // Applies sensing changes: the owner's callbacks for a guest, the runtime setters otherwise.

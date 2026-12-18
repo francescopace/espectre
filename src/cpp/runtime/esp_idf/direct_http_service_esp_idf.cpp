@@ -197,7 +197,6 @@ bool EspIdfDirectHttpService::setup(const DirectHttpServiceConfig &config,
     request_count_ = 0U;
     mutation_window_started_us_ = 0U;
     mutation_count_ = 0U;
-    pending_event_connections_ = 0U;
     unlock_();
   }
   if (config.protocol_extension != nullptr && !validate_protocol_extension(*config.protocol_extension)) return false;
@@ -288,27 +287,45 @@ bool EspIdfDirectHttpService::setup_deferred(const DirectHttpServiceConfig &conf
 
 bool EspIdfDirectHttpService::complete_deferred_response(uint64_t request_token,
                                                          std::string response) {
-  if (response.empty() || response.size() > ESPECTRE_DIRECT_MAX_RESPONSE_SIZE || !lock_()) {
-    return false;
+  if (response.empty() || response.size() > ESPECTRE_DIRECT_MAX_RESPONSE_SIZE) return false;
+  {
+    std::lock_guard<detail::PendingEventLock> lock(deferred_lock_);
+    if (stopping_.load(std::memory_order_acquire)) return false;
+    const auto stored = std::find_if(deferred_.begin(), deferred_.end(),
+                                     [request_token](const CompletedResponse &item) {
+                                       return item.request.token == request_token;
+                                     });
+    if (stored == deferred_.end() || !stored->response.empty()) return false;
+    stored->response.swap(response);
   }
-  if (stopping_.load(std::memory_order_acquire)) {
+  // The caller has handed off its only copy. Retry from loop() on contention.
+  if (lock_()) {
+    const bool ready = flush_deferred_locked_();
     unlock_();
-    return false;
+    if (ready) notify_worker_();
   }
-  const auto stored = std::find_if(deferred_.begin(), deferred_.end(),
-                                   [request_token](const PendingRequest &request) {
-                                     return request.token == request_token;
-                                   });
-  if (stored == deferred_.end()) {
-    unlock_();
-    return false;
-  }
-  PendingRequest pending = std::move(*stored);
-  deferred_.erase(stored);
-  enqueue_completed_response_locked_(std::move(pending), std::move(response));
-  unlock_();
-  notify_worker_();
   return true;
+}
+
+size_t EspIdfDirectHttpService::deferred_count_() const {
+  std::lock_guard<detail::PendingEventLock> lock(deferred_lock_);
+  return deferred_.size();
+}
+
+bool EspIdfDirectHttpService::flush_deferred_locked_() {
+  std::list<CompletedResponse> ready;
+  {
+    std::lock_guard<detail::PendingEventLock> lock(deferred_lock_);
+    for (auto it = deferred_.begin(); it != deferred_.end();) {
+      auto current = it++;
+      if (!current->response.empty()) ready.splice(ready.end(), deferred_, current);
+    }
+  }
+  for (auto &item : ready) {
+    enqueue_completed_response_locked_(std::move(item.request), std::move(item.response),
+                                       std::move(item.response_sent_callback));
+  }
+  return !ready.empty();
 }
 
 void EspIdfDirectHttpService::loop() {
@@ -318,14 +335,16 @@ void EspIdfDirectHttpService::loop() {
   PendingRequest pending;
   bool have_request = false;
   if (lock_()) {
+    const bool ready = flush_deferred_locked_();
     if (!inbound_.empty()) {
       pending = std::move(inbound_.front());
       inbound_.pop_front();
       have_request = true;
     }
-    diagnostics_.queued_messages = inbound_.size() + deferred_.size() + completed_.size();
+    diagnostics_.queued_messages = inbound_.size() + deferred_count_() + completed_.size();
     for (const EventClient &client : event_clients_) diagnostics_.queued_messages += client.outbound.size();
     unlock_();
+    if (ready) notify_worker_();
   }
   if (have_request) {
     bool deferred = false;
@@ -340,12 +359,13 @@ void EspIdfDirectHttpService::loop() {
       response = request_handler_(pending.direct);
     }
     if (deferred) {
-      if (lock_()) {
-        deferred_.push_back(std::move(pending));
-        unlock_();
-      } else {
-        release_request_(std::move(pending));
+      std::list<CompletedResponse> slot;
+      slot.push_back({std::move(pending), {}, std::move(response_sent_callback)});
+      {
+        std::lock_guard<detail::PendingEventLock> lock(deferred_lock_);
+        if (!stopping_.load(std::memory_order_acquire)) deferred_.splice(deferred_.end(), slot);
       }
+      if (!slot.empty()) release_request_(std::move(slot.front().request));
     } else {
       if (response.empty()) {
         EspectreDeviceConfig device;
@@ -418,10 +438,21 @@ void EspIdfDirectHttpService::shutdown_(bool dispatch_callbacks) {
 #endif
 
   std::vector<httpd_req_t *> requests;
+  std::list<CompletedResponse> deferred;
+  {
+    std::lock_guard<detail::PendingEventLock> lock(deferred_lock_);
+    deferred.swap(deferred_);
+  }
+  for (auto &item : deferred) requests.push_back(item.request.request);
   if (lock_()) {
     for (EventClient &client : event_clients_) requests.push_back(client.request);
     for (PendingRequest &pending : inbound_) requests.push_back(pending.request);
-    for (PendingRequest &pending : deferred_) requests.push_back(pending.request);
+    for (auto &item : deferred) {
+      if (dispatch_callbacks && item.response_sent_callback) {
+        response_completions_.push_back(
+            ResponseCompletion{std::move(item.response_sent_callback), false});
+      }
+    }
     for (CompletedResponse &completed : completed_) {
       requests.push_back(completed.request.request);
       if (dispatch_callbacks && completed.response_sent_callback) {
@@ -434,9 +465,7 @@ void EspIdfDirectHttpService::shutdown_(bool dispatch_callbacks) {
       pending_raw_open_ = {};
     }
     event_clients_.clear();
-    pending_event_connections_ = 0U;
     inbound_.clear();
-    deferred_.clear();
     completed_.clear();
     diagnostics_.queued_messages = 0U;
     unlock_();
@@ -853,7 +882,7 @@ esp_err_t EspIdfDirectHttpService::handle_request_(httpd_req_t *request) {
     const uint64_t now_us = static_cast<uint64_t>(esp_timer_get_time());
     const bool mutation_allowed = service_available &&
                                   mutation_allowed_locked_(direct.command, now_us);
-    queue_full = inbound_.size() + deferred_.size() + completed_.size() >=
+    queue_full = inbound_.size() + deferred_count_() + completed_.size() >=
                  config_.max_pending_requests;
     if (mutation_allowed && !queue_full) {
       token = next_request_token_++;
@@ -899,11 +928,10 @@ esp_err_t EspIdfDirectHttpService::handle_events_(httpd_req_t *request) {
   if (!validate_origin_(request, &origin)) return ESP_FAIL;
   if (!lock_()) return ESP_FAIL;
   const bool service_available = !stopping_.load(std::memory_order_acquire);
-  const bool available = service_available &&
-                         event_clients_.size() + pending_event_connections_ <
-                             config_.max_event_clients;
+  const size_t pending = pending_event_connections_.load(std::memory_order_relaxed);
+  const bool available = service_available && event_clients_.size() + pending < config_.max_event_clients;
   if (available) {
-    pending_event_connections_ += 1U;
+    pending_event_connections_.fetch_add(1U, std::memory_order_relaxed);
   } else {
     diagnostics_.rejected_connections += 1U;
   }
@@ -919,8 +947,8 @@ esp_err_t EspIdfDirectHttpService::handle_events_(httpd_req_t *request) {
   (void) httpd_resp_set_hdr(request, "Connection", "keep-alive");
   httpd_req_t *async_request = nullptr;
   if (httpd_req_async_handler_begin(request, &async_request) != ESP_OK || async_request == nullptr) {
+    pending_event_connections_.fetch_sub(1U, std::memory_order_relaxed);
     if (lock_()) {
-      if (pending_event_connections_ > 0U) pending_event_connections_ -= 1U;
       diagnostics_.rejected_connections += 1U;
       unlock_();
     }
@@ -931,20 +959,20 @@ esp_err_t EspIdfDirectHttpService::handle_events_(httpd_req_t *request) {
   if (lock_()) {
     connection_available = !stopping_.load(std::memory_order_acquire);
     if (!connection_available) {
-      if (pending_event_connections_ > 0U) pending_event_connections_ -= 1U;
       diagnostics_.rejected_connections += 1U;
     }
     unlock_();
   }
   if (!connection_available) {
+    pending_event_connections_.fetch_sub(1U, std::memory_order_relaxed);
     (void) httpd_req_async_handler_complete(async_request);
     return ESP_FAIL;
   }
   set_response_headers_(async_request, origin);
   static constexpr char kConnected[] = "retry: 3000\n: connected\n\n";
   if (httpd_resp_send_chunk(async_request, kConnected, sizeof(kConnected) - 1U) != ESP_OK) {
+    pending_event_connections_.fetch_sub(1U, std::memory_order_relaxed);
     if (lock_()) {
-      if (pending_event_connections_ > 0U) pending_event_connections_ -= 1U;
       diagnostics_.rejected_connections += 1U;
       diagnostics_.send_failures += 1U;
       unlock_();
@@ -954,8 +982,9 @@ esp_err_t EspIdfDirectHttpService::handle_events_(httpd_req_t *request) {
   }
   const int fd = httpd_req_to_sockfd(async_request);
   bool registered = false;
-  if (lock_()) {
-    if (pending_event_connections_ > 0U) pending_event_connections_ -= 1U;
+  const bool locked = lock_();
+  pending_event_connections_.fetch_sub(1U, std::memory_order_relaxed);
+  if (locked) {
     if (!stopping_.load(std::memory_order_acquire)) {
       event_clients_.push_back(EventClient{async_request, fd, 0U,
                                            static_cast<uint64_t>(esp_timer_get_time()), {}});
@@ -1159,7 +1188,7 @@ void EspIdfDirectHttpService::enqueue_completed_response_locked_(PendingRequest 
                                                                  ResponseSentCallback response_sent_callback) {
   completed_.push_back(CompletedResponse{
       std::move(request), std::move(response), std::move(response_sent_callback)});
-  diagnostics_.queued_messages = inbound_.size() + deferred_.size() + completed_.size();
+  diagnostics_.queued_messages = inbound_.size() + deferred_count_() + completed_.size();
 }
 
 bool EspIdfDirectHttpService::finish_request_(PendingRequest request, const std::string &response) {
@@ -1480,18 +1509,22 @@ void EspIdfDirectHttpService::dispatch_pending_callbacks_() {
   RawSessionRequestedCallback raw_open_callback;
   if (lock_()) {
     raw_open_pending = pending_raw_open_.request != nullptr;
-    raw_open_callback = raw_session_requested_callback_;
+    if (raw_open_pending && pending_raw_open_.result == PendingRawOpen::Result::PENDING) {
+      raw_open_callback = raw_session_requested_callback_;
+    }
     unlock_();
   }
   if (raw_open_pending) {
-    std::string message;
-    const bool started = raw_open_callback && raw_open_callback(&message);
+    if (pending_raw_open_.result == PendingRawOpen::Result::PENDING) {
+      const bool started = raw_open_callback && raw_open_callback(&pending_raw_open_.message);
+      pending_raw_open_.result = started ? PendingRawOpen::Result::STARTED : PendingRawOpen::Result::REJECTED;
+    }
     PendingRawOpen pending;
     bool bound = false;
     if (lock_()) {
       pending = std::move(pending_raw_open_);
       pending_raw_open_ = {};
-      if (started && pending.request != nullptr &&
+      if (pending.result == PendingRawOpen::Result::STARTED && pending.request != nullptr &&
           raw_session_active_.load(std::memory_order_acquire)) {
         const uint64_t now_us = static_cast<uint64_t>(esp_timer_get_time());
 #if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
@@ -1519,7 +1552,7 @@ void EspIdfDirectHttpService::dispatch_pending_callbacks_() {
     if (!bound) {
       if (pending.request != nullptr) {
         (void) send_error_(pending.request, kHttp409,
-                           message.empty() ? "CSI collection is unavailable" : message.c_str(),
+                           pending.message.empty() ? "CSI collection is unavailable" : pending.message.c_str(),
                            pending.origin);
         (void) httpd_req_async_handler_complete(pending.request);
       }
@@ -1537,7 +1570,8 @@ void EspIdfDirectHttpService::dispatch_pending_callbacks_() {
   RawCsiStopReason stop_reason = RawCsiStopReason::INTERNAL_ERROR;
   if (lock_()) {
     if (raw_worker_task_.load(std::memory_order_acquire) == nullptr) {
-      stopped_callback = std::move(pending_raw_stopped_callback_);
+      // A moved-from std::function can still be callable and block the next open.
+      stopped_callback.swap(pending_raw_stopped_callback_);
     }
     if (stopped_callback) {
       stop_reason = pending_raw_stop_reason_;
@@ -1569,7 +1603,7 @@ void EspIdfDirectHttpService::worker_loop_() {
     if (!completed_.empty()) {
       completed = std::move(completed_.front());
       completed_.pop_front();
-      diagnostics_.queued_messages = inbound_.size() + deferred_.size() + completed_.size();
+      diagnostics_.queued_messages = inbound_.size() + deferred_count_() + completed_.size();
       have_response = true;
     }
     unlock_();

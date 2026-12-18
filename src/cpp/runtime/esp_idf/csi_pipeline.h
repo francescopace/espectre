@@ -219,11 +219,14 @@ class CsiPipeline {
    * Check if CSI is currently enabled
    */
   bool is_enabled() const { return enabled_; }
-  /** Whether an admitted detector input arrived within the current window. */
+  /** Whether the detector input is still current, including a pending sample due for admission. */
   bool has_current_detector_input(int64_t now_us) const {
-    return enabled_ && has_detector_input_ && now_us >= last_detector_input_us_ &&
-           static_cast<uint64_t>(now_us - last_detector_input_us_) <
-               static_cast<uint64_t>(sampler_.window_size_ms()) * 1000U;
+    if (!enabled_ || !has_detector_input_ || now_us < last_detector_input_us_) return false;
+    const int64_t window_us = static_cast<int64_t>(sampler_.window_size_ms()) * 1000;
+    // A callback can cross the deadline after process_capture() checked it.
+    // Keep the window current only while that same sample can still be admitted.
+    return now_us - last_detector_input_us_ < window_us ||
+           (has_sparse_candidate_() && candidate_covers_deadline_(now_us, window_us));
   }
   uint64_t accepted_packets_total() const {
     return accepted_packets_total_.load(std::memory_order_relaxed);
@@ -247,7 +250,7 @@ class CsiPipeline {
     return sampler_.occupancy_slots();
   }
   /**
-   * Detector-window occupancy for diagnostics: zero once no admitted input arrived within one window.
+   * Detector-window occupancy for diagnostics, zero once the input expires.
    * The window itself only slides when a packet is admitted, so without traffic it keeps its last count.
    */
   uint32_t current_detector_window_occupancy_slots(int64_t now_us) const {
@@ -331,6 +334,14 @@ class CsiPipeline {
 
   void process_pending_frame_(const PendingCsiFrame &frame);
   void drain_pending_frames_();
+  bool has_sparse_candidate_() const {
+    return sampler_.target_pps() <= 2U && pending_candidate_valid_;
+  }
+  bool candidate_covers_deadline_(int64_t now_us, int64_t window_us) const {
+    const int64_t arrival_us = pending_candidate_.callback_time_us;
+    return arrival_us - last_detector_input_us_ < window_us &&
+           now_us >= arrival_us && now_us - arrival_us < window_us;
+  }
   void process_admitted_candidate_();
   void apply_gap_history_reset_();
   static void capture_packet_callback_(void *context,

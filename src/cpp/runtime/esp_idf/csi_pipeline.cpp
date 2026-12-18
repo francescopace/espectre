@@ -152,6 +152,17 @@ void CsiPipeline::dispatch_motion_state_() {
 
 void CsiPipeline::process_capture() {
   drain_pending_frames_();
+  // At 1 or 2 pps, the previous input can expire before the next packet
+  // arrives. Commit a fresh candidate at that deadline without bridging
+  // a full window of missing traffic.
+  if (enabled_ && has_detector_input_ && has_sparse_candidate_()) {
+    const int64_t window_us = static_cast<int64_t>(sampler_.window_size_ms()) * 1000;
+    const int64_t now_us = esp_timer_get_time();
+    if (now_us - last_detector_input_us_ >= window_us &&
+        candidate_covers_deadline_(now_us, window_us) && sampler_.flush()) {
+      process_admitted_candidate_();
+    }
+  }
   capture_service_.loop();
 }
 

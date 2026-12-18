@@ -339,7 +339,7 @@ void EspIdfMqttTransport::dispatch_message_(const PendingMessage &message) {
   }
 }
 
-bool EspIdfMqttTransport::enqueue_publish_(std::string topic,
+bool EspIdfMqttTransport::enqueue_publish_(const std::string &topic,
                                            const std::string &payload,
                                            bool retain,
                                            bool replaceable) {
@@ -354,12 +354,18 @@ bool EspIdfMqttTransport::enqueue_publish_(std::string topic,
       existing->retain = retain;
       return true;
     }
+    // Leave room for one result per inbound slot. Native retries new retained
+    // topics, including discovery, so this backpressure is not a dropped publish.
+    if (retain && pending_publishes_.size() >= kPendingPublishCapacity - kPendingMessageCapacity) {
+      return false;
+    }
   }
   if (pending_publishes_.size() >= kPendingPublishCapacity) {
     if (!replaceable) {
-      const auto stale = std::find_if(pending_publishes_.begin(),
-                                      pending_publishes_.end(),
-                                      [](const PendingPublish &pending) { return pending.replaceable; });
+      const auto stale = std::find_if(pending_publishes_.begin(), pending_publishes_.end(),
+                                      [](const PendingPublish &pending) {
+                                        return pending.replaceable && !pending.retain;
+                                      });
       if (stale != pending_publishes_.end()) {
         pending_publishes_.erase(stale);
         diagnostics_.dropped_publishes += 1U;
@@ -372,7 +378,7 @@ bool EspIdfMqttTransport::enqueue_publish_(std::string topic,
       return false;
     }
   }
-  PendingPublish pending{std::move(topic), payload, retain, replaceable};
+  PendingPublish pending{topic, payload, retain, replaceable};
   if (replaceable) {
     pending_publishes_.push_back(std::move(pending));
   } else {

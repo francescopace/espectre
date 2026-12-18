@@ -33,6 +33,8 @@ typedef struct {
 } mdns_txt_item_t;
 
 #define MDNS_TYPE_PTR 0x000C
+#define MDNS_TYPE_TXT 0x0010
+#define MDNS_TYPE_SRV 0x0021
 #define MDNS_TYPE_A 0x0001
 #define MDNS_TYPE_AAAA 0x001C
 #define MDNS_NAME_BUF_LEN 65
@@ -159,6 +161,7 @@ typedef struct {
   int async_new_call_count;
   int async_get_results_call_count;
   int async_delete_call_count;
+  int async_active_count;
   int query_results_free_call_count;
   int delegate_add_call_count;
   int delegate_set_address_call_count;
@@ -175,6 +178,7 @@ typedef struct {
   int last_netif_action;
   bool async_new_succeeds;
   bool async_get_results_finished;
+  bool async_wait_expires;
   bool private_interface_ready[MDNS_MAX_INTERFACES];
   bool private_alloc_succeeds;
   bool private_create_answer_succeeds;
@@ -183,6 +187,8 @@ typedef struct {
   uint32_t last_query_timeout_ms;
   uint32_t last_get_results_timeout_ms;
   size_t last_query_max_results;
+  char last_query_name[MDNS_NAME_BUF_LEN];
+  mdns_result_t *(*lookup_result)(const char *name, uint16_t type);
   mdns_result_t *async_results;
   mdns_result_t *last_freed_results;
   uint32_t delegated_ipv4_address;

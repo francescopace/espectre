@@ -812,14 +812,15 @@ bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
     notify_fault_("Failed to start CSI traffic service");
     return false;
   }
-  // A deferred launch reports the fault from loop(). Calibration waits until
-  // that launch has a live worker, via finish_pending_sensing_start_().
-  if (!csi_traffic_service_.source_is_active()) {
+  // A failed first source can leave capture enabled but sensing unstarted.
+  // Finish that start through the same path as a deferred worker launch.
+  const bool recovering_start = !snapshot_.ready_to_publish && !sensing_start_pending_;
+  if (recovering_start || !csi_traffic_service_.source_is_active()) {
     sensing_start_pending_ = true;
   }
   // A new profile is a new arm. LLTF20 callbacks at startup say nothing about
   // HT20, which can stay silent on S3 and C5 until the receive path refresh.
-  if (profile_changed || verify_vht_reception_()) {
+  if (recovering_start || profile_changed || verify_vht_reception_()) {
     request_csi_receive_path_check_(false);
   }
   if (recalibrate_if_active && config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
@@ -949,6 +950,7 @@ void EspIdfRuntime::on_wifi_connected_(const esp_netif_ip_info_t &ip_info) {
     return;
   }
 
+  const bool gateway_changed = wifi_ready_ && wifi_ip_info_.gw.addr != ip_info.gw.addr;
   wifi_ready_ = true;
   wifi_ip_info_ = ip_info;
   wifi_ap_record_t ap_info{};
@@ -962,6 +964,40 @@ void EspIdfRuntime::on_wifi_connected_(const esp_netif_ip_info_t &ip_info) {
   // The station may reconnect while sensing is disarmed or still stopping.
   latest_diagnostics_.wifi_rssi_dbm = wifi_rssi_dbm_;
   latest_diagnostics_.wifi_channel = wifi_channel_;
+  if (deferred_capture_action_ == DeferredCaptureAction::DisableThenRearm ||
+      deferred_capture_action_ == DeferredCaptureAction::Rearm) {
+    deferred_rearm_ip_ = ip_info;
+    return;
+  }
+  // DHCP can replace the gateway without a disconnect. The socket worker
+  // keeps its original destination until it exits, even after the filter changes.
+  if (gateway_changed && config_.traffic_generator_target_ip.empty() &&
+      config_.traffic_generator_mode != TrafficGeneratorMode::EXTERNAL_HOST &&
+      config_.traffic_generator_mode != TrafficGeneratorMode::WIFI_RAW &&
+      csi_traffic_service_.is_running()) {
+    end_csi_receive_path_check_();
+    cancel_calibration_(false);
+    snapshot_.ready_to_publish = false;
+    csi_traffic_service_.stop();
+    if (!csi_traffic_service_.is_quiescent() || hold_traffic_restart_) {
+      if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
+        deferred_rearm_ip_ = ip_info;
+        deferred_capture_action_ = DeferredCaptureAction::Rearm;
+        return;
+      }
+      // Apply any further changes only once, after the radio is released.
+      deferred_capture_action_ = DeferredCaptureAction::FinishTrafficApply;
+    }
+  }
+  if (operation_state() == RuntimeOperationState::RAW_COLLECTION) {
+    // Keep the raw callback and its traffic source independent of sensing.
+    refresh_csi_local_identity_(ip_info.ip.addr);
+    if (!csi_traffic_service_.is_running() &&
+        !csi_traffic_service_.start(runtime_traffic_target_addr(config_, ip_info.gw.addr))) {
+      notify_fault_("Failed to start CSI traffic service");
+    }
+    return;
+  }
   if (!services_armed_) {
     ESPECTRE_LOGI(RUNTIME_TAG, "Wi-Fi connected, CSI services not ready to resume");
     return;

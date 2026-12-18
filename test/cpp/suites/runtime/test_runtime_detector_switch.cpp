@@ -937,6 +937,18 @@ void feed_motion_frame(EspIdfRuntime &runtime, bool moving, unsigned index, uint
   info.buf = payload;
   info.len = sizeof(payload);
   set_ht20_metadata(info);
+  uint8_t header[24] = {0x48U};
+  if (runtime.effective_config().traffic_generator_mode == TrafficGeneratorMode::EXTERNAL_HOST) {
+    // Direct Null Data frames from a peer, with distinct sequence numbers.
+    info.rx_ctrl.sig_len = sizeof(header) + 4U;
+    info.mac[0] = 0x06U;
+    std::memcpy(info.dmac, g_esp_wifi_mock.mac, 6);
+    std::memcpy(header + 4, info.dmac, 6);
+    std::memcpy(header + 10, info.mac, 6);
+    header[22] = static_cast<uint8_t>(index << 4);
+    header[23] = static_cast<uint8_t>(index >> 4);
+    info.hdr = header;
+  }
   info.rx_ctrl.channel = 1;
   info.rx_ctrl.rssi = -40;
   esp_timer_mock::advance(spacing_us);
@@ -1065,15 +1077,144 @@ void test_runtime_two_packets_per_second_stay_ready_until_input_expires(void) {
     TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
     TEST_ASSERT_EQUAL(2U, runtime.get_diagnostics().csi.occupancy_slots);
   }
-  // The last committed sample arrived one packet interval ago.
+  // The first late packet leaves the previous input at its deadline.
+  const auto admitted = runtime.get_diagnostics().csi.admitted_total;
   esp_timer_mock::advance(spacing_us - 1U);
   runtime.loop();
   TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(admitted, runtime.get_diagnostics().csi.admitted_total);
+  esp_timer_mock::advance(1);
+  runtime.loop();
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(admitted + 1U, runtime.get_diagnostics().csi.admitted_total);
+  TEST_ASSERT_EQUAL(2U, runtime.get_diagnostics().csi.occupancy_slots);
+
+  // Resume the original cadence after a single 5 ms delay.
+  constexpr uint32_t delay_us = 5000U;
+  feed_motion_frame(runtime, false, 9U, delay_us);
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  feed_motion_frame(runtime, false, 10U, spacing_us - delay_us);
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+
+  // Traffic stops. A late loop must not extend the final sample's lifetime.
+  esp_timer_mock::advance(config.window_size_ms * 1000U - 1U);
+  runtime.loop();
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(admitted + 3U, runtime.get_diagnostics().csi.admitted_total);
   esp_timer_mock::advance(1);
   runtime.loop();
   TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
   TEST_ASSERT_EQUAL(0U, runtime.get_diagnostics().csi.occupancy_slots);
   runtime.shutdown();
+}
+
+void test_runtime_pending_sample_keeps_readiness_across_a_heartbeat_deadline(void) {
+  struct HeartbeatListener : DetectorListener {
+    void on_periodic_update(const RuntimeSnapshot &, uint32_t) override {
+      esp_timer_mock::advance(200);
+    }
+  } listener;
+  esp_timer_mock::reset(10000000, 0);
+  RuntimeConfig config;
+  config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+  config.csi_target_pps = 2U;
+  config.window_size_ms = 1000U;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  runtime.csi_pipeline_.traffic_filter_configured_ = false;
+  for (unsigned i = 0; i < 3U; ++i) {
+    feed_motion_frame(runtime, false, i, 500000U);
+  }
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  const auto last_arrival_us = esp_timer_mock::time_us;
+  runtime.set_listener(&listener);
+
+  // Capture sees the previous sample at 999.9 ms. The heartbeat pushes
+  // the final snapshot past 1 s while the pending sample is only 500.1 ms old.
+  esp_timer_mock::advance(499900);
+  runtime.csi_pipeline_.last_heartbeat_ms_ = esp_timer_mock::time_us / 1000 - RUNTIME_HEARTBEAT_INTERVAL_MS;
+  runtime.loop();
+  TEST_ASSERT_EQUAL(last_arrival_us + 500100, esp_timer_mock::time_us);
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(2U, runtime.get_diagnostics().csi.occupancy_slots);
+  runtime.loop();
+  TEST_ASSERT_EQUAL(3U, runtime.get_diagnostics().csi.admitted_total);
+  esp_timer_mock::advance(499899);
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  esp_timer_mock::advance(1);
+  TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+  runtime.shutdown();
+}
+
+static void check_sparse_csi_readiness(uint32_t pps, uint32_t window_ms, uint32_t spacing_us) {
+  esp_timer_mock::reset(10000000, 0);
+  RuntimeConfig config;
+  config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+  config.csi_target_pps = pps;
+  config.window_size_ms = window_ms;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+  runtime.csi_pipeline_.traffic_filter_configured_ = false;
+
+  // Poll between callbacks, including the instant the preceding input expires.
+  constexpr uint32_t tick_us = 5000U;
+  const unsigned slots = temporal_window_slots(pps, window_ms);
+  for (unsigned i = 0; i < 12U; ++i) {
+    for (uint32_t t = tick_us; t < spacing_us; t += tick_us) {
+      esp_timer_mock::advance(tick_us);
+      runtime.loop();
+      if (i > slots) {
+        TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+      }
+    }
+    feed_motion_frame(runtime, false, i, tick_us);
+    if (i >= slots) {
+      TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+      TEST_ASSERT_EQUAL(slots, runtime.get_diagnostics().csi.occupancy_slots);
+    }
+  }
+
+  // The final sample expires exactly one window after its callback.
+  esp_timer_mock::advance(window_ms * 1000U - 1U);
+  runtime.loop();
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(12U, runtime.get_diagnostics().csi.admitted_total);
+  esp_timer_mock::advance(1);
+  runtime.loop();
+  TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(0U, runtime.get_diagnostics().csi.occupancy_slots);
+
+  // If the loop stalls until the retained sample itself expires, it must
+  // neither be admitted on that deadline nor restore readiness.
+  for (unsigned i = 12U; i <= 12U + slots; ++i) {
+    feed_motion_frame(runtime, false, i, spacing_us);
+  }
+  TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+  const auto admitted = runtime.get_diagnostics().csi.admitted_total;
+  esp_timer_mock::advance(window_ms * 1000U);
+  runtime.loop();
+  TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+  TEST_ASSERT_EQUAL(admitted, runtime.get_diagnostics().csi.admitted_total);
+  runtime.shutdown();
+}
+
+void test_runtime_one_packet_per_second_keeps_a_1500_ms_window_ready(void) {
+  check_sparse_csi_readiness(1U, 1500U, 1000000U);
+}
+
+void test_runtime_two_packets_per_second_with_jitter_stay_ready_between_callbacks(void) {
+  check_sparse_csi_readiness(2U, 1000U, 505000U);
+  check_sparse_csi_readiness(2U, 1001U, 505000U);
 }
 
 void test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality_gap(void) {
@@ -2131,6 +2272,46 @@ void test_runtime_rejects_invalid_or_unpersisted_controls_without_changing_confi
   TEST_ASSERT_EQUAL(config.motion_on_hits, runtime.effective_config().motion_on_hits);
   TEST_ASSERT_EQUAL(config.motion_off_hits, runtime.effective_config().motion_off_hits);
   runtime.shutdown();
+}
+
+void test_runtime_external_traffic_recovers_motion_after_ping_start_fails(void) {
+  for (auto algorithm : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
+    esp_timer_mock::reset(10000000, 0);
+    g_esp_wifi_mock.mac[0] = 0x02U;
+    RuntimeConfig config;
+    config.detection_algorithm = algorithm;
+    config.traffic_generator_mode = TrafficGeneratorMode::PING;
+    TrafficGeneratorService generator;
+    FakeCsiTrafficIngress ingress;
+    MotionListener listener;
+    EspIdfRuntime runtime(config, generator, ingress);
+    runtime.set_listener(&listener);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_netif_ip_info_t ip{};
+    ip.ip.addr = 0x3701A8C0U;  // No gateway or explicit ping target.
+    runtime.on_wifi_connected_(ip);
+    TEST_ASSERT_EQUAL(1, listener.faults);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+
+    TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::EXTERNAL_HOST));
+    runtime.set_services_armed(true);
+    runtime.loop();
+    TEST_ASSERT_TRUE(ingress.is_running());
+    TEST_ASSERT_FALSE(runtime.get_snapshot().ready_to_publish);
+    if (algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
+      assert_calibration(runtime.get_snapshot(), 1U, "settings_change", "running");
+      uint32_t packet_index = 0U;
+      run_quiet_startup_calibration(runtime, packet_index);
+    }
+    for (unsigned i = 0; i < 250U; ++i) feed_motion_frame(runtime, false, i);
+    TEST_ASSERT_TRUE(runtime.get_snapshot().ready_to_publish);
+    TEST_ASSERT_EQUAL(0U, listener.changes);
+    for (unsigned i = 250U; i < 500U && listener.changes == 0U; ++i) feed_motion_frame(runtime, true, i);
+    TEST_ASSERT_EQUAL(1U, listener.changes);
+    TEST_ASSERT_EQUAL(MotionState::MOTION, listener.last.motion_state);
+    TEST_ASSERT_EQUAL(1, listener.faults);
+    runtime.shutdown();
+  }
 }
 
 void test_runtime_restores_internal_traffic_when_external_source_cannot_start(void) {
@@ -3305,6 +3486,91 @@ void test_wifi_raw_switch_preserves_ml_threshold_and_recalibrates_lightweight_on
   }
 }
 
+void test_runtime_gateway_renewal_retargets_the_sender_after_a_held_stop(void) {
+  for (const auto mode : {TrafficGeneratorMode::PING, TrafficGeneratorMode::DNS, TrafficGeneratorMode::DNS_TCP}) {
+    g_esp_netif_mock.ip_addr = 0U;
+    prepare_deferred_traffic_task();
+    RuntimeConfig config;
+    config.traffic_generator_mode = mode;
+    TrafficGeneratorService generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    DeferredTrafficTaskScope scope(runtime, generator);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+    auto ip = emit_station_ip();
+    runtime.loop();
+    TEST_ASSERT_TRUE(generator.has_live_worker());
+    TEST_ASSERT_EQUAL(ip.ip_info.gw.addr, generator.target_addr_);
+    const auto calibration = runtime.get_snapshot().calibration_id;
+
+    runtime.hold_pending_traffic_restart(true);
+    ip.ip_info.gw.addr = g_esp_netif_mock.gw_addr = 0x0201A8C0U;
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+    runtime.loop();
+    TEST_ASSERT_FALSE(generator.has_live_worker());
+    TEST_ASSERT_FALSE(runtime.traffic_allows_radio_work());
+    run_pending_traffic_task();
+    runtime.loop();
+    TEST_ASSERT_TRUE(runtime.traffic_allows_radio_work());
+    // A newer lease can arrive after the old sender exits but before the hold clears.
+    ip.ip_info.gw.addr = g_esp_netif_mock.gw_addr = 0x0301A8C0U;
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+    runtime.loop();
+    if (mode == TrafficGeneratorMode::DNS_TCP) {
+      TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::PING));
+    }
+    TEST_ASSERT_FALSE(generator.has_live_worker());
+    TEST_ASSERT_EQUAL(calibration, runtime.get_snapshot().calibration_id);
+    runtime.hold_pending_traffic_restart(false);
+    runtime.loop();
+    TEST_ASSERT_TRUE(generator.has_live_worker());
+    TEST_ASSERT_EQUAL(2U, g_freertos_task_mock.create_calls);
+    TEST_ASSERT_EQUAL(ip.ip_info.gw.addr, generator.target_addr_);
+    TEST_ASSERT_EQUAL(ip.ip_info.gw.addr, runtime.csi_pipeline_.traffic_filter_.internal_target_ip_addr);
+    TEST_ASSERT_EQUAL(calibration + 1U, runtime.get_snapshot().calibration_id);
+    TEST_ASSERT_TRUE(runtime.is_calibrating());
+    TEST_ASSERT_TRUE(runtime.csi_receive_path_check_pending_);
+  }
+}
+
+void test_runtime_gateway_renewal_preserves_raw_collection_and_independent_sources(void) {
+  for (const auto mode : {TrafficGeneratorMode::PING, TrafficGeneratorMode::EXTERNAL_HOST,
+                          TrafficGeneratorMode::WIFI_RAW}) {
+    if (!runtime_traffic_generator_mode_supported(mode)) continue;
+    g_esp_netif_mock.ip_addr = 0U;
+    RuntimeConfig config;
+    config.traffic_generator_mode = mode;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    TEST_ASSERT_TRUE(runtime.setup());
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+    auto ip = emit_station_ip();
+    runtime.loop();
+    runtime.capabilities_.supports_raw_csi = true;
+    TEST_ASSERT_TRUE(runtime.start_raw_collection(&accept_raw_packet, nullptr));
+    const auto stops = generator.stop_calls;
+    const auto ingress_stops = ingress.stop_calls;
+    runtime.hold_pending_traffic_restart(true);
+    ip.ip_info.gw.addr = g_esp_netif_mock.gw_addr = 0x0201A8C0U;
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+    runtime.loop();
+    TEST_ASSERT_EQUAL(mode != TrafficGeneratorMode::PING, runtime.csi_traffic_service_.source_is_active());
+    ip.ip_info.gw.addr = g_esp_netif_mock.gw_addr = 0x0301A8C0U;
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+    runtime.hold_pending_traffic_restart(false);
+    runtime.loop();
+    TEST_ASSERT_TRUE(runtime.csi_pipeline_.raw_capture_active());
+    TEST_ASSERT_FALSE(runtime.is_calibrating());
+    TEST_ASSERT_TRUE(runtime.csi_traffic_service_.source_is_active());
+    TEST_ASSERT_EQUAL(ingress_stops, ingress.stop_calls);
+    TEST_ASSERT_EQUAL(stops + (mode == TrafficGeneratorMode::PING ? 1U : 0U), generator.stop_calls);
+    if (mode == TrafficGeneratorMode::PING) TEST_ASSERT_EQUAL(ip.ip_info.gw.addr, generator.gateway_addr);
+    runtime.shutdown();
+  }
+}
+
 void test_runtime_traffic_destination_tracks_config_across_restarts_and_gateway_changes(void) {
   for (const char *target : {"", "192.168.1.53"}) {
     nvs_mock_reset();
@@ -3332,6 +3598,13 @@ void test_runtime_traffic_destination_tracks_config_across_restarts_and_gateway_
       TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(mode));
       TEST_ASSERT_EQUAL(expected, generator.gateway_addr);
       TEST_ASSERT_EQUAL(expected, runtime.csi_pipeline_.traffic_filter_.internal_target_ip_addr);
+      const auto starts = generator.start_calls;
+      ip_info.gw.addr += 0x01000000U;
+      runtime.on_wifi_connected_(ip_info);
+      const uint32_t renewed = target[0] == '\0' ? ip_info.gw.addr : expected;
+      TEST_ASSERT_EQUAL(starts + (renewed == expected ? 0U : 1U), generator.start_calls);
+      TEST_ASSERT_EQUAL(renewed, generator.gateway_addr);
+      TEST_ASSERT_EQUAL(renewed, runtime.csi_pipeline_.traffic_filter_.internal_target_ip_addr);
     }
     runtime.shutdown();
   }
@@ -3500,9 +3773,14 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_calibration_id_wrap_skips_the_uninitialized_value);
   RUN_TEST(test_traffic_source_target_support_applies_to_config_controls_persistence_and_discovery);
   RUN_TEST(test_runtime_traffic_destination_tracks_config_across_restarts_and_gateway_changes);
+  RUN_TEST(test_runtime_gateway_renewal_retargets_the_sender_after_a_held_stop);
+  RUN_TEST(test_runtime_gateway_renewal_preserves_raw_collection_and_independent_sources);
   RUN_TEST(test_runtime_motion_callback_includes_the_transition_score);
   RUN_TEST(test_runtime_motion_callback_uses_the_threshold_that_just_settled);
   RUN_TEST(test_runtime_two_packets_per_second_stay_ready_until_input_expires);
+  RUN_TEST(test_runtime_pending_sample_keeps_readiness_across_a_heartbeat_deadline);
+  RUN_TEST(test_runtime_one_packet_per_second_keeps_a_1500_ms_window_ready);
+  RUN_TEST(test_runtime_two_packets_per_second_with_jitter_stay_ready_between_callbacks);
   RUN_TEST(test_runtime_readiness_requires_valid_recent_csi_and_recovers_after_quality_gap);
   RUN_TEST(test_runtime_readiness_holds_brief_coverage_dips_and_drops_on_real_loss);
   RUN_TEST(test_duplicate_ip_overflow_preserves_external_raw_collection);
@@ -3544,6 +3822,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_default_threshold_follows_the_configured_detector);
   RUN_TEST(test_runtime_ignores_saved_controls_unless_persistence_is_enabled);
   RUN_TEST(test_runtime_rejects_invalid_or_unpersisted_controls_without_changing_config);
+  RUN_TEST(test_runtime_external_traffic_recovers_motion_after_ping_start_fails);
   RUN_TEST(test_runtime_restores_internal_traffic_when_external_source_cannot_start);
   RUN_TEST(test_runtime_detector_switch_updates_pipeline_threshold_and_calibration);
   RUN_TEST(test_runtime_detector_configuration_preserves_the_requested_threshold);

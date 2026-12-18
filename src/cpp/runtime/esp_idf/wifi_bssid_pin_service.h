@@ -161,6 +161,7 @@ class WifiBssidPinService {
   bool station_refresh_pending_{false};
   bool persist_on_success_{false};
   bool reconfigure_active_{false};
+  bool previous_link_unchanged_{false};
   bool pending_pin_loaded_{false};
 };
 

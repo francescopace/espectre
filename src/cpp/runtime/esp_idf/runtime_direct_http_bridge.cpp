@@ -166,7 +166,20 @@ void RuntimeDirectHttpBridge::loop() {
       // Refresh link readiness only while discovery is active. Even the cheap
       // netif query may contend with the Wi-Fi task on single-core targets and
       // must not run in every frontend loop.
-      config_.peer_discovery->set_wifi_ready(read_direct_wifi_connected());
+      const bool wifi_ready = read_direct_wifi_connected();
+      config_.peer_discovery->set_wifi_ready(wifi_ready);
+      if (!wifi_ready && pending_peer_request_) {
+        EspectreDeviceConfig device;
+        device.device_id = config_.device_id;
+        EspectreCommand command;
+        command.command_id = std::move(pending_peer_request_->command_id);
+        command.command = "devices";
+        (void) service_->complete_deferred_response(
+            pending_peer_request_->token,
+            espectre_command_result_payload(device, command, false, "unavailable",
+                                            "Wi-Fi disconnected during peer discovery"));
+        pending_peer_request_.reset();
+      }
       config_.peer_discovery->loop();
     }
   }
@@ -176,6 +189,7 @@ void RuntimeDirectHttpBridge::loop() {
 void RuntimeDirectHttpBridge::shutdown() {
   raw_session_controller_.detach();
   if (config_.peer_discovery != nullptr) config_.peer_discovery->shutdown();
+  pending_peer_request_.reset();
   if (service_ != nullptr) {
     service_->shutdown();
   }
@@ -205,6 +219,7 @@ RuntimeControlSink RuntimeDirectHttpBridge::runtime_sink_() {
   };
   sink.recalibrate = [this](std::string *) { return runtime_->trigger_recalibration(); };
   sink.sensing_enabled = [this](bool enabled, std::string *message) {
+    if (config_.sensing_enabled_setter) return config_.sensing_enabled_setter(enabled, message);
     runtime_->set_services_armed(enabled);
     const bool applied = runtime_->services_armed() == enabled;
     if (!applied && message != nullptr) {
@@ -501,7 +516,8 @@ IDirectHttpService::DeferredRequestResult RuntimeDirectHttpBridge::handle_deferr
   config_.peer_discovery->set_wifi_ready(read_direct_wifi_connected());
   const bool started = config_.peer_discovery->start(
       [this, request_token](const PeerDiscoverySnapshot &snapshot) {
-        if (service_ == nullptr) return;
+        if (!pending_peer_request_ || pending_peer_request_->token != request_token) return;
+        pending_peer_request_.reset();
         (void) service_->complete_deferred_response(
             request_token,
             peer_discovery_snapshot_json(snapshot));
@@ -511,6 +527,7 @@ IDirectHttpService::DeferredRequestResult RuntimeDirectHttpBridge::handle_deferr
                                                    "peer discovery could not be started"),
             {}};
   }
+  pending_peer_request_ = PendingPeerRequest{request_token, std::move(command.command_id)};
   return {true, {}, {}};
 }
 
@@ -838,7 +855,10 @@ std::string RuntimeDirectHttpBridge::health_payload_() const {
 }
 
 std::string RuntimeDirectHttpBridge::sensing_payload_() const {
-  return runtime_sensing_payload(*runtime_);
+  if (guest_ || !config_.sensing_enabled_getter) return runtime_sensing_payload(*runtime_);
+  return espectre_sensing_payload(runtime_->effective_config(), runtime_->snapshot(), config_.sensing_enabled_getter(),
+                                  runtime_->operation_state() == RuntimeOperationState::RAW_COLLECTION,
+                                  runtime_->capabilities().supports_csi_sample_spacing);
 }
 
 std::string RuntimeDirectHttpBridge::wifi_payload_() const {
@@ -921,12 +941,15 @@ void RuntimeDirectHttpBridge::refresh_peer_candidate_() {
   if (config_.peer_discovery == nullptr) return;
   const std::string device_id = format_espectre_device_id(config_.device_id);
   const std::string device_label = device_label_();
-  const std::string display_name = device_label.empty() ? config_.device_name : device_label;
+  // ESPHome's friendly name can exceed the DNS instance or discovery display name limit.
+  constexpr size_t kMaxLabelBytes = 63U;
+  const bool use_label = !device_label.empty() && device_label.size() <= kMaxLabelBytes;
+  const bool fits_instance = use_label && device_label.size() + 1U + device_id.size() <= kMaxLabelBytes;
   PeerDiscoveryCandidate local;
-  local.instance = device_label.empty() ? "ESPectre " + device_id : device_label + " " + device_id;
+  local.instance = fits_instance ? device_label + " " + device_id : "ESPectre " + device_id;
   local.hostname = config_.hostname;
   local.device_id = device_id;
-  local.name = display_name;
+  local.name = use_label ? device_label : config_.device_name;
   local.frontend = config_.frontend;
   local.txt_version = ESPECTRE_DNS_SD_TXT_SCHEMA_VERSION;
   local.protocol_version = ESPECTRE_PROTOCOL_VERSION;
