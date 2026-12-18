@@ -11,6 +11,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -1349,6 +1350,289 @@ def test_esphome_build_json_reports_the_cli_owned_artifact(
     metadata = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert metadata["artifact"] == str(artifact.resolve())
     assert metadata["frontend"] == "esphome"
+
+
+@pytest.mark.parametrize("source", ["firmware_bin_path", "build_path", "config_root"])
+def test_esphome_json_and_serial_flash_use_the_selected_c6_profile(
+    monkeypatch, tmp_path: Path, capsys, source: str,
+) -> None:
+    config = tmp_path / "espectre-xiao.yaml"
+    config.write_text("esphome:\n  name: espectre-xiao\n", encoding="utf-8")
+    root = tmp_path / ".esphome" / "build"
+    xiao = root / "espectre-xiao" / "espectre-xiao" / "build" / "espectre-xiao.bin"
+    standard = root / "espectre-c6" / "espectre" / "build" / "espectre.bin"
+    for path, data in [(xiao, b"xiao"), (standard, b"standard")]:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+    if source != "config_root":
+        storage = tmp_path / ".esphome" / "storage" / f"{config.name}.json"
+        storage.parent.mkdir()
+        metadata = {"build_path": str(xiao.parent.parent), "name": "espectre-xiao"}
+        if source == "firmware_bin_path":
+            metadata = {"firmware_bin_path": str(xiao)}
+        storage.write_text(json.dumps(metadata), encoding="utf-8")
+        # A previous node name can leave more than one build under this YAML.
+        stale = root / "espectre-xiao" / "old" / "build" / "old.bin"
+        stale.parent.mkdir(parents=True)
+        stale.write_bytes(b"old")
+
+    flash = MagicMock()
+    monkeypatch.setattr(esphome, "flash_prebuilt_idf_build", flash)
+    monkeypatch.setattr(esphome, "resolve_serial_port", lambda port, **kwargs: port)
+    monkeypatch.setattr(esphome.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", "3.2.3")
+    args = argparse.Namespace(chip="c6", config=str(config), esphome_command="build", json=True)
+    esphome.run_esphome_command(args)
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["artifact"] == str(xiao.resolve())
+    assert report["firmware_sha256"] == hashlib.sha256(b"xiao").hexdigest()
+
+    args.esphome_command = "flash"
+    args.device = "/dev/cu.usb"
+    esphome.run_esphome_command(args)
+    flash.assert_called_once_with(xiao.parent, args.device, "esp32c6", chip="c6", erase=False)
+
+
+@pytest.mark.parametrize("source", ["direct", "substitution", "include", "package-substitution"])
+def test_esphome_prebuilt_image_does_not_require_unrelated_config_inputs(tmp_path: Path, source: str) -> None:
+    config = tmp_path / "xiao.yaml"
+    node = "esphome:\n  name: xiao\n"
+    wifi = "substitutions:\n  wifi_ssid: !secret wifi_ssid\nwifi:\n  ssid: ${wifi_ssid}\n"
+    package = "packages:\n  base: !include base.yaml\n"
+    if source == "direct":
+        config.write_text(node + "wifi:\n  ssid: !secret wifi_ssid\n" + package, encoding="utf-8")
+    elif source == "substitution":
+        config.write_text(node + wifi, encoding="utf-8")
+    elif source == "include":
+        config.write_text(node + "substitutions:\n  wifi_ssid: !include missing.yaml\n", encoding="utf-8")
+    else:
+        (tmp_path / "base.yaml").write_text(node, encoding="utf-8")
+        config.write_text(package + wifi, encoding="utf-8")
+    data = tmp_path / ".esphome"
+    image = data / "build-by-config" / config.name / "xiao" / "build" / "xiao.bin"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"xiao")
+    storage = data / "storage"
+    storage.mkdir()
+    (storage / "other.yaml.json").write_text("{", encoding="utf-8")
+    (storage / "xiao.yaml.json").write_text(json.dumps({"firmware_bin_path": str(image)}), encoding="utf-8")
+    assert esphome.resolve_esphome_build_artifact(config) == image
+
+
+@pytest.mark.parametrize("source", [
+    "relative", "absolute", "include", "package-name", "package-path", "package-both", "package-substitution",
+    "package-internal-substitution",
+])
+def test_esphome_json_and_serial_flash_honor_explicit_build_path(
+    monkeypatch, tmp_path: Path, capsys, caplog, source: str,
+) -> None:
+    config = tmp_path / "room.yaml"
+    data = tmp_path / ".esphome"
+    build_path = tmp_path / "output" if source == "absolute" else Path("custom-room")
+    if source == "include":
+        config.write_text("substitutions:\n  room: room\nesphome: !include node.yaml\n", encoding="utf-8")
+        (tmp_path / "node.yaml").write_text("name: espectre\nbuild_path: custom-${room}\n", encoding="utf-8")
+    elif source.startswith("package-"):
+        package, local = {
+            "package-name": ("esphome:\n  name: espectre\n", "esphome:\n  build_path: custom-room\n"),
+            "package-path": ("esphome:\n  build_path: custom-room\n", "esphome:\n  name: espectre\n"),
+            "package-both": ("esphome:\n  name: espectre\n  build_path: custom-room\n", ""),
+            "package-substitution": (
+                "substitutions:\n  room: room\n",
+                "esphome:\n  name: espectre\n  build_path: custom-${room}\n",
+            ),
+            "package-internal-substitution": (
+                "substitutions:\n  room: room\nesphome:\n  name: espectre\n  build_path: custom-${room}\n",
+                "",
+            ),
+        }[source]
+        (tmp_path / "base.yaml").write_text(package + "wifi:\n  ssid: !secret wifi_ssid\n", encoding="utf-8")
+        config.write_text(f"packages:\n  base: !include base.yaml\n{local}api: !include api.yaml\n", encoding="utf-8")
+    else:
+        config.write_text(f"esphome:\n  name: espectre\n  build_path: {build_path}\n", encoding="utf-8")
+    image = data / build_path / "build" / "espectre.bin"
+    stale = data / "build-by-config" / config.name / "espectre" / "build" / "espectre.bin"
+    for path, content in ((image, b"current"), (stale, b"old")):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(content)
+    storage = data / "storage" / f"{config.name}.json"
+    storage.parent.mkdir()
+    metadata = {"name": "espectre", "build_path": str(image.parents[1])}
+    if source != "absolute":
+        metadata["firmware_bin_path"] = str(image)
+    storage.write_text(json.dumps(metadata), encoding="utf-8")
+
+    flash = MagicMock()
+    monkeypatch.setattr(esphome, "flash_prebuilt_idf_build", flash)
+    monkeypatch.setattr(esphome, "resolve_serial_port", lambda port, **kwargs: port)
+    monkeypatch.setattr(esphome.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", "3.2.3")
+    args = argparse.Namespace(chip="s3", config=str(config), esphome_command="build", json=True)
+    esphome.run_esphome_command(args)
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["artifact"] == str(image.resolve())
+    assert report["firmware_sha256"] == hashlib.sha256(b"current").hexdigest()
+
+    args.esphome_command = "flash"
+    args.device = "/dev/cu.usb"
+    esphome.run_esphome_command(args)
+    flash.assert_called_once_with(image.parent, args.device, "esp32s3", chip="s3", erase=False)
+    assert not [record for record in caplog.records if record.name == "esphome.components.substitutions"]
+
+
+@pytest.mark.parametrize("state", ["stale", "package-stale", "missing", "foreign", "renamed", "undeclared"])
+def test_esphome_explicit_build_path_rejects_unverified_artifacts(tmp_path: Path, state: str) -> None:
+    config = tmp_path / "room.yaml"
+    data = tmp_path / ".esphome"
+    override = "" if state == "undeclared" else "  build_path: custom-room\n"
+    config.write_text(f"esphome:\n  name: espectre\n{override}", encoding="utf-8")
+    if state == "package-stale":
+        config.write_text("packages:\n  base: !include base.yaml\nwifi:\n  ssid: !secret wifi_ssid\n", encoding="utf-8")
+        (tmp_path / "base.yaml").write_text("esphome:\n  name: espectre\n  build_path: custom-room\n", encoding="utf-8")
+    stale = data / "build-by-config" / config.name / "espectre" / "build" / "espectre.bin"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+    name = "old" if state == "renamed" else "espectre"
+    directory = "other" if state == "foreign" else "custom-room"
+    image = data / directory / "build" / f"{name}.bin"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"other")
+    storage = data / "storage" / f"{config.name}.json"
+    storage.parent.mkdir()
+    if state in ("stale", "package-stale"):
+        image = stale
+    metadata = {"name": name, "build_path": str(image.parents[1]), "firmware_bin_path": str(image)}
+    if state != "missing":
+        storage.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        esphome.resolve_esphome_build_artifact(config)
+
+
+@pytest.mark.parametrize("first_metadata", [False, True])
+@pytest.mark.parametrize("other", ["room.yml", "studio.yaml"])
+def test_esphome_explicit_build_path_cannot_claim_a_sibling_build(
+    tmp_path: Path, first_metadata: bool, other: str,
+) -> None:
+    config = tmp_path / "room.yaml"
+    sibling = tmp_path / other
+    config.write_text("esphome:\n  name: espectre\n", encoding="utf-8")
+    sibling.write_text("esphome:\n  name: espectre\n  build_path: build-by-config/room.yaml/espectre\n", encoding="utf-8")
+    image = tmp_path / ".esphome" / "build-by-config" / config.name / "espectre" / "build" / "espectre.bin"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"shared")
+    storage = tmp_path / ".esphome" / "storage"
+    storage.mkdir()
+    (storage / f"{sibling.name}.json").write_text(json.dumps({"firmware_bin_path": str(image)}), encoding="utf-8")
+    if first_metadata:
+        metadata = {"name": "espectre", "build_path": str(image.parents[1])}
+        (storage / f"{config.name}.json").write_text(json.dumps(metadata), encoding="utf-8")
+        with pytest.raises(FileNotFoundError):
+            esphome.resolve_esphome_build_artifact(sibling)
+    with pytest.raises(FileNotFoundError):
+        esphome.resolve_esphome_build_artifact(config)
+
+
+@pytest.mark.parametrize("first", ["room.yaml", "room.yml"])
+@pytest.mark.parametrize("node", ["espectre", "living-room"])
+def test_esphome_same_stem_builds_stay_separate(monkeypatch, tmp_path: Path, capsys, first: str, node: str) -> None:
+    configs = [tmp_path / first, tmp_path / ("room.yml" if first == "room.yaml" else "room.yaml")]
+    images = {}
+
+    def compile_config(command, *, check, env):
+        config = Path(command[-1])
+        image = Path(env["ESPHOME_BUILD_PATH"]) / node / "build" / f"{node}.bin"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(config.name.encode())
+        images[config] = image
+
+    flash = MagicMock()
+    monkeypatch.setattr(esphome, "flash_prebuilt_idf_build", flash)
+    monkeypatch.setattr(esphome, "resolve_serial_port", lambda port, **kwargs: port)
+    monkeypatch.setattr(esphome.subprocess, "run", compile_config)
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", "3.2.3")
+    for config in configs:
+        config.write_text(f"esphome:\n  name: {node}\n", encoding="utf-8")
+        args = argparse.Namespace(chip="c6", config=str(config), esphome_command="build", json=True)
+        esphome.run_esphome_command(args)
+        report = json.loads(capsys.readouterr().out.splitlines()[-1])
+        assert report["artifact"] == str(images[config].resolve())
+
+    for config in configs:
+        assert images[config].read_bytes() == config.name.encode()
+        args = argparse.Namespace(chip="c6", config=str(config), esphome_command="flash", device="/dev/cu.usb")
+        esphome.run_esphome_command(args)
+        flash.assert_called_with(images[config].parent, args.device, "esp32c6", chip="c6", erase=False)
+
+
+@pytest.mark.parametrize("source", ["missing", "firmware_bin_path", "build_path", "removed_sibling"])
+def test_esphome_rejects_shared_legacy_output(monkeypatch, tmp_path: Path, source: str) -> None:
+    config = tmp_path / "room.yaml"
+    sibling = tmp_path / "room.yml"
+    for path in (config, sibling):
+        path.write_text("esphome:\n  name: sensor\n", encoding="utf-8")
+    image = tmp_path / ".esphome" / "build" / "room" / "sensor" / "build" / "sensor.bin"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"other config")
+    storage = tmp_path / ".esphome" / "storage"
+    storage.mkdir()
+    if source != "missing":
+        metadata = {"name": "sensor", "build_path": str(image.parent.parent)}
+        if source == "firmware_bin_path":
+            metadata = {"firmware_bin_path": str(image)}
+        (storage / f"{config.name}.json").write_text(json.dumps(metadata), encoding="utf-8")
+        if source == "removed_sibling":
+            (storage / f"{sibling.name}.json").write_text(json.dumps(metadata), encoding="utf-8")
+            sibling.unlink()
+
+    flash = MagicMock()
+    monkeypatch.setattr(esphome, "flash_prebuilt_idf_build", flash)
+    monkeypatch.setattr(esphome, "resolve_serial_port", lambda port, **kwargs: port)
+    monkeypatch.setattr(esphome.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", "3.2.3")
+    for action, device in [("build", None), ("flash", "/dev/cu.usb")]:
+        args = argparse.Namespace(chip="c6", config=str(config), esphome_command=action, device=device, json=True)
+        with pytest.raises(SystemExit) as exc:
+            esphome.run_esphome_command(args)
+        assert exc.value.code == 1
+    flash.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["missing", "ambiguous", "stale", "wrong_name", "wrong_path"])
+def test_esphome_json_and_serial_flash_refuse_an_unidentified_image(
+    monkeypatch, tmp_path: Path, state: str,
+) -> None:
+    config = tmp_path / "espectre-xiao.yaml"
+    config.write_text("esphome:\n  name: espectre-xiao\n", encoding="utf-8")
+    root = tmp_path / ".esphome" / "build"
+    standard = root / "espectre" / "build" / "espectre.bin"
+    standard.parent.mkdir(parents=True)
+    standard.write_bytes(b"standard")
+    if state == "ambiguous":
+        for name in ("old", "new"):
+            image = root / config.stem / name / "build" / f"{name}.bin"
+            image.parent.mkdir(parents=True)
+            image.write_bytes(name.encode())
+    if state in {"stale", "wrong_name", "wrong_path"}:
+        storage = tmp_path / ".esphome" / "storage" / f"{config.name}.json"
+        storage.parent.mkdir()
+        metadata = {
+            "stale": {"firmware_bin_path": str(root / "missing.bin")},
+            "wrong_name": {"firmware_bin_path": str(standard), "name": "espectre-xiao"},
+            "wrong_path": {"firmware_bin_path": str(standard), "build_path": str(root / config.stem)},
+        }
+        storage.write_text(json.dumps(metadata[state]), encoding="utf-8")
+
+    flash = MagicMock()
+    monkeypatch.setattr(esphome, "flash_prebuilt_idf_build", flash)
+    monkeypatch.setattr(esphome, "resolve_serial_port", lambda port, **kwargs: port)
+    monkeypatch.setattr(esphome.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", "3.2.3")
+    for action, device in [("build", None), ("flash", "/dev/cu.usb")]:
+        args = argparse.Namespace(chip="c6", config=str(config), esphome_command=action, device=device, json=True)
+        with pytest.raises(SystemExit) as exc:
+            esphome.run_esphome_command(args)
+        assert exc.value.code == 1
+    flash.assert_not_called()
 
 
 def test_idf_build_json_reports_the_selected_build_directory(tmp_path: Path, capsys) -> None:

@@ -135,6 +135,12 @@ Common flags are `--chip`, `--config`, and `--device`. By default, the CLI selec
 
 With `--config`, the CLI passes the same substitution to your YAML. It only affects files that use it. Check the component source and Wi-Fi settings before sharing the firmware. Credentials supplied through YAML or `!secret` can be embedded in the image.
 
+Use the same `--config` for `build` and serial `flash`. If the CLI cannot identify the image for that YAML, rebuild it before flashing. This also applies when two profiles target the same chip, such as the standard ESP32-C6 and XIAO ESP32-C6 examples.
+
+By default, custom profiles use separate directories under `.esphome/build-by-config/` keyed by the full filename. For example, `room.yaml` and `room.yml` can use the same node name. If an older image could belong to either profile, rebuild the selected file before flashing over serial. Run `./espectre esphome build --config room.yaml --json` to build that profile and print the image path.
+
+If you set `esphome.build_path` in your YAML, give each profile its own directory. ESPHome resolves relative paths under `.esphome/` by default. For `build --json` and serial `flash`, the CLI resolves the directory and node name from the selected profile and its local packages, then checks them against the build metadata. It refuses to use an image shared by multiple profiles.
+
 - `build --clean` runs `esphome clean` first; `--clean-all` runs `esphome clean-all`.
 - `flash --erase` erases all flash before a serial upload. It does not work over the network.
 - `flash --firmware <path>` uploads a prebuilt image instead of the last build: a factory image over serial, or an OTA image to a hostname or IP.
