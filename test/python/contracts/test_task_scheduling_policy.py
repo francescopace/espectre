@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Enforce ESPectre-owned FreeRTOS task-priority build policy."""
+"""Enforce ESPectre's FreeRTOS task priorities and startup checks."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+import pytest
 
 from tools.lib.repo_paths import repo_root
 
@@ -137,3 +139,16 @@ def test_task_creation_uses_policy_constants_without_chip_conditionals() -> None
     assert "CONFIG_IDF_TARGET_ESP32" not in direct
     assert "task_scheduling::kTrafficPriority" in traffic
     assert "kNativeLoopPriority, nullptr" in native
+
+
+@pytest.mark.parametrize("frontend", ["native", "matter"])
+def test_firmware_startup_requires_loop_task_creation(frontend: str) -> None:
+    # These entrypoints are built only by ESP-IDF. FreeRTOS can return a
+    # nonzero allocation error, so only pdPASS means the loop was started.
+    entrypoint = CPP_ROOT / "frontend" / frontend / "app" / "main" / "app_main.cpp"
+    source = entrypoint.read_text(encoding="utf-8")
+    assert re.search(
+        r"if\s*\(\s*xTaskCreate\(\s*espectre_loop_task\s*,[^;]+?\)\s*!=\s*pdPASS\s*\)"
+        r"\s*\{\s*ESP_LOGE\([^;]+;\s*return\s*;\s*\}\s*ESP_LOGI\(",
+        source,
+    )

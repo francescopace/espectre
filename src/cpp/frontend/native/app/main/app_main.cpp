@@ -460,8 +460,11 @@ extern "C" void app_main() {
 #endif
 
   ESP_ERROR_CHECK(g_wifi_manager.start());
-  xTaskCreate(espectre_loop_task, "espectre_native_loop", 8192, nullptr,
-              kNativeLoopPriority, nullptr);
+  if (xTaskCreate(espectre_loop_task, "espectre_native_loop", 8192, nullptr,
+                  kNativeLoopPriority, nullptr) != pdPASS) {
+    ESP_LOGE(TAG, "Failed to create the Native loop task");
+    return;
+  }
   ESP_LOGI(TAG, "ESPectre native firmware started (loop priority=%u)",
            static_cast<unsigned>(kNativeLoopPriority));
 }

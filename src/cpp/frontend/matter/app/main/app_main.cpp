@@ -682,7 +682,10 @@ extern "C" void app_main() {
   ESP_LOGI(TAG, "ESPectre Matter detector: %s", espectre::detection_algorithm_name(frontend.runtime_config().detection_algorithm));
   ESP_LOGI(TAG, "ESPectre runtime initialization deferred until Matter commissioning completes");
 
-  xTaskCreate(espectre_loop_task, "espectre_loop", 8192, nullptr, 5, nullptr);
+  if (xTaskCreate(espectre_loop_task, "espectre_loop", 8192, nullptr, 5, nullptr) != pdPASS) {
+    ESP_LOGE(TAG, "Failed to create the Matter loop task");
+    return;
+  }
 
   ESP_LOGI(TAG, "ESPectre Matter firmware started on endpoint %u", g_motion_endpoint_id);
 }
