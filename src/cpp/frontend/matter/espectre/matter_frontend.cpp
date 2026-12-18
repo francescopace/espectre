@@ -64,6 +64,7 @@ bool MatterFrontend::set_runtime_services_armed(bool armed) {
   operational_services_armed_ = armed;
   if (!armed) {
     wifi_reconfigure_quiesced_ = false;
+    wifi_reconfigure_paused_sensing_ = false;
     wifi_reconfigure_resume_pending_ = false;
     runtime_.set_services_armed(false);
     stop_direct_service_();
@@ -92,7 +93,9 @@ void MatterFrontend::prepare_for_wifi_reconfigure() {
   if (wifi_reconfigure_quiesced_) return;
   wifi_reconfigure_quiesced_ = true;
   wifi_reconfigure_resume_pending_ = false;
-  if (operational_services_armed_) runtime_.set_services_armed(false);
+  // Direct can stop sensing while Matter and HTTP remain operational.
+  wifi_reconfigure_paused_sensing_ = operational_services_armed_ && runtime_.services_armed();
+  if (wifi_reconfigure_paused_sensing_) runtime_.set_services_armed(false);
 }
 
 void MatterFrontend::resume_after_wifi_reconfigure() {
@@ -137,7 +140,7 @@ bool MatterFrontend::start_direct_service_() {
           RuntimeDirectHttpBridgeConfig{
               "matter",
               espectre_device_name(device_id, CONFIG_IDF_TARGET),
-              "",
+              matter_mdns_hostname(),
               frontend_firmware_version(),
               CONFIG_IDF_TARGET,
               device_id,
@@ -183,6 +186,7 @@ void MatterFrontend::sync_device_label() {
 void MatterFrontend::shutdown() {
   operational_services_armed_ = false;
   wifi_reconfigure_quiesced_ = false;
+  wifi_reconfigure_paused_sensing_ = false;
   wifi_reconfigure_resume_pending_ = false;
   stop_direct_service_();
   runtime_.shutdown();
@@ -196,7 +200,8 @@ void MatterFrontend::loop() {
   if (wifi_reconfigure_resume_pending_) {
     wifi_reconfigure_resume_pending_ = false;
     wifi_reconfigure_quiesced_ = false;
-    if (operational_services_armed_) runtime_.set_services_armed(true);
+    if (operational_services_armed_ && wifi_reconfigure_paused_sensing_) runtime_.set_services_armed(true);
+    wifi_reconfigure_paused_sensing_ = false;
   }
   drain_pending_runtime_events_();
   bindings_->flush_pending();

@@ -8,6 +8,7 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "test_harness.h"
+#include "esp_mac.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs.h"
@@ -28,6 +29,7 @@
 #include "matter_discovery_startup.h"
 #include "matter_surface.h"
 #include "matter_wifi_startup.h"
+#include "mdns.h"
 
 using namespace espectre;
 using espectre::direct_http_service_mock::MockDirectHttpService;
@@ -82,6 +84,8 @@ void assert_prestart_listener_detached() {
 
 void setUp(void) {
   nvs_mock_reset();
+  g_esp_mac_mock = {};
+  mdns_mock_reset();
   esp_event_mock_reset();
   g_freertos_fail_next_take = false;
   g_freertos_track_binary_semaphores = true;
@@ -94,6 +98,23 @@ void setUp(void) {
 }
 
 void tearDown(void) { g_freertos_track_binary_semaphores = false; }
+
+void test_matter_commissioned_boot_skips_grace_even_after_a_long_wifi_outage(void) {
+  std::optional<TickType_t> commissioned_at;
+  TEST_ASSERT_FALSE(matter_commissioning_grace_active(commissioned_at, 0x80000000U));
+  TEST_ASSERT_FALSE(matter_commissioning_grace_active(commissioned_at, UINT32_MAX));
+}
+
+void test_matter_commissioning_grace_expires_once_across_tick_wrap(void) {
+  constexpr TickType_t grace = pdMS_TO_TICKS(10000);
+  for (const TickType_t start : {0U, 0U - grace, UINT32_MAX}) {
+    std::optional<TickType_t> commissioned_at = start;
+    TEST_ASSERT_TRUE(matter_commissioning_grace_active(commissioned_at, start));
+    TEST_ASSERT_TRUE(matter_commissioning_grace_active(commissioned_at, start + grace - 1U));
+    TEST_ASSERT_FALSE(matter_commissioning_grace_active(commissioned_at, start + grace));
+    TEST_ASSERT_FALSE(matter_commissioning_grace_active(commissioned_at, start + grace + 0x80000000U));
+  }
+}
 
 void test_matter_wifi_prestart_leaves_an_unconfigured_station_to_commissioning(void) {
   TEST_ASSERT_EQUAL(ESP_OK, prestart_configured_matter_station(WifiBandPolicy::BAND_2G));
@@ -671,6 +692,32 @@ void test_matter_wifi_reports_the_saved_pin_and_blocks_raw_csi_until_rollback_fi
   TEST_ASSERT_TRUE(wifi_resource().find(R"("pinned_bssid":"")") != std::string::npos);
 }
 
+void test_matter_peer_discovery_includes_the_responder_without_network_answers(void) {
+  const uint8_t station_mac[6] = {0x02, 0x11, 0xaa, 0xbb, 0xcc, 0x01};
+  std::memcpy(g_esp_mac_mock.mac, station_mac, sizeof(station_mac));
+  RuntimeConfig config;
+  config.device_id = 0x0123456789abcdefULL;
+  MockMatterBindings bindings;
+  MockDirectHttpService direct;
+  MatterFrontend frontend(&bindings, 11, &direct);
+  frontend.set_runtime_config(config);
+  TEST_ASSERT_TRUE(frontend.setup());
+
+  const auto request = direct.emit_deferred_request(
+      42U, DirectRequest{"", "devices", "{}", "/espectre/v1/devices", "GET"});
+  TEST_ASSERT_TRUE(request.deferred);
+  g_mdns_mock.async_get_results_finished = true;
+  esp_timer_mock::advance(ESPECTRE_PEER_DISCOVERY_TIMEOUT_MS * 1000LL);
+  frontend.loop();
+
+  TEST_ASSERT_EQUAL(42U, direct_http_service_mock::state.last_completed_token);
+  const auto &response = direct_http_service_mock::state.last_deferred_response;
+  TEST_ASSERT_TRUE(response.find(R"("rejected_results":0)") != std::string::npos);
+  TEST_ASSERT_TRUE(response.find(R"("device_id":"0123456789abcdef")") != std::string::npos);
+  TEST_ASSERT_TRUE(response.find(R"("hostname":"0211AABBCC01")") != std::string::npos);
+  TEST_ASSERT_TRUE(response.find(R"("frontend":"matter")") != std::string::npos);
+}
+
 void test_matter_direct_exposes_common_wifi_and_node_label_capabilities(void) {
   RuntimeConfig config;
   config.device_id = 0x0123456789abcdefULL;
@@ -758,6 +805,169 @@ void test_matter_frontend_waits_for_stored_pin_before_first_operational_start(vo
   TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(true));
   TEST_ASSERT_TRUE(frontend.runtime_services_armed());
   TEST_ASSERT_TRUE(direct_http_service_mock::state.running);
+}
+
+static void check_late_matter_rollback(bool already_started, bool reject_rollback = false) {
+  esp_timer_mock::reset(0, 0);
+  WifiBssidPinStationState station{true, true, true, "MatterLab", "02:11:22:33:44:55"};
+  WifiBssidPinService pins;
+  MockMatterBindings bindings;
+  MockDirectHttpService direct;
+  MatterFrontend frontend(&bindings, 12, &direct);
+  WifiBssidPinServiceConfig config;
+  config.station_state_getter = [&]() { return station; };
+  int apply_calls = 0;
+  config.apply_callback = [&](const std::string &, std::string *, bool *) {
+    station.connected = station.has_ipv4 = false;
+    return ++apply_calls == 1 || !reject_rollback;
+  };
+  config.prepare_callback = [&]() { frontend.prepare_for_wifi_reconfigure(); };
+  config.resume_callback = [&]() { frontend.resume_after_wifi_reconfigure(); };
+  WifiBssidPinService before_reboot;
+  TEST_ASSERT_EQUAL(ESP_OK, before_reboot.setup(config));
+  TEST_ASSERT_TRUE(before_reboot.request_update(station.bssid, nullptr));
+  TEST_ASSERT_EQUAL(ESP_OK, pins.setup(config));
+  frontend.set_wifi_bssid_pin_service(pins);
+  TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(already_started));
+
+  // The station joined a different AP while the pinned one was offline.
+  station.bssid = "02:AA:BB:CC:DD:EE";
+  pins.notify_station_changed();
+  pins.loop();
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+  esp_timer_mock::advance(config.candidate_timeout_ms * 1000LL);
+  pins.loop();
+  if (!reject_rollback) {
+    esp_timer_mock::advance(config.candidate_timeout_ms * 1000LL);
+    pins.loop();
+  }
+  frontend.loop();
+  TEST_ASSERT_EQUAL(2, apply_calls);
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+  TEST_ASSERT_FALSE(pins.apply_pending());
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+  TEST_ASSERT_EQUAL(already_started, direct_http_service_mock::state.running);
+  if (!already_started) TEST_ASSERT_FALSE(frontend.set_runtime_services_armed(true));
+
+  station.bssid = pins.stored_bssid();
+  station.connected = station.has_ipv4 = true;
+  pins.notify_station_changed();
+  pins.loop();
+  frontend.loop();
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::ROLLED_BACK);
+  if (!already_started) {
+    TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+    TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(true));
+  }
+  TEST_ASSERT_TRUE(frontend.runtime_services_armed());
+  TEST_ASSERT_TRUE(direct_http_service_mock::state.running);
+  TEST_ASSERT_EQUAL(1, direct_http_service_mock::state.setup_calls);
+}
+
+void test_matter_frontend_resumes_after_late_rollback(void) { check_late_matter_rollback(true); }
+
+void test_matter_frontend_starts_after_late_rollback(void) { check_late_matter_rollback(false); }
+
+void test_matter_frontend_starts_when_the_stored_ap_returns_after_driver_failure(void) {
+  check_late_matter_rollback(false, true);
+}
+
+void test_matter_direct_can_verify_the_current_ap_after_driver_failure(void) {
+  esp_timer_mock::reset(0, 0);
+  WifiBssidPinStationState station{true, true, true, "MatterLab", "02:11:22:33:44:55"};
+  WifiBssidPinService pins;
+  MockMatterBindings bindings;
+  MockDirectHttpService direct;
+  MatterFrontend frontend(&bindings, 12, &direct);
+  WifiBssidPinServiceConfig config;
+  config.station_state_getter = [&]() { return station; };
+  int apply_calls = 0;
+  config.apply_callback = [&](const std::string &, std::string *, bool *) { return ++apply_calls == 1; };
+  config.prepare_callback = [&]() { frontend.prepare_for_wifi_reconfigure(); };
+  config.resume_callback = [&]() { frontend.resume_after_wifi_reconfigure(); };
+  TEST_ASSERT_EQUAL(ESP_OK, pins.setup(config));
+  frontend.set_wifi_bssid_pin_service(pins);
+  TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(true));
+  TEST_ASSERT_TRUE(pins.request_update(station.bssid, nullptr));
+  auto change = direct.emit_deferred_request(
+      1U, DirectRequest{"pin", "set_wifi_bssid", R"({"bssid":"02:AA:BB:CC:DD:EE"})"});
+  TEST_ASSERT_TRUE(static_cast<bool>(change.response_sent_callback));
+  change.response_sent_callback(true);
+  esp_timer_mock::advance(config.candidate_timeout_ms * 1000LL);
+  pins.loop();
+  pins.notify_station_changed();
+  pins.loop();
+  frontend.loop();
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::RECOVERY_REQUIRED);
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+  TEST_ASSERT_TRUE(direct_http_service_mock::state.running);
+
+  auto verify = direct.emit_deferred_request(
+      2U, DirectRequest{"verify", "set_wifi_bssid", R"({"bssid":"02:11:22:33:44:55"})"});
+  TEST_ASSERT_TRUE(static_cast<bool>(verify.response_sent_callback));
+  verify.response_sent_callback(true);
+  frontend.loop();
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::APPLIED);
+  TEST_ASSERT_TRUE(frontend.runtime_services_armed());
+  TEST_ASSERT_EQUAL(2, apply_calls);
+  TEST_ASSERT_EQUAL(1, direct_http_service_mock::state.setup_calls);
+}
+
+void test_matter_direct_stop_survives_pin_change_automatic_reapply_and_rollback(void) {
+  esp_timer_mock::reset(0, 0);
+  WifiBssidPinStationState station{true, true, true, "MatterLab", "02:11:22:33:44:55"};
+  WifiBssidPinService pins;
+  MockMatterBindings bindings;
+  MockDirectHttpService direct;
+  MatterFrontend frontend(&bindings, 12, &direct);
+  WifiBssidPinServiceConfig config;
+  config.station_state_getter = [&]() { return station; };
+  config.apply_callback = [&](const std::string &, std::string *, bool *) {
+    station.connected = station.has_ipv4 = false;
+    return true;
+  };
+  config.prepare_callback = [&]() { frontend.prepare_for_wifi_reconfigure(); };
+  config.resume_callback = [&]() { frontend.resume_after_wifi_reconfigure(); };
+  TEST_ASSERT_EQUAL(ESP_OK, pins.setup(config));
+  frontend.set_wifi_bssid_pin_service(pins);
+  TEST_ASSERT_TRUE(frontend.set_runtime_services_armed(true));
+  const auto stop = direct.emit_request(DirectRequest{"stop", "update_sensing", R"({"enabled":false})"});
+  TEST_ASSERT_TRUE(stop.find(R"("accepted":true)") != std::string::npos);
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+
+  auto reconnect = [&](const char *bssid) {
+    station.bssid = bssid;
+    station.connected = station.has_ipv4 = true;
+    pins.notify_station_changed();
+    pins.loop();
+    frontend.loop();
+  };
+  auto change = direct.emit_deferred_request(
+      1U, DirectRequest{"pin", "set_wifi_bssid", R"({"bssid":"02:AA:BB:CC:DD:EE"})"});
+  TEST_ASSERT_TRUE(static_cast<bool>(change.response_sent_callback));
+  change.response_sent_callback(true);
+  TEST_ASSERT_TRUE(pins.apply_pending());
+  reconnect("02:AA:BB:CC:DD:EE");
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::APPLIED);
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+
+  // Roaming away from the saved AP triggers automatic pin enforcement.
+  reconnect("02:11:22:33:44:55");
+  TEST_ASSERT_TRUE(pins.apply_pending());
+  reconnect("02:AA:BB:CC:DD:EE");
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::APPLIED);
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+
+  TEST_ASSERT_TRUE(pins.request_update("02:11:22:33:44:55", nullptr));
+  esp_timer_mock::advance(config.candidate_timeout_ms * 1000LL);
+  pins.loop();
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::ROLLING_BACK);
+  reconnect("02:AA:BB:CC:DD:EE");
+  TEST_ASSERT_TRUE(pins.apply_state() == WifiBssidPinApplyState::ROLLED_BACK);
+  TEST_ASSERT_FALSE(frontend.runtime_services_armed());
+  TEST_ASSERT_TRUE(direct_http_service_mock::state.running);
+  direct.emit_request(DirectRequest{"start", "update_sensing", R"({"enabled":true})"});
+  TEST_ASSERT_TRUE(frontend.runtime_services_armed());
 }
 
 void test_matter_frontend_quiesces_sensing_while_wifi_is_reconfigured(void) {
@@ -855,6 +1065,8 @@ int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
+  RUN_TEST(test_matter_commissioned_boot_skips_grace_even_after_a_long_wifi_outage);
+  RUN_TEST(test_matter_commissioning_grace_expires_once_across_tick_wrap);
   RUN_TEST(test_matter_wifi_prestart_leaves_an_unconfigured_station_to_commissioning);
   RUN_TEST(test_matter_wifi_prestart_leaves_association_and_credentials_to_matter);
   RUN_TEST(test_matter_wifi_prestart_waits_for_sta_start_before_configuring_the_radio);
@@ -884,8 +1096,14 @@ int main(int argc, char **argv) {
   RUN_TEST(test_matter_frontend_exposes_runtime_tuning_over_direct_http);
   RUN_TEST(test_matter_frontend_raw_session_uses_shared_controller_and_recovers);
   RUN_TEST(test_matter_wifi_reports_the_saved_pin_and_blocks_raw_csi_until_rollback_finishes);
+  RUN_TEST(test_matter_peer_discovery_includes_the_responder_without_network_answers);
   RUN_TEST(test_matter_direct_exposes_common_wifi_and_node_label_capabilities);
   RUN_TEST(test_matter_frontend_waits_for_stored_pin_before_first_operational_start);
+  RUN_TEST(test_matter_frontend_resumes_after_late_rollback);
+  RUN_TEST(test_matter_frontend_starts_after_late_rollback);
+  RUN_TEST(test_matter_frontend_starts_when_the_stored_ap_returns_after_driver_failure);
+  RUN_TEST(test_matter_direct_can_verify_the_current_ap_after_driver_failure);
+  RUN_TEST(test_matter_direct_stop_survives_pin_change_automatic_reapply_and_rollback);
   RUN_TEST(test_matter_frontend_quiesces_sensing_while_wifi_is_reconfigured);
   RUN_TEST(test_matter_station_reads_live_ipv4_without_waiting_for_an_ip_event);
   RUN_TEST(test_matter_station_rejects_ipv4_without_a_live_association_or_netif);

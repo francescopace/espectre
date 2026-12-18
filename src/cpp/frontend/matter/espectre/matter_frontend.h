@@ -82,6 +82,7 @@ class MatterFrontend : public IRuntimeListener {
   bool live_telemetry_enabled_{true};
   bool operational_services_armed_{true};
   bool wifi_reconfigure_quiesced_{false};
+  bool wifi_reconfigure_paused_sensing_{false};
   bool wifi_reconfigure_resume_pending_{false};
   std::string fallback_device_label_{};
 };

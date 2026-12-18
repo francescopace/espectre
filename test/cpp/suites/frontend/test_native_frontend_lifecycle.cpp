@@ -84,6 +84,76 @@ void test_native_frontend_defers_wifi_reconfigure_resume_until_after_runtime_loo
                     frontend_runtime_shim::state.set_services_armed_calls);
 }
 
+void test_native_frontend_wifi_scan_respects_latest_sensing_command(void) {
+  MockDirectHttpService direct;
+  MockMqttTransport mqtt;
+  NativeFrontend frontend(&mqtt, nullptr, &direct);
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000abcdeffedcbaULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  frontend.set_device_config(config);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Lab";
+  frontend.set_wifi_provisioning_info(wifi);
+  frontend.set_wifi_scan_callback([&](std::string *) {
+    frontend.prepare_for_wifi_reconfigure();
+    wifi.scan_pending = true;
+    frontend.set_wifi_provisioning_info(wifi);
+    return true;
+  });
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+
+  const auto start_scan = [&](const char *id) {
+    const auto response = direct.emit_request(DirectRequest{id, "scan_wifi", "{}"});
+    TEST_ASSERT_TRUE(response.find("\"accepted\":true") != std::string::npos);
+    TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  };
+  const auto finish_scan = [&]() {
+    frontend.resume_after_wifi_reconfigure();
+    wifi.scan_pending = false;
+    frontend.set_wifi_provisioning_info(wifi);
+  };
+  const auto set_sensing = [&](const char *id, bool enabled) {
+    const auto response = direct.emit_request(
+        DirectRequest{id, "update_sensing", enabled ? R"({"enabled":true})" : R"({"enabled":false})"});
+    TEST_ASSERT_TRUE(response.find("\"accepted\":true") != std::string::npos);
+    TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  };
+
+  start_scan("scan-1");
+  set_sensing("stop", false);
+  finish_scan();
+  frontend.loop();
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+
+  start_scan("scan-2");
+  set_sensing("start", true);
+  finish_scan();
+  frontend.loop();
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+
+  start_scan("scan-3");
+  mqtt.emit_command(R"({"command_id":"mqtt-stop","command":"update_sensing","enabled":false})");
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing("espectre/v1/devices/0000abcdeffedcba/commands/result",
+                                              "\"accepted\":true"));
+  finish_scan();
+  frontend.loop();
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+
+  start_scan("scan-4");
+  set_sensing("restart", true);
+  finish_scan();
+  set_sensing("cancel", false);
+  frontend.loop();
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+}
+
 void test_native_frontend_allows_sensing_when_mqtt_is_missing(void) {
   NativeFrontend frontend;
   NativeFrontend::WifiProvisioningInfo wifi;
@@ -105,6 +175,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_setup_fails_when_runtime_setup_fails);
   RUN_TEST(test_native_frontend_loop_and_shutdown_forward_to_runtime);
   RUN_TEST(test_native_frontend_defers_wifi_reconfigure_resume_until_after_runtime_loop);
+  RUN_TEST(test_native_frontend_wifi_scan_respects_latest_sensing_command);
   RUN_TEST(test_native_frontend_allows_sensing_when_mqtt_is_missing);
   return UNITY_END();
 }

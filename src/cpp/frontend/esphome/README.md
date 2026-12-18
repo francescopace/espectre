@@ -250,7 +250,7 @@ From ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `port` | `62587` | Port of the Direct API |
+| `port` | `62587` | Port of the Direct API. A custom port is advertised over DNS-SD. **Find devices** needs another device on the default port to start a search. |
 | `raw_csi` | `true` | Offer CSI collection |
 | `sdk` | SDK from the add-on checkout, if present | Set either `version` for an exact registry release or `path` for a local SDK. The minimum depends on the built-in component. |
 

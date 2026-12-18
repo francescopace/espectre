@@ -11,6 +11,7 @@
 
 #include "espectre_sdk.h"
 #include <cstdint>
+#include <esp_mac.h>
 #include <string>
 #include <string_view>
 
@@ -33,18 +34,28 @@ constexpr std::string_view matter_hardware_version_string(std::string_view targe
   return target;
 }
 
+inline std::string matter_mac_hex(const uint8_t (&mac)[6]) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string text;
+  for (uint8_t byte : mac) {
+    text.push_back(kHex[byte >> 4U]);
+    text.push_back(kHex[byte & 0x0FU]);
+  }
+  return text;
+}
+
+// Use the Matter station host label for both DNS-SD and the local /devices entry.
+inline std::string matter_mdns_hostname() {
+  uint8_t mac[6]{};
+  return esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK ? matter_mac_hex(mac) : std::string{};
+}
+
 /**
  * Basic Information serial number for builds without factory data: stable and
  * unique per chip, derived from the base MAC, and not secret.
  */
 inline std::string matter_serial_number_from_mac(const uint8_t (&mac)[6]) {
-  static constexpr char kHex[] = "0123456789ABCDEF";
-  std::string serial = "ESPECTRE-";
-  for (uint8_t byte : mac) {
-    serial.push_back(kHex[byte >> 4U]);
-    serial.push_back(kHex[byte & 0x0FU]);
-  }
-  return serial;
+  return "ESPECTRE-" + matter_mac_hex(mac);
 }
 
 }  // namespace espectre

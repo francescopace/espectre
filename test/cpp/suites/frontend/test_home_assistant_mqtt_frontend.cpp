@@ -481,6 +481,57 @@ void test_native_frontend_ha_sensing_switch_invalidates_and_restores_motion(void
   TEST_ASSERT_TRUE(has_mqtt_publish(movement, "0.1250"));
 }
 
+void test_native_frontend_restores_ha_idle_while_live_telemetry_keeps_the_queue_busy(void) {
+  auto &runtime = frontend_runtime_shim::state;
+  runtime.snapshot = make_ready_snapshot();
+  runtime.snapshot.motion_state = MotionState::IDLE;
+  MockMqttTransport mqtt;
+  EspectreDeviceConfig config;
+  config.device_id = 0x112233445566ULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  NativeFrontend frontend(&mqtt);
+  frontend.set_device_config(config);
+  TEST_ASSERT_TRUE(frontend.setup());
+  mqtt.emit_connection(true);
+  const std::string motion = espectre_topic(config, "ha/motion/state");
+  TEST_ASSERT_TRUE(has_mqtt_publish(motion, "OFF"));
+
+  runtime.snapshot.ready_to_publish = false;
+  runtime.apply_snapshot_on_next_loop = true;
+  frontend.loop();
+  TEST_ASSERT_TRUE(has_mqtt_publish(motion, "None"));
+
+  // Sensing returns without a motion edge, initially against a full queue.
+  mqtt_transport_mock::state.publishes.clear();
+  auto &queue = mqtt_transport_mock::state.diagnostics;
+  queue.queue_capacity = 16U;
+  queue.queued_publishes = queue.queue_capacity;
+  runtime.snapshot.ready_to_publish = true;
+  runtime.apply_snapshot_on_next_loop = true;
+  frontend.loop();
+  TEST_ASSERT_FALSE(has_mqtt_publish(motion));
+
+  // Retry retained health first. With seven publishes still queued, a full
+  // snapshot would leave no room for incoming command results.
+  queue.queued_publishes = 10U;
+  frontend.loop();
+  TEST_ASSERT_TRUE(has_mqtt_publish(espectre_topic(config, "health")));
+  queue.queued_publishes = 7U;
+  frontend.loop();
+  TEST_ASSERT_FALSE(has_mqtt_publish(motion));
+
+  // With telemetry every loop, a publish remains queued even after draining one.
+  queue.queued_publishes = 1U;
+  frontend.on_live_telemetry(runtime.snapshot);
+  frontend.loop();
+  TEST_ASSERT_TRUE(has_mqtt_publish(espectre_topic(config, "motion")));
+  TEST_ASSERT_TRUE(has_mqtt_publish(motion, "OFF"));
+  TEST_ASSERT_TRUE(has_mqtt_publish(espectre_topic(config, "ha/threshold/state")));
+  TEST_ASSERT_TRUE(queue.queued_publishes + 4U <= queue.queue_capacity);
+}
+
 void test_native_frontend_ha_entities_follow_esphome_cadences(void) {
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
   MockMqttTransport mqtt;
@@ -974,6 +1025,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_retries_the_complete_ha_snapshot_after_queue_backpressure);
   RUN_TEST(test_native_frontend_defers_initial_ha_state_until_sensing_is_ready);
   RUN_TEST(test_native_frontend_ha_sensing_switch_invalidates_and_restores_motion);
+  RUN_TEST(test_native_frontend_restores_ha_idle_while_live_telemetry_keeps_the_queue_busy);
   RUN_TEST(test_native_frontend_ha_entities_follow_esphome_cadences);
   RUN_TEST(test_native_frontend_ha_threshold_command_updates_runtime);
   RUN_TEST(test_native_frontend_ha_motion_hits_commands_update_runtime);

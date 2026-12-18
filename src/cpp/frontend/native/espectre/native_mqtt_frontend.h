@@ -8,6 +8,7 @@
 #pragma once
 
 #include "espectre_services_sdk.h"
+#include <bitset>
 #include <cstdint>
 #include <string>
 
@@ -33,18 +34,22 @@ class NativeMqttFrontend {
   void publish_capabilities();
   void publish_info();
   void publish_status(bool online);
-  void publish_config();
+  void publish_sensing();
+  void publish_wifi();
   void publish_ota_status(const EspectreOtaStatus &status);
   void publish_current_ota_status();
   void publish_command_result(const FrontendCommandResult &result);
   HomeAssistantMqttFrontend &home_assistant() { return home_assistant_; }
 
  private:
+  enum RetainedTopic { HEALTH, SENSING, CAPABILITIES, DEVICE, WIFI, OTA, TOPIC_COUNT };
+  void retry_retained_();
   void handle_command_(const std::string &payload);
 
   NativeFrontend &owner_;
   IMqttTransport *transport_{nullptr};
   HomeAssistantMqttFrontend home_assistant_;
+  std::bitset<TOPIC_COUNT> pending_retained_;
   bool connected_{false};
 };
 

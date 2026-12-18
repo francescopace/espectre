@@ -202,7 +202,14 @@ void HomeAssistantMqttFrontend::drain_pending_snapshot() {
     pending_discovery_index_ += 1U;
   }
 
-  if (!pending_state_ || transport_->diagnostics().queued_publishes != 0U) return;
+  if (!pending_state_) return;
+  // Live telemetry can keep the queue nonempty indefinitely. Allow the full
+  // snapshot while preserving one result per ESP-IDF inbound command slot.
+  constexpr size_t kMaxSnapshotPublishes = 9U;
+  constexpr size_t kCommandResultReserve = 4U;
+  const auto queue = transport_->diagnostics();
+  if (queue.queued_publishes != 0U &&
+      queue.queued_publishes + kMaxSnapshotPublishes + kCommandResultReserve > queue.queue_capacity) return;
 
   const RuntimeSnapshot &snapshot = owner_.runtime_.snapshot();
   if (!snapshot.ready_to_publish || !owner_.runtime_.services_armed() ||

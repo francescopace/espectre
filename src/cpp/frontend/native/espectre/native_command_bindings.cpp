@@ -219,10 +219,16 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
           if (message != nullptr) *message = "sensing is unavailable during OTA";
           return false;
         }
-        this->owner_.runtime_.set_services_armed(enabled);
+        const char *start_message = "sensing started";
+        if (this->owner_.wifi_reconfigure_quiesced_) {
+          this->owner_.wifi_reconfigure_sensing_requested_ = enabled;
+          start_message = "sensing start deferred until Wi-Fi is ready";
+        } else {
+          this->owner_.runtime_.set_services_armed(enabled);
+        }
         this->owner_.update_live_telemetry_enabled_();
         if (message != nullptr) {
-          *message = enabled ? "sensing started" : "sensing stopped";
+          *message = enabled ? start_message : "sensing stopped";
         }
         return true;
       },

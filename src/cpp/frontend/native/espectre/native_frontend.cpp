@@ -77,12 +77,19 @@ void NativeFrontend::set_device_config_change_callback(DeviceConfigChangeCallbac
 size_t NativeFrontend::direct_client_count() const { return direct_frontend_->client_count(); }
 
 void NativeFrontend::prepare_for_wifi_reconfigure() {
-  if (wifi_reconfigure_quiesced_ || !runtime_.services_armed()) {
+  if (wifi_reconfigure_quiesced_) {
     return;
   }
   wifi_reconfigure_quiesced_ = true;
   wifi_reconfigure_resume_pending_ = false;
-  runtime_.set_services_armed(false);
+  if (ota_frontend_quiesced_) {
+    wifi_reconfigure_sensing_requested_ = ota_services_were_armed_;
+    return;
+  }
+  wifi_reconfigure_sensing_requested_ = runtime_.services_armed();
+  if (wifi_reconfigure_sensing_requested_) {
+    runtime_.set_services_armed(false);
+  }
 }
 
 void NativeFrontend::resume_after_wifi_reconfigure() {
@@ -124,9 +131,10 @@ void NativeFrontend::loop() {
   if (wifi_reconfigure_resume_pending_) {
     wifi_reconfigure_resume_pending_ = false;
     wifi_reconfigure_quiesced_ = false;
-    if (!ota_frontend_quiesced_ && direct_frontend_->wifi_configured()) {
+    if (wifi_reconfigure_sensing_requested_ && !ota_frontend_quiesced_ && direct_frontend_->wifi_configured()) {
       runtime_.set_services_armed(true);
     }
+    wifi_reconfigure_sensing_requested_ = false;
   }
   drain_pending_runtime_events_();
   mqtt_frontend_->loop();
@@ -141,6 +149,7 @@ void NativeFrontend::shutdown() {
   sensing_publish_pending_ = false;
   wifi_reconfigure_resume_pending_ = false;
   wifi_reconfigure_quiesced_ = false;
+  wifi_reconfigure_sensing_requested_ = false;
   direct_frontend_->shutdown();
   direct_frontend_->shutdown_peer_discovery();
   update_live_telemetry_enabled_();
@@ -393,7 +402,9 @@ void NativeFrontend::prepare_for_ota_() {
     return;
   }
   ota_frontend_quiesced_ = true;
-  ota_services_were_armed_ = runtime_.services_armed();
+  // Wi-Fi may have paused sensing while still accepting changes to the requested state.
+  ota_services_were_armed_ =
+      wifi_reconfigure_quiesced_ ? wifi_reconfigure_sensing_requested_ : runtime_.services_armed();
   mqtt_frontend_->shutdown();
   direct_frontend_->shutdown();
   runtime_.quiesce();
@@ -404,7 +415,7 @@ void NativeFrontend::resume_after_ota_error_() {
     return;
   }
   ota_frontend_quiesced_ = false;
-  if (ota_services_were_armed_ && direct_frontend_->wifi_configured()) {
+  if (ota_services_were_armed_ && !wifi_reconfigure_quiesced_ && direct_frontend_->wifi_configured()) {
     runtime_.set_services_armed(true);
   }
   ota_services_were_armed_ = false;

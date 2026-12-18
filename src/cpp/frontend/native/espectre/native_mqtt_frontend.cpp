@@ -11,6 +11,7 @@
 
 #include <esp_log.h>
 
+#include <string_view>
 #include <utility>
 
 #include "native_direct_frontend.h"
@@ -31,6 +32,7 @@ NativeMqttFrontend::NativeMqttFrontend(NativeFrontend &owner, IMqttTransport *tr
 void NativeMqttFrontend::setup() {
   const bool was_connected = connected_;
   connected_ = false;
+  pending_retained_.reset();
   home_assistant_.set_online(false);
   if (was_connected) {
     owner_.update_live_telemetry_enabled_();
@@ -39,13 +41,15 @@ void NativeMqttFrontend::setup() {
       transport_, owner_.device_config_, [this](const std::string &payload) { this->handle_command_(payload); },
       [this](bool connected) {
         this->connected_ = connected;
+        this->pending_retained_.reset();
         this->home_assistant_.set_online(connected);
         this->owner_.update_live_telemetry_enabled_();
         if (connected) {
+          this->publish_status(true);
+          this->publish_sensing();
           this->publish_capabilities();
           this->publish_info();
-          this->publish_status(true);
-          this->publish_config();
+          this->publish_wifi();
           this->publish_current_ota_status();
           this->home_assistant_.setup();
           this->home_assistant_.schedule_discovery();
@@ -57,12 +61,14 @@ void NativeMqttFrontend::setup() {
 void NativeMqttFrontend::loop() {
   if (transport_ != nullptr) {
     transport_->loop();
+    retry_retained_();
     home_assistant_.drain_pending_snapshot();
   }
 }
 
 void NativeMqttFrontend::shutdown() {
   connected_ = false;
+  pending_retained_.reset();
   home_assistant_.set_online(false);
   owner_.update_live_telemetry_enabled_();
   if (transport_ != nullptr) {
@@ -75,7 +81,33 @@ MqttTransportDiagnostics NativeMqttFrontend::diagnostics() const {
 }
 
 bool NativeMqttFrontend::publish_message(const char *suffix, const std::string &payload, bool retain) {
-  return publish_frontend_mqtt_message(transport_, suffix, payload, retain);
+  const bool queued = publish_frontend_mqtt_message(transport_, suffix, payload, retain);
+  if (retain && connected_ && suffix != nullptr) {
+    const std::string_view topic(suffix);
+    if (topic == "health") pending_retained_[HEALTH] = !queued;
+    else if (topic == "sensing") pending_retained_[SENSING] = !queued;
+    else if (topic == "capabilities") pending_retained_[CAPABILITIES] = !queued;
+    else if (topic == "device") pending_retained_[DEVICE] = !queued;
+    else if (topic == "wifi") pending_retained_[WIFI] = !queued;
+    else if (topic == "ota") pending_retained_[OTA] = !queued;
+  }
+  return queued;
+}
+
+void NativeMqttFrontend::retry_retained_() {
+  // Rebuild only rejected topics, using the latest state before discovery takes the next slot.
+  while (pending_retained_.any() && transport_->connected()) {
+    const auto queue = transport_->diagnostics();
+    if (queue.queue_capacity > 0U && queue.queued_publishes >= queue.queue_capacity) return;
+    const auto pending = pending_retained_;
+    if (pending[HEALTH]) publish_status(true);
+    else if (pending[SENSING]) publish_sensing();
+    else if (pending[CAPABILITIES]) publish_capabilities();
+    else if (pending[DEVICE]) publish_info();
+    else if (pending[WIFI]) publish_wifi();
+    else if (pending[OTA]) publish_current_ota_status();
+    if (pending == pending_retained_) return;
+  }
 }
 
 void NativeMqttFrontend::handle_command_(const std::string &payload) {
@@ -98,32 +130,30 @@ void NativeMqttFrontend::handle_command_(const std::string &payload) {
 
 void NativeMqttFrontend::publish_capabilities() {
   const EspectreDeviceInfo info = owner_.mqtt_protocol_device_info_();
-  (void)publish_frontend_mqtt_message(
-      transport_, "capabilities",
+  (void)publish_message(
+      "capabilities",
       espectre_capabilities_payload(owner_.device_config_, info, owner_.command_capability_profile_(false)), true);
 }
 
 void NativeMqttFrontend::publish_info() {
   const EspectreDeviceInfo info = owner_.mqtt_protocol_device_info_();
-  (void)publish_frontend_mqtt_message(transport_, "device",
-                                      espectre_device_payload(owner_.device_config_, info), true);
+  (void)publish_message("device", espectre_device_payload(owner_.device_config_, info), true);
 }
 
 void NativeMqttFrontend::publish_status(bool online) {
-  (void)publish_frontend_mqtt_message(transport_, "health",
-                                      owner_.direct_frontend_->health_payload(online), true);
+  (void)publish_message("health", owner_.direct_frontend_->health_payload(online), true);
 }
 
-void NativeMqttFrontend::publish_config() {
-  (void)publish_frontend_mqtt_message(transport_, "sensing",
-                                      owner_.direct_frontend_->sensing_payload(), true);
-  (void)publish_frontend_mqtt_message(transport_, "wifi",
-                                      owner_.direct_frontend_->wifi_payload(true), true);
+void NativeMqttFrontend::publish_sensing() {
+  (void)publish_message("sensing", owner_.direct_frontend_->sensing_payload(), true);
+}
+
+void NativeMqttFrontend::publish_wifi() {
+  (void)publish_message("wifi", owner_.direct_frontend_->wifi_payload(true), true);
 }
 
 void NativeMqttFrontend::publish_ota_status(const EspectreOtaStatus &status) {
-  (void)publish_frontend_mqtt_message(transport_, "ota",
-      espectre_ota_status_payload(owner_.device_config_, status, owner_.now_ms_()), true);
+  (void)publish_message("ota", espectre_ota_status_payload(owner_.device_config_, status, owner_.now_ms_()), true);
 }
 
 void NativeMqttFrontend::publish_current_ota_status() {

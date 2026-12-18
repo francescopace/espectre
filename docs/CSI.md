@@ -19,7 +19,7 @@ The runtime never switches source on its own. Low occupancy is reported as a dia
 | `dns_tcp` | DNS queries over a persistent TCP connection | Accept TCP queries on port `53` |
 | `wifi_raw` | 802.11 Null Data frames | Be the associated AP or the configured peer, with usable ACK CSI on the transmitting chip |
 
-`ping`, `dns`, and `dns_tcp` send to `traffic_generator_target_ip`, or to the Wi-Fi gateway when it is empty. The address is refreshed after every reconnect. See [traffic destination](SDK.md#traffic-destination) for valid values.
+`ping`, `dns`, and `dns_tcp` send to `traffic_generator_target_ip`, or to the Wi-Fi gateway when it is empty. The address is refreshed after every reconnect. With the default destination, the C++ runtime also follows gateway changes reported by DHCP while Wi-Fi stays connected. See [traffic destination](SDK.md#traffic-destination) for valid values.
 
 `wifi_raw` measures CSI on the ACKs answering its Null Data frames. With `traffic_generator_target_mac: auto` (default), it sends to the currently associated AP at 6 Mbps and refreshes that destination after every reconnect, roam, or BSSID pin change. An explicit MAC matching the associated BSSID uses the same AP-directed frames. For any other explicit unicast MAC, it sends directly to that peer at MCS0 with long GI (HT20 on 2.4 GHz, VHT20 on C5 5 GHz), clears ToDS/FromDS, and uses a wildcard BSSID. This lets another ESPectre in `external` receive the matching HT20 or VHT20 frames while the transmitter keeps sensing ACKs in LLTF. Both devices must use the same channel. An explicit destination does not follow the AP. No generator role or promiscuous mode is needed.
 
@@ -152,7 +152,13 @@ Actual PHY and ACK rates, DNS response sizes, and retransmissions must be measur
 
 ## Wi-Fi and capture lifecycle
 
-Sensing starts once Wi-Fi has an IPv4 address and stops on disconnect. After a reconnect or roam, the runtime restarts traffic and CSI capture. A roam that keeps the same address restores sensing, discovery, and Direct as soon as the new association is confirmed.
+When sensing is enabled, it starts once Wi-Fi has an IPv4 address and stops on disconnect. After a reconnect or roam, the runtime restarts traffic and CSI capture. A roam that keeps the same address restores discovery and Direct as soon as the new association is confirmed.
+
+Native honors the last sensing command received during a Wi-Fi scan. Matter keeps sensing off if it was off before an access point change. The ESPHome switch tracks the requested state throughout the change, including rollback.
+
+On a network without a gateway, the default ping source cannot start. Set a reachable traffic destination or switch to `external` and start the sender. Once traffic arrives, the ESP-IDF runtime can finish any required calibration, fill the detector window, and publish motion events.
+
+At a target of 1 or 2 packets per second, the ESP-IDF runtime admits a fresh pending sample when the previous input expires. The window runs from the sample's arrival, even if the runtime admits it later. For example, if traffic stops at 2 packets per second with a 1,000 ms window, sensing becomes unavailable 1,000 ms after the last sample arrived.
 
 If traffic flows but CSI callbacks are missing at startup or after raw collection, the runtime tries one recovery scan on the current channel.
 

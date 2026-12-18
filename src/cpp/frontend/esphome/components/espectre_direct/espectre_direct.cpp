@@ -6,6 +6,7 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "espectre_direct.h"
+#include "direct_discovery.h"
 
 #include "esphome/core/application.h"
 #include "esphome/core/defines.h"
@@ -202,7 +203,7 @@ bool ESPectreDirect::start_() {
   if (!this->observing_) {
     ESP_LOGW(TAG, "Another observer follows the runtime; live events are not published");
   }
-  if (!this->mdns_bootstrap_responder_.setup()) {
+  if (!setup_browser_bootstrap(this->mdns_bootstrap_responder_, this->port_)) {
     ESP_LOGW(TAG, "Browser discovery is not available");
   }
   this->started_ = true;
@@ -273,7 +274,8 @@ bool ESPectreDirect::start_() {
 
 void ESPectreDirect::update_discovery_() {
   const uint32_t now = millis();
-  if (static_cast<int32_t>(now - this->next_address_poll_ms_) >= 0) {
+  if (this->port_ == ::espectre::ESPECTRE_DIRECT_HTTP_PORT &&
+      static_cast<int32_t>(now - this->next_address_poll_ms_) >= 0) {
     this->next_address_poll_ms_ = now + ADDRESS_POLL_INTERVAL_MS;
     const uint32_t ipv4 = station_ipv4();
     if (ipv4 != this->ipv4_) {
@@ -284,15 +286,7 @@ void ESPectreDirect::update_discovery_() {
   this->mdns_bootstrap_responder_.loop();
   if (this->mdns_discovery_.service_enabled() || static_cast<int32_t>(now - this->next_mdns_setup_ms_) < 0)
     return;
-  ::espectre::MdnsDiscoveryServiceConfig discovery;
-  discovery.instance_name = "ESPectre " + ::espectre::format_espectre_device_id(this->device_id_);
-  discovery.service_type = "_espectre";
-  discovery.service_protocol = "_tcp";
-  discovery.port = this->port_;
-  discovery.txt_records = this->mdns_txt_records_();
-  // ESPHome's mdns component owns the responder.
-  discovery.responder_mode = ::espectre::MdnsResponderMode::USE_EXISTING_RESPONDER;
-  if (!this->mdns_discovery_.setup(discovery)) {
+  if (!publish_direct_service(this->mdns_discovery_, this->port_, this->device_id_, this->mdns_txt_records_())) {
     this->next_mdns_setup_ms_ = now + RETRY_INTERVAL_MS;
     return;
   }

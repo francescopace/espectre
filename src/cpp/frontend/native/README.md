@@ -81,6 +81,8 @@ When changing the scheme, host, or port, enter the credentials for the new broke
 
 A broker saved by an older firmware without a scheme stays disconnected and reports `configured: false`. Save it again in Device settings with the right scheme.
 
+When MQTT reconnects, Native republishes its retained state. The local queue reserves space for command results so they can take priority without displacing retained state or Home Assistant discovery messages. Native retries with the latest values as space opens up, prioritizing `health` and `sensing` before discovery resumes.
+
 Home Assistant discovery is enabled in published firmware and can be disabled with `CONFIG_ESPECTRE_HA_DISCOVERY_ENABLED`. It exposes:
 
 | Entity | Behavior |
@@ -113,7 +115,7 @@ Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA upd
 - Clients cannot override the manifest host, image URL, chip, or target version.
 - The HTTPS service downloads only a strictly newer release, prerelease, or rolling `git describe` identity; stale manifests cannot trigger a downgrade.
 - A successful update schedules a reboot into the new OTA slot.
-- A failed update restores Direct HTTP and MQTT; sensing resumes only if it was enabled before the update.
+- A failed update restores Direct HTTP, MQTT, and the last requested sensing state. If a Wi-Fi scan or reconfiguration overlaps the update, sensing waits for both operations to finish.
 - USB reflashing with the full factory image remains the recovery path when OTA cannot complete.
 
 OTA selects the application-only image for the device chip from the chosen channel's firmware manifest. Missing or ambiguous matches fail the check. The service is frontend code, outside the sensing SDK; see the [architecture overview](../../../../docs/ARCHITECTURE.md) for layer ownership.

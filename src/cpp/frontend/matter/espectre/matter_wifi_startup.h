@@ -8,6 +8,7 @@
 
 #include "espectre_services_sdk.h"
 #include <cstdint>
+#include <optional>
 #include <esp_event.h>
 #include <esp_netif.h>
 #include <esp_wifi.h>
@@ -15,6 +16,15 @@
 #include <freertos/semphr.h>
 
 namespace espectre {
+
+// Only a new commissioning starts the grace period. Retire it once elapsed
+// so late Wi-Fi retries cannot reactivate it when the tick counter wraps.
+inline bool matter_commissioning_grace_active(std::optional<TickType_t> &commissioned_at, TickType_t now) {
+  if (!commissioned_at) return false;
+  if (now - *commissioned_at < pdMS_TO_TICKS(10000)) return true;
+  commissioned_at.reset();
+  return false;
+}
 
 // GOT_IP can predate our listener, and LOST_IP can lag a reassociation.
 // A down netif may still report its previous address.

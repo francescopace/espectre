@@ -36,8 +36,10 @@
 #include "esp_http_server.h"
 #include "esp_idf_runtime.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_wifi.h"
 #include "frontend_runtime_shim.h"
+#include "frontend/esphome/components/espectre_direct/direct_discovery.h"
 #include "mdns.h"
 #include "primary_console.h"
 #include "runtime_direct_http_bridge.h"
@@ -54,6 +56,7 @@ struct UsbConsole {
 };
 
 UsbConsole usb_console;
+esphome::wifi::WiFiComponent frontend_wifi;
 
 void emit_log(const char *format, ...) {
   va_list args;
@@ -122,6 +125,25 @@ void complete_wifi_bssid_reconnect(ESpectreComponentProbe *component,
   component->handle_wifi_bssid_association_(associated_bssid);
 }
 
+void start_direct_bssid_change(ESpectreComponentProbe &component, SensingSwitchProbe &sensing,
+                               bool initially_enabled = true) {
+  sensing.set_parent(&component);
+  component.set_sensing_switch(&sensing);
+  component.setup();
+  complete_wifi_bssid_reconnect(&component, "02:11:22:33:44:55");
+  TEST_ASSERT_TRUE(sensing.state);
+  if (!initially_enabled) {
+    sensing.write_state(false);
+    TEST_ASSERT_FALSE(sensing.state);
+    TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  }
+  auto pin = component.direct_bridge_.handle_deferred_request_(
+      1U, DirectRequest{"pin", "set_wifi_bssid", R"({"bssid":"02:AA:BB:CC:DD:EE"})"});
+  TEST_ASSERT_TRUE(static_cast<bool>(pin.response_sent_callback));
+  pin.response_sent_callback(true);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+}
+
 }  // namespace
 
 vprintf_like_t esp_log_set_vprintf(vprintf_like_t func) {
@@ -145,7 +167,11 @@ void setUp(void) {
   esphome::reset_mock_millis();
   esphome::reset_preference_store();
   esphome::global_preferences = nullptr;
-  esphome::wifi::global_wifi_component = nullptr;
+  frontend_wifi = {};
+  esphome::wifi::WiFiAP station;
+  station.set_ssid("Mesh");
+  frontend_wifi.set_sta(station);
+  esphome::wifi::global_wifi_component = &frontend_wifi;
 }
 
 void tearDown(void) {}
@@ -208,6 +234,76 @@ void test_espectre_component_direct_api_can_be_disabled(void) {
   TEST_ASSERT_EQUAL(1, frontend_runtime_shim::state.loop_calls);
   TEST_ASSERT_EQUAL(0, g_mdns_mock.service_add_call_count);
   TEST_ASSERT_EQUAL(0, g_mdns_mock.async_new_call_count);
+}
+
+void test_esphome_direct_advertises_custom_ports_without_answering_browser_bootstrap(void) {
+  constexpr uint16_t default_port = ::espectre::ESPECTRE_DIRECT_HTTP_PORT;
+  for (const uint16_t port : {default_port, uint16_t{62800}}) {
+    ::espectre::MdnsDiscoveryService service;
+    ::espectre::MdnsBootstrapResponder bootstrap;
+    TEST_ASSERT_TRUE(esphome::espectre_direct::setup_browser_bootstrap(bootstrap, port));
+    TEST_ASSERT_TRUE(esphome::espectre_direct::publish_direct_service(
+        service, port, 0x0123456789abcdefULL, {{"device_id", "0123456789abcdef"}}));
+    TEST_ASSERT_TRUE(service.service_enabled());
+    TEST_ASSERT_EQUAL_STRING("_espectre", g_mdns_mock.service_type);
+    TEST_ASSERT_EQUAL_STRING("_tcp", g_mdns_mock.service_proto);
+    TEST_ASSERT_EQUAL(port, g_mdns_mock.service_port);
+    (void) bootstrap.update(0x2a01a8c0U);
+    TEST_ASSERT_EQUAL(port == default_port, bootstrap.active());
+    bootstrap.shutdown();
+    service.shutdown();
+  }
+}
+
+void test_esphome_discovery_releases_deferred_http_request_on_ip_loss(void) {
+  esp_netif_mock_reset();
+  ESpectreComponentProbe component;
+  component.runtime_.config().device_id = 0x112233445566ULL;
+  component.setup();
+
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  httpd_req_t request{};
+  request.fd = -1;
+  request.method = HTTP_GET;
+  request.uri = "/espectre/v1/devices";
+  auto discover = [&]() {
+    for (int i = 0; i < g_httpd_mock.register_calls; ++i) {
+      const auto &route = g_httpd_mock.registered_uris[i];
+      if (route.method != request.method) continue;
+      request.user_ctx = route.user_ctx;
+      TEST_ASSERT_EQUAL(ESP_OK, route.handler(&request));
+      break;
+    }
+    component.loop();
+    TEST_ASSERT_TRUE(component.peer_discovery_.active());
+  };
+  discover();
+  TEST_ASSERT_EQUAL(0, g_httpd_mock.async_complete_calls);
+
+  // ESPHome keeps HTTP running while the station reconnects.
+  const uint32_t ip = std::exchange(g_esp_netif_mock.ip_addr, 0U);
+  component.loop();
+  g_esp_netif_mock.ip_addr = ip;
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.async_complete_calls);
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.send_calls);
+  const std::string rejection(reinterpret_cast<const char *>(g_httpd_mock.sent_payloads[0]),
+                              g_httpd_mock.sent_lengths[0]);
+  TEST_ASSERT_TRUE(rejection.find("\"accepted\":false") != std::string::npos);
+  TEST_ASSERT_TRUE(rejection.find("\"code\":\"unavailable\"") != std::string::npos);
+  TEST_ASSERT_EQUAL(0U, component.direct_service_.diagnostics().queued_messages);
+
+  // A late mDNS result cannot complete the cancelled request a second time.
+  g_mdns_mock.async_get_results_finished = true;
+  component.loop();
+  TEST_ASSERT_FALSE(component.peer_discovery_.active());
+  TEST_ASSERT_EQUAL(1, g_httpd_mock.async_complete_calls);
+  discover();
+  component.loop();
+  TEST_ASSERT_EQUAL(2, g_httpd_mock.async_complete_calls);
+  TEST_ASSERT_EQUAL(2, g_httpd_mock.send_calls);
+  const std::string result(reinterpret_cast<const char *>(g_httpd_mock.sent_payloads[1]),
+                           g_httpd_mock.sent_lengths[1]);
+  TEST_ASSERT_TRUE(result.find("\"devices\":[") != std::string::npos);
 }
 
 void test_espectre_component_setup_marks_failed_when_runtime_setup_fails(void) {
@@ -347,6 +443,35 @@ void test_espectre_component_raw_session_uses_shared_controller_and_recovers(voi
   component.loop();
   TEST_ASSERT_EQUAL(RuntimeOperationState::SENSING,
                     component.runtime_.operation_state());
+}
+
+void test_esphome_direct_keeps_local_peer_with_long_friendly_name(void) {
+  std::string friendly_name;
+  ESpectreComponentProbe component;
+  component.runtime_.config().device_id = 0x112233445566ULL;
+  component.setup();
+  TEST_ASSERT_FALSE(component.is_failed());
+  const std::string id = format_espectre_device_id(component.runtime_.config().device_id);
+  const std::string generated = component.device_name_();
+  // The Direct add-on reads ESPHome's friendly_name, which can exceed 63 bytes.
+  component.direct_bridge_.config_.device_label_getter = [&friendly_name]() { return friendly_name; };
+  g_mdns_mock.async_get_results_finished = true;
+  component.peer_discovery_.set_wifi_ready(true);
+  for (const size_t bytes : {46U, 47U, 63U, 64U, 120U}) {
+    friendly_name.assign(bytes, 'x');
+    component.direct_bridge_.publish_changes(FrontendCommandChange::DEVICE);
+    PeerDiscoverySnapshot snapshot;
+    TEST_ASSERT_TRUE(component.peer_discovery_.start([&](PeerDiscoverySnapshot result) {
+      snapshot = std::move(result);
+    }));
+    component.peer_discovery_.loop();
+    TEST_ASSERT_EQUAL(0U, snapshot.rejected_results);
+    TEST_ASSERT_EQUAL(1U, snapshot.devices.size());
+    const auto &self = snapshot.devices.front();
+    TEST_ASSERT_EQUAL_STRING(id.c_str(), self.device_id.c_str());
+    TEST_ASSERT_EQUAL_STRING(((bytes <= 46U ? friendly_name : "ESPectre") + " " + id).c_str(), self.instance.c_str());
+    TEST_ASSERT_EQUAL_STRING((bytes <= 63U ? friendly_name : generated).c_str(), self.name.c_str());
+  }
 }
 
 void test_esphome_direct_exposes_common_wifi_and_label_capabilities(void) {
@@ -1237,6 +1362,112 @@ void test_esphome_bssid_mutation_starts_only_after_direct_acknowledgement(void) 
   TEST_ASSERT_TRUE(g_esp_wifi_mock.set_config_call_count > initial_set_config_calls);
 }
 
+void test_esphome_bssid_pause_keeps_sensing_switch_enabled(void) {
+  ESpectreComponentProbe component;
+  SensingSwitchProbe sensing;
+  start_direct_bssid_change(component, sensing);
+  TEST_ASSERT_TRUE(sensing.state);
+  sensing.write_state(false);
+  TEST_ASSERT_FALSE(sensing.state);
+  sensing.write_state(true);
+  TEST_ASSERT_TRUE(sensing.state);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  complete_wifi_bssid_reconnect(&component, "02:AA:BB:CC:DD:EE");
+  TEST_ASSERT_TRUE(component.runtime_.services_armed());
+  TEST_ASSERT_TRUE(sensing.state);
+}
+
+void test_esphome_bssid_verification_respects_sensing_switch_off(void) {
+  ESpectreComponentProbe component;
+  SensingSwitchProbe sensing;
+  start_direct_bssid_change(component, sensing);
+  sensing.write_state(false);
+  complete_wifi_bssid_reconnect(&component, "02:AA:BB:CC:DD:EE");
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  TEST_ASSERT_FALSE(sensing.state);
+}
+
+void test_esphome_queued_direct_enable_waits_for_bssid_verification(void) {
+  ESpectreComponentProbe component;
+  SensingSwitchProbe sensing;
+  start_direct_bssid_change(component, sensing, false);
+  // The HTTP service dispatches the pin acknowledgement before the next queued request.
+  const auto enable = component.direct_bridge_.handle_deferred_request_(
+      2U, DirectRequest{"enable", "update_sensing", R"({"enabled":true})"});
+  TEST_ASSERT_TRUE(enable.response.find("\"accepted\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(sensing.state);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  const auto threshold = component.direct_bridge_.handle_request_(
+      DirectRequest{"threshold", "update_sensing", R"({"threshold":0.4})"});
+  TEST_ASSERT_TRUE(threshold.find("\"accepted\":true") != std::string::npos);
+  const auto state = component.direct_bridge_.handle_request_(
+      DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
+  TEST_ASSERT_TRUE(state.find("\"enabled\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(sensing.state);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  complete_wifi_bssid_reconnect(&component, "02:AA:BB:CC:DD:EE");
+  TEST_ASSERT_TRUE(component.runtime_.services_armed());
+  TEST_ASSERT_TRUE(sensing.state);
+}
+
+void test_esphome_direct_disable_cancels_bssid_resume(void) {
+  ESpectreComponentProbe component;
+  SensingSwitchProbe sensing;
+  start_direct_bssid_change(component, sensing);
+  const auto disable = component.direct_bridge_.handle_deferred_request_(
+      2U, DirectRequest{"disable", "update_sensing", R"({"enabled":false})"});
+  TEST_ASSERT_TRUE(disable.response.find("\"accepted\":true") != std::string::npos);
+  TEST_ASSERT_FALSE(sensing.state);
+  complete_wifi_bssid_reconnect(&component, "02:AA:BB:CC:DD:EE");
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+}
+
+void test_esphome_switch_overrides_direct_enable_during_bssid_rollback(void) {
+  ESpectreComponentProbe component;
+  SensingSwitchProbe sensing;
+  start_direct_bssid_change(component, sensing, false);
+  esphome::advance_mock_millis(35000);
+  component.process_wifi_bssid_apply_();
+  TEST_ASSERT_TRUE(component.wifi_bssid_recovery_pending_);
+  const auto enable = component.direct_bridge_.handle_deferred_request_(
+      2U, DirectRequest{"enable", "update_sensing", R"({"enabled":true})"});
+  TEST_ASSERT_TRUE(enable.response.find("\"accepted\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(sensing.state);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  sensing.write_state(false);
+  complete_wifi_bssid_reconnect(&component, "02:11:22:33:44:55");
+  component.process_wifi_bssid_apply_();
+  TEST_ASSERT_FALSE(component.wifi_bssid_recovery_pending_);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  TEST_ASSERT_FALSE(sensing.state);
+}
+
+void test_esphome_bssid_rollback_respects_sensing_switch_even_after_timeout(void) {
+  for (bool late : {false, true}) {
+    ESpectreComponentProbe component;
+    SensingSwitchProbe sensing;
+    component.runtime_.set_services_armed(true);
+    start_direct_bssid_change(component, sensing);
+    esphome::advance_mock_millis(35000);
+    component.process_wifi_bssid_apply_();
+    TEST_ASSERT_TRUE(component.wifi_bssid_recovery_pending_);
+    sensing.republish_state();
+    TEST_ASSERT_TRUE(sensing.state);
+    sensing.write_state(false);
+    TEST_ASSERT_FALSE(sensing.state);
+    if (late) {
+      esphome::advance_mock_millis(35000);
+      component.process_wifi_bssid_apply_();
+      TEST_ASSERT_FALSE(component.runtime_.services_armed());
+    }
+    complete_wifi_bssid_reconnect(&component, "02:11:22:33:44:55");
+    component.process_wifi_bssid_apply_();
+    TEST_ASSERT_FALSE(component.wifi_bssid_recovery_pending_);
+    TEST_ASSERT_FALSE(component.runtime_.services_armed());
+    TEST_ASSERT_FALSE(sensing.state);
+  }
+}
+
 void test_esphome_bssid_force_controls_reassociation_and_ack_reports_current_bssid(void) {
   ESpectreComponentProbe component;
   component.runtime_.config().device_id = 0x112233445566ULL;
@@ -1302,6 +1533,66 @@ void test_esphome_wifi_bssid_pin_rolls_back_once_after_enforcement_failure(void)
                     component.wifi_bssid_apply_mode_);
 }
 
+void test_esphome_wifi_bssid_timeout_restores_station_when_scan_has_no_match(void) {
+  esphome::ESPPreferences preferences;
+  esphome::global_preferences = &preferences;
+  auto station = frontend_wifi.get_sta();
+  station.set_channel(6);
+  frontend_wifi.set_sta(station);
+  ESpectreComponentProbe component;
+  component.setup();
+  component.handle_wifi_bssid_association_("02:11:22:33:44:55");
+  component.wifi_has_ipv4_ = true;
+  TEST_ASSERT_TRUE(component.begin_wifi_bssid_pin_update_("02:AA:BB:CC:DD:EE", false, nullptr));
+  TEST_ASSERT_TRUE(frontend_wifi.get_sta().has_bssid());
+  TEST_ASSERT_EQUAL_UINT8(0U, frontend_wifi.get_sta().get_channel());
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.connect_call_count);
+
+  frontend_wifi.simulate_scan_without_match();
+  TEST_ASSERT_TRUE(frontend_wifi.get_sta().get_ssid().empty());
+  esphome::advance_mock_millis(35000);
+  component.process_wifi_bssid_apply_();
+  TEST_ASSERT_EQUAL(2, g_esp_wifi_mock.connect_call_count);
+  const auto restored = frontend_wifi.get_sta();
+  TEST_ASSERT_EQUAL_STRING("Mesh", restored.get_ssid().c_str());
+  TEST_ASSERT_EQUAL_UINT8(6U, restored.get_channel());
+  TEST_ASSERT_FALSE(restored.has_bssid());
+  TEST_ASSERT_TRUE(component.wifi_bssid_pin_.empty());
+  TEST_ASSERT_TRUE(component.wifi_bssid_recovery_pending_);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  component.handle_wifi_bssid_association_("02:11:22:33:44:55");
+  component.process_wifi_bssid_apply_();
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+  component.wifi_has_ipv4_ = true;
+  component.process_wifi_bssid_apply_();
+  TEST_ASSERT_FALSE(component.wifi_bssid_recovery_pending_);
+  TEST_ASSERT_TRUE(component.runtime_.services_armed());
+}
+
+void test_esphome_wifi_bssid_timeout_restores_saved_pin_when_scan_has_no_match(void) {
+  esphome::ESPPreferences preferences;
+  esphome::global_preferences = &preferences;
+  ESpectreComponentProbe component;
+  component.setup();
+  component.handle_wifi_bssid_association_("02:11:22:33:44:55");
+  component.wifi_has_ipv4_ = true;
+  // Pinning the current AP saves the pin without rewriting ESPHome's automatic station.
+  TEST_ASSERT_TRUE(component.begin_wifi_bssid_pin_update_("02:11:22:33:44:55", false, nullptr));
+  TEST_ASSERT_FALSE(frontend_wifi.get_sta().has_bssid());
+  TEST_ASSERT_TRUE(component.begin_wifi_bssid_pin_update_("02:AA:BB:CC:DD:EE", false, nullptr));
+  frontend_wifi.simulate_scan_without_match();
+  esphome::advance_mock_millis(35000);
+  component.process_wifi_bssid_apply_();
+
+  const esphome::wifi::bssid_t previous{0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  TEST_ASSERT_TRUE(frontend_wifi.get_sta().get_bssid() == previous);
+  TEST_ASSERT_EQUAL_STRING("02:11:22:33:44:55", component.wifi_bssid_pin_.c_str());
+  TEST_ASSERT_EQUAL(2, g_esp_wifi_mock.connect_call_count);
+  complete_wifi_bssid_reconnect(&component, "02:11:22:33:44:55");
+  component.process_wifi_bssid_apply_();
+  TEST_ASSERT_TRUE(component.runtime_.services_armed());
+}
+
 void test_esphome_wifi_bssid_pin_rolls_back_when_persistence_fails(void) {
   esphome::ESPPreferences preferences;
   esphome::global_preferences = &preferences;
@@ -1342,8 +1633,7 @@ void test_esphome_wifi_bssid_pin_rolls_back_when_persistence_fails(void) {
 }
 
 void test_esphome_component_suppresses_roaming_scans_with_or_without_a_pin(void) {
-  esphome::wifi::WiFiComponent wifi;
-  esphome::wifi::global_wifi_component = &wifi;
+  auto &wifi = frontend_wifi;
   esphome::ESPPreferences preferences;
   esphome::global_preferences = &preferences;
   std::string message;
@@ -1387,12 +1677,15 @@ int process(void) {
   RUN_TEST(test_usb_console_writes_complete_lines_without_waiting_and_recovers_after_truncation);
   RUN_TEST(test_espectre_component_setup_uses_mock_runtime_snapshot);
   RUN_TEST(test_espectre_component_direct_api_can_be_disabled);
+  RUN_TEST(test_esphome_direct_advertises_custom_ports_without_answering_browser_bootstrap);
+  RUN_TEST(test_esphome_discovery_releases_deferred_http_request_on_ip_loss);
   RUN_TEST(test_espectre_component_setup_marks_failed_when_runtime_setup_fails);
   RUN_TEST(test_espectre_component_loop_and_destructor_forward_to_runtime);
   RUN_TEST(test_espectre_component_loop_does_not_poll_wifi_without_peer_discovery);
   RUN_TEST(test_espectre_component_direct_client_enables_live_telemetry);
   RUN_TEST(test_esphome_raw_destination_uses_shared_direct_contract);
   RUN_TEST(test_espectre_component_raw_session_uses_shared_controller_and_recovers);
+  RUN_TEST(test_esphome_direct_keeps_local_peer_with_long_friendly_name);
   RUN_TEST(test_esphome_direct_exposes_common_wifi_and_label_capabilities);
   RUN_TEST(test_wifi_bssid_pin_applies_config_during_station_reassociation);
   RUN_TEST(test_wifi_bssid_pin_reports_disconnect_failure);
@@ -1404,8 +1697,16 @@ int process(void) {
   RUN_TEST(test_wifi_bssid_pin_rollback_restarts_current_config_when_update_fails);
   RUN_TEST(test_esphome_wifi_bssid_pin_persists_across_setup);
   RUN_TEST(test_esphome_bssid_mutation_starts_only_after_direct_acknowledgement);
+  RUN_TEST(test_esphome_bssid_pause_keeps_sensing_switch_enabled);
+  RUN_TEST(test_esphome_bssid_verification_respects_sensing_switch_off);
+  RUN_TEST(test_esphome_queued_direct_enable_waits_for_bssid_verification);
+  RUN_TEST(test_esphome_direct_disable_cancels_bssid_resume);
+  RUN_TEST(test_esphome_switch_overrides_direct_enable_during_bssid_rollback);
+  RUN_TEST(test_esphome_bssid_rollback_respects_sensing_switch_even_after_timeout);
   RUN_TEST(test_esphome_bssid_force_controls_reassociation_and_ack_reports_current_bssid);
   RUN_TEST(test_esphome_wifi_bssid_pin_rolls_back_once_after_enforcement_failure);
+  RUN_TEST(test_esphome_wifi_bssid_timeout_restores_station_when_scan_has_no_match);
+  RUN_TEST(test_esphome_wifi_bssid_timeout_restores_saved_pin_when_scan_has_no_match);
   RUN_TEST(test_esphome_wifi_bssid_pin_rolls_back_when_persistence_fails);
   RUN_TEST(test_esphome_component_suppresses_roaming_scans_with_or_without_a_pin);
   RUN_TEST(test_espectre_component_publishes_cached_csi_diagnostics_on_demand);

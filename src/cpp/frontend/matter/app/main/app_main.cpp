@@ -11,7 +11,6 @@
 #include <esp_err.h>
 #include <esp_event.h>
 #include <esp_log.h>
-#include <esp_mac.h>
 #include <esp_netif.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
@@ -21,6 +20,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -40,6 +40,7 @@
 #include "matter_device_instance_info.h"
 #include "matter_dnssd_startup.h"
 #include "matter_frontend.h"
+#include "matter_surface.h"
 #include "matter_wifi_startup.h"
 
 static const char *TAG = "espectre.matter.app";
@@ -94,7 +95,7 @@ void idf_log_write(void *, espectre::LogLevel level, const char *tag, int,
 }
 uint16_t g_motion_endpoint_id = 0;
 uint64_t g_device_id = 0U;
-espectre::PendingEvent<bool> g_commissioned_event;
+espectre::PendingEvent<bool, std::optional<TickType_t>> g_commissioned_event;
 espectre::PendingEvent<> g_dnssd_initialized_event;
 espectre::PendingEvent<uint32_t> g_station_ipv4_event;
 espectre::PendingEvent<> g_wifi_station_state_event;
@@ -105,12 +106,11 @@ bool g_bootstrap_configured = false;
 uint32_t g_station_ipv4 = 0U;
 bool g_operational_start_pending = false;
 TickType_t g_operational_start_retry_at = 0U;
-TickType_t g_operational_start_not_before = 0U;
+std::optional<TickType_t> g_commissioned_at;
 std::string g_matter_qr;
 std::string g_matter_manual_code;
 
 constexpr TickType_t kOperationalStartRetryDelay = pdMS_TO_TICKS(1000);
-constexpr TickType_t kPostCommissioningRuntimeGrace = pdMS_TO_TICKS(10000);
 // The detector already waits motion_off_hits before reporting IDLE, so
 // occupancy adds only the shortest HoldTime the cluster allows.
 constexpr uint16_t kOccupancyHoldTimeSeconds = 1;
@@ -120,7 +120,7 @@ espectre::WifiBssidPinStationState matter_wifi_station_state() {
   return espectre::WifiBssidPinStationState{
       snapshot.configured,
       snapshot.connected,
-      espectre::read_direct_wifi_connected(),
+      espectre::read_matter_station_ipv4() != 0U,
       snapshot.ssid,
       snapshot.bssid,
   };
@@ -173,22 +173,6 @@ std::string matter_display_name(uint64_t device_id, const std::string &device_la
 std::string matter_instance_name(uint64_t device_id, const std::string &device_label) {
   const std::string formatted_id = espectre::format_espectre_device_id(device_id);
   return device_label.empty() ? "ESPectre " + formatted_id : device_label + " " + formatted_id;
-}
-
-std::string matter_mdns_hostname() {
-  uint8_t mac[6]{};
-  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) return {};
-  char hostname[13]{};
-  std::snprintf(hostname,
-                sizeof(hostname),
-                "%02X%02X%02X%02X%02X%02X",
-                mac[0],
-                mac[1],
-                mac[2],
-                mac[3],
-                mac[4],
-                mac[5]);
-  return hostname;
 }
 
 espectre::MdnsTxtRecords matter_mdns_txt(uint64_t device_id, const std::string &device_label) {
@@ -319,7 +303,7 @@ void sync_post_start_state_on_chip_thread(intptr_t arg) {
   g_bindings.refresh_node_label_on_chip_thread();
   g_bindings.configure_occupancy_hold_time_on_chip_thread(g_motion_endpoint_id, kOccupancyHoldTimeSeconds);
   log_onboarding_codes();
-  g_commissioned_event.post(commissioned);
+  g_commissioned_event.post(commissioned, std::nullopt);
 
   ESP_LOGI(TAG, "ESPectre Matter CSI services: %s", commissioned ? "armed" : "waiting for commissioning");
 }
@@ -331,8 +315,7 @@ void app_event_cb(const ChipDeviceEvent *event, intptr_t arg) {
       break;
     case chip::DeviceLayer::DeviceEventType::kCommissioningComplete:
       ESP_LOGI(TAG, "Commissioning complete");
-      g_operational_start_not_before = xTaskGetTickCount() + kPostCommissioningRuntimeGrace;
-      g_commissioned_event.post(true);
+      g_commissioned_event.post(true, xTaskGetTickCount());
       g_wifi_station_state_event.post();
       break;
     case chip::DeviceLayer::DeviceEventType::kFailSafeTimerExpired:
@@ -342,7 +325,7 @@ void app_event_cb(const ChipDeviceEvent *event, intptr_t arg) {
     case chip::DeviceLayer::DeviceEventType::kFabricRemoved:
       ESP_LOGI(TAG, "Fabric removed");
       if (!has_commissioned_fabric_on_chip_thread()) {
-        g_commissioned_event.post(false);
+        g_commissioned_event.post(false, std::nullopt);
         // Allow the RemoveFabric response to leave before restarting.
         const CHIP_ERROR err = chip::DeviceLayer::SystemLayer().StartTimer(
             chip::System::Clock::Seconds32(2), restart_for_commissioning, nullptr);
@@ -429,10 +412,7 @@ esp_err_t prestart_matter_wifi(espectre::WifiBandPolicy band_policy) {
 }
 
 bool start_operational_services() {
-  const TickType_t now = xTaskGetTickCount();
-  if (static_cast<int32_t>(now - g_operational_start_not_before) < 0) {
-    return false;
-  }
+  if (espectre::matter_commissioning_grace_active(g_commissioned_at, xTaskGetTickCount())) return false;
   if (g_frontend == nullptr) return false;
   // The runtime registers after STA_START. Attach it to the live association
   // so it can verify the preconfigured CSI policy and reuse the station.
@@ -499,12 +479,7 @@ void stop_operational_services() {
 }
 
 void process_pending_platform_events() {
-  bool operational_state_changed = false;
-  bool commissioned = false;
-  if (g_commissioned_event.take(commissioned)) {
-    g_commissioned = commissioned;
-    operational_state_changed = true;
-  }
+  bool operational_state_changed = g_commissioned_event.take(g_commissioned, g_commissioned_at);
   if (g_dnssd_initialized_event.take()) {
     g_dnssd_initialized = true;
     operational_state_changed = true;
@@ -654,7 +629,7 @@ extern "C" void app_main() {
   g_mdns_bootstrap_responder = &mdns_bootstrap_responder;
   const std::string initial_device_label = CONFIG_ESPECTRE_MATTER_NODE_LABEL;
   g_mdns_config = espectre::MdnsDiscoveryServiceConfig{
-      matter_mdns_hostname(),
+      espectre::matter_mdns_hostname(),
       matter_instance_name(runtime_config.device_id, initial_device_label),
       "_espectre",
       "_tcp",

@@ -29,6 +29,69 @@ void test_native_frontend_mqtt_connect_enables_live_telemetry(void) {
   TEST_ASSERT_FALSE(frontend_runtime_shim::state.live_telemetry_enabled);
 }
 
+void test_native_frontend_retries_retained_state_before_discovery_on_reconnect(void) {
+  auto &runtime = frontend_runtime_shim::state;
+  runtime.snapshot = make_ready_snapshot();
+  MockMqttTransport mqtt;
+  MockOtaService ota;
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000111122223333ULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  NativeFrontend frontend(&mqtt, &ota);
+  frontend.set_device_config(config);
+  TEST_ASSERT_TRUE(frontend.setup());
+
+  auto &queue = mqtt_transport_mock::state.diagnostics;
+  auto &publishes = mqtt_transport_mock::state.publishes;
+  queue.queue_capacity = 16U;
+  mqtt.emit_connection(true);
+  TEST_ASSERT_EQUAL(queue.queue_capacity, queue.queued_publishes);
+  mqtt.emit_connection(false);
+  publishes.clear();
+  mqtt.emit_connection(true);
+  frontend.loop();
+  TEST_ASSERT_TRUE(publishes.empty());
+
+  // Discovery still occupies the queue. Free just one slot per loop.
+  --queue.queued_publishes;
+  frontend.loop();
+  TEST_ASSERT_EQUAL(1U, publishes.size());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(espectre_topic(config, "health"), R"("online":true)"));
+  runtime.snapshot.threshold = 0.5f;
+  runtime.emit_threshold_on_next_loop = true;
+  frontend.loop();
+  --queue.queued_publishes;
+  frontend.loop();
+  TEST_ASSERT_EQUAL(2U, publishes.size());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(espectre_topic(config, "sensing"), R"("threshold":0.500000)"));
+
+  for (int i = 0; i < 5; ++i) {
+    queue.queued_publishes = 0U;
+    frontend.loop();
+  }
+  for (const char *suffix : {"health", "sensing", "capabilities", "device", "wifi", "ota"}) {
+    const auto topic = espectre_topic(config, suffix);
+    TEST_ASSERT_EQUAL(1, std::count_if(publishes.begin(), publishes.end(), [&](const auto &publish) {
+      return publish.retain && publish.topic == topic;
+    }));
+  }
+  TEST_ASSERT_TRUE(has_mqtt_publish(espectre_topic(config, "ha/motion/state"), "ON"));
+
+  // A later runtime change can also arrive after the initial state was accepted.
+  publishes.clear();
+  queue.queued_publishes = queue.queue_capacity;
+  runtime.snapshot.threshold = 0.25f;
+  runtime.emit_threshold_on_next_loop = true;
+  frontend.loop();
+  queue.queued_publishes = 0U;
+  frontend.loop();
+  frontend.loop();
+  TEST_ASSERT_EQUAL(1U, publishes.size());
+  TEST_ASSERT_TRUE(has_mqtt_publish_containing(espectre_topic(config, "sensing"), R"("threshold":0.250000)"));
+}
+
 void test_native_frontend_direct_reports_mqtt_connection_changes(void) {
   MockMqttTransport mqtt;
   MockDirectHttpService direct;
@@ -524,6 +587,7 @@ int main(int argc, char **argv) {
   (void) argv;
   UNITY_BEGIN();
   RUN_TEST(test_native_frontend_mqtt_connect_enables_live_telemetry);
+  RUN_TEST(test_native_frontend_retries_retained_state_before_discovery_on_reconnect);
   RUN_TEST(test_native_frontend_direct_reports_mqtt_connection_changes);
   RUN_TEST(test_native_frontend_direct_clear_mqtt_disconnects_and_reports_status);
   RUN_TEST(test_native_frontend_live_telemetry_publishes_mqtt_telemetry);

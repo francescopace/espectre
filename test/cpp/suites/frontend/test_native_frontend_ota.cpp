@@ -152,6 +152,77 @@ void test_native_frontend_ota_error_restores_the_previous_sensing_state(void) {
   }
 }
 
+void test_native_frontend_ota_error_preserves_sensing_requested_during_wifi_scan(void) {
+  MockOtaService ota;
+  MockDirectHttpService direct;
+  NativeFrontend frontend(nullptr, &ota, &direct);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Lab";
+  frontend.set_wifi_provisioning_info(wifi);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  frontend.set_wifi_scan_callback([&](std::string *) {
+    frontend.prepare_for_wifi_reconfigure();
+    wifi.scan_pending = true;
+    frontend.set_wifi_provisioning_info(wifi);
+    return true;
+  });
+  TEST_ASSERT_TRUE(frontend.setup());
+  const auto send = [&](const char *command, const char *args = "{}") {
+    const auto response = direct.emit_request(DirectRequest{command, command, args});
+    TEST_ASSERT_TRUE(response.find("\"accepted\":true") != std::string::npos);
+  };
+  const auto set_sensing = [&](bool enabled) {
+    send("update_sensing", enabled ? R"({"enabled":true})" : R"({"enabled":false})");
+  };
+  EspectreOtaStatus error;
+  error.state = EspectreOtaState::ERROR;
+  for (bool ota_fails_first : {false, true}) {
+    for (bool start_ota_first : {false, true}) {
+      for (bool enabled : {true, false}) {
+        set_sensing(!enabled);
+        send("scan_wifi");
+        if (start_ota_first) send("start_ota");
+        set_sensing(enabled);
+        if (!start_ota_first) send("start_ota");
+        TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+        ota.emit_prepare();
+        TEST_ASSERT_FALSE(direct.running());
+
+        if (ota_fails_first) ota.emit_status(error);
+        TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+        frontend.resume_after_wifi_reconfigure();
+        wifi.scan_pending = false;
+        frontend.set_wifi_provisioning_info(wifi);
+        frontend.loop();
+        TEST_ASSERT_EQUAL(ota_fails_first && enabled, frontend_runtime_shim::state.services_armed);
+        if (!ota_fails_first) ota.emit_status(error);
+        TEST_ASSERT_TRUE(direct.running());
+        TEST_ASSERT_EQUAL(enabled, frontend_runtime_shim::state.services_armed);
+      }
+    }
+  }
+}
+
+void test_native_frontend_ota_error_waits_for_wifi_reconfiguration_started_during_ota(void) {
+  MockOtaService ota;
+  NativeFrontend frontend(nullptr, &ota);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Lab";
+  frontend.set_wifi_provisioning_info(wifi);
+  TEST_ASSERT_TRUE(frontend.setup());
+  ota.emit_prepare();
+  frontend.prepare_for_wifi_reconfigure();
+  EspectreOtaStatus error;
+  error.state = EspectreOtaState::ERROR;
+  ota.emit_status(error);
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  frontend.resume_after_wifi_reconfigure();
+  frontend.loop();
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+}
+
 void test_native_frontend_direct_ota_returns_status_and_streams_updates(void) {
   MockOtaService ota;
   MockDirectHttpService direct;
@@ -265,6 +336,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_mqtt_ota_commands_use_ota_service_and_publish_state);
   RUN_TEST(test_native_frontend_ota_prepare_quiesces_transports_and_recovers_on_error);
   RUN_TEST(test_native_frontend_ota_error_restores_the_previous_sensing_state);
+  RUN_TEST(test_native_frontend_ota_error_preserves_sensing_requested_during_wifi_scan);
+  RUN_TEST(test_native_frontend_ota_error_waits_for_wifi_reconfiguration_started_during_ota);
   RUN_TEST(test_native_frontend_direct_ota_returns_status_and_streams_updates);
   RUN_TEST(test_native_frontend_ota_dispatch_preserves_decoded_channels_on_both_transports);
   return UNITY_END();

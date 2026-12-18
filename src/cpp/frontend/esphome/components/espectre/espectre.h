@@ -152,7 +152,13 @@ class ESpectreComponent : public Component, public IRuntimeListener
   bool set_motion_hits_runtime(uint8_t motion_on_hits, uint8_t motion_off_hits);
   bool set_detection_algorithm_runtime(const std::string &algorithm);
   bool set_sensing_runtime(bool enabled);
-  bool is_sensing_enabled() const { return this->runtime_.services_armed(); }
+  bool is_sensing_enabled() const {
+    // A temporary Wi-Fi pause must not change the user's switch setting.
+    if (this->wifi_bssid_apply_mode_ != WifiBssidApplyMode::NONE)
+      return this->wifi_bssid_apply_resume_sensing_;
+    if (this->wifi_bssid_recovery_pending_) return this->wifi_bssid_recovery_resume_sensing_;
+    return this->runtime_.services_armed();
+  }
   float get_threshold() const { return this->runtime_.snapshot().threshold; }
   uint8_t get_motion_on_hits() const { return this->runtime_.effective_config().motion_on_hits; }
   uint8_t get_motion_off_hits() const { return this->runtime_.effective_config().motion_off_hits; }
@@ -199,6 +205,7 @@ class ESpectreComponent : public Component, public IRuntimeListener
   void update_live_telemetry_enabled_();
   FrontendCommandResult execute_entity_command_(const std::string &name, const std::string &parameters = "{}");
   void publish_traffic_path_();
+  bool apply_sensing_enabled_(bool enabled);
   void sync_direct_config_();
   void setup_mdns_discovery_();
   std::string device_name_() const;
@@ -252,6 +259,9 @@ class ESpectreComponent : public Component, public IRuntimeListener
   WifiBssidApplyMode wifi_bssid_apply_mode_{WifiBssidApplyMode::NONE};
   std::string wifi_bssid_apply_target_;
   std::string wifi_bssid_apply_previous_pin_;
+#ifdef USE_WIFI
+  std::optional<wifi::WiFiAP> wifi_bssid_previous_station_;
+#endif
   std::string wifi_associated_bssid_;
   bool wifi_has_ipv4_{false};
   uint32_t wifi_bssid_apply_started_ms_{0U};

@@ -156,6 +156,10 @@ void ESpectreComponent::setup() {
                 return available;
               },
               [this]() { return this->last_loop_time_ms_; },
+              {},
+              {},
+              [this]() { return this->is_sensing_enabled(); },
+              [this](bool enabled, std::string *) { return this->apply_sensing_enabled_(enabled); },
           },
           [this]() { this->sync_direct_config_(); })) {
     ESP_LOGE(TAG, "ESPHome Direct HTTP setup failed");
@@ -328,20 +332,24 @@ bool ESpectreComponent::stage_wifi_bssid_pin_(const std::string &bssid, std::str
 
 bool ESpectreComponent::apply_esphome_wifi_bssid_pin_(const std::string &bssid,
                                                        std::string *message) {
-#if defined(ESP_PLATFORM) && defined(USE_WIFI)
+#ifdef USE_WIFI
   if (wifi::global_wifi_component == nullptr) {
     if (message != nullptr) *message = "ESPHome Wi-Fi component is unavailable";
     return false;
   }
 
-  const wifi::WiFiAP previous_station = wifi::global_wifi_component->get_sta();
+  // A scan with no matching AP leaves get_sta() empty until a network is selected.
+  const bool restoring = this->wifi_bssid_previous_station_.has_value();
+  const bool restore_config = restoring && this->wifi_bssid_apply_mode_ == WifiBssidApplyMode::UPDATE;
+  const wifi::WiFiAP previous_station = restoring ? *this->wifi_bssid_previous_station_
+                                                 : wifi::global_wifi_component->get_sta();
   wifi::WiFiAP station = previous_station;
   if (station.get_ssid().size() == 0U) {
     if (message != nullptr) *message = "ESPHome Wi-Fi station is not configured";
     return false;
   }
   if (bssid.empty()) {
-    station.clear_bssid();
+    if (!restore_config) station.clear_bssid();
   } else {
     unsigned int octets[6]{};
     if (std::sscanf(bssid.c_str(),
@@ -361,7 +369,8 @@ bool ESpectreComponent::apply_esphome_wifi_bssid_pin_(const std::string &bssid,
     }
     station.set_bssid(parsed);
   }
-  station.clear_channel();
+  if (!restore_config) station.clear_channel();
+  if (!restoring) this->wifi_bssid_previous_station_ = previous_station;
   wifi::global_wifi_component->set_sta(station);
   wifi::global_wifi_component->retry_connect();
   this->wifi_bssid_apply_transition_started_ = true;
@@ -425,6 +434,9 @@ bool ESpectreComponent::begin_wifi_bssid_pin_update_(const std::string &bssid,
 
 void ESpectreComponent::finish_wifi_bssid_apply_() {
   const bool resume_sensing = this->wifi_bssid_apply_resume_sensing_;
+#ifdef USE_WIFI
+  this->wifi_bssid_previous_station_.reset();
+#endif
   this->wifi_bssid_apply_mode_ = WifiBssidApplyMode::NONE;
   this->wifi_bssid_apply_target_.clear();
   this->wifi_bssid_apply_previous_pin_.clear();
@@ -452,6 +464,9 @@ void ESpectreComponent::fail_wifi_bssid_apply_(const char *reason) {
   std::string recovery_message;
   const bool recovery_started = this->wifi_bssid_apply_transition_started_ ||
                                 this->apply_esphome_wifi_bssid_pin_(recovery_pin, &recovery_message);
+#ifdef USE_WIFI
+  this->wifi_bssid_previous_station_.reset();
+#endif
   if (!recovery_started) {
     ESP_LOGW(TAG, "Wi-Fi BSSID recovery could not be started: %s", recovery_message.c_str());
   }
@@ -787,10 +802,7 @@ FrontendCommandResult ESpectreComponent::execute_entity_command_(const std::stri
       [this](std::string *) { return this->runtime_.trigger_recalibration(); },
       {},
       {},
-      [this](bool enabled, std::string *) {
-        this->runtime_.set_services_armed(enabled);
-        return true;
-      },
+      [this](bool enabled, std::string *) { return this->apply_sensing_enabled_(enabled); },
       [this](const RuntimeControlUpdate &update, std::string *message) {
         return this->runtime_.validate_control_update(update, message);
       },
@@ -834,6 +846,18 @@ bool ESpectreComponent::set_detection_algorithm_runtime(const std::string &algor
   const FrontendCommandResult result = this->execute_entity_command_("update_sensing", parameters);
   if (!result.accepted) this->sync_direct_config_();
   return result.accepted;
+}
+
+bool ESpectreComponent::apply_sensing_enabled_(bool enabled) {
+  // Direct and the switch share the state to restore after the radio transition.
+  if (this->wifi_bssid_apply_mode_ != WifiBssidApplyMode::NONE) {
+    this->wifi_bssid_apply_resume_sensing_ = enabled;
+  } else if (this->wifi_bssid_recovery_pending_) {
+    this->wifi_bssid_recovery_resume_sensing_ = enabled;
+  } else {
+    this->runtime_.set_services_armed(enabled);
+  }
+  return this->is_sensing_enabled() == enabled;
 }
 
 bool ESpectreComponent::set_sensing_runtime(bool enabled) {
