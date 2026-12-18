@@ -30,11 +30,13 @@
     <p>Installing the manager requires 64-bit Home Assistant OS (<code>aarch64</code> or <code>amd64</code>), an administrator account, and Internet access. On Home Assistant Container, the <a href="https://github.com/francescopace/espectre/blob/main/tools/traffic_generator_docker/README.md" target="_blank" rel="noopener">standalone Docker generator</a> can supply external traffic.</p>
 
     <h2 id="ha-install">Install and open the manager</h2>
+    <div class="note"><strong>Upgrading from Traffic Generator?</strong> Save the protocol and targets in the old app’s <em>Configuration</em> tab before updating. Manager imports those settings automatically. If you used the defaults and the map says <em>Traffic is stopped</em>, select <em>Restore UDP multicast</em> to resume sending to <code>239.255.0.1</code> or your configured multicast group.</div>
     <ol class="steps-list">
       <li><h3>Add the app repository</h3><p>Go to <em>Settings → Apps → Install app → ⋮ → Repositories</em>. Add <code>https://github.com/francescopace/espectre</code> and close the dialog.</p></li>
       <li><h3>Install ESPectre Manager</h3><p>Search for <em>ESPectre Manager</em> and select <em>Install</em>. If it does not appear, select <em>⋮ → Check for updates</em>.</p></li>
       <li><h3>Open the map</h3><p>On the <a href="/assets/images/guides/traffic-generator-info.avif?v=123c9d1c784b" target="_blank" rel="noopener">Info tab</a>, enable <em>Start on boot</em> and <em>Watchdog</em>, select <em>Start</em>, then <em>Open Web UI</em>. Enable <em>Show in sidebar</em> to reopen the map from the Home Assistant sidebar.</p></li>
     </ol>
+    <p>On a fresh installation, select <em>Start empty</em>. The generator stays idle until you choose recipients.</p>
 
     <h2 id="ha-add-devices">Add devices to the map</h2>
     <p>Open <em>Devices</em> in the top-right corner of the map. To use a TV, speaker, or other Wi-Fi device as a destination, first place it on the map.</p>
@@ -59,6 +61,7 @@
       <figcaption>The hall and kitchen sensors share one multicast stream. The office and studio sensors generate their own Wi-Fi Raw traffic.</figcaption>
     </figure>
     <p>Choose <em>Multicast ping</em> to share one stream among receivers running ESPectre 3.1.0 or later, or the component built into ESPHome 2026.11 or later. Choose <em>Unicast ping</em> for older receivers or when multicast cannot reach them. Reserve unicast addresses in DHCP.</p>
+    <p>If the map reports that the host cannot open an ICMP socket, traffic is stopped. Select <em>Home Assistant</em> on the map and change <em>Generator protocol</em> to <em>Multicast UDP</em> or <em>Unicast UDP</em> to match your recipients.</p>
     <p>For a receiver outside Home Assistant, enter its IPv4 address and select <em>Add recipient</em>. On the receiver, set the traffic source to <code>external</code>. In <a href="/tools/monitor/">Motion detection</a>, open <em>Advanced sensing settings</em> and set <em>Wi-Fi traffic source</em> to <em>External device</em>.</p>
     <details class="article-details">
       <summary>Generator settings</summary>

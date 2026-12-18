@@ -98,6 +98,21 @@ it('forwards live readings to the map without polling or writing device modes', 
     assert.deepEqual(f.calls.map(c => c.path), ['/ingress/api/status']);
 });
 
+it('keeps generator errors visible alongside live readings until recovery', async () => {
+    const f = fixture();
+    await f.tick();
+    const generator = {running: false, has_recipients: true, error: 'ICMP unavailable'};
+    f.sockets[0].push({generator, devices: f.devices, error: 'Sensor offline'});
+    assert.equal(f.get('generator-error').textContent, generator.error);
+    assert.equal(f.get('generator-error').hidden, false);
+    assert.equal(f.get('notice').textContent, 'Sensor offline');
+    f.sockets[0].push({generator, devices: f.devices});
+    assert.equal(f.get('generator-error').textContent, generator.error);
+    f.sockets[0].push({});
+    assert.equal(f.get('generator-error').textContent, '');
+    assert.equal(f.get('generator-error').hidden, true);
+});
+
 it('pauses while hidden or unloaded and resumes when visible', async () => {
     const f = fixture();
     await f.tick();

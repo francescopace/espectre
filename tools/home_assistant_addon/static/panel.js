@@ -29,6 +29,15 @@ function notice(message, error = false) {
   $("notice").classList.toggle("error", error);
 }
 
+function showGeneratorError(generator) {
+  const banner = $("generator-error");
+  const message = generator?.error || "";
+  if (banner.textContent !== message) {
+    banner.textContent = message;
+    banner.hidden = !message;
+  }
+}
+
 function noticeFailure(error, fallback) {
   // Ingress rejects an expired session cookie. Home Assistant normally renews it only on page load.
   const expired = error.status === 401;
@@ -70,6 +79,7 @@ async function openStream() {
   socket.onmessage = event => {
     if (streamSocket !== socket) return;
     const data = JSON.parse(event.data);
+    showGeneratorError(data.generator);
     if (data.devices) {
       window.espectreManager?.samples(data.devices);
       notice(data.error || "", Boolean(data.error));
@@ -86,7 +96,9 @@ async function openStream() {
 }
 
 async function loadStatus() {
-  csrf = (await api("status")).csrf;
+  const status = await api("status");
+  csrf = status.csrf;
+  showGeneratorError(status.generator);
 }
 
 // Use the HA route's installed slug, including local/repository prefixes.

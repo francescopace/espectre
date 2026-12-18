@@ -2,36 +2,45 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.2.3] - Unreleased - Fixes and diagnostics
+## [3.2.3] - 2026-12-19 - ESPectre Manager and diagnostics
 
-ESPectre 3.2.3 is a patch release that fixes 5 GHz reception on ESP32-C5, USB provisioning on ESP32-S2, and missed Arduino callbacks. New diagnostics help you trace missing CSI samples from the Wi-Fi link to the detector.
+ESPectre 3.2.3 fixes issues with CSI reception, motion detection, Wi-Fi recovery, device discovery, and firmware updates. New diagnostics help you trace missing CSI samples from the Wi-Fi link to the detector.
 
-We now build the official ESPHome images with **ESPHome 2026.12.0** and the external component. Native, Matter, and all six Micro-ESPectre targets use **ESP-IDF 6.1.1**. The SDK still supports ESP-IDF 5.5.3 and later.
+ESPHome images are now built with **ESPHome 2026.12.0**. Native, Matter, and Micro-ESPectre now use **ESP-IDF 6.1.1**. The SDK still supports ESP-IDF 5.5.3 and later.
 
-In Home Assistant, [ESPectre Manager 0.5.0](https://espectre.dev/guides/home-assistant/#ha-traffic-generator) replaces Traffic Generator in place and imports your protocol and recipients. You can connect senders and sensors on a live map, check reception, and [create an editable dashboard](https://espectre.dev/guides/home-assistant/#ha-dashboard).
+In Home Assistant, [ESPectre Manager 0.5.0](https://espectre.dev/guides/home-assistant/#ha-traffic-generator) replaces Traffic Generator in place and imports your saved protocol and recipients. You can connect senders and sensors on a live map, check reception, and [create an editable dashboard](https://espectre.dev/guides/home-assistant/#ha-dashboard).
 
 ### Fixes
 
-- **ESP32-C5.** In `auto` mode, the sensor scans the current channel once if too few usable CSI samples arrive on 5 GHz at startup. Wi-Fi Raw supports direct VHT20 transmission and resumes after roaming or switching bands.
-- **ESP32-S2.** Fixed startup with ESP-IDF 6.1.1 and Log V2. Native and external ESPHome builds now use ROM USB CDC by default and return complete Improv Serial replies.
-- **SDK and Arduino.** Motion callbacks report the score and threshold from the last transition in each batch. Arduino preserves both `onReady()` events when `onMotion()` starts raw collection. Processing queued samples before checking readiness prevents false interruptions at low packet rates.
-- **Home Assistant.** After a restart, the external ESPHome component reports an idle room as soon as the sensor is ready. Native MQTT shows motion and score as `unknown` while the sensor is unavailable.
-- **Matter.** The device waits for Wi-Fi before restoring discovery and subscriptions on restart. It refreshes occupancy when the sensor recovers.
-- **Deployment.** The CLI waits for native USB to reconnect after flashing. Micro-ESPectre restores the previous app if power fails during an update.
+- **ESP32-C5.** Restored direct VHT20 transmission and improved recovery from stalled CSI reception on 5 GHz.
+- **ESP32-S2.** Fixed early boot crashes and incomplete USB provisioning replies.
+- **Wi-Fi.** Fixed traffic recovery after roaming, band changes, DHCP gateway changes, and failed access point switches.
+- **Device discovery.** Fixed missing devices, incomplete search results, custom port handling, and device identity checks when IP addresses are reassigned.
+- **Motion detection.** Fixed false sensing interruptions at low packet rates and incorrect calibration results after traffic source changes.
+- **SDK and Arduino.** Fixed missed readiness callbacks and incorrect scores and thresholds in motion callbacks.
+- **MQTT and Direct HTTP.** Preserved threshold precision across both transports and fixed missing adaptive threshold updates.
+- **Native MQTT.** Fixed stale motion states, lost messages during reconnection, and credential reuse across different brokers.
+- **ESPHome.** Fixed initial motion reporting after reboot, Wi-Fi rollback, and display updates on CYD-C5.
+- **Matter.** Fixed discovery, subscription restoration, and occupancy updates after network interruptions.
+- **Micro-ESPectre.** Fixed startup with external traffic, recovery after prolonged Wi-Fi outages, and rollback after interrupted application updates.
+- **CSI collection.** Fixed stalled capture sessions, sensing recovery after collection, and handling of concurrent recordings.
+- **Browser tools.** Fixed stalled event streams, lost settings edits, and incorrect firmware version detection.
+- **Firmware updates.** Fixed USB bootloader offsets, partition layout checks, and OTA update selection.
+- **CLI.** Fixed USB reconnection after flashing, provisioning timeouts, and ESPHome build selection.
+- **Docker Traffic Generator.** Fixed traffic source restoration and missing manually configured devices.
 
 ### Diagnostics
 
 - **[Arduino Diagnostics](https://espectre.dev/guides/arduino/#arduino-diagnostics)** and **[ESP-IDF `wifi_diagnostics`](https://espectre.dev/sdk/examples/#wifi-diagnostics)** report signal strength, calibration, CSI rates, window occupancy, and queue drops. Both ESP-IDF examples reserve 2 MiB for the app on 4 MiB of flash. Existing projects keep their partition tables.
-- **[Motion detection](https://espectre.dev/tools/monitor/)** shows calibration status and generates a redacted 30-second diagnostic report. **Auto-tune** compares traffic sources and packet spacing in High Accuracy mode.
+- **[Motion detection](https://espectre.dev/tools/monitor/)** shows calibration status and generates a redacted 30-second diagnostic report.
+- **Auto-tune** compares traffic sources and packet spacing in High Accuracy mode. On a Wi-Fi Raw sender with an explicit destination, it compares only packet spacing to keep the receiver supplied with traffic. If browser storage becomes unavailable, Auto-tune can restore settings from memory while connected to the same device.
 - **CSI collection.** `collect` reports packet rates. Use `--no-udp` with an external sender or `--transport usb --usb-port PORT` on supported receivers. USB sessions still need Wi-Fi to start and stop.
 
 ### Before you upgrade
 
-- **Home Assistant.** [Update to 2026.9.0 or later](https://esphome.io/blog/2026/12/16/esphome-2026-12/#upgrade-checklist) before installing ESPHome 2026.12 firmware. Older versions can recreate entities and delete helpers that depend on them.
-- **ESPHome.** The external component requires IPv4 and still supports dual-stack networks. On ESP32-S2, sharing USB CDC with Improv Serial requires ESPHome 2026.12.0b4 or later.
-- **Native MQTT.** Re-enter your credentials if you change the broker scheme, host, or port. Native clears omitted credentials when any of these changes.
+- **ESPectre Manager.** [check the upgrade steps](https://espectre.dev/guides/home-assistant/#ha-install) to keep your external sensors receiving packets.
+
 - **SDK.** Rebuild the SDK and firmware together. The new APIs are optional. The SDK still accepts 1 to 20 consecutive readings by default. Set `RuntimeConfig::motion_hits_max` to opt in to 255.
-- **ESPHome Direct.** The add-on uses the SDK from its checkout when available. Scanning for access points and pinning a BSSID require SDK 3.2.2 or later. Built-in components that support 255 readings require SDK 3.2.3 or later, even at default settings.
 
 ### Integration updates
 

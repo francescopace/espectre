@@ -41,6 +41,10 @@ def migrate_routing(state, options):
     original = list(dict.fromkeys(target_address(value) for value in original))
     group = next((ip for ip in original if is_group(ip)), DEFAULT_GROUP)
     if existing is None:
+        # An upgrade from unsaved Traffic Generator defaults looks exactly
+        # like a new installation. Keep the sender idle until the user chooses.
+        if not state and "targets" not in options and "protocol" not in options:
+            state["routing_choice_pending"] = True
         targets = original if "targets" in options else ([group] if "protocol" in options else [])
         # Legacy configurations with targets used UDP before the protocol option existed.
         protocol = options.get("protocol", "udp" if "targets" in options else "icmp")
@@ -93,4 +97,7 @@ def prepare_map(path, legacy, group_override=""):
 if __name__ == "__main__":
     rendered = json.loads(Path("/data/options.json").read_text())
     legacy = {**json.load(sys.stdin), **rendered}
-    prepare_map(Path("/data/manager.json"), legacy, rendered.get("multicast_group"))
+    settings = prepare_map(Path("/data/manager.json"), legacy, rendered.get("multicast_group"))
+    if settings.get("routing_choice_pending"):
+        print("No saved recipients found. Traffic is stopped. Open ESPectre Manager to restore UDP multicast "
+              "or start empty.", file=sys.stderr)

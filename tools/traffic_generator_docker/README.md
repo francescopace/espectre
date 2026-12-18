@@ -40,7 +40,7 @@ The container searches the network with mDNS when it starts, every five minutes 
 
 You can save up to 32 addresses. The list shows up to 64 devices and gives saved addresses priority over devices found only through mDNS.
 
-The container checks the device ID before applying a change. If another device has taken the address, the change is refused. Select **Search** to refresh the list and check the new device before changing its settings.
+Before changing the traffic source or packet spacing, the container checks the device ID and reads the current settings. This catches changes made in Home Assistant between polls. If another device has taken the address, the change is refused. Select **Search** to refresh the list and check the new device before changing its settings.
 
 Each row shows:
 
@@ -52,7 +52,7 @@ Each row shows:
 - **Traffic source**: the device's current source. Pick another one and confirm to switch it. The list shows only the sources the device offers; for example, ESP32-C6 has no `wifi_raw`.
 - **Packet spacing**: **Half slot** keeps accepted CSI packets at least half a slot apart; **Distinct timestamps** needs only distinct timestamps, which can help on busy channels where packets arrive in pairs. The change applies at once, without a confirmation or a new calibration. **—** means the firmware has no such setting, or the device has not answered yet. See [temporal admission](../../docs/ALGORITHMS.md#temporal-admission).
 
-To switch several devices, tick them, pick a source below the table, and select **Apply**. **Previous internal source** gives each device back the internal source it used before external traffic, or ping if the container has restarted since. Each device succeeds or fails on its own. Afterwards only the devices that failed stay selected, so **Apply** retries just those. **External** needs the generator running.
+To switch several devices, tick them, pick a source below the table, and select **Apply**. **Previous internal source** restores the internal source from the last reading or, if that reading already showed external traffic, the source remembered from an earlier switch. It uses ping if neither is available. Each device succeeds or fails on its own. Afterwards only the devices that failed stay selected, so **Apply** retries just those. **External** needs the generator running.
 
 Under an external device, a warning means it does not match the generator: a different `csi_target_pps`, UDP port, or multicast group. Fix it on the device; the container changes only the traffic source.
 

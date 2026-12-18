@@ -411,6 +411,8 @@
   function render() {
     if (!model)
       return;
+    $("initial-routing").hidden = !model.routing_choice_pending;
+    $("initial-group").textContent = model.multicast_group;
     const nodes = [...model.nodes];
     if (picked && picked !== "inventory" && !nodes.some(n => n.id === picked)) {
       const off = model.inventory.find(n => n.id === picked);
@@ -593,6 +595,7 @@
       hint.textContent = "Preparing dashboard…";
     }
     body.inert = true;
+    $("initial-routing").inert = true;
     try {
       if (!csrf)
         await loadStatus();
@@ -627,11 +630,14 @@
     } finally {
       editing = false;
       body.inert = false;
+      $("initial-routing").inert = false;
       render();
       if (dashboard && current()?.ha_device_id === payload.id)
         body.querySelector(".sensor-dashboard :is(a, button)")?.focus();
     }
   }
+  $("restore-udp").onclick = () => change({action: "initial_routing", choice: "udp"});
+  $("start-empty").onclick = () => change({action: "initial_routing", choice: "empty"});
   $("manage-devices").onclick = () => open(picked === "inventory" ? null : "inventory", true);
   $("close-inspector").onclick = () => {
     const id = picked;

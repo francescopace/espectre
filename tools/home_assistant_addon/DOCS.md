@@ -30,7 +30,11 @@ Home Assistant handles access to the panel, so there is no token to create and n
 
 ### Upgrade from ESPectre Traffic Generator
 
-ESPectre Manager replaces ESPectre Traffic Generator and updates it in place. On the first start, it imports the previous protocol and target addresses, including addresses that Home Assistant does not know. Lists that mix individual addresses and a multicast group keep sending to both until you change the delivery mode. A fresh installation selects **Multicast ping** and starts with no recipients. Updating the app does not change the ESPectre firmware or device settings.
+ESPectre Manager replaces ESPectre Traffic Generator in place. Before updating, save the protocol and targets in the old app's **Configuration** tab. Manager imports saved settings on first start, including addresses that Home Assistant does not know. Lists that mix individual addresses and a multicast group keep sending to both until you change the delivery mode. Updating the app leaves the ESPectre firmware and device settings unchanged.
+
+If you never saved the old defaults, Home Assistant can discard them during the update. Open the map immediately after updating. If you see **Traffic is stopped**, choose **Restore UDP multicast** to resume sending to `239.255.0.1` or your configured multicast group. Sensors that rely on this traffic cannot detect motion until the sender resumes.
+
+Fresh installations show the same choice. Select **Start empty** to keep the generator idle with **Multicast ping** selected. Manager remembers your choice across restarts.
 
 ## Sensing paths
 
@@ -38,7 +42,7 @@ Drag between two devices, or select a sensor and use **Sensing path** in its det
 
 - **Sensor to its access point.** The sensor sends its own traffic. A new path uses Wi-Fi Raw when the sensor supports it, then ping, then DNS. Change **Protocol** to choose another one. Only the access point the sensor is connected to is available.
 - **Sensor to another Wi-Fi device.** The sensor sends Wi-Fi Raw frames to the device's Wi-Fi MAC address. Both must use the same band and channel. A wired device's Ethernet MAC does not work. A TV, manual device, or access point can receive traffic from several sensors.
-- **Sensor to another ESPectre sensor.** The sender uses Wi-Fi Raw, and the receiver switches to external traffic.
+- **Sensor to another ESPectre sensor.** The sender uses Wi-Fi Raw, and the receiver switches to external traffic. If Home Assistant loses control of the receiver, the manager keeps the path in place. Retry the change when the receiver is available so the manager can switch it back to ping.
 - **Home Assistant to sensors.** See [traffic from Home Assistant](#traffic-from-home-assistant).
 
 If a device's channel is unknown, you can still try the path. Check **Accepted CSI** afterwards. A known band or channel mismatch blocks the path. Removing a device from the map switches its senders to ping on their own access points.
@@ -56,6 +60,8 @@ To send Wi-Fi Raw frames to a device other than the access point, the sender mus
 - **Component built into ESPHome:** add the entities shown in [the ESPHome `espectre` component](#the-esphome-espectre-component).
 
 Selecting the access point again writes `auto` to the destination.
+
+If the sender's destination is missing and an external receiver has no visible traffic source, Manager blocks changes that could leave the receiver without traffic. Restore the sender's destination entity in Home Assistant, wait for the map to refresh, and retry. If the sender only supports its own access point, assign the external receiver a source first.
 
 ## Traffic from Home Assistant
 
@@ -222,7 +228,7 @@ Leave `dscp` at `46` (Expedited Forwarding) unless your network has a QoS policy
 - **A change is not confirmed:** check the current mode in the sensor details before trying again.
 - **Multicast ping is rejected:** the receiver needs newer firmware; see [requirements](#requirements). Select unicast ping instead.
 - **The app runs but no CSI arrives:** check that the device is in external mode and that the rate, port, and multicast group match. Otherwise, try unicast and look for client isolation or firewall rules.
-- **The app stops with an ICMP socket error:** the host does not allow ping sockets. Select a UDP protocol under **Home Assistant** on the map and [open an issue](https://github.com/francescopace/espectre/issues) with the log.
+- **Traffic is stopped because the host cannot open an ICMP socket.** The map stays available and keeps your saved recipients. Select **Home Assistant** on the map and change **Generator protocol** from **Unicast ping** to **Unicast UDP** or from **Multicast ping** to **Multicast UDP**. To keep using ping, restore the host's ICMP permissions and restart the app.
 - **Packets go out, but no motion is detected:** check **Received** and **Accepted CSI** in the sensor details, then check the device's diagnostics and calibration in the [troubleshooting guide](https://espectre.dev/guides/troubleshooting/#trouble-diagnostics). Watchdog restarts the app if it crashes, but it does not watch the sensors.
 
 The log shows the settings at startup and new send errors once a minute.

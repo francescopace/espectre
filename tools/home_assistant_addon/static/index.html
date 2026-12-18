@@ -23,8 +23,15 @@
     </div>
   </header>
   <main>
+    <p id="generator-error" class="error" role="status" hidden></p>
     <section class="manager" aria-label="Sensing topology">
       <header class="map-header"><h2>Sensing paths</h2><button id="manage-devices" type="button">Devices</button></header>
+      <section id="initial-routing" aria-labelledby="initial-routing-title" hidden>
+        <h2 id="initial-routing-title">Traffic is stopped</h2>
+        <p>No saved recipients were found. If you used Traffic Generator with its default settings, restore UDP multicast to <strong id="initial-group"></strong>. For a new installation, start empty and choose recipients on the map.</p>
+        <button type="button" id="restore-udp">Restore UDP multicast</button>
+        <button type="button" id="start-empty">Start empty</button>
+      </section>
       <div class="map-layout">
         <div class="map-canvas" id="canvas">
           <svg id="connections" role="img" aria-label="Sensing paths"></svg>

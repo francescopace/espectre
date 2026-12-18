@@ -1807,6 +1807,7 @@ class _MapGenerator:
         self.targets = ["239.255.0.1"]
         self.protocol, self.port, self.rate_pps = "udp", 5555, 100
         self.running, self.error = True, None
+        self.icmp_socket_unavailable = False
         self.sent_packets = self.send_errors = self.replies_received = 0
 
     def stop(self):
@@ -1980,6 +1981,87 @@ def test_ha_panel_fresh_map_has_no_recipients(tmp_path):
     with pytest.raises(ValueError, match="multicast"):
         map_settings.prepare_map(path, {}, "192.168.1.1")
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(("choice", "protocol", "targets"), [
+    ("udp", "udp", ["239.255.0.1"]),
+    ("empty", "icmp", []),
+])
+def test_ha_panel_resolves_missing_legacy_defaults_once(tmp_path, choice, protocol, targets):
+    from tools.home_assistant_addon import manager, map_settings
+
+    class Offline(_MapHA):
+        async def inventory(self):
+            raise ha_client.HomeAssistantError("Registry offline")
+
+    # Supervisor replaces the old defaults on upgrade, leaving the same
+    # options as a fresh install if the user never saved any changes.
+    path = tmp_path / "manager.json"
+    options = {"port": 5555, "rate_pps": 100, "multicast_group": ""}
+    map_settings.prepare_map(path, options)
+    map_settings.prepare_map(path, options)
+    generator = _MapGenerator()
+    generator.stop()
+    app = manager.Manager(Offline(), generator, path)
+
+    async def exercise():
+        try:
+            assert (await app.map_view())["routing_choice_pending"]
+            assert not generator.running and generator.targets == []
+            selected = await app.edit_map({"action": "initial_routing", "choice": choice})
+            assert not selected["routing_choice_pending"]
+            assert generator.protocol == protocol and generator.targets == targets
+            assert generator.running == bool(targets)
+            assert generator.sent_packets == len(targets)
+            with pytest.raises(ValueError, match="already"):
+                await app.edit_map({"action": "initial_routing", "choice": "empty" if targets else "udp"})
+            saved = map_settings.prepare_map(path, options)["generator"]
+            assert saved["protocol"] == protocol and saved["targets"] == targets
+            restarted = manager.Manager(Offline(), _MapGenerator(), path)
+            assert not (await restarted.topology())["routing_choice_pending"]
+        finally:
+            await app.close()
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_failed_udp_restore_keeps_choice_until_routing_is_saved(tmp_path, monkeypatch):
+    from tools.home_assistant_addon import manager, map_settings
+
+    path = tmp_path / "manager.json"
+    map_settings.prepare_map(path, {})
+    generator = _MapGenerator()
+    generator.stop()
+    app = manager.Manager(_MapHA(), generator, path)
+    restore = {"action": "initial_routing", "choice": "udp"}
+
+    async def exercise():
+        before = path.read_bytes()
+        with monkeypatch.context() as failed:
+            failed.setattr(generator, "start", Mock(side_effect=OSError("Network down")))
+            with pytest.raises(ValueError, match="Network down"):
+                await app.apply(restore)
+        assert path.read_bytes() == before
+        assert not generator.running and not generator.targets
+        assert (await app.topology())["routing_choice_pending"]
+        await app.apply({"action": "add_ip", "address": "239.1.2.3"})
+        with pytest.raises(ValueError, match="already"):
+            await app.apply(restore)
+        assert map_settings.prepare_map(path, {})["generator"]["targets"] == ["239.1.2.3"]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("targets", [[], ["239.255.0.1"]])
+def test_ha_panel_never_offers_default_restore_over_explicit_recipients(tmp_path, targets):
+    from tools.home_assistant_addon import manager, map_settings
+
+    path = tmp_path / "manager.json"
+    map_settings.prepare_map(path, {"protocol": "udp", "targets": targets})
+    map_settings.prepare_map(path, {})
+    app = manager.Manager(_MapHA(), _MapGenerator(), path)
+    assert not asyncio.run(app.topology())["routing_choice_pending"]
+    assert app.generator.protocol == "udp" and app.generator.targets == targets
 
 
 def test_ha_panel_manager_places_addressless_tv_without_offering_raw():
@@ -2449,6 +2531,109 @@ def test_ha_panel_manager_peer_paths_and_restore(monkeypatch, tmp_path):
         await app.apply({"action": "remove", "id": radio})
         assert ha.sensor_state["hall"]["traffic_generator_mode"] == "ping"
         assert radio not in app.state["manual"]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("new_sender", ["bed", "hall"])
+def test_ha_panel_manager_preserves_raw_path_until_receiver_returns(monkeypatch, tmp_path, new_sender):
+    from tools.home_assistant_addon import manager
+
+    monkeypatch.setattr(manager, "arp_cache", dict)
+    ha = _MapHA()
+    path = tmp_path / "manager.json"
+    app = manager.Manager(ha, _MapGenerator(), path)
+
+    async def exercise():
+        await app.apply({"action": "generator", "generator_mode": "udp-unicast"})
+        await app.apply({"action": "path", "id": "bed", "peer": "study"})
+        original = path.read_bytes()
+        source = next(s for s in ha.registry[2] if s["entity_id"] == "select.renamed_source_study")
+        source["state"] = "unavailable"
+        monkeypatch.setattr(ha, "set_source", AsyncMock(wraps=ha.set_source))
+        monkeypatch.setattr(ha, "set_raw_path", AsyncMock(wraps=ha.set_raw_path))
+        try:
+            view = await app.map_view()
+            ap = next(n["ap"] for n in view["nodes"] if n["id"] == "bed")
+            edit = {"action": "path", "id": new_sender, "peer": ap if new_sender == "bed" else "bed"}
+            with pytest.raises(ValueError, match="Study"):
+                await app.edit_map(edit)
+            ha.set_source.assert_not_awaited()
+            ha.set_raw_path.assert_not_awaited()
+            assert path.read_bytes() == original
+        finally:
+            await app.close()
+
+        source["state"] = "external"
+        reopened = manager.Manager(ha, _MapGenerator(), path)
+        try:
+            assert {"from": "bed", "to": "study", "mode": "wifi_raw"} in (await reopened.map_view())["edges"]
+            updated = await reopened.edit_map(edit)
+            assert ha.sensor_state["study"]["traffic_generator_mode"] == "ping"
+            assert {"from": new_sender, "to": edit["peer"], "mode": "wifi_raw"} in updated["edges"]
+        finally:
+            await reopened.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("destination", ["missing", "disabled", "unavailable"])
+@pytest.mark.parametrize("new_sender", ["bed", "hall"])
+def test_ha_panel_manager_preserves_raw_path_without_destination(monkeypatch, tmp_path, destination, new_sender):
+    from tools.home_assistant_addon import manager
+
+    monkeypatch.setattr(manager, "arp_cache", dict)
+    ha, generator = _MapHA(), _MapGenerator()
+    path = tmp_path / "manager.json"
+    app = manager.Manager(ha, generator, path)
+
+    async def exercise():
+        await app.apply({"action": "generator", "generator_mode": "udp-unicast"})
+        await app.apply({"action": "path", "id": "bed", "peer": "study"})
+        entity_id = "text.renamed_raw_target_bed"
+        entity = next(e for e in ha.registry[1] if e["entity_id"] == entity_id)
+        if destination == "missing":
+            ha.registry[1].remove(entity)
+        elif destination == "disabled":
+            entity["disabled_by"] = "user"
+        else:
+            next(s for s in ha.registry[2] if s["entity_id"] == entity_id)["state"] = "unavailable"
+        try:
+            await app.map_view()
+            await app.full_map_ready.wait()
+            ap = next(n["ap"] for n in app.latest_map["nodes"] if n["id"] == "bed")
+            await app.edit_map({"action": "path", "id": "hall", "peer": ap, "mode": "dns"})
+            assert ha.sensor_state["hall"]["traffic_generator_mode"] == "dns"
+            original = path.read_bytes()
+            monkeypatch.setattr(ha, "set_source", AsyncMock(wraps=ha.set_source))
+            monkeypatch.setattr(ha, "set_raw_path", AsyncMock(wraps=ha.set_raw_path))
+            with pytest.raises(ValueError, match="Bedroom"):
+                await app.edit_map({"action": "path", "id": new_sender, "peer": ap if new_sender == "bed" else "bed"})
+            ha.set_source.assert_not_awaited()
+            ha.set_raw_path.assert_not_awaited()
+            assert path.read_bytes() == original
+            assert not generator.targets
+        finally:
+            await app.close()
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_manager_switches_ap_only_raw_with_generator_receiver(monkeypatch):
+    from tools.home_assistant_addon import manager
+
+    monkeypatch.setattr(manager, "arp_cache", dict)
+    ha, generator = _MapHA(raw_target=None), _MapGenerator()
+    app = manager.Manager(ha, generator)
+
+    async def exercise():
+        await ha.set_source("bed", "wifi_raw")
+        await app.apply({"action": "generator", "generator_mode": "udp-unicast"})
+        await app.apply({"action": "path", "id": "study", "peer": "ha"})
+        ap = next(n["ap"] for n in (await app.topology())["nodes"] if n["id"] == "bed")
+        await app.apply({"action": "path", "id": "bed", "peer": ap, "mode": "ping"})
+        assert ha.sensor_state["bed"]["traffic_generator_mode"] == "ping"
+        assert generator.targets == ["192.168.1.1"]
+
     asyncio.run(exercise())
 
 
@@ -2997,6 +3182,74 @@ def test_ha_panel_manual_address_cannot_bypass_sensor_path_checks():
         assert app.state["generator"]["members"] == ["ip:192.168.1.99"]
 
     asyncio.run(exercise())
+
+
+def test_ha_panel_recovers_saved_icmp_routing_over_ingress(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+    from tools.home_assistant_addon import manager, map_settings
+
+    path = tmp_path / "manager.json"
+    targets = ["192.168.10.8", "192.168.10.9"]
+    saved = map_settings.prepare_map(path, {"protocol": "icmp", "targets": targets})
+    denied = Mock(side_effect=OSError("ping and raw sockets denied"))
+    monkeypatch.setattr(espectre_traffic_generator, "open_icmp_socket", denied)
+    udp = Mock()
+    sockets = Mock(wraps=socket)
+    sockets.socket.return_value = udp
+    monkeypatch.setattr(espectre_traffic_generator, "socket", sockets)
+
+    async def exercise():
+        generator = espectre_traffic_generator.ExternalTrafficGenerator(targets, protocol="icmp")
+        app = panel.create_app(_MapHA(), generator, state_path=path, allowed_peer="127.0.0.1")
+        async with TestClient(TestServer(app)) as client:
+            with generator:
+                async with asyncio.timeout(2):
+                    while generator.running:
+                        await asyncio.sleep(0.01)
+                assert not panel.generator_failed(app)
+                data = await (await client.get("/api/status")).json()
+                assert not data["generator"]["running"] and data["generator"]["has_recipients"]
+                assert "ICMP" in data["generator"]["error"] and "UDP" in data["generator"]["error"]
+                assert generator.protocol == "icmp" and generator.targets == targets
+                assert json.loads(path.read_text()) == saved
+                denied.assert_called_once()
+                udp.sendto.assert_not_called()
+
+                payload = {"action": "generator", "generator_mode": "udp-unicast"}
+                headers = {"X-ESPectre-CSRF": data["csrf"]}
+                with monkeypatch.context() as patch:
+                    patch.setattr(manager, "write_state", Mock(side_effect=OSError("disk full")))
+                    assert (await client.post("/api/map", json=payload, headers=headers)).status == 400
+                async with asyncio.timeout(2):
+                    while generator.running:
+                        await asyncio.sleep(0.01)
+                assert not panel.generator_failed(app)
+                assert generator.protocol == "icmp" and json.loads(path.read_text()) == saved
+                udp.sendto.reset_mock()
+                response = await client.post("/api/map", json=payload, headers=headers)
+                assert response.status == 200
+                assert generator.running and generator.protocol == "udp"
+                for target in targets:
+                    udp.sendto.assert_any_call(generator.PAYLOAD, (target, generator.port))
+                status = (await (await client.get("/api/status")).json())["generator"]
+                assert status["running"] and not status.get("error")
+                restored = map_settings.prepare_map(path, {})["generator"]
+                assert restored["mode"] == "udp-unicast" and restored["targets"] == targets
+                assert restored["members"] == saved["generator"]["members"]
+            assert panel.generator_failed(app)
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_watchdog_detects_icmp_failure_after_socket_open(monkeypatch):
+    sock = Mock()
+    monkeypatch.setattr(espectre_traffic_generator, "open_icmp_socket", lambda: (sock, False))
+    sock.setsockopt.side_effect = OSError("socket configuration failed")
+    generator = espectre_traffic_generator.ExternalTrafficGenerator(["192.168.10.8"], protocol="icmp")
+    app = panel.create_app(_MapHA(), generator)
+    with pytest.raises(OSError, match="socket configuration failed"):
+        generator.run_forever()
+    assert panel.generator_failed(app)
 
 
 def test_ha_panel_generator_follows_recipients():
@@ -4463,6 +4716,57 @@ def test_standalone_device_modes_change_each_device_on_its_own(tmp_path):
             await client.close()
             controller.stop()
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("previous", ["ping", "dns_tcp"])
+def test_standalone_restores_each_source_after_a_change_between_polls(tmp_path, previous):
+    network = _FakeDirectNetwork()
+    ids = ["aaaaaaaaaaaaaaa1", "aaaaaaaaaaaaaaa2"]
+    network.add("192.168.1.20", ids[0], mode="dns")
+    network.add("192.168.1.21", ids[1], mode="external")
+    registry = _standalone_registry(tmp_path, network, found=["192.168.1.20", "192.168.1.21"])
+    registry.scan()
+
+    # A recent poll supersedes the DNS source remembered by an earlier change.
+    assert registry.set_mode(ids[:1], "external")[0]["status"] == "confirmed"
+    first, second = network.devices.values()
+    first["sensing"]["traffic_generator_mode"] = previous
+    registry.refresh_all()
+    # Home Assistant switched the first device after the last poll.
+    first["sensing"]["traffic_generator_mode"] = "external"
+    results = registry.set_mode(ids, "internal")
+    assert [r["status"] for r in results] == ["confirmed", "confirmed"]
+    assert first["sensing"]["traffic_generator_mode"] == previous
+    assert second["sensing"]["traffic_generator_mode"] == "ping"
+
+
+def test_standalone_remembers_the_live_internal_source_before_switching_to_external(tmp_path):
+    network = _FakeDirectNetwork()
+    device_id = "aaaaaaaaaaaaaaa1"
+    network.add("192.168.1.20", device_id)
+    registry = _standalone_registry(tmp_path, network)
+    registry.add("192.168.1.20")
+    device, = network.devices.values()
+    device["sensing"]["traffic_generator_mode"] = "dns"
+    assert registry.set_mode([device_id], "external")[0]["status"] == "confirmed"
+    assert registry.set_mode([device_id], "internal")[0]["status"] == "confirmed"
+    assert device["sensing"]["traffic_generator_mode"] == "dns"
+
+
+def test_standalone_checks_live_spacing_before_skipping_or_writing(tmp_path):
+    network = _FakeDirectNetwork()
+    device_id = "aaaaaaaaaaaaaaa1"
+    network.add("192.168.1.20", device_id, features={"csi_sample_spacing": True})
+    registry = _standalone_registry(tmp_path, network)
+    registry.add("192.168.1.20")
+    device, = network.devices.values()
+    device["sensing"]["csi_sample_spacing"] = "distinct"
+    assert registry.set_spacing([device_id], "half_slot")[0]["status"] == "confirmed"
+    assert device["sensing"]["csi_sample_spacing"] == "half_slot"
+    device["sensing"]["csi_sample_spacing"] = "distinct"
+    assert registry.set_spacing([device_id], "distinct")[0]["status"] == "unchanged"
+    assert registry.snapshot()["devices"][0]["sensing"]["csi_sample_spacing"] == "distinct"
+    assert [call[3] for call in network.calls if call[1] == "patch"] == [{"csi_sample_spacing": "half_slot"}]
 
 
 def test_standalone_saved_addresses_stay_listed_and_removable_while_silent(tmp_path):

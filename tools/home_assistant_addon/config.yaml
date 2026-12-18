@@ -1,5 +1,7 @@
 name: "ESPectre Manager"
 version: "0.5.0"
+breaking_versions:
+  - "0.5.0"
 slug: "espectre_traffic_generator"
 description: "Manage ESPectre sensing paths and traffic sources."
 url: "https://espectre.dev/guides/home-assistant/"

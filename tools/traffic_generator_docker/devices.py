@@ -351,14 +351,7 @@ class DeviceRegistry:
                 return {"id": device_id, "status": "error", "message": "Device is no longer listed."}
             if not device.can_control:
                 return {"id": device_id, "status": "error", "message": "This device cannot change its traffic source."}
-            current = device.sensing.get("traffic_generator_mode")
-            if current in TRAFFIC_MODES and current != "external":
-                self.internal_modes[device_id] = current
-            option = self.internal_modes.get(device_id, "ping") if mode == INTERNAL else mode
-            result = {"id": device_id, "option": option}
-            if option not in device.modes:
-                return {**result, "status": "error", "message": f"This device does not offer {option}."}
-            return self._apply(device, "traffic_generator_mode", option, result)
+            return self._apply(device, "traffic_generator_mode", mode, {"id": device_id, "option": mode})
 
         with ThreadPoolExecutor(max_workers=REFRESH_WORKERS) as pool:
             return list(pool.map(change, targets))
@@ -385,7 +378,22 @@ class DeviceRegistry:
         client = self._client(device)
         try:
             verify_direct_device_id(client.request("get", "device"), device.id)
-            if device.sensing.get(name) == option and device.error is None:
+            previous = device.sensing.get(name)
+            sensing = client.request("get", "sensing")
+            device.sensing = sensing
+            current = sensing.get(name)
+            if name == "traffic_generator_mode":
+                # Another controller can switch to external between polls.
+                # The last reading can then identify the previous internal source.
+                internal = previous if current == "external" else current
+                if internal in TRAFFIC_MODES and internal != "external":
+                    self.internal_modes[device.id] = internal
+                if option == INTERNAL:
+                    option = result["option"] = self.internal_modes.get(device.id, "ping")
+                if option not in device.modes:
+                    return {**result, "status": "error", "message": f"This device does not offer {option}."}
+            if current == option:
+                device.error = None
                 return {**result, "status": "unchanged", "message": f"Already {option}."}
             client.request("patch", "sensing", {name: option})
         except (DirectProtocolError, DirectRequestError, OSError, TimeoutError) as error:

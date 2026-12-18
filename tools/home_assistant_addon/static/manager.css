@@ -2,6 +2,8 @@
 .manager { --violet: light-dark(#6742b5,#c3a5ff); --radio: light-dark(#00796e,#6edbd1); border:1px solid var(--border); border-radius:14px; background:var(--card); overflow:hidden; }
 .map-header,.manager aside header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .map-header { padding:14px 18px; border-bottom:1px solid var(--border); }
+#initial-routing { padding:16px 18px; border-bottom:1px solid var(--border); background:var(--soft); }
+#initial-routing button { margin:4px 4px 0 0; }
 .map-layout { display:grid; grid-template-columns:minmax(0,1fr); }
 .map-layout:has(aside:not([hidden])) { grid-template-columns:minmax(0,1fr) minmax(230px,30%); }
 .map-canvas { position:relative; isolation:isolate; min-width:0; background-color:var(--bg); background-image:radial-gradient(var(--border) 1px,transparent 1px); background-size:16px 16px; }

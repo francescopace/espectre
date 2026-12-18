@@ -66,7 +66,12 @@ async def protect_ingress(request, handler):
 
 
 def generator_status(generator):
-    return {"running": generator.running, "has_recipients": bool(generator.targets)}
+    status = {"running": generator.running, "has_recipients": bool(generator.targets)}
+    if (status["has_recipients"] and not status["running"] and generator.protocol == "icmp"
+            and generator.icmp_socket_unavailable):
+        status["error"] = ("Traffic is stopped because this host cannot open an ICMP socket. "
+                           "Select Home Assistant on the map and choose a UDP protocol.")
+    return status
 
 
 async def status(request):
@@ -161,7 +166,9 @@ async def logo(_request):
 
 
 def generator_failed(app):
-    return bool(app[GENERATOR].targets) and not app[ACTION_LOCK].locked() and not app[GENERATOR].running
+    generator = app[GENERATOR]
+    return (bool(generator.targets) and not app[ACTION_LOCK].locked() and not generator.running
+            and not (generator.protocol == "icmp" and generator.icmp_socket_unavailable))
 
 
 def create_app(ha, generator, *, allowed_peer=INGRESS_ADDRESS, state_path=None, discovery=None):

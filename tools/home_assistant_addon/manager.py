@@ -764,6 +764,7 @@ class Manager:
                    for n in sensors}
         return {"nodes": visible, "inventory": [n for n in nodes if n["kind"] != "sensor"],
                 "edges": edges, "choices": choices, "members": members, "inventory_error": inventory_error,
+                "routing_choice_pending": self.state.get("routing_choice_pending", False),
                 "multicast_group": self.group, "mixed_unicast": (managed or {}).get("mixed_unicast", []),
                 "generator_mode": managed["mode"] if managed else self.generator.protocol + ("-multicast" if group else "-unicast")}
 
@@ -778,7 +779,7 @@ class Manager:
             raise ValueError("Expected a map action.")
         action = payload.get("action")
         fields = {"add": {"id"}, "remove": {"id"}, "manual": {"name", "address"},
-                  "add_ip": {"address"}, "remove_ip": {"id"},
+                  "add_ip": {"address"}, "remove_ip": {"id"}, "initial_routing": {"choice"},
                   "path": {"id", "peer", "mode"}, "generator": {"generator_mode"}, "detach": {"id", "peer"}}
         if action not in fields or set(payload) - {"action"} - fields[action]:
             raise ValueError("Invalid map action.")
@@ -827,6 +828,16 @@ class Manager:
         action = payload["action"]
         members = list(topo["members"])
         choice = payload.get("generator_mode", topo["generator_mode"])
+        if action == "initial_routing":
+            if not state.get("routing_choice_pending"):
+                raise ValueError("Generator settings have already been saved.")
+            if payload.get("choice") == "udp":
+                action, choice = "add_ip", "udp-multicast"
+                payload = {"address": self.group}
+            elif payload.get("choice") == "empty":
+                action, choice = "generator", "icmp-multicast"
+            else:
+                raise ValueError("Choose whether to restore UDP multicast or start empty.")
         if choice not in GENERATOR_MODES:
             raise ValueError("Choose a supported generator protocol.")
         changes = {}
@@ -866,13 +877,26 @@ class Manager:
             endpoints = {key}
             if target["kind"] == "sensor":
                 endpoints.add(peer)
+            # AP-only firmware also lacks a destination. Block a change only if it
+            # could strand an external receiver with no other known source.
+            receivers = {e["to"] for e in topo["edges"]}
+            for endpoint in endpoints:
+                sender = nodes[endpoint]
+                if sender["mode"] == "wifi_raw" and not sender.get("raw_target") and any(
+                        r.get("mode") == "external" and r["id"] not in receivers for r in topo["nodes"]):
+                    raise ValueError(f"Restore {sender['name']}'s Wi-Fi Raw destination in Home Assistant "
+                                     "before replacing this path.")
             # A sensor can participate in exactly one configured sensing path.
             for e in topo["edges"]:
                 if e["to"] in endpoints and e["from"] not in endpoints | {GENERATOR}:
                     changes[e["from"]] = ("ping", None)
-                if (e["from"] in endpoints and e["to"] not in endpoints and
-                        nodes[e["to"]]["kind"] == "sensor" and nodes[e["to"]]["mode"] == "external"):
-                    changes[e["to"]] = ("ping", None)
+                if e["from"] in endpoints and e["to"] not in endpoints and nodes[e["to"]]["kind"] == "sensor":
+                    receiver = nodes[e["to"]]
+                    if not receiver["can_control"]:
+                        raise ValueError(f"Wait for {receiver['name']}'s traffic source to become available "
+                                         "before replacing this Wi-Fi Raw path.")
+                    if receiver["mode"] == "external":
+                        changes[e["to"]] = ("ping", None)
             replaced = endpoints | {"ip:" + nodes[i]["ip_address"] for i in endpoints if nodes[i].get("ip_address")}
             members = [i for i in members if i not in replaced]
             if target["kind"] == "sensor":
@@ -887,12 +911,15 @@ class Manager:
         manage_generator = action == "generator" or set(members) != set(topo["members"])
         if manage_generator:
             state["generator"] = self.generator_settings(choice, members, nodes)
+            state.pop("routing_choice_pending", None)
         await self.commit(state, nodes, changes, manage_generator=manage_generator)
         return changes
 
     async def commit(self, state, nodes, changes, *, manage_generator=False):
         """Confirm device changes before publishing the new configuration."""
-        previous = (self.generator.protocol, list(self.generator.targets), self.generator.running)
+        # A failed edit must also restore a saved sender blocked by ICMP permissions.
+        restart = self.generator.running or (bool(self.generator.targets) and self.generator.icmp_socket_unavailable)
+        previous = (self.generator.protocol, list(self.generator.targets), restart)
         applied = []
         generator_changed = False
         try:

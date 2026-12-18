@@ -45,6 +45,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 
 import ipaddress
 import json
+import logging
 import os
 import select
 import signal
@@ -235,6 +236,7 @@ class ExternalTrafficGenerator:
         self.replies_received = 0
         # Why the background thread ended, if it failed; cleared by start().
         self.error = None
+        self.icmp_socket_unavailable = False
         self.sent_by_target = {target: 0 for target in self.targets}
         self.errors_by_target = {target: 0 for target in self.targets}
         self._socket = None
@@ -262,6 +264,7 @@ class ExternalTrafficGenerator:
                 return
             self._stop_event.clear()
             self.error = None
+            self.icmp_socket_unavailable = False
             self._thread = threading.Thread(
                 target=self._run_thread,
                 name="espectre-external-traffic",
@@ -287,6 +290,9 @@ class ExternalTrafficGenerator:
             self._run()
         except Exception as error:
             self.error = str(error) or type(error).__name__
+            if self.icmp_socket_unavailable:
+                logging.error("Cannot open an ICMP socket: %s", self.error)
+                return
             raise
 
     def _drain_echo_replies(self, sock, identifiers):
@@ -319,7 +325,11 @@ class ExternalTrafficGenerator:
         identifier = int.from_bytes(os.urandom(2), "big")
         sequence = 0
         if icmp:
-            sock, raw_icmp = open_icmp_socket()
+            try:
+                sock, raw_icmp = open_icmp_socket()
+            except OSError:
+                self.icmp_socket_unavailable = True
+                raise
         else:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         with self._lifecycle_lock:
