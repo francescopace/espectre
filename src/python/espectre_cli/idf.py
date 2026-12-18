@@ -231,6 +231,7 @@ def flash_prebuilt_idf_build(
     *,
     chip: str,
     erase: bool,
+    defer_boot: bool = False,
 ) -> None:
     """Flash one generated ESP-IDF build through the shared esptool owner."""
     run_esptool_flash_build(
@@ -239,6 +240,7 @@ def flash_prebuilt_idf_build(
         idf_target=idf_target,
         port=port,
         erase=erase,
+        defer_boot=defer_boot,
     )
 
 
@@ -690,7 +692,7 @@ def _read_matter_codes(connection: serial.Serial, deadline: float) -> tuple[str,
     return None
 
 
-def _reset_matter_c3_usb(connection: serial.Serial) -> None:
+def _reset_matter_usb(connection: serial.Serial) -> None:
     """Pulse RTS on the open USB Serial/JTAG port so startup logs reach the reader."""
     from esptool.reset import HardReset
 
@@ -705,7 +707,7 @@ def read_matter_onboarding(
     chip: str | None = None,
     json_output: bool = False,
     reset: bool = True,
-    after_flash: bool = False,
+    boot_from_stub: bool = False,
 ) -> bool:
     """Read and print a Matter device's persisted onboarding codes."""
     try:
@@ -717,7 +719,10 @@ def read_matter_onboarding(
     action = "starting and waiting on" if reset else "reading current boot from"
     print(f"{Fore.CYAN}Matter QR: {action} {port}...{Style.RESET_ALL}")
 
-    reset_on_open = reset and chip == "c3" and serial_console_mode(chip, port) == "usb_serial_jtag"
+    # A deferred flash must start the app on the open port, just like a USB QR request.
+    reset_on_open = boot_from_stub or (
+        reset and chip is not None and serial_console_mode(None, port) == "usb_serial_jtag"
+    )
     if reset and not reset_on_open:
         if chip is None:
             print(f"{Fore.RED}❌ --chip is required when resetting a Matter device.{Style.RESET_ALL}")
@@ -738,20 +743,16 @@ def read_matter_onboarding(
             purpose="onboarding",
             wait_timeout_s=deadline - time.monotonic(),
         )
-        connection = serial.Serial(port, baudrate=115200, timeout=1.0)
+        connection = serial.Serial(None if reset_on_open else port, baudrate=115200, timeout=1.0)
         if reset_on_open:
-            _reset_matter_c3_usb(connection)
+            # Keep both lines released on open so the only reset is the explicit RTS pulse.
+            connection.dtr = False
+            connection.rts = False
+            connection.port = port
+            connection.open()
+            connection.reset_input_buffer()
+            _reset_matter_usb(connection)
         codes = _read_matter_codes(connection, deadline)
-        if (
-            codes is None
-            and after_flash
-            and chip == "c3"
-            and serial_console_mode(chip, port) == "usb_serial_jtag"
-        ):
-            # Give first-boot factory data generation the full initial window.
-            print("Matter codes missed on first boot. Restarting with the USB port open...")
-            _reset_matter_c3_usb(connection)
-            codes = _read_matter_codes(connection, time.monotonic() + timeout_seconds)
         if codes:
             qr_payload, manual_code = codes
             if json_output:
@@ -789,7 +790,7 @@ def read_matter_onboarding(
     return False
 
 
-def read_matter_onboarding_for_command(port: str, args, *, after_flash: bool = False) -> bool:
+def read_matter_onboarding_for_command(port: str, args, *, boot_from_stub: bool = False) -> bool:
     """Read onboarding data using the command's optional JSON contract."""
     timeout_seconds = float(getattr(args, "timeout", 20.0))
     return read_matter_onboarding(
@@ -797,8 +798,8 @@ def read_matter_onboarding_for_command(port: str, args, *, after_flash: bool = F
         timeout_seconds=timeout_seconds,
         chip=getattr(args, "chip", None),
         json_output=bool(getattr(args, "json", False)),
-        reset=not after_flash and not getattr(args, "no_reset", False),
-        after_flash=after_flash,
+        reset=boot_from_stub or (args.idf_command == "qr" and not args.no_reset),
+        boot_from_stub=boot_from_stub,
     )
 
 
@@ -943,6 +944,8 @@ def run_idf_command(frontend: str, args) -> None:
             )
             raise SystemExit(1)
         print(f"{Fore.CYAN}Flashing existing {idf_target} image from {build_dir_name}.{Style.RESET_ALL}")
+        # Decide once before flashing, while the USB transport can still be identified.
+        defer_boot = frontend == "matter" and serial_console_mode(None, port) == "usb_serial_jtag"
         try:
             flash_prebuilt_idf_build(
                 app_path / build_dir_name,
@@ -950,6 +953,7 @@ def run_idf_command(frontend: str, args) -> None:
                 idf_target,
                 chip=flash_chip,
                 erase=erase_requested,
+                defer_boot=defer_boot,
             )
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             print(f"{Fore.RED}❌ Error flashing firmware: {exc}{Style.RESET_ALL}")
@@ -957,7 +961,7 @@ def run_idf_command(frontend: str, args) -> None:
         if frontend == "matter" and not read_matter_onboarding_for_command(
             port,
             args,
-            after_flash=True,
+            boot_from_stub=defer_boot,
         ):
             raise SystemExit(1)
         return

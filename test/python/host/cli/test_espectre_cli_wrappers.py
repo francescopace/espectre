@@ -189,7 +189,8 @@ def test_get_serial_port_returns_compatible_explicit_argument(monkeypatch) -> No
 def test_matter_onboarding_json_is_machine_readable(monkeypatch, capsys) -> None:
     fake_serial = ModuleType("serial")
     reset_calls: list[tuple[str, str, str]] = []
-    ports_after_reset = iter([["/dev/cu.other"], ["/dev/cu.other", "/dev/cu.test"]])
+    # An S3 connected through a UART bridge still resets before reopening the port.
+    ports = iter([["/dev/cu.test"], ["/dev/cu.other"], ["/dev/cu.other", "/dev/cu.test"]])
 
     class FakeConnection:
         timeout = 1.0
@@ -220,7 +221,10 @@ def test_matter_onboarding_json_is_machine_readable(monkeypatch, capsys) -> None
     fake_serial.Serial = FakeConnection
     fake_serial.SerialException = OSError
     monkeypatch.setitem(sys.modules, "serial", fake_serial)
-    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports(*next(ports_after_reset)))
+    monkeypatch.setattr(common, "_serial_ports", lambda: [
+        SimpleNamespace(device=device, description="FTDI UART", vid=0x0403)
+        for device in next(ports)
+    ])
     monkeypatch.setattr(
         idf,
         "run_firmware",
@@ -322,25 +326,55 @@ def test_matter_onboarding_can_read_current_boot_without_reset(monkeypatch) -> N
     assert reset_calls == []
 
 
+@pytest.mark.parametrize("chip", [
+    chip for chip in idf.IDF_FRONTENDS["matter"]["targets"]
+    if common.serial_console_mode(chip) == "usb_serial_jtag"
+])
 @pytest.mark.parametrize(("command", "no_reset", "boots", "expected_reads", "expect_codes"), [
     ("qr", False, [b"", b"MATTER_QR=MT:NEW\nMATTER_MANUAL_CODE=12704227053\n"], [1], True),
     ("qr", True, [b""], [0], False),
-    ("flash", False, [b"MATTER_QR=MT:FIRST\nMATTER_MANUAL_CODE=12704227053\n"], [0], True),
-    ("flash", False, [b"", b"MATTER_QR=MT:NEW\nMATTER_MANUAL_CODE=12704227053\n"], [0, 1], True),
-    ("flash", False, [b"MATTER_QR=MT:OLD\n", b"MATTER_MANUAL_CODE=12704227053\n"], [0, 1], False),
+    ("flash", False, [b"", b"MATTER_QR=MT:FIRST\nMATTER_MANUAL_CODE=12704227053\n"], [1], True),
+    ("flash", False, [b"", b""], [1], False),
+    ("flash", False, [b"MATTER_QR=MT:OLD\n", b"MATTER_MANUAL_CODE=12704227053\n"], [1], False),
 ])
-def test_c3_usb_matter_onboarding_keeps_port_open_across_reset(
-    monkeypatch, command, no_reset, boots, expected_reads, expect_codes,
+def test_usb_matter_onboarding_keeps_port_open_across_reset(
+    monkeypatch, tmp_path, capsys, chip, command, no_reset, boots, expected_reads, expect_codes,
 ) -> None:
     port = "/dev/cu.test"
+    boots = boots.copy()
     clock = [0.0]
     reads = []
+    events = []
+    target = targets.IDF_TARGET_BY_CHIP[chip]
+    monkeypatch.delenv("ESPECTRE_IDF_BUILD_DIR", raising=False)
+    monkeypatch.setitem(idf.IDF_FRONTENDS["matter"], "app_dir", tmp_path)
+    if command == "flash":
+        _write_flasher_args(tmp_path / f"build-flash-{target}")
+
+    def flash(args, *, cwd):
+        assert command == "flash"
+        assert args[args.index("--after") + 1] == "no-reset-stub"
+        assert "write-flash" in args and "--erase-all" in args
+        events.append("flash")
 
     class UsbPort:
-        def __init__(self, path, *, baudrate, timeout):
-            assert path == port
+        def __init__(self, port, *, baudrate, timeout):
+            assert baudrate == 115200
+            self.port = port
             self.timeout = timeout
             self.boot = 0
+            self.dtr = self.rts = True
+            if port is not None:
+                self.open()
+
+        def open(self):
+            assert self.port == port
+            if not no_reset:
+                assert not self.dtr and not self.rts
+            events.append("open")
+
+        def reset_input_buffer(self):
+            boots[self.boot] = b""
 
         @property
         def in_waiting(self):
@@ -355,20 +389,83 @@ def test_c3_usb_matter_onboarding_keeps_port_open_across_reset(
             return chunk
 
         def close(self):
-            pass
+            events.append("close")
 
     def reset_open_port(connection):
+        assert clock[0] == 0
+        events.append("reset")
         connection.boot += 1
 
     monkeypatch.setitem(sys.modules, "serial", SimpleNamespace(Serial=UsbPort, SerialException=OSError))
     monkeypatch.setattr(idf.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(idf, "resolve_serial_port", lambda *_args, **_kwargs: port)
-    monkeypatch.setattr(idf, "serial_console_mode", lambda *_args: "usb_serial_jtag")
-    monkeypatch.setattr(idf, "_reset_matter_c3_usb", reset_open_port)
-    args = argparse.Namespace(chip="c3", no_reset=no_reset, timeout=1)
-    result = idf.read_matter_onboarding_for_command(port, args, after_flash=command == "flash")
-    assert result is expect_codes
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports(port))
+    monkeypatch.setattr(idf, "run_firmware", lambda **_kwargs: pytest.fail("reset before opening USB"))
+    monkeypatch.setattr(esptool_runner, "run_esptool", flash)
+    monkeypatch.setattr(idf, "_reset_matter_usb", reset_open_port)
+    args = argparse.Namespace(chip=chip, idf_command=command, port=port, no_reset=no_reset,
+                              timeout=1, erase=True, json=True)
+    if expect_codes:
+        idf.run_idf_command("matter", args)
+        event = json.loads(capsys.readouterr().out.splitlines()[-1])
+        assert event["event"] == "matter_onboarding" and event["chip"] == chip
+        assert event["qr_payload"] == ("MT:FIRST" if command == "flash" else "MT:NEW")
+        assert event["manual_code"] == "12704227053"
+    else:
+        with pytest.raises(SystemExit) as exc_info:
+            idf.run_idf_command("matter", args)
+        assert exc_info.value.code == 1
+        assert clock[0] == 1
+    assert events == (["flash"] if command == "flash" else []) + (
+        ["open", "close"] if no_reset else ["open", "reset", "close"]
+    )
     assert reads == expected_reads
+
+
+@pytest.mark.parametrize("pid", [common.ESPRESSIF_USB_BRIDGE_PID, common.ESPRESSIF_TINYUSB_CDC_PID, None])
+def test_matter_flash_does_not_reset_other_or_missing_ports(monkeypatch, tmp_path, pid) -> None:
+    port = "/dev/cu.test"
+    monkeypatch.delenv("ESPECTRE_IDF_BUILD_DIR", raising=False)
+    monkeypatch.setitem(idf.IDF_FRONTENDS["matter"], "app_dir", tmp_path)
+    _write_flasher_args(tmp_path / "build-flash-esp32s3")
+    modes = []
+    monkeypatch.setattr(esptool_runner, "run_esptool",
+                        lambda args, **_kwargs: modes.append(args[args.index("--after") + 1]))
+    connection = SimpleNamespace(close=lambda: None)
+    monkeypatch.setitem(sys.modules, "serial", SimpleNamespace(
+        Serial=lambda *_args, **_kwargs: connection, SerialException=OSError,
+    ))
+    monkeypatch.setattr(idf, "resolve_serial_port", lambda *_args, **_kwargs: port)
+    monkeypatch.setattr(common, "_serial_ports", lambda: [] if pid is None else [
+        SimpleNamespace(device=port, vid=common.ESPRESSIF_USB_VENDOR_ID, pid=pid),
+    ])
+    monkeypatch.setattr(idf, "_read_matter_codes", lambda *_args: None)
+    monkeypatch.setattr(idf, "_reset_matter_usb", lambda *_args: pytest.fail("unexpected USB reset"))
+    args = argparse.Namespace(chip="s3", idf_command="flash", port=port, erase=False)
+    with pytest.raises(SystemExit) as exc_info:
+        idf.run_idf_command("matter", args)
+    assert exc_info.value.code == 1
+    assert modes == ["watchdog-reset"]
+
+
+def test_matter_usb_flash_failure_does_not_start_onboarding(monkeypatch, tmp_path) -> None:
+    port = "/dev/cu.test"
+    monkeypatch.delenv("ESPECTRE_IDF_BUILD_DIR", raising=False)
+    monkeypatch.setitem(idf.IDF_FRONTENDS["matter"], "app_dir", tmp_path)
+    _write_flasher_args(tmp_path / "build-flash-esp32c5")
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports(port))
+
+    def failed_flash(args, *, cwd):
+        assert args[args.index("--after") + 1] == "no-reset-stub"
+        assert "--erase-all" not in args
+        raise subprocess.CalledProcessError(7, args)
+
+    monkeypatch.setattr(esptool_runner, "run_esptool", failed_flash)
+    monkeypatch.setattr(idf, "read_matter_onboarding_for_command",
+                        lambda *_args, **_kwargs: pytest.fail("onboarding after failed flash"))
+    args = argparse.Namespace(chip="c5", idf_command="flash", port=port, erase=False)
+    with pytest.raises(SystemExit) as exc_info:
+        idf.run_idf_command("matter", args)
+    assert exc_info.value.code == 7
 
 
 def test_matter_onboarding_does_not_retry_serial_failure(monkeypatch) -> None:
@@ -2767,7 +2864,7 @@ def test_run_idf_flash_delegates_existing_build(monkeypatch, tmp_path: Path) -> 
             build_dir,
             "/dev/cu.test",
             "esp32s3",
-            {"chip": "s3", "erase": True},
+            {"chip": "s3", "erase": True, "defer_boot": False},
         )
     ]
 
@@ -2783,13 +2880,13 @@ def test_matter_flash_fails_when_startup_codes_are_not_captured(
         "matter",
         {"app_dir": app_dir, "targets": {"c3": "esp32c3"}},
     )
-    monkeypatch.setattr(idf, "resolve_serial_port", lambda port, **_kwargs: port)
+    monkeypatch.setattr(common, "_serial_ports", lambda: _usb_ports("/dev/cu.test"))
     monkeypatch.setattr(idf, "flash_prebuilt_idf_build", lambda *_args, **_kwargs: None)
     onboarding: list[tuple[str, bool]] = []
     monkeypatch.setattr(
         idf,
         "read_matter_onboarding_for_command",
-        lambda port, _args, *, after_flash: onboarding.append((port, after_flash)) or False,
+        lambda port, _args, *, boot_from_stub: onboarding.append((port, boot_from_stub)) or False,
     )
 
     with pytest.raises(SystemExit) as exc_info:

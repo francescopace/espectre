@@ -44,7 +44,7 @@ def run_esptool(args: list[str], *, cwd: Path | None = None) -> None:
     )
 
 
-def esptool_flash_command(*, chip: str, idf_target: str, port: str) -> list[str]:
+def esptool_flash_command(*, chip: str, idf_target: str, port: str, defer_boot: bool = False) -> list[str]:
     """Return the common esptool arguments for one flash session."""
     # esptool 5.3.1 loses the classic ESP32 during its stub SFDP probe at 460800.
     # macOS also raises an IOSSIOSPEED device error when an ESP32-S2 USB CDC
@@ -52,7 +52,7 @@ def esptool_flash_command(*, chip: str, idf_target: str, port: str) -> list[str]
     # sessions at 115200 preserves full-chip erase and post-flash reset support.
     use_safe_baud = idf_target == "esp32" or serial_console_mode(chip, port) == "usb_cdc"
     baud = ESPTOOL_ESP32_FLASH_BAUD if use_safe_baud else ESPTOOL_FLASH_BAUD
-    after = esptool_after_mode(idf_target)
+    after = "no-reset-stub" if defer_boot else esptool_after_mode(idf_target)
     args = [
         "--chip",
         idf_target,
@@ -109,9 +109,10 @@ def flash_build(
     idf_target: str,
     port: str,
     erase: bool,
+    defer_boot: bool = False,
 ) -> None:
     """Flash one generated ESP-IDF build in a single esptool session."""
-    args = esptool_flash_command(chip=chip, idf_target=idf_target, port=port)
+    args = esptool_flash_command(chip=chip, idf_target=idf_target, port=port, defer_boot=defer_boot)
     if erase:
         args.append("--erase-all")
     args.extend(idf_flash_arguments(build_dir))

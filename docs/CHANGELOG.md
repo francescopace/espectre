@@ -26,7 +26,7 @@ In Home Assistant, [ESPectre Manager 0.5.0](https://espectre.dev/guides/home-ass
 - **CSI collection.** Fixed stalled capture sessions, sensing recovery after collection, and handling of concurrent recordings.
 - **Browser tools.** Fixed stalled event streams, lost settings edits, and incorrect firmware version detection.
 - **Firmware updates.** Fixed USB bootloader offsets, partition layout checks, and OTA update selection.
-- **CLI.** Fixed USB reconnection after flashing, provisioning timeouts, and ESPHome build selection.
+- **CLI.** Fixed USB reconnection after flashing, missed Matter pairing codes over USB Serial/JTAG, provisioning timeouts, and ESPHome build selection.
 - **Docker Traffic Generator.** Fixed traffic source restoration and missing manually configured devices.
 
 ### Diagnostics

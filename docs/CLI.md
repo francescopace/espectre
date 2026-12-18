@@ -177,7 +177,11 @@ Matter also has:
 |---------|---------|
 | `qr` | Restart the device and print its QR payload and manual pairing code |
 
-`qr` requires `--chip`. Add `--no-reset` to read without restarting. On ESP32-C3 with native USB Serial/JTAG, the CLI opens the port before pulsing RTS so it can capture both startup lines. On other connections, it waits for the port to return after reset. A partial line at timeout cannot produce a pairing code. The default is 20 seconds. Use `matter qr --timeout <seconds>` to change it. `matter qr --json` and `matter flash --json` print the port, chip, QR payload, and pairing code for other tools. If the first boot after a Matter flash on ESP32-C3 native USB produces no complete pair within 20 seconds, the CLI restarts the board once with the port open and reads the codes again. Treat these codes as secrets.
+`qr` requires `--chip`. Add `--no-reset` to read without restarting. When the CLI detects native USB Serial/JTAG, `matter qr` and `matter flash` open the serial port before pulsing RTS to capture both codes on the first boot. On other connections, the CLI waits for the port to return after reset.
+
+If the CLI cannot reopen the USB Serial/JTAG port after flashing, the board may still be in the bootloader. Close any serial monitor and run `matter qr` with the same chip and port to start the firmware and read the codes.
+
+The CLI waits up to 20 seconds for both complete lines. Use `matter qr --timeout <seconds>` to change the timeout when retrieving the codes. `matter qr --json` and `matter flash --json` print the port, chip, QR payload, and pairing code for other tools. Treat these codes as secrets.
 
 Examples:
 
