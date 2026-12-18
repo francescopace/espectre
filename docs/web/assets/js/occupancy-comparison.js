@@ -32,6 +32,14 @@ const occupancyComparison = (() => {
         catch { return null; }
     }
 
+    function clearCheckpoint(run) {
+        // Only discard this run's copy. Storage can disappear or become
+        // read-only after the device has already confirmed a successful write.
+        try {
+            if (JSON.stringify(saved(run.id)) === JSON.stringify(run.original)) localStorage.removeItem(key(run.id));
+        } catch { /* Cleanup cannot undo a verified Apply or restoration. */ }
+    }
+
     function verifiedConnection() {
         return conn.mode === 'direct' && directClient?.connected && directClient.compatible === true;
     }
@@ -105,6 +113,11 @@ const occupancyComparison = (() => {
 
     function pair(state) {
         return { traffic_generator_mode: state.traffic_generator_mode, csi_sample_spacing: state.csi_sample_spacing };
+    }
+
+    function hasFixedRawDestination(state) {
+        const target = state.traffic_generator_target_mac;
+        return state.traffic_generator_mode === 'wifi_raw' && !!target && target !== 'auto';
     }
 
     function checkRawDestination(run, state) {
@@ -198,8 +211,12 @@ const occupancyComparison = (() => {
         }
         // A run that only observed settings has nothing to restore. Another
         // tab may have started a comparison while we measured the first pair.
-        if (!run.restoring && !run.checkpoint) {
-            if (saved(run.id)) throw failure('settings_changed', 'Another comparison needs recovery.');
+        const checkpoint = saved(run.id);
+        const firstWrite = !run.restoring && !run.checkpoint;
+        if (checkpoint && (firstWrite || JSON.stringify(checkpoint) !== JSON.stringify(run.original))) {
+            throw failure('settings_changed', 'Another comparison needs recovery.');
+        }
+        if (firstWrite) {
             localStorage.setItem(key(run.id), JSON.stringify(run.original));
             run.checkpoint = true;
         }
@@ -209,7 +226,9 @@ const occupancyComparison = (() => {
         // a verified unchanged configuration can rule it out.
         run.changed = true;
         run.pending = expected;
-        try { await request(run, 'patch', 'sensing', fields); }
+        const patch = fields.traffic_generator_mode === 'wifi_raw' && hasFixedRawDestination(before)
+            ? { csi_sample_spacing: fields.csi_sample_spacing } : fields;
+        try { await request(run, 'patch', 'sensing', patch); }
         catch (error) {
             if (/^http_4\d\d$/.test(error.code)) {
                 run.changed = previouslyChanged;
@@ -272,7 +291,7 @@ const occupancyComparison = (() => {
         }
         if (!matches(verified, original)) throw failure('verification_failed', 'Restoration could not be verified.');
         check(run);
-        localStorage.removeItem(key(run.id));
+        clearCheckpoint(run);
     }
 
     const percent = value => (100 * value).toFixed(1) + '%';
@@ -499,7 +518,9 @@ const occupancyComparison = (() => {
         run.target = state.csi_target_pps;
         await change(run, { detector: 'high_accuracy' }, state);
         const initial = pair(state);
-        const modes = generators.filter(mode => mode !== 'wifi_raw' || !/esp32-?c6/i.test(conn.chip));
+        // Even a temporary switch to ping or DNS would starve the external receiver.
+        const modes = hasFixedRawDestination(state) ? ['wifi_raw']
+            : generators.filter(mode => mode !== 'wifi_raw' || !/esp32-?c6/i.test(conn.chip));
         if (state.traffic_generator_mode === 'external') modes.push('external');
         const pairs = [initial, ...modes.flatMap(mode => spacings.map(spacing =>
             ({ traffic_generator_mode: mode, csi_sample_spacing: spacing }))).filter(item => !matches(initial, item))];
@@ -624,7 +645,7 @@ const occupancyComparison = (() => {
                 run.original = previous.original;
                 await change(run, previous.winner, state);
                 check(run);
-                if (run.checkpoint) localStorage.removeItem(key(run.id));
+                if (run.checkpoint) clearCheckpoint(run);
                 run.applied = previous.winner;
                 run.status = 'Applied and verified: ' + label(previous.winner) + '.';
             } else {
@@ -651,14 +672,15 @@ const occupancyComparison = (() => {
                 }
                 run.steps.recover = 'skipped';
             }
-            if (run.checkpoint && saved(run.id)) {
+            // The live session still has the original settings if storage was cleared.
+            if (run.checkpoint && !run.applied) {
                 let result = run.status;
                 try {
                     if (run.conflict) {
                         if (run.steps) run.steps.recover = 'pending';
                         run.status = result + ' Select Restore settings to recover the original configuration.';
                     } else if (!run.changed && same(run)) {
-                        localStorage.removeItem(key(run.id));
+                        clearCheckpoint(run);
                     } else {
                         if (run.steps) run.steps.recover = 'active';
                         run.restoring = true;

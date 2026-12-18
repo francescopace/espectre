@@ -612,15 +612,31 @@
         return button;
     }
 
+    function discoveryNotice(result) {
+        const notices = [];
+        if (result.status === 'timeout') notices.push('A scan timed out.');
+        else if (result.scanFailed) notices.push('Only one scan finished.');
+        if (result.truncated) notices.push('A scan reached its result limit.');
+        if (result.rejected_results > 0) notices.push('Some discovery records were rejected.');
+        return notices.join(' ');
+    }
+
     function renderDiscoveredPeers(panel, result, { selectionRequired = false } = {}) {
         panel.replaceChildren();
         const summary = document.createElement('p');
         summary.className = 'direct-discovery-summary';
+        const count = result.devices.length;
+        const notice = discoveryNotice(result);
         summary.textContent = selectionRequired
-            ? `${result.devices.length} matching devices found. Select one to connect.`
-            : result.devices.length
-            ? `${result.devices.length} local device${result.devices.length === 1 ? '' : 's'} found${result.truncated ? ' (partial result)' : ''}.`
-            : 'No compatible devices answered. You can still enter a private IP address or device ID.';
+            ? `${count} matching device${count === 1 ? '' : 's'} found. Select one to connect.`
+            : count
+            ? `${count} local device${count === 1 ? '' : 's'} found.`
+            : 'No compatible devices found. You can still enter a private IP address or device ID.';
+        if (notice) {
+            const warning = document.createElement('strong');
+            warning.textContent = ` ${notice} Search again if a device is missing.`;
+            summary.appendChild(warning);
+        }
         panel.appendChild(summary);
         if (!result.devices.length) return;
         const list = document.createElement('ul');
@@ -895,10 +911,12 @@
         finishLocalDiscovery(attempt, matches.length === 1 ? 'success' : (matches.length ? 'multiple' : 'empty'), {
             device_count: result.devices.length, truncated: result.truncated
         });
+        const notice = discoveryNotice(result);
         if (matches.length === 0) {
-            throw new Error(`No matching ${description} was found. Search again, or enter the device IP address.`);
+            throw new Error(`No matching ${description} was found. ${notice ? notice + ' ' : ''}Search again, or enter the device IP address.`);
         }
-        if (matches.length > 1) {
+        // An incomplete search can hide another device with the same name or short ID.
+        if (matches.length > 1 || (notice && !target.deviceId)) {
             const panel = directDiscoveryPanel(input);
             if (panel) {
                 panel.hidden = false;

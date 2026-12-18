@@ -194,7 +194,7 @@ const ANALYTICS_ERROR_TYPES = new Set([
 
 const ANALYTICS_NUMBER_LIMITS = Object.freeze({
     artifact_count: [0, 1000],
-    device_count: [0, 8],
+    device_count: [0, 16], // Two browser scans can each return eight distinct devices.
     distance: [0, 1000000000],
     duration_ms: [0, 86400000],
     duration_seconds: [0, 604800],

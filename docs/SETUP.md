@@ -28,7 +28,7 @@ By default, the device pings the Wi-Fi gateway and uses the replies for sensing.
 
 ## Web flash (no coding required)
 
-Before updating an existing ESPHome device, check the [Home Assistant version requirement](../src/cpp/frontend/esphome/README.md#home-assistant-integration) to keep your entities and helpers.
+Before updating an existing ESPHome device, check the [Home Assistant version requirement](../src/cpp/frontend/esphome/README.md#home-assistant-integration). Keeping the board’s settings during installation does not protect helpers stored in Home Assistant.
 
 Use desktop Chrome or Edge. Firefox, Safari, and mobile browsers cannot flash over USB; use the [local workflow](CLI.md#local-build-prerequisites) instead.
 
@@ -39,6 +39,8 @@ Pick a release channel: `Release` for official firmware, `Preview` for the lates
 3. Wait for the installer to detect the chip and firmware, then choose what to install.
 4. Check whether the installation keeps device data or erases the whole flash, then confirm.
 5. Keep the page open until the board restarts, then complete the setup step shown.
+
+For an update that keeps settings, the installer checks the board’s partition table before writing. It stops if it cannot read the table or if the table differs from the one in the new firmware. For example, ESPectre 2.8.0 and 3.2.3 use different layouts for ESPHome. Record your settings before choosing **Erase device data**. A full erase requires you to set up the device again.
 
 If the board does not enter download mode, hold `BOOT`, press and release `RESET`, release `BOOT`, and try again. Some boards label these buttons differently; check the board documentation.
 

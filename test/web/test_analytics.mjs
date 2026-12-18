@@ -326,6 +326,8 @@ describe('analytics privacy boundary', () => {
         assert.deepEqual({ ...sanitize('local_discovery', { method: 1, truncated: 'yes', error_type: {} }) },
             { method: 'unknown', error_type: 'unknown' });
         assert.equal(sanitize('local_discovery', { truncated: false }).truncated, false);
+        assert.equal(sanitize('local_discovery', { device_count: 16 }).device_count, 16);
+        assert.equal(sanitize('local_discovery', { device_count: 17 }).device_count, undefined);
         for (const link_text of [42, '  ']) {
             assert.deepEqual({ ...sanitize('select_guide', { guide_name: 'invalid slug', link_text }) },
                 { guide_name: 'unknown' });

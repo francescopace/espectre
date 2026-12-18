@@ -172,7 +172,10 @@
       <button type="button" class="modal-close js-flash-erase-cancel" aria-label="Cancel firmware installation">×</button>
     </div>
     <p class="modal-description js-flash-erase-description" id="flash-erase-modal-description">This installation requires a full erase.</p>
-    <div class="modal-warning" id="flash-erase-modal-warning">Saved Wi-Fi settings and all device data will be permanently removed.</div>
+    <div class="modal-warning" id="flash-erase-modal-warning">
+      <span class="js-flash-erase-warning">Saved Wi-Fi settings and all device data will be permanently removed.</span>
+      <span class="js-flash-ha-warning" hidden>Update Home Assistant to <strong>2026.9.0 or later</strong> before installing ESPHome 2026.12. Older versions can delete helpers linked to this device’s entities when it reconnects.</span>
+    </div>
     <div class="modal-actions">
       <button type="button" class="btn-ghost js-flash-erase-cancel" id="flash-erase-cancel">Cancel</button>
       <button type="button" class="btn-danger js-flash-erase-confirm">Erase and install</button>

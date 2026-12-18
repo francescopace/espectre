@@ -205,9 +205,9 @@
             throw new ESPectreDirectError('Enter a device IP address, .local hostname, or HTTP URL.', 'invalid_endpoint');
         }
         const input = value.trim();
-        const explicitScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(input);
+        const scheme = input.match(/^[a-z][a-z0-9+.-]*:\/\//i)?.[0] || '';
         let url;
-        try { url = new URL(explicitScheme ? input : `http://${input}`); } catch (_error) {
+        try { url = new URL(scheme ? input : `http://${input}`); } catch (_error) {
             throw new ESPectreDirectError('The device endpoint is not a valid URL.', 'invalid_endpoint');
         }
         if (!['http:', 'https:'].includes(url.protocol)) {
@@ -219,12 +219,14 @@
         if (!isLocalHostname(url.hostname)) {
             throw new ESPectreDirectError('Use a private IP address, localhost, or a .local device name.', 'non_local_endpoint');
         }
-        if (!url.port) url.port = String(DEFAULT_PORT);
         if (url.pathname !== '/' && url.pathname !== REQUEST_PATH) {
             throw new ESPectreDirectError(`The Direct endpoint path must be ${REQUEST_PATH}.`, 'invalid_path');
         }
-        url.pathname = REQUEST_PATH;
-        return url.toString();
+        // URL strips explicit :80 and :443. Keep them in the endpoint so a
+        // selected peer is still on the same port when normalized again.
+        const authority = input.slice(scheme.length).split(/[\\/?#]/, 1)[0];
+        const port = url.port || Number(authority.match(/:(\d+)$/)?.[1]) || DEFAULT_PORT;
+        return `${url.protocol}//${url.hostname}:${port}${REQUEST_PATH}`;
     }
 
     function endpointWithPath(endpoint, path) {
@@ -336,6 +338,11 @@
     }
 
     function validatePeerDiscoveryResult(result) {
+        // GET /devices returns HTTP 200 even when the backend cannot start a scan.
+        if (result?.accepted === false && result.code === 'unavailable'
+            && typeof result.message === 'string' && Object.keys(result).length === 3) {
+            throw new ESPectreDirectError('Peer discovery is unavailable.', 'unavailable');
+        }
         if (!result || typeof result !== 'object' || Array.isArray(result)
             || result.schema_version !== 2
             || !Number.isInteger(result.elapsed_ms) || result.elapsed_ms < 0 || result.elapsed_ms > 10000
@@ -350,7 +357,7 @@
             const capabilities = peer?.capabilities;
             const addresses = peer?.addresses;
             const valid = peer && typeof peer === 'object' && !Array.isArray(peer)
-                && /^[0-9a-f]{16}$/.test(peer.device_id)
+                && typeof peer.device_id === 'string' && /^[0-9a-f]{16}$/.test(peer.device_id)
                 && validText(peer.instance, 63)
                 && validText(peer.hostname, 63, { token: true })
                 && validText(peer.name, 63, { empty: true })
@@ -384,6 +391,56 @@
                 capabilities: [...capabilities], addresses: [...addresses], endpoints });
         });
         return Object.freeze({ ...result, devices });
+    }
+
+    // Each wire response has its own size limit. The browser can show the
+    // union of both scans without dropping valid devices from either one.
+    function mergeDiscoveryScans(scans, failure) {
+        const peers = new Map();
+        let rejected = 0;
+        let truncated = false;
+        for (const scan of scans) {
+            rejected += scan.rejected_results;
+            truncated ||= scan.truncated;
+            for (const peer of scan.devices) {
+                const current = peers.get(peer.device_id);
+                if (!current) {
+                    peers.set(peer.device_id, peer);
+                    continue;
+                }
+                // Match the device-side identity rules, including optional MACs.
+                if (current.hostname.toLowerCase() !== peer.hostname.toLowerCase()
+                    || current.frontend !== peer.frontend || current.port !== peer.port || current.path !== peer.path
+                    || (current.mac_address && peer.mac_address && current.mac_address !== peer.mac_address)) {
+                    peers.delete(peer.device_id);
+                    rejected++;
+                    continue;
+                }
+                const addresses = [...current.addresses];
+                const endpoints = [...current.endpoints];
+                for (const [index, endpoint] of peer.endpoints.entries()) {
+                    if (endpoints.includes(endpoint)) continue;
+                    if (addresses.length === PEER_DISCOVERY_MAX_ADDRESSES) {
+                        truncated = true;
+                        break;
+                    }
+                    addresses.push(peer.addresses[index]);
+                    endpoints.push(endpoint);
+                }
+                const mac = current.mac_address || peer.mac_address;
+                peers.set(peer.device_id, Object.freeze({ ...current, addresses, endpoints,
+                    ...(mac ? { mac_address: mac } : {}) }));
+            }
+        }
+        return Object.freeze({
+            schema_version: scans[0].schema_version,
+            elapsed_ms: Math.max(...scans.map(scan => scan.elapsed_ms)),
+            status: failure?.code === 'timeout' || scans.some(scan => scan.status === 'timeout') ? 'timeout' : 'complete',
+            truncated,
+            rejected_results: rejected,
+            scanFailed: Boolean(failure),
+            devices: [...peers.values()].sort((a, b) => a.device_id.localeCompare(b.device_id))
+        });
     }
 
     class ESPectreDirectClient {
@@ -673,70 +730,60 @@
             }
             if (this.#closing) throw new ESPectreDirectError('Direct session ended.', 'not_connected');
 
-            // A failed .local lookup can outlive the browser's first DNS retries.
-            // Give a slow lookup one independent nonce within the same deadline.
+            // Stagger the scans so even a single responder can serve both.
+            // A stalled lookup must still leave half the budget for a new nonce.
             const controller = new AbortController();
             this.#requestControllers.add(controller);
             const deadline = performance.now() + requestOptions.timeoutMs;
-            const retryable = (error) => ['connection_failed', 'timeout'].includes(error?.code);
-            let rejectFatal;
-            const fatal = new Promise((_, reject) => { rejectFatal = reject; });
-            const abort = () => rejectFatal(new ESPectreDirectError(
-                controller.signal.reason === 'request timeout'
-                    ? 'Direct peer discovery timed out.' : 'Direct session ended.',
-                controller.signal.reason === 'request timeout' ? 'timeout' : 'not_connected'
-            ));
-            controller.signal.addEventListener('abort', abort, { once: true });
-            const attempt = async (endpoint) => {
+            const scans = [];
+            let failure;
+            const aborted = new Promise((_, reject) => {
+                controller.signal.addEventListener('abort', () => {
+                    const timedOut = controller.signal.reason === 'request timeout';
+                    reject(new ESPectreDirectError(
+                        timedOut ? 'Direct peer discovery timed out.' : 'Direct session ended.',
+                        timedOut ? 'timeout' : 'not_connected'
+                    ));
+                }, { once: true });
+            });
+            const attempt = async (endpoint, index) => {
                 try {
-                    return validatePeerDiscoveryResult(await this.#sendRequest('get', 'devices', {}, {
+                    scans[index] = validatePeerDiscoveryResult(await this.#sendRequest('get', 'devices', {}, {
                         ...requestOptions,
                         timeoutMs: Math.max(1, deadline - performance.now()),
                         signal: controller.signal,
                         retryTransportErrors: false
                     }, endpoint));
                 } catch (error) {
-                    // Both hostnames can reach the same device while its first
-                    // discovery is still active. Keep that response eligible.
-                    if ((!retryable(error) && error?.code !== 'http_409') || controller.signal.aborted) rejectFatal(error);
-                    throw error;
+                    // A second nonce can reach the same busy device. Preserve
+                    // the other scan, but never ignore invalid data or denial.
+                    if (!['connection_failed', 'timeout', 'http_409', 'unavailable'].includes(error?.code)) throw error;
+                    failure = error;
                 }
             };
-            let fallbackTimer;
-            let startFallback;
-            let fallbackStarted = false;
-            const fallback = new Promise((resolve, reject) => {
-                startFallback = () => {
-                    if (fallbackStarted || controller.signal.aborted) return;
-                    fallbackStarted = true;
-                    clearTimeout(fallbackTimer);
-                    try {
-                        const endpoint = new URL(this.#endpoint);
-                        endpoint.hostname = new URL(createDiscoveryEndpoint()).hostname;
-                        attempt(endpoint.href).then(resolve, reject);
-                    } catch (error) {
-                        reject(error);
-                        rejectFatal(error);
-                    }
-                };
-            });
             const timeout = setTimeout(() => controller.abort('request timeout'), requestOptions.timeoutMs);
-            fallbackTimer = setTimeout(startFallback, Math.min(4000, requestOptions.timeoutMs / 2));
-            const first = attempt(this.#endpoint).catch((error) => {
-                if (retryable(error) && !controller.signal.aborted) startFallback();
-                throw error;
-            });
+            let secondTimer;
             try {
-                return await Promise.race([Promise.any([first, fallback]), fatal]);
+                const first = attempt(this.#endpoint, 0);
+                const halfway = new Promise(resolve => {
+                    secondTimer = setTimeout(resolve, requestOptions.timeoutMs / 2);
+                });
+                await Promise.race([first, halfway, aborted]);
+                const endpoint = new URL(this.#endpoint);
+                endpoint.hostname = new URL(createDiscoveryEndpoint()).hostname;
+                const second = attempt(endpoint.href, 1);
+                await Promise.race([Promise.all([first, second]), aborted]);
             } catch (error) {
-                throw error instanceof AggregateError ? error.errors.at(-1) : error;
+                if (error?.code !== 'timeout') throw error;
+                failure = error;
             } finally {
                 clearTimeout(timeout);
-                clearTimeout(fallbackTimer);
+                clearTimeout(secondTimer);
                 this.#requestControllers.delete(controller);
-                controller.signal.removeEventListener('abort', abort);
                 controller.abort('bootstrap complete');
             }
+            if (!scans.length) throw failure;
+            return mergeDiscoveryScans(scans.filter(Boolean), failure);
         }
 
         close() {

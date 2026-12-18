@@ -1446,13 +1446,39 @@
         return cursor - offset;
     }
 
-    function flashPreservedParts(payload) {
+    async function flashCheckPreservedLayout(loader, factory) {
+        // Improv identifies the firmware, but releases of the same frontend can move NVS.
+        // Compare the entire table we would write, including labels, flags, and the digest.
+        let installed;
+        try {
+            installed = await flashReadFirmwareBytes(loader, 0x8000, FLASH_PARTITION_TABLE_LENGTH, 'partition_table');
+        } catch (error) {
+            error.message = 'Could not read the device partition table. Nothing was written. Reconnect the board and try again.';
+            throw error;
+        }
+        if (installed.length !== FLASH_PARTITION_TABLE_LENGTH
+                || !installed.every((byte, index) => byte === factory[0x8000 + index])) {
+            const error = new Error(
+                'The device partition table does not match this firmware. Nothing was written. '
+                + 'To install it, select “Erase device data” only if you are ready to lose all saved settings.'
+            );
+            error.name = 'FirmwareLayoutError';
+            throw error;
+        }
+    }
+
+    function flashPreservedParts(payload, chip) {
+        // Factory images start at zero, but the ROM may skip one or two sectors.
+        // Bound the bootloader parser at the partition table, excluding any padding.
+        const bootloaderOffset = chip?.BOOTLOADER_FLASH_OFFSET;
+        const bootloader = payload.factory.subarray(bootloaderOffset, 0x8000);
         const partitions = flashPartitions(payload.factory);
         const appPartition = partitions.find((partition) =>
             partition.type === 0x00 && payload.factory[partition.address] === 0xE9);
         const otaData = partitions.find((partition) =>
             partition.type === 0x01 && partition.subtype === 0x00);
-        if (!appPartition || !otaData || payload.factory[0] !== 0xE9) {
+        if (!appPartition || !otaData || ![0, 0x1000, 0x2000].includes(bootloaderOffset)
+                || bootloader[0] !== 0xE9 || (bootloader[12] | (bootloader[13] << 8)) !== chip.IMAGE_CHIP_ID) {
             const error = new Error('The image layout cannot be updated safely without an erase.');
             error.name = 'FirmwareLayoutError';
             throw error;
@@ -1471,9 +1497,9 @@
             error.name = 'FirmwareLayoutError';
             throw error;
         }
-        const bootloaderLength = flashEspImageLength(payload.factory);
+        const bootloaderLength = flashEspImageLength(bootloader);
         return [
-            { data: payload.factory.slice(0, bootloaderLength), address: 0 },
+            { data: bootloader.slice(0, bootloaderLength), address: bootloaderOffset },
             {
                 data: payload.factory.slice(
                     0x8000,
@@ -1493,7 +1519,7 @@
         download, validate, erase, eraseFlash, writeFlash, onErase, onWrite
     }) {
         const image = await download();
-        if (validate) await validate();
+        if (validate) await validate(image);
         if (erase) {
             onErase();
             await eraseFlash();
@@ -1506,7 +1532,8 @@
     async function flashInstall() {
         if (flash.attempt) return;
         const erase = flash.requiresErase || $('.js-flash-force-erase').checked;
-        if (erase && !await flashConfirmEraseDialog()) return;
+        const espHomeUpdate = flash.installChoice === 'update' && flash.detectedFrontend === 'esphome';
+        if ((erase || espHomeUpdate) && !await flashConfirmEraseDialog(erase, espHomeUpdate)) return;
         if (flash.attempt) return;
         if (!flash.port) {
             const error = new Error(
@@ -1541,19 +1568,26 @@
                 loader = flash.loader;
                 attempt.loader = loader;
             }
+            const checkSession = () => {
+                if (flash.attempt !== attempt || flash.loader !== loader || flash.mode !== 'loader') {
+                    const error = new Error(
+                        'The serial installation session ended before writing began. Reconnect the board and try again.'
+                    );
+                    error.name = 'SerialSessionError';
+                    throw error;
+                }
+            };
             await flashProgramImage({
                 download: () => {
                     attempt.stage = 'download';
                     return flashDownloadFirmware(erase);
                 },
-                validate: () => {
-                    if (flash.attempt !== attempt || flash.loader !== loader
-                            || flash.mode !== 'loader') {
-                        const error = new Error(
-                            'The serial installation session ended before writing began. Reconnect the board and try again.'
-                        );
-                        error.name = 'SerialSessionError';
-                        throw error;
+                validate: async ({ factory }) => {
+                    checkSession();
+                    if (!erase) {
+                        flashSetProgress(8, 'Checking the device partition table…');
+                        await flashCheckPreservedLayout(loader, factory);
+                        checkSession();
                     }
                 },
                 erase,
@@ -1561,7 +1595,7 @@
                 writeFlash: (payload) => {
                     const fileArray = erase
                         ? [{ data: payload.factory, address: 0 }]
-                        : flashPreservedParts(payload);
+                        : flashPreservedParts(payload, loader.chip);
                     const totals = fileArray.map(() => 0);
                     const allBytes = fileArray.reduce((sum, part) => sum + part.data.length, 0);
                     return loader.writeFlash({
@@ -2271,12 +2305,19 @@
         if (resolve) resolve(confirmed);
     }
 
-    function flashConfirmEraseDialog() {
+    function flashConfirmEraseDialog(erase = true, espHomeUpdate = false) {
         if (flash.eraseDialogResolve) flashCloseEraseDialog(false);
         const modal = $('.js-flash-erase-modal');
-        $('.js-flash-erase-description').textContent = flash.installChoice === 'change'
-            ? 'Changing firmware type requires a full erase.'
-            : 'This installation will erase the existing device data.';
+        document.getElementById('flash-erase-modal-title').textContent = erase ? 'Erase device data?' : 'Install ESPHome?';
+        $('.js-flash-erase-description').textContent = erase
+            ? (flash.installChoice === 'change' ? 'Changing firmware type requires a full erase.'
+                : 'This installation will erase the existing device data.')
+            : 'This installation keeps the settings saved on your device.';
+        $('.js-flash-erase-warning').hidden = !erase;
+        $('.js-flash-ha-warning').hidden = !espHomeUpdate;
+        const confirm = $('.js-flash-erase-confirm');
+        confirm.textContent = erase ? 'Erase and install' : 'Install ESPHome';
+        confirm.className = (erase ? 'btn-danger' : 'btn-primary') + ' js-flash-erase-confirm';
         flash.eraseDialogReturnFocus = document.activeElement;
         modal.hidden = false;
         syncModalOpenState();

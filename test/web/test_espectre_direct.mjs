@@ -73,6 +73,17 @@ describe('Direct HTTP endpoint policy', () => {
         assert.equal(Client.normalizeEndpoint('http://[fd12:3456:789a::42]:61443/espectre/v1'), 'http://[fd12:3456:789a::42]:61443/espectre/v1');
     });
 
+    it('preserves explicit HTTP and HTTPS default ports through repeated normalization', () => {
+        for (const [input, expected] of [
+            ['192.168.1.42:80', 'http://192.168.1.42:80/espectre/v1'],
+            ['http://[fd12::42]:80/', 'http://[fd12::42]:80/espectre/v1'],
+            ['https://sensor.local:443', 'https://sensor.local:443/espectre/v1']
+        ]) {
+            assert.equal(Client.normalizeEndpoint(input), expected);
+            assert.equal(new Client(expected).endpoint, expected);
+        }
+    });
+
     it('rejects WebSocket, public, credentialed, queried, and unrelated endpoints', () => {
         for (const endpoint of [
             'ws://192.168.1.2/espectre/v1/ws', 'wss://espectre-a.local/espectre/v1/ws',
@@ -294,6 +305,19 @@ describe('Direct HTTP connection failures', () => {
 });
 
 describe('Peer discovery schema v2', () => {
+    async function discover(first, second) {
+        const responses = [first, second];
+        const calls = installHttpFixture({ resultFor: () => responses.shift() });
+        const client = new Client(Client.createDiscoveryEndpoint());
+        try {
+            const snapshot = await client.discoverPeersBootstrap();
+            assert.equal(calls.length, 2);
+            return snapshot;
+        } finally {
+            client.close();
+        }
+    }
+
     it('normalizes optional station MACs and ignores missing or unusable metadata', () => {
         for (const mac of [undefined, '', null, 42, 'bad', '00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff', '01:22:33:44:55:66']) {
             const snapshot = Client.validatePeerDiscoveryResult(result([peer({ mac_address: mac })]));
@@ -304,7 +328,7 @@ describe('Peer discovery schema v2', () => {
         assert.equal(snapshot.devices[0].mac_address, '02:aa:bb:cc:dd:ee');
     });
 
-    it('uses a single bootstrap GET on browsers without Promise.withResolvers', async (context) => {
+    it('runs two independent bootstrap GETs without Promise.withResolvers and lists each device once', async (context) => {
         const withResolvers = Promise.withResolvers;
         context.after(() => { Promise.withResolvers = withResolvers; });
         Promise.withResolvers = undefined;
@@ -318,13 +342,82 @@ describe('Peer discovery schema v2', () => {
         const result = await client.discoverPeersBootstrap();
         assert.equal(result.devices.length, 3);
         assert.equal(client.connected, false);
-        assert.equal(calls.length, 1);
-        assert.equal(calls[0].options.method, 'GET');
-        assert.equal(calls[0].options.body, null);
+        assert.equal(calls.length, 2);
+        assert.notEqual(new URL(calls[0].url).hostname, new URL(calls[1].url).hostname);
+        for (const { options } of calls) {
+            assert.equal(options.method, 'GET');
+            assert.equal(options.body, null);
+        }
         client.close();
     });
 
-    it('recovers a stalled bootstrap lookup with one fresh nonce and cancels the loser', async () => {
+    it('combines complementary scans, enriches matching devices, and preserves signs of incomplete results', async () => {
+        const [kitchen, office, guest] = peerDiscoveryScenarios.multiFrontend.devices;
+        const snapshot = await discover(
+            result([guest, kitchen], { rejected_results: 2, truncated: true }),
+            result([office, peer({ hostname: kitchen.hostname.toUpperCase(), mac_address: '02:AA:BB:CC:DD:EE',
+                addresses: [kitchen.addresses[0], '192.168.1.50'] })], { rejected_results: 1, status: 'timeout' })
+        );
+        assert.deepEqual(snapshot.devices.map(p => p.device_id), [kitchen, office, guest].map(p => p.device_id));
+        const [merged] = snapshot.devices;
+        assert.equal(merged.hostname, kitchen.hostname);
+        assert.equal(merged.mac_address, '02:aa:bb:cc:dd:ee');
+        assert.deepEqual(merged.addresses, [kitchen.addresses[0], '192.168.1.50']);
+        assert.deepEqual(merged.endpoints, merged.addresses.map(address => Client.normalizeEndpoint(address)));
+        assert.equal(snapshot.status, 'timeout');
+        assert.equal(snapshot.truncated, true);
+        assert.equal(snapshot.rejected_results, 3);
+    });
+
+    it('keeps the per-scan device bound while displaying all unique devices across scans', async () => {
+        const peers = Array.from({ length: 16 }, (_, index) => peer({
+            device_id: (index + 1).toString(16).padStart(16, '0'),
+            hostname: 'sensor-' + index, addresses: ['192.168.1.' + (index + 1)]
+        }));
+        const snapshot = await discover(result(peers.slice(0, 8)), result(peers.slice(8)));
+        assert.deepEqual(snapshot.devices.map(p => p.device_id), peers.map(p => p.device_id));
+        assert.equal(snapshot.truncated, false);
+        await assert.rejects(discover(result(peers.slice(0, 8)), result(peers.slice(7))),
+            error => error.code === 'invalid_peer_result');
+    });
+
+    it('bounds merged addresses and rejects only conflicting identities across scans', async () => {
+        const conflicts = [
+            { hostname: 'different' }, { frontend: 'matter' }, { port: 62800 }, { mac_address: '02:aa:bb:cc:dd:ee' }
+        ];
+        const original = conflicts.map((_, index) => peer({
+            device_id: (index + 1).toString().repeat(16), mac_address: '02:aa:bb:cc:dd:ef',
+            hostname: 'sensor-' + index, addresses: ['192.168.1.' + (index + 1)]
+        }));
+        const modified = original.map((item, index) => ({ ...item, ...conflicts[index] }));
+        const snapshot = await discover(result([...original, peer()]),
+            result([...modified, peer({ addresses: ['192.168.1.43', '192.168.1.44'] })]));
+        assert.equal(snapshot.rejected_results, conflicts.length);
+        assert.deepEqual(snapshot.devices.map(p => p.device_id), [peer().device_id]);
+        assert.deepEqual(snapshot.devices[0].addresses, ['192.168.1.42', '192.168.1.43']);
+        assert.equal(snapshot.devices[0].endpoints.length, 2);
+        assert.equal(snapshot.truncated, true);
+    });
+
+    it('keeps the second scan eligible after the first returns a valid partial result', async () => {
+        let finishFirst;
+        const calls = [];
+        globalThis.fetch = async (_url, { signal }) => {
+            calls.push(signal);
+            if (calls.length === 1) return new Promise(resolve => { finishFirst = resolve; });
+            finishFirst({ ok: true, text: async () => JSON.stringify(peerDiscoveryScenarios.partial) });
+            await new Promise(resolve => setImmediate(resolve));
+            return { ok: true, text: async () => JSON.stringify(peerDiscoveryScenarios.multiFrontend) };
+        };
+        const client = new Client(Client.createDiscoveryEndpoint());
+        const snapshot = await client.discoverPeersBootstrap({ timeoutMs: 200 });
+        assert.equal(snapshot.devices.length, 3);
+        assert.equal(snapshot.rejected_results, peerDiscoveryScenarios.partial.rejected_results);
+        assert.equal(calls[1].aborted, false);
+        client.close();
+    });
+
+    it('recovers a stalled bootstrap lookup with one fresh nonce and aborts it at the deadline', async () => {
         const calls = [];
         globalThis.fetch = async (url, options) => {
             calls.push({ url: new URL(url), signal: options.signal });
@@ -336,6 +429,7 @@ describe('Peer discovery schema v2', () => {
         const client = new Client(Client.createDiscoveryEndpoint());
         const result = await client.discoverPeersBootstrap({ timeoutMs: 100 });
         assert.equal(result.devices.length, 3);
+        assert.equal(result.status, 'timeout');
         assert.equal(calls.length, 2);
         assert.notEqual(calls[0].url.hostname, calls[1].url.hostname);
         for (const call of calls) {
@@ -343,7 +437,7 @@ describe('Peer discovery schema v2', () => {
             assert.equal(call.url.pathname, '/espectre/v1/devices');
         }
         assert.equal(calls[0].signal.aborted, true);
-        // Let the losing fetch reject, including any unhandled-rejection event.
+        // Let the stalled fetch reject, including any unhandled-rejection event.
         await new Promise((resolve) => setTimeout(resolve, 0));
         client.close();
     });
@@ -367,7 +461,7 @@ describe('Peer discovery schema v2', () => {
         client.close();
     });
 
-    it('keeps the first response eligible after the fallback starts', async () => {
+    it('keeps the first response when the second scan stalls', async () => {
         let finishFirst;
         const calls = [];
         globalThis.fetch = async (_url, options) => {
@@ -386,6 +480,44 @@ describe('Peer discovery schema v2', () => {
         client.close();
     });
 
+    it('keeps a valid scan on transport failure, but never accepts a malformed second scan', async () => {
+        let calls = 0;
+        globalThis.fetch = async () => {
+            if (++calls === 2) throw new TypeError('Failed to fetch');
+            return { ok: true, text: async () => JSON.stringify(peerDiscoveryScenarios.multiFrontend) };
+        };
+        const client = new Client(Client.createDiscoveryEndpoint());
+        const snapshot = await client.discoverPeersBootstrap();
+        assert.equal(snapshot.devices.length, 3);
+        assert.equal(snapshot.scanFailed, true);
+        assert.equal(calls, 2);
+        client.close();
+        await assert.rejects(discover(peerDiscoveryScenarios.multiFrontend, peerDiscoveryScenarios.malformed),
+            error => error.code === 'invalid_peer_result');
+    });
+
+    it('keeps the successful bootstrap scan when either responder cannot start discovery', async () => {
+        const unavailable = { accepted: false, code: 'unavailable', message: 'peer discovery could not be started' };
+        const valid = result([peer()]);
+        for (const scans of [[unavailable, valid], [valid, unavailable]]) {
+            const snapshot = await discover(...scans);
+            assert.deepEqual(snapshot.devices.map(p => p.device_id), [peer().device_id]);
+            assert.equal(snapshot.scanFailed, true);
+        }
+        await assert.rejects(discover(unavailable, unavailable), error => error.code === 'unavailable');
+    });
+
+    it('rejects malformed or denied discovery replies even after a successful scan', async () => {
+        for (const reply of [
+            { accepted: false, code: 'unavailable' },
+            { accepted: true, code: 'unavailable', message: 'unexpected' },
+            { accepted: false, code: 'unavailable', message: 'unexpected', devices: [] },
+            { accepted: false, code: 'denied', message: 'denied' }
+        ]) {
+            await assert.rejects(discover(result([peer()]), reply), error => error.code === 'invalid_peer_result');
+        }
+    });
+
     it('waits for the active discovery when the fallback reaches the same busy device', async () => {
         let finishFirst;
         let calls = 0;
@@ -396,7 +528,9 @@ describe('Peer discovery schema v2', () => {
             return { ok: false, status: 409, text: async () => 'a peer discovery request is already active' };
         };
         const client = new Client(Client.createDiscoveryEndpoint());
-        assert.equal((await client.discoverPeersBootstrap({ timeoutMs: 100 })).devices.length, 3);
+        const snapshot = await client.discoverPeersBootstrap({ timeoutMs: 100 });
+        assert.equal(snapshot.devices.length, 3);
+        assert.equal(snapshot.scanFailed, true);
         assert.equal(calls, 2);
         client.close();
     });
@@ -492,6 +626,16 @@ describe('Peer discovery schema v2', () => {
         client.close();
     });
 
+    it('runs one successful scan on an explicit device without invoking browser bootstrap', async () => {
+        const calls = installHttpFixture({ resultFor: () => peerDiscoveryScenarios.partial });
+        const client = new Client('192.168.1.42');
+        const snapshot = await client.discoverPeersBootstrap();
+        assert.equal(snapshot.devices.length, 1);
+        assert.equal(calls.length, 1);
+        assert.equal(new URL(calls[0].url).hostname, '192.168.1.42');
+        client.close();
+    });
+
     it('accepts HTTP peers and constructs request endpoints', () => {
         const result = Client.validatePeerDiscoveryResult(peerDiscoveryScenarios.multiFrontend);
         assert.equal(result.devices.length, 3);
@@ -507,6 +651,7 @@ describe('Peer discovery schema v2', () => {
         for (const name of ['duplicateIdentity', 'malformed', 'oversized', 'nonLocal', 'malformedAddress', 'websocket']) {
             assert.throws(() => Client.validatePeerDiscoveryResult(peerDiscoveryScenarios[name]), DirectError);
         }
+        assert.throws(() => Client.validatePeerDiscoveryResult(result([peer({ device_id: [peer().device_id] })])), DirectError);
     });
 });
 

@@ -1451,6 +1451,54 @@ describe('Direct connection lifecycle', () => {
         assert.equal(f.conn.status, 'disconnected');
     });
 
+    it('connects to a discovered ESPHome device on its advertised HTTP port 80', async () => {
+        const { state, context, button, choices, conn } = discovery();
+        state.device = peer({ frontend: 'esphome', port: 80 });
+        state.peers = result([state.device]);
+        await context.discoverLocalPeers(button);
+        const [choice] = choices();
+        const origins = new Set();
+        const fetchDevice = context.fetch;
+        context.fetch = (url, options) => {
+            origins.add(new URL(url).origin);
+            return fetchDevice(url, options);
+        };
+        await context.connectDirect(choice.dataset);
+        assert.equal(conn.status, 'connected');
+        assert.equal(conn.endpoint, 'http://192.168.1.42:80/espectre/v1');
+        assert.deepEqual([...origins], ['http://192.168.1.42']);
+    });
+
+    it('warns about incomplete discovery even with no visible devices and clears the warning on a complete search', async () => {
+        const { state, context, button, panel, choices } = discovery();
+        const hasWarning = () => panel.children[0].children.some(child => child.tagName === 'strong');
+        for (const flags of [{ status: 'timeout' }, { rejected_results: 2 }, { truncated: true }]) {
+            state.peers = result([], flags);
+            await context.discoverLocalPeers(button);
+            assert.equal(choices().length, 0);
+            assert.equal(hasWarning(), true);
+        }
+        state.peers = result([peer()]);
+        await context.discoverLocalPeers(button);
+        assert.equal(hasWarning(), false);
+        assert.equal(choices().length, 1);
+    });
+
+    it('requires selection for a single name or short-ID match on an incomplete search', async () => {
+        const f = discovery();
+        const { context, input, state } = f;
+        state.peers = result([peer()], { rejected_results: 1 });
+        for (const query of ['kitchen', peer().device_id.slice(-6)]) {
+            input.value = query;
+            await context.connectDirect();
+            assert.equal(f.choices().length, 1);
+            assert.equal(f.requests.length, 0);
+            assert.equal(f.conn.status, 'disconnected');
+        }
+        await context.connectDirect(f.choices()[0].dataset);
+        assert.equal(f.conn.deviceId, peer().device_id);
+    });
+
     it('rejects ambiguous names and short IDs until a specific matching device is selected', async () => {
         const f = discovery();
         const { context, input, state, events } = f;
@@ -7526,6 +7574,62 @@ describe('High Accuracy occupancy comparison', () => {
         });
     }
 
+    for (const loss of ['cleared', 'unreadable']) {
+        for (const outcome of ['complete', 'cancel']) {
+            it('restores from memory when storage becomes ' + loss + ' during Auto-tune, ' + outcome, async () => {
+                let lost = false;
+                const f = fixture({ onSample(state) {
+                    if (!lost && state.traffic_generator_mode === 'dns') {
+                        assert.equal(f.storage.size, 1);
+                        lost = true;
+                        if (loss === 'cleared') f.storage.clear();
+                        else {
+                            const denied = () => { throw new Error('Storage unavailable'); };
+                            Object.assign(f.context.localStorage, { getItem: denied, removeItem: denied });
+                        }
+                        if (outcome === 'cancel') f.context.$('.js-occ-cancel').click();
+                    }
+                    return state.traffic_generator_mode === 'dns' ? 0.96 : 0.72;
+                } });
+                const run = await f.api.start('compare');
+                assert.equal(lost, true);
+                assert.deepEqual(f.state, f.before);
+                assert.equal(run.steps.recover, 'done');
+                assert.equal(f.events.at(-1)[1].result, outcome === 'complete' ? 'success' : 'cancelled');
+            });
+        }
+    }
+
+    it('keeps a verified Apply when storage refuses to remove the checkpoint', async () => {
+        const f = fixture();
+        const { winner } = await f.api.start('compare');
+        const count = f.writes.length;
+        f.context.localStorage.removeItem = () => { throw new Error('Storage unavailable'); };
+        const run = await f.api.start('apply');
+        assert.deepEqual(run.applied, winner);
+        assert.deepEqual(f.writes.slice(count), [{ ...winner }]);
+        assert.deepEqual(f.state, { ...f.before, ...winner });
+    });
+
+    for (const conflict of ['another tab', 'different device', 'external edit']) {
+        it('stops automatic recovery after losing the checkpoint and encountering ' + conflict, async () => {
+            const key = 'espectre.occupancy.restore.device-A';
+            const other = JSON.stringify({ detector: 'lightweight', threshold: 0.81,
+                traffic_generator_mode: 'dns_tcp', csi_sample_spacing: 'distinct' });
+            const f = fixture({ onSample(state) {
+                f.storage.clear();
+                if (conflict === 'another tab') f.storage.set(key, other);
+                if (conflict === 'different device') f.context.conn.deviceId = 'device-B';
+                if (conflict === 'external edit') state.threshold = 0.81;
+                f.context.$('.js-occ-cancel').click();
+            } });
+            const run = await f.api.start('compare');
+            assert.deepEqual(f.writes, [{ detector: 'high_accuracy' }]);
+            assert.equal(run.steps.recover, 'pending');
+            if (conflict === 'another tab') assert.equal(f.storage.get(key), other);
+        });
+    }
+
     for (const stop of ['cancel', 'disconnect']) {
         it('hides live measurements immediately on ' + stop + ' and releases controls', async () => {
             const observations = [];
@@ -9061,6 +9165,54 @@ describe('High Accuracy occupancy comparison', () => {
         });
     }
 
+    it('keeps sending to a fixed Wi-Fi raw destination while comparing, confirming, restoring, and applying spacing', async () => {
+        const target = '02:00:00:00:00:01';
+        const f = fixture({ chip: 'ESP32-C3',
+            initial: { traffic_generator_mode: 'wifi_raw', traffic_generator_target_mac: target },
+            onSample: state => {
+                if (state.traffic_generator_mode !== 'wifi_raw') return 0.99;
+                return state.csi_sample_spacing === 'distinct' ? 0.85 : 0.65;
+            } });
+        f.client.capabilities.features.traffic_generator_target_mac = true;
+        connectSensingReader(f);
+        await f.api.start('compare');
+        const report = f.api.report();
+        const winner = { traffic_generator_mode: 'wifi_raw', csi_sample_spacing: 'distinct' };
+        assert.deepEqual({ ...report.recommended }, winner);
+        assert.deepEqual(Array.from(report.measurements, row => [row.csi_sample_spacing, !!row.repeat]), [
+            ['half_slot', false], ['distinct', false], ['half_slot', true], ['distinct', true]
+        ]);
+        assert.ok(report.measurements.every(row => row.traffic_generator_mode === 'wifi_raw'));
+        assert.deepEqual(f.state, f.before);
+        assert.equal(f.storage.size, 0);
+
+        const writes = f.writes.length;
+        await f.api.start('apply');
+        assert.deepEqual(f.writes.slice(writes), [{ csi_sample_spacing: 'distinct' }]);
+        assert.ok(f.writes.every(write => !('traffic_generator_mode' in write) && !('traffic_generator_target_mac' in write)));
+        assert.deepEqual(f.state, { ...f.before, csi_sample_spacing: 'distinct' });
+        assert.deepEqual({ ...f.api.report().applied }, winner);
+        assert.equal(JSON.stringify([f.api.report(), f.events]).includes(target), false);
+        assert.equal(f.storage.size, 0);
+    });
+
+    it('rejects a spacing-only Apply after the fixed Wi-Fi raw destination changes', async () => {
+        const f = fixture({ chip: 'ESP32-C3',
+            initial: { traffic_generator_mode: 'wifi_raw', traffic_generator_target_mac: '02:00:00:00:00:01',
+                csi_sample_spacing: 'distinct' },
+            onSample: state => state.csi_sample_spacing === 'half_slot' ? 0.95 : 0.65 });
+        f.client.capabilities.features.traffic_generator_target_mac = true;
+        connectSensingReader(f);
+        const { winner } = await f.api.start('compare');
+        assert.deepEqual({ ...winner }, { traffic_generator_mode: 'wifi_raw', csi_sample_spacing: 'half_slot' });
+        const writes = f.writes.length;
+        f.state.traffic_generator_target_mac = '02:00:00:00:00:02';
+        const run = await f.api.start('apply');
+        assert.equal(run.applied, undefined);
+        assert.equal(f.writes.length, writes);
+        assert.equal(f.storage.size, 0);
+    });
+
     for (const phase of ['measurement', 'confirmation', 'restoration', 'before Apply', 'during Apply', 'unchanged']) {
         it('binds a raw recommendation to the measured destination, ' + phase, async () => {
             const first = '02:00:00:00:00:01';
@@ -9724,7 +9876,9 @@ describe('Web Monitor diagnostic report', () => {
     });
 });
 
-function flashFactoryImage() {
+const flashS3Rom = { BOOTLOADER_FLASH_OFFSET: 0, IMAGE_CHIP_ID: 9 };
+
+function flashFactoryImage(bootloaderOffset = 0, imageChipId = flashS3Rom.IMAGE_CHIP_ID) {
     const factory = new Uint8Array(0x50000).fill(0xFF);
     const partition = (offset, type, subtype, address, size) => {
         factory[offset] = 0xAA;
@@ -9734,9 +9888,10 @@ function flashFactoryImage() {
         new DataView(factory.buffer).setUint32(offset + 4, address, true);
         new DataView(factory.buffer).setUint32(offset + 8, size, true);
     };
-    factory[0] = 0xE9;
-    factory[1] = 0;
-    factory[23] = 0;
+    factory[bootloaderOffset] = 0xE9;
+    factory[bootloaderOffset + 1] = 0;
+    new DataView(factory.buffer).setUint16(bootloaderOffset + 12, imageChipId, true);
+    factory[bootloaderOffset + 23] = 0;
     partition(0x8000, 0x01, 0x02, 0x9000, 0x5000);
     partition(0x8020, 0x01, 0x00, 0xE000, 0x2000);
     partition(0x8040, 0x01, 0x04, 0x10000, 0x1000);
@@ -9744,6 +9899,7 @@ function flashFactoryImage() {
     partition(0x8080, 0x00, 0x11, 0x30000, 0x10000);
     factory[0x20000] = 0xE9;
     factory[0x20001] = 0;
+    new DataView(factory.buffer).setUint16(0x2000C, imageChipId, true);
     factory[0x20017] = 0;
     return factory;
 }
@@ -9842,7 +9998,8 @@ describe('USB firmware installer', () => {
             frontends: {
                 matter: { label: 'Matter', artifacts: [artifact('esp32s3')] },
                 native: { label: 'Native', artifacts: [artifact('esp32s3'), artifact('esp32s3', 'ota'),
-                    artifact('esp32c3'), artifact('esp32')] },
+                    artifact('esp32c3'), artifact('esp32'), artifact('esp32s2'),
+                    artifact('esp32c5'), artifact('esp32c6')] },
                 esphome: { label: 'ESPHome', artifacts: [artifact('esp32c3')] },
             }
         };
@@ -9862,6 +10019,8 @@ describe('USB firmware installer', () => {
         });
         const board = {
             chip: 'ESP32-S3',
+            rom: flashS3Rom,
+            installed: flashFactoryImage(),
             info: { chipFamily: 'ESP32-S3', firmware: 'ESPectre Native', version: '3.2.2' },
             state: ImprovSerialCurrentState.READY, chunks: [], writes: [], writeStarted: Promise.withResolvers(),
         };
@@ -9904,12 +10063,18 @@ describe('USB firmware installer', () => {
                 async setRTS() { calls.push('rts'); }
                 async disconnect() { calls.push('disconnect'); }
             },
-            ESPLoader: class {
-                constructor({ terminal }) { this.terminal = terminal; }
+            ESPLoader: class extends ESPLoader {
+                constructor({ terminal }) {
+                    const { transport, reads } = flashReadFixture((address, size) =>
+                        board.installed.slice(address, address + size));
+                    super({ terminal, transport, baudrate: 115200 });
+                    board.reads = reads;
+                }
                 async _connectAttempt() { calls.push('bootloader'); }
                 async connect() { await this._connectAttempt(); }
                 async main() {
                     await this.connect();
+                    this.chip = board.rom;
                     this.terminal.write('Board: ');
                     this.terminal.writeLine(board.chip);
                     return board.chip;
@@ -9938,7 +10103,7 @@ describe('USB firmware installer', () => {
                 const channel = url.match(/firmware-manifest-(\w+)\.json$/)?.[1];
                 if (channel) return { ok: true, json: () => catalog(channel) };
                 downloads.push(url);
-                const image = flashFactoryImage();
+                const image = board.factory || flashFactoryImage();
                 return { ok: true, arrayBuffer: () => url.endsWith('-ota.bin')
                     ? image.slice(0x20000, 0x22000).buffer : image.buffer };
             }
@@ -10167,6 +10332,8 @@ describe('USB firmware installer', () => {
         const installation = runtime.flashInstallChange('develop');
         await settle();
         assert.equal(document.activeElement, $('#flash-erase-cancel'));
+        assert.equal($('.js-flash-ha-warning').hidden, true);
+        assert.equal($('.js-flash-erase-warning').hidden, false);
         assert.equal(calls.includes('erase'), false);
         assert.equal(downloads.length, 0);
         $('.js-flash-erase-confirm').click();
@@ -10194,6 +10361,96 @@ describe('USB firmware installer', () => {
         await runtime.flashConfigureWifi(true);
         assert.equal(flash.step, 'review');
     });
+
+    for (const erase of [false, true]) {
+        it('requires Home Assistant confirmation before an ESPHome ' + (erase ? 'reinstall with erase' : 'update'), async () => {
+            const { runtime, board, $, document, flash, calls, downloads, connect } = installer();
+            const { ESP32C3ROM } = await import('../../docs/web/node_modules/esptool-js/lib/targets/esp32c3.js');
+            board.rom = new ESP32C3ROM();
+            board.chip = board.rom.CHIP_NAME;
+            board.info = { chipFamily: board.chip, firmware: 'francescopace.espectre',
+                version: erase ? catalog('release').version : '3.2.2' };
+            board.factory = flashFactoryImage(0, board.rom.IMAGE_CHIP_ID);
+            await connect();
+            $('.js-flash-force-erase').checked = erase;
+            const cancelled = runtime.flashInstallCurrent('release');
+            assert.equal($('.js-flash-erase-modal').hidden, false);
+            assert.equal($('.js-flash-ha-warning').hidden, false);
+            assert.equal($('.js-flash-erase-warning').hidden, !erase);
+            assert.equal(document.activeElement, $('#flash-erase-cancel'));
+            $('#flash-erase-cancel').click();
+            await cancelled;
+            assert.equal(flash.step, 'review');
+            assert.equal(downloads.length, 0);
+            assert.equal(calls.includes('bootloader'), false);
+            assert.equal(calls.includes('erase'), false);
+            assert.equal(board.writes.length, 0);
+
+            const accepted = runtime.flashInstallCurrent('release');
+            assert.equal($('.js-flash-erase-modal').hidden, false);
+            $('.js-flash-erase-confirm').click();
+            await accepted;
+            assert.equal(calls.includes('erase'), erase);
+            assert.deepEqual(board.reads, erase ? [] : [[0x8000, 0xC00]]);
+            assert.equal(board.writes.length, 1);
+        });
+    }
+
+    it('blocks an ESPHome update when the new OTA data would overwrite the installed NVS', async () => {
+        const { runtime, board, $, flash, calls, events, connect } = installer();
+        const { ESP32C3ROM } = await import('../../docs/web/node_modules/esptool-js/lib/targets/esp32c3.js');
+        board.rom = new ESP32C3ROM();
+        board.chip = board.rom.CHIP_NAME;
+        board.info = { chipFamily: board.chip, firmware: 'francescopace.espectre', version: '2.8.0' };
+        // The installed NVS spans 0x9000–0xe000. The new image puts OTA data first.
+        board.installed = flashFactoryImage(0, board.rom.IMAGE_CHIP_ID);
+        board.factory = board.installed.slice();
+        const table = new DataView(board.factory.buffer, 0x8000);
+        table.setUint32(4, 0xB000, true);
+        table.setUint32(0x24, 0x9000, true);
+        await connect();
+        assert.equal(flash.mode, 'improv');
+        const installation = runtime.flashInstallCurrent('release');
+        assert.equal($('.js-flash-ha-warning').hidden, false);
+        $('.js-flash-erase-confirm').click();
+        await installation;
+        assert.equal(calls.includes('erase'), false);
+        assert.equal(board.writes.length, 0);
+        assert.deepEqual(board.reads, [[0x8000, 0xC00]]);
+        assert.equal(flash.step, 'error');
+        assert.equal(events.at(-1).error_type, 'FirmwareLayoutError');
+    });
+
+    it('rechecks the partition table when reusing the loader that identified the application', async () => {
+        const { runtime, board, flash, calls, events, connect } = installer();
+        board.info = null;
+        const header = board.installed.subarray(0x20000, 0x20100);
+        new DataView(header.buffer, header.byteOffset).setUint32(0x20, 0xABCD5432, true);
+        header.set(new TextEncoder().encode('3.2.2\0'), 0x30);
+        header.set(new TextEncoder().encode('espectre-native\0'), 0x50);
+        await connect();
+        assert.equal(flash.mode, 'loader');
+        assert.equal(flash.requiresErase, false);
+        board.installed[0x8083] ^= 1;
+        await runtime.flashInstallCurrent('release');
+        assert.equal(calls.includes('erase'), false);
+        assert.equal(board.writes.length, 0);
+        assert.equal(events.at(-1).error_type, 'FirmwareLayoutError');
+    });
+
+    for (const failure of ['truncated', 'unreadable']) {
+        it('blocks in-place installation when the device partition table is ' + failure, async () => {
+            const { runtime, board, flash, calls, events, connect } = installer();
+            board.installed = failure === 'truncated' ? board.installed.slice(0, 0x8BFF)
+                : { slice() { throw new Error('USB read failed'); } };
+            await connect();
+            await runtime.flashInstallCurrent('release');
+            assert.equal(calls.includes('erase'), false);
+            assert.equal(board.writes.length, 0);
+            assert.equal(flash.step, 'error');
+            assert.equal(events.at(-1).error_type, 'UsbFlashReadError');
+        });
+    }
 
     it('cancels forced erasure by keyboard, backdrop, or button without starting a download', async () => {
         const { flash, $, menu, document, calls, downloads, connect } = installer();
@@ -10286,6 +10543,41 @@ describe('USB firmware installer', () => {
         assert.equal(board.writes.length, 0);
     });
 
+    for (const [chip, offset] of [
+        ['esp32', 0x1000], ['esp32s2', 0x1000], ['esp32c5', 0x2000],
+        ['esp32s3', 0], ['esp32c3', 0], ['esp32c6', 0],
+    ]) {
+        it('updates ' + chip + ' at its ROM bootloader address without writing the padding', async () => {
+            const { runtime, board, calls, connect } = installer();
+            const targets = await import('../../docs/web/node_modules/esptool-js/lib/targets/' + chip + '.js');
+            board.rom = new targets[chip.toUpperCase() + 'ROM']();
+            board.info.chipFamily = board.chip = board.rom.CHIP_NAME;
+            board.factory = flashFactoryImage(offset, board.rom.IMAGE_CHIP_ID);
+            // A single segment, its padded checksum, and the appended SHA-256 digest.
+            board.factory[offset + 1] = 1;
+            board.factory[offset + 23] = 1;
+            new DataView(board.factory.buffer).setUint32(offset + 28, 4, true);
+            await connect();
+            await runtime.flashInstallCurrent('release');
+            assert.equal(calls.includes('erase'), false);
+            assert.equal(board.writes.length, 1);
+            assert.deepEqual(Array.from(board.writes[0], part => part.address), [offset, 0x8000, 0xe000, 0x20000]);
+            assert.deepEqual(board.writes[0][0].data, board.factory.slice(offset, offset + 80));
+        });
+    }
+
+    it('rejects a bootloader at the wrong offset or for another chip before writing', async () => {
+        for (const factory of [flashFactoryImage(0x1000), flashFactoryImage(0, 5)]) {
+            const { runtime, board, calls, events, connect } = installer();
+            board.factory = factory;
+            await connect();
+            await runtime.flashInstallCurrent('release');
+            assert.equal(events.at(-1).error_type, 'FirmwareLayoutError');
+            assert.equal(calls.includes('erase'), false);
+            assert.equal(board.writes.length, 0);
+        }
+    });
+
     it('validates image segments, checksums, and partition boundaries before preserving data', () => {
         const { espImageLength, preservedParts } = loadFlashCore();
         const image = new Uint8Array(80);
@@ -10294,10 +10586,14 @@ describe('USB firmware installer', () => {
         image[28] = 4;
         assert.equal(espImageLength(image), image.length);
         for (const size of [10, 25, 34, 79]) assert.throws(() => espImageLength(image.slice(0, size)));
-        assert.throws(() => preservedParts({ factory: image }), { name: 'FirmwareLayoutError' });
+        assert.throws(() => preservedParts({ factory: image }, flashS3Rom), { name: 'FirmwareLayoutError' });
+        const crossing = flashFactoryImage();
+        crossing[1] = 1;
+        new DataView(crossing.buffer).setUint32(28, 0x8000, true);
+        assert.throws(() => preservedParts({ factory: crossing }, flashS3Rom));
         const oversize = new Uint8Array(0x10001);
         oversize.set(image);
-        assert.throws(() => preservedParts({ factory: flashFactoryImage(), update: oversize }),
+        assert.throws(() => preservedParts({ factory: flashFactoryImage(), update: oversize }, flashS3Rom),
             { name: 'FirmwareLayoutError' });
     });
 
@@ -12256,16 +12552,16 @@ describe('website tool contracts', () => {
     it('matches the CLI flash regions while preserving device data', () => {
         const core = loadFlashCore();
         const factory = flashFactoryImage();
-        const parts = core.preservedParts({ factory, update: null });
+        const parts = core.preservedParts({ factory, update: null }, flashS3Rom);
         assert.deepEqual(Array.from(parts, (part) => part.address), [0, 0x8000, 0xE000, 0x20000]);
         assert.deepEqual(Array.from(parts, (part) => part.data.length), [32, 0xC00, 0x2000, 0x10000]);
         // A signed app has padding and a signature after the ESP image checksum.
         // Both factory-only and application-only updates must preserve that tail.
         factory[0x21000] = 0xE7;
         factory[0x21FFF] = 0x42;
-        assert.equal(core.preservedParts({ factory, update: null }).at(-1).data[0x1000], 0xE7);
+        assert.equal(core.preservedParts({ factory, update: null }, flashS3Rom).at(-1).data[0x1000], 0xE7);
         const signedApp = factory.slice(0x20000, 0x22000);
-        const signedPart = core.preservedParts({ factory, update: signedApp }).at(-1);
+        const signedPart = core.preservedParts({ factory, update: signedApp }, flashS3Rom).at(-1);
         assert.equal(signedPart.data.length, signedApp.length);
         assert.equal(signedPart.data.at(-1), 0x42);
         assert.equal(parts.some((part) => part.address === 0x9000), false);

@@ -45,7 +45,7 @@
       <li><h3>Plug the board in</h3><p>Connect the ESP32 to your computer over USB. Close anything else that may be using the serial port, such as another installer tab, the Arduino IDE, or a serial monitor.</p></li>
       <li><h3>Open the installer</h3><p>Go to <a href="/tools/flash/">Install ESPectre</a> and select <em>Connect USB device</em>.</p></li>
       <li><h3>Pick the port</h3><p>Choose the port that appears when you plug the board in: <code>COMx</code> on Windows, or a name with <code>usbserial</code>, <code>usbmodem</code>, or <code>ttyACM</code> on macOS and Linux. The installer detects the chip and any ESPectre firmware already on it.</p></li>
-      <li><h3>Choose and install</h3><p>If the installer recognizes the firmware, choose Update or Reinstall to keep the device's settings. To switch to another firmware type, or to replace firmware it does not recognize, you must confirm a full erase. Keep the page open until the board restarts.</p></li>
+      <li><h3>Choose and install</h3><p>Choose Update or Reinstall to keep the device's settings. The installer checks the partition layout before writing and stops if the layouts differ. Changing firmware type, replacing unknown firmware, or installing a different layout requires a full erase. Record your settings before confirming an erase. Keep the page open until the board restarts.</p></li>
     </ol>
     <div class="note">If the port never appears or the connection fails right away, hold the <strong>BOOT</strong> button while you plug the cable in, release it, and select <em>Connect USB device</em> again. This puts the chip in download mode.</div>
 
