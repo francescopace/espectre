@@ -139,7 +139,24 @@ void ESpectreComponent::setup() {
               [this](const std::string &label, std::string *message) {
                 return this->set_device_label_(label, message);
               },
-              {},
+              [this]() {
+                auto snapshot = read_direct_wifi_snapshot();
+                snapshot.pinned_bssid = this->wifi_bssid_pin_;
+                // The old AP can still match during a forced reassociation.
+                if (this->wifi_bssid_recovery_pending_) {
+                  snapshot.apply_state = ESPECTRE_WIFI_APPLY_STATE_ROLLING_BACK;
+                } else if (this->wifi_bssid_apply_mode_ != WifiBssidApplyMode::NONE) {
+                  snapshot.apply_state = ESPECTRE_WIFI_APPLY_STATE_VERIFYING;
+                } else {
+                  snapshot.apply_state = this->wifi_bssid_apply_result_;
+                  if (snapshot.apply_state == ESPECTRE_WIFI_APPLY_STATE_ROLLED_BACK) {
+                    snapshot.apply_message = "Wi-Fi BSSID change rolled back";
+                  } else if (snapshot.apply_state == ESPECTRE_WIFI_APPLY_STATE_RECOVERY_REQUIRED) {
+                    snapshot.apply_message = "Wi-Fi BSSID recovery could not be verified";
+                  }
+                }
+                return snapshot;
+              },
               &this->peer_discovery_,
               [this]() { return this->runtime_.diagnostics_sample(); },
               &this->runtime_events_,
@@ -393,7 +410,10 @@ bool ESpectreComponent::begin_wifi_bssid_pin_update_(const std::string &bssid,
     return false;
   }
   if (!force && !bssid.empty() && bssid_equals(this->wifi_associated_bssid_, bssid)) {
-    return this->persist_wifi_bssid_pin_(bssid, message);
+    const bool saved = this->persist_wifi_bssid_pin_(bssid, message);
+    this->wifi_bssid_apply_result_ = saved ? ESPECTRE_WIFI_APPLY_STATE_APPLIED
+                                          : ESPECTRE_WIFI_APPLY_STATE_ROLLED_BACK;
+    return saved;
   }
   if (!bssid.empty() && bssid_equals(this->wifi_bssid_pin_, bssid)) {
     this->wifi_bssid_apply_mode_ = WifiBssidApplyMode::ENFORCE;
@@ -408,6 +428,7 @@ bool ESpectreComponent::begin_wifi_bssid_pin_update_(const std::string &bssid,
   if (this->wifi_bssid_apply_mode_ == WifiBssidApplyMode::UPDATE &&
       !this->stage_wifi_bssid_pin_(bssid, message)) {
     this->wifi_bssid_apply_mode_ = WifiBssidApplyMode::NONE;
+    this->wifi_bssid_apply_result_ = ESPECTRE_WIFI_APPLY_STATE_ROLLED_BACK;
     this->wifi_bssid_apply_target_.clear();
     this->wifi_bssid_apply_previous_pin_.clear();
     this->wifi_bssid_apply_started_ms_ = 0U;
@@ -434,6 +455,7 @@ bool ESpectreComponent::begin_wifi_bssid_pin_update_(const std::string &bssid,
 
 void ESpectreComponent::finish_wifi_bssid_apply_() {
   const bool resume_sensing = this->wifi_bssid_apply_resume_sensing_;
+  this->wifi_bssid_apply_result_ = ESPECTRE_WIFI_APPLY_STATE_APPLIED;
 #ifdef USE_WIFI
   this->wifi_bssid_previous_station_.reset();
 #endif
@@ -478,6 +500,7 @@ void ESpectreComponent::fail_wifi_bssid_apply_(const char *reason) {
   this->wifi_bssid_apply_resume_sensing_ = false;
   this->wifi_bssid_apply_transition_started_ = false;
   if (!recovery_started && recovery_persisted) {
+    this->wifi_bssid_apply_result_ = ESPECTRE_WIFI_APPLY_STATE_RECOVERY_REQUIRED;
     if (resume_sensing) this->runtime_.set_services_armed(true);
   } else {
     this->wifi_bssid_recovery_pending_ = true;
@@ -504,6 +527,7 @@ void ESpectreComponent::process_wifi_bssid_apply_() {
         (this->wifi_bssid_recovery_target_.empty() ||
          bssid_equals(this->wifi_associated_bssid_, this->wifi_bssid_recovery_target_))) {
       const bool resume_sensing = this->wifi_bssid_recovery_resume_sensing_;
+      this->wifi_bssid_apply_result_ = ESPECTRE_WIFI_APPLY_STATE_ROLLED_BACK;
       this->wifi_bssid_recovery_pending_ = false;
       this->wifi_bssid_recovery_journal_pending_ = false;
       this->wifi_bssid_recovery_resume_sensing_ = false;
@@ -517,6 +541,7 @@ void ESpectreComponent::process_wifi_bssid_apply_() {
         millis() - this->wifi_bssid_recovery_started_ms_ >= kWifiBssidPinApplyTimeoutMs) {
       ESP_LOGW(TAG, "Wi-Fi BSSID recovery timed out");
       const bool resume_sensing = this->wifi_bssid_recovery_resume_sensing_;
+      this->wifi_bssid_apply_result_ = ESPECTRE_WIFI_APPLY_STATE_RECOVERY_REQUIRED;
       this->wifi_bssid_recovery_pending_ = false;
       this->wifi_bssid_recovery_journal_pending_ = false;
       this->wifi_bssid_recovery_resume_sensing_ = false;

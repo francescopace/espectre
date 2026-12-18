@@ -20,7 +20,7 @@ In Home Assistant, [ESPectre Manager 0.5.0](https://espectre.dev/guides/home-ass
 - **SDK and Arduino.** Fixed missed readiness callbacks and incorrect scores and thresholds in motion callbacks.
 - **MQTT and Direct HTTP.** Preserved threshold precision across both transports and fixed missing adaptive threshold updates.
 - **Native MQTT.** Fixed stale motion states, lost messages during reconnection, and credential reuse across different brokers.
-- **ESPHome.** Fixed initial motion reporting after reboot, Wi-Fi rollback, and display updates on CYD-C5.
+- **ESPHome.** Fixed initial motion reporting after reboot, Wi-Fi rollback, and display updates on CYD-C5. Direct now reports the status of BSSID changes so clients can wait for reconnection before reopening the event stream.
 - **Matter.** Fixed discovery, subscription restoration, and occupancy updates after network interruptions.
 - **Micro-ESPectre.** Fixed startup with external traffic, recovery after prolonged Wi-Fi outages, and rollback after interrupted application updates.
 - **CSI collection.** Fixed stalled capture sessions, sensing recovery after collection, and handling of concurrent recordings.

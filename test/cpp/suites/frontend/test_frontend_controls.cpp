@@ -1321,9 +1321,16 @@ void test_esphome_wifi_bssid_pin_persists_across_setup(void) {
     TEST_ASSERT_FALSE(first.runtime_.services_armed());
     first.handle_wifi_bssid_association_("E6:FA:C4:20:19:DE");
     TEST_ASSERT_TRUE(first.wifi_bssid_pin_.empty());
+    const DirectRequest wifi{"", "wifi", "{}", "/espectre/v1/wifi", "GET"};
+    const auto waiting_for_ip = first.direct_bridge_.handle_request_(wifi);
+    TEST_ASSERT_TRUE(waiting_for_ip.find(R"("apply_state":"verifying")") != std::string::npos);
+    TEST_ASSERT_TRUE(waiting_for_ip.find(R"("pinned_bssid":"")") != std::string::npos);
     first.wifi_has_ipv4_ = true;
     first.process_wifi_bssid_apply_();
     TEST_ASSERT_EQUAL_STRING("E6:FA:C4:20:19:DE", first.wifi_bssid_pin_.c_str());
+    const auto saved = first.direct_bridge_.handle_request_(wifi);
+    TEST_ASSERT_TRUE(saved.find(R"("apply_state":"applied")") != std::string::npos);
+    TEST_ASSERT_TRUE(saved.find(R"("pinned_bssid":"E6:FA:C4:20:19:DE")") != std::string::npos);
     TEST_ASSERT_TRUE(first.runtime_.services_armed());
   }
 
@@ -1429,6 +1436,9 @@ void test_esphome_switch_overrides_direct_enable_during_bssid_rollback(void) {
   esphome::advance_mock_millis(35000);
   component.process_wifi_bssid_apply_();
   TEST_ASSERT_TRUE(component.wifi_bssid_recovery_pending_);
+  const DirectRequest wifi{"", "wifi", "{}", "/espectre/v1/wifi", "GET"};
+  const auto recovering = component.direct_bridge_.handle_request_(wifi);
+  TEST_ASSERT_TRUE(recovering.find(R"("apply_state":"rolling_back")") != std::string::npos);
   const auto enable = component.direct_bridge_.handle_deferred_request_(
       2U, DirectRequest{"enable", "update_sensing", R"({"enabled":true})"});
   TEST_ASSERT_TRUE(enable.response.find("\"accepted\":true") != std::string::npos);
@@ -1438,6 +1448,9 @@ void test_esphome_switch_overrides_direct_enable_during_bssid_rollback(void) {
   complete_wifi_bssid_reconnect(&component, "02:11:22:33:44:55");
   component.process_wifi_bssid_apply_();
   TEST_ASSERT_FALSE(component.wifi_bssid_recovery_pending_);
+  const auto recovered = component.direct_bridge_.handle_request_(wifi);
+  TEST_ASSERT_TRUE(recovered.find(R"("apply_state":"rolled_back")") != std::string::npos);
+  TEST_ASSERT_TRUE(recovered.find(R"("apply_message":"Wi-Fi BSSID change rolled back")") != std::string::npos);
   TEST_ASSERT_FALSE(component.runtime_.services_armed());
   TEST_ASSERT_FALSE(sensing.state);
 }
@@ -1459,6 +1472,11 @@ void test_esphome_bssid_rollback_respects_sensing_switch_even_after_timeout(void
       esphome::advance_mock_millis(35000);
       component.process_wifi_bssid_apply_();
       TEST_ASSERT_FALSE(component.runtime_.services_armed());
+      const auto timed_out = component.direct_bridge_.handle_request_(
+          DirectRequest{"", "wifi", "{}", "/espectre/v1/wifi", "GET"});
+      TEST_ASSERT_TRUE(timed_out.find(R"("apply_state":"recovery_required")") != std::string::npos);
+      TEST_ASSERT_TRUE(timed_out.find(R"("apply_message":"Wi-Fi BSSID recovery could not be verified")") !=
+                       std::string::npos);
     }
     complete_wifi_bssid_reconnect(&component, "02:11:22:33:44:55");
     component.process_wifi_bssid_apply_();
@@ -1477,6 +1495,9 @@ void test_esphome_bssid_force_controls_reassociation_and_ack_reports_current_bss
   std::copy(std::begin(current_bssid), std::end(current_bssid),
             g_esp_wifi_mock.current_ap_info.bssid);
   const int initial_set_config_calls = g_esp_wifi_mock.set_config_call_count;
+  const DirectRequest wifi{"", "wifi", "{}", "/espectre/v1/wifi", "GET"};
+  const auto initial = component.direct_bridge_.handle_request_(wifi);
+  TEST_ASSERT_TRUE(initial.find(R"("apply_state":"idle")") != std::string::npos);
 
   auto unchanged = component.direct_bridge_.handle_deferred_request_(
       4U, DirectRequest{"pin-same", "set_wifi_bssid",
@@ -1486,6 +1507,9 @@ void test_esphome_bssid_force_controls_reassociation_and_ack_reports_current_bss
       std::string::npos);
   unchanged.response_sent_callback(true);
   TEST_ASSERT_EQUAL(initial_set_config_calls, g_esp_wifi_mock.set_config_call_count);
+  const auto persisted = component.direct_bridge_.handle_request_(wifi);
+  TEST_ASSERT_TRUE(persisted.find(R"("apply_state":"applied")") != std::string::npos);
+  TEST_ASSERT_TRUE(persisted.find(R"("pinned_bssid":"AA:BB:CC:DD:EE:FF")") != std::string::npos);
 
   auto forced = component.direct_bridge_.handle_deferred_request_(
       5U, DirectRequest{"pin-force", "set_wifi_bssid",
@@ -1495,6 +1519,20 @@ void test_esphome_bssid_force_controls_reassociation_and_ack_reports_current_bss
       std::string::npos);
   forced.response_sent_callback(true);
   TEST_ASSERT_TRUE(g_esp_wifi_mock.set_config_call_count > initial_set_config_calls);
+
+  // The old association and the desired switch state can already match during the handoff.
+  const auto pending = component.direct_bridge_.handle_request_(wifi);
+  TEST_ASSERT_TRUE(pending.find(R"("bssid":"AA:BB:CC:DD:EE:FF")") != std::string::npos);
+  TEST_ASSERT_TRUE(pending.find(R"("apply_state":"verifying")") != std::string::npos);
+  const auto sensing = component.direct_bridge_.handle_request_(
+      DirectRequest{"", "sensing", "{}", "/espectre/v1/sensing", "GET"});
+  TEST_ASSERT_TRUE(sensing.find(R"("enabled":true)") != std::string::npos);
+  TEST_ASSERT_FALSE(component.runtime_.services_armed());
+
+  complete_wifi_bssid_reconnect(&component, "AA:BB:CC:DD:EE:FF");
+  const auto connected = component.direct_bridge_.handle_request_(wifi);
+  TEST_ASSERT_TRUE(connected.find(R"("apply_state":"applied")") != std::string::npos);
+  TEST_ASSERT_TRUE(component.runtime_.services_armed());
 }
 
 void test_esphome_wifi_bssid_pin_rolls_back_once_after_enforcement_failure(void) {

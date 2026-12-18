@@ -257,6 +257,7 @@ class ESpectreComponent : public Component, public IRuntimeListener
     ENFORCE,
   };
   WifiBssidApplyMode wifi_bssid_apply_mode_{WifiBssidApplyMode::NONE};
+  const char *wifi_bssid_apply_result_{ESPECTRE_WIFI_APPLY_STATE_IDLE};
   std::string wifi_bssid_apply_target_;
   std::string wifi_bssid_apply_previous_pin_;
 #ifdef USE_WIFI
