@@ -17,6 +17,10 @@ All notable changes to this project will be documented in this file.
 - Updated ESPHome to 2027.01.
 - The examples use the SDK from the same revision as the Direct add-on. Override it with `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
 
+### SDK and discovery
+
+- Direct now supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
+
 ### Upgrading from 3.2.x
 
 - Use ESPHome 2026.12.0 or later for all examples.

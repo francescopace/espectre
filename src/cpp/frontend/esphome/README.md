@@ -279,14 +279,16 @@ From ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout.
 | `raw_csi` | `true` | Offer CSI collection |
 | `sdk` | SDK from the add-on checkout, if present | Set either `version` for an exact registry release or `path` for a local SDK. The minimum depends on the built-in component. |
 
-The built-in component determines which SDK you can use, even if you leave both motion counts at their defaults or omit the number entities.
+Choose an SDK that supports both ESPHome’s mDNS version and the built-in component’s full motion hit range, even if you keep the default counts.
 
-| Built-in motion hit range | Minimum SDK for Direct |
+| Built-in motion hit range | Minimum SDK for motion hit support |
 |---------------------------|------------------------|
 | No motion hit controls, or 1 through 20 | 3.2.0 |
 | 1 through 255 | 3.2.3, with `RuntimeConfig::motion_hits_max` and `RuntimeControlSink::motion_hits_max` |
 
-Leave `sdk` unset to use the matching checkout. To pin a published registry release, use `espectre_direct.sdk.version`, for example `sdk: {version: "3.2.3"}` once available. The add-on checks the selected SDK during code generation. If an override is incompatible, remove it or select a compatible release or local directory. SDK 3.2.0 also excludes mDNS 1.15.0 when Direct is enabled.
+The 3.2.3 example above works with ESPHome 2026.12 and mDNS 1.15.0. SDK 3.2.0 excludes that mDNS version. For mDNS 1.16.1, as used by the pinned ESPHome 2027.1.0-dev build, use the Direct add-on and SDK from the ESPectre 3.3.0 checkout. SDK 3.2.3 excludes mDNS 1.16.x.
+
+Leave `sdk` unset to use the matching checkout. To pin a published registry release, use `espectre_direct.sdk.version`. The add-on checks motion hit support during code generation. ESP-IDF checks the mDNS dependency during the build.
 
 For a local SDK, point `sdk.path` to the directory containing `espectre_sdk.h` in a checkout or extracted SDK bundle. Any directory name works. ESPHome resolves relative paths from the main YAML and then from the included package. To override the checkout without editing YAML, set `ESPECTRE_SDK_ROOT` to the absolute SDK directory. Explicit YAML settings take priority.
 

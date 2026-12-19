@@ -90,7 +90,9 @@ Use a fresh, empty destination outside the checkout for each example, target, an
 
 The verifier's `--docker` option mounts only the extracted consumer directory. To select another [pinned image](../.github/scripts/verify_sdk_component.py), add `--idf-version` to `build --docker`, for example `--idf-version 5.5.3`. For other versions, run both steps in the matching ESP-IDF environment, such as a shell inside the corresponding Docker image, and omit `--docker` and `--idf-version`.
 
-The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.16.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions. The range includes the mDNS versions that ESPHome pins: 1.14.0 in 2026.10 and 1.15.0 in 2026.11. Before raising the upper bound, build Direct with the new version and confirm that `mdns_priv_receive_action` is still called from another source file, so `--wrap` intercepts it.
+The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.17.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions.
+
+ESPHome 2026.12 uses mDNS 1.15.0. The pinned ESPHome 2027.1.0-dev build, Native, and Matter use 1.16.1. Before raising the upper bound, build Direct with the new version. Verify that `mdns_service.c` calls `mdns_priv_receive_action` defined in a different source file. In the linked firmware, check that the call goes through `__wrap_mdns_priv_receive_action`.
 
 ### SDK source compatibility
 

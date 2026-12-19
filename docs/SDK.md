@@ -288,7 +288,7 @@ The sensing runtime uses ESP-IDF Wi-Fi, ESP-NETIF, and lwIP. All optional groups
 | Menuconfig option | Adds | Pulls in |
 |-------------------|------|----------|
 | `ESPECTRE_SDK_ENABLE_MQTT` | `EspIdfMqttTransport` | Bundled `mqtt` on ESP-IDF 5.5, `espressif/mqtt` `>=1.0.0,<2.0.0` on ESP-IDF 6 |
-| `ESPECTRE_SDK_ENABLE_DIRECT` | Direct HTTP, SSE, raw CSI streaming, peer discovery, and mDNS | `esp_http_server` and `espressif/mdns` `>=1.12.0,<1.16.0` |
+| `ESPECTRE_SDK_ENABLE_DIRECT` | Direct HTTP, SSE, raw CSI streaming, peer discovery, and mDNS | `esp_http_server` and `espressif/mdns` `>=1.12.0,<1.17.0` |
 | `ESPECTRE_SDK_ENABLE_PROVISIONING` | Device configuration store and Wi-Fi provisioning | Nothing extra |
 | `ESPECTRE_SDK_ENABLE_FRONTEND_SUPPORT` | Shared bootstrap, control, sysinfo, and MQTT payload helpers | Turns on provisioning |
 

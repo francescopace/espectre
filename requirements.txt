@@ -1,9 +1,9 @@
 # Python dependencies for ESPectre
 
 # ESPHome build workflow
-# ESPHome 2027.1.0-dev with C5 band selection (#24226, #24286) and the Improv Serial fix (#24287).
-esphome @ git+https://github.com/esphome/esphome.git@1690da79597aa4b8c8500f35f87839e250a7e430
-aioesphomeapi==46.34.0  # required by ESPHome
+# ESPHome 2027.1.0-dev with C5 band selection (#24226, #24286), the Improv Serial fix (#24287), and mDNS 1.16.1 (#24484).
+esphome @ git+https://github.com/esphome/esphome.git@163df1566c585b91cef741476cf330c364acde32
+aioesphomeapi==46.35.1  # required by ESPHome
 esptool==5.7.0          # required by ESPHome
 cryptography==51.0.1    # required by ESPHome; firmware and release catalog signatures
 mpremote==1.29.0        # CLI wrapper coverage in Python tests
@@ -20,7 +20,7 @@ requests==2.34.2        # required by ESPHome
 zeroconf==0.154.1       # required by ESPHome; used for host device discovery
 colorama==0.4.6         # terminal colors
 python-dotenv==1.2.4    # environment variables support
-PyYAML==6.0.4           # YAML parsing
+PyYAML==6.0.5           # YAML parsing
 idf-component-manager==3.1.2  # SDK registry tooling and ESP-IDF 6.1 firmware builds
 prompt_toolkit==3.0.53  # interactive CLI support
 
