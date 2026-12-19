@@ -45,7 +45,7 @@
     <div class="docs-section-head">
       <span class="guide-tag">QUICK START</span>
       <h2 id="docs-quick-start-title" data-toc-label="Quick start">Install from the ESP Component Registry.</h2>
-      <p>Add <code>francescopace/espectre</code> to an existing ESP-IDF project, or <a href="/sdk/examples/">create a standalone project</a> to detect motion or diagnose CSI reception.</p>
+      <p>Add <code>francescopace/espectre</code> to an existing ESP-IDF project, or <a href="/sdk/examples/">create a standalone project</a> to detect motion or diagnose CSI reception. If you use PlatformIO, go to the <a href="#docs-platformio-title">PlatformIO setup</a>.</p>
     </div>
     <div class="article table-wrap"><table>
       <thead><tr><th>Registry</th><th>Versions</th><th>Website channel</th></tr></thead>
@@ -138,6 +138,48 @@
     </div>
   </section>
 
+  <section class="docs-section" aria-labelledby="docs-platformio-title">
+    <div class="docs-section-head">
+      <span class="guide-tag">PLATFORMIO</span>
+      <h2 id="docs-platformio-title" data-toc-label="PlatformIO">Build an ESP-IDF project.</h2>
+      <p>For <code>framework = espidf</code> in <code>platformio.ini</code>, use the SDK from the <a href="https://components.espressif.com/components/francescopace/espectre" target="_blank" rel="noopener">ESP Component Registry</a>. For <code>framework = arduino</code>, follow the <a href="/guides/arduino/#arduino-platformio">Arduino guide</a>.</p>
+    </div>
+    <div class="docs-steps">
+      <section class="docs-step">
+        <div class="docs-step-body">
+          <h3>Add the SDK to an existing project</h3>
+          <p>Add the dependency to <code>src/idf_component.yml</code>. If your project sets <code>src_dir = main</code>, use <code>main/idf_component.yml</code>.</p>
+          <div class="code-block"><pre>dependencies:
+  francescopace/espectre: <span class="s">"3.2.3"</span></pre></div>
+          <p>Set <code>CONFIG_ESP_WIFI_CSI_ENABLED=y</code> in <code>sdkconfig.defaults</code> before the first build. For an existing configuration, enable Wi-Fi CSI with <code>pio run -t menuconfig</code>. Build with <code>pio run</code> and check the SDK version in <code>dependencies.lock</code>.</p>
+        </div>
+      </section>
+      <section class="docs-step">
+        <div class="docs-step-body">
+          <h3>Try the motion detection example</h3>
+          <p>To start a new project, download the example with Espressif’s <code>compote</code> tool. Run these commands in a Python virtual environment with PlatformIO Core.</p>
+          <div class="code-block"><pre>python -m pip install idf-component-manager==3.1.2
+compote project create-from-example <span class="s">"francescopace/espectre=3.2.3:wifi_motion_detection"</span>
+cd wifi_motion_detection</pre></div>
+          <p>The example includes the dependency, CSI settings, and a partition table. For an ESP32-C3-DevKitM-1, save this <code>platformio.ini</code> next to the top-level <code>CMakeLists.txt</code>.</p>
+          <div class="code-block"><pre>[platformio]
+src_dir = main
+
+[env:esp32c3]
+platform = espressif32 @ 9.0.0
+board = esp32-c3-devkitm-1
+framework = espidf
+board_build.partitions = partitions.csv
+monitor_speed = 115200</pre></div>
+          <p>In the configuration menu, set your Wi-Fi name and password under <strong>ESPectre example</strong>, save, and exit. For a build check, a placeholder network name keeps the sensing code in the application. Keep <code>sdkconfig.esp32c3</code> out of version control.</p>
+          <div class="code-block"><pre>pio run -e esp32c3 -t menuconfig
+pio run -e esp32c3</pre></div>
+          <p class="docs-step-note">PlatformIO Core 6.2.0 compiled and linked this example for ESP32-C3 and <code>wifi_diagnostics</code> for ESP32-C6 with ESP-IDF 6.1.1 and SDK 3.2.3. Neither build was tested on hardware.</p>
+        </div>
+      </section>
+    </div>
+  </section>
+
   <section class="docs-section" aria-labelledby="docs-paths-title">
     <div class="docs-section-head">
       <span class="guide-tag">INTEGRATION PATHS</span>
@@ -170,7 +212,7 @@
     <div class="docs-start-copy">
       <span class="guide-tag">ARDUINO LIBRARY</span>
       <h2 id="docs-arduino-title" data-toc-label="Arduino">The same runtime in an Arduino-ESP32 sketch.</h2>
-      <p>Since v3.2.0, you can use the ESPectre library in the Arduino IDE and Arduino CLI. Your sketch controls Wi-Fi, registers motion callbacks, and calls <code>begin()</code> and <code>loop()</code>. The library covers sensing only, without MQTT, Direct HTTP, or provisioning. The 3.2.3 examples passed all <a href="/guides/arduino/#arduino-build-results">28 Arduino builds</a> across cores 3.3.13 and 4.0.0.</p>
+      <p>Install the ESPectre library with the Arduino IDE, Arduino CLI, or <a href="/guides/arduino/#arduino-platformio">PlatformIO</a>. Your sketch controls Wi-Fi, registers motion callbacks, and calls <code>begin()</code> and <code>loop()</code>. The library covers sensing only, without MQTT, Direct HTTP, or provisioning. The 3.2.3 examples passed all <a href="/guides/arduino/#arduino-build-results">28 Arduino CLI builds</a> across cores 3.3.13 and 4.0.0.</p>
     </div>
     <div class="docs-start-actions">
       <a href="/guides/arduino/" class="btn-primary">Open Arduino guide</a>

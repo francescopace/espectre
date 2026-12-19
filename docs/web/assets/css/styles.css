@@ -3164,6 +3164,7 @@ body.modal-open { overflow: hidden; }
 .article-details-body { padding: 2px 18px 18px; }
 .article-details-body > :last-child { margin-bottom: 0; }
 [data-page-toc] :is(h2, h3, h4)[id] { scroll-margin-top: calc(var(--header-height) + 20px); }
+.docs-section-head > .guide-tag + h2[id] { scroll-margin-top: calc(var(--header-height) + 52px); }
 
 /* Media */
 

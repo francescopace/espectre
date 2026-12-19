@@ -230,6 +230,8 @@ Retry a failed release publication through **Re-run failed jobs** on the CD run 
 
 After publication, confirm that public installation succeeds and that the C3 hardware check covers startup, calibration, movement, and Wi-Fi reconnection. If either fails, restore the milestone in the [roadmap](ROADMAP.md) as in progress.
 
+For stable releases, also [check the Arduino and PlatformIO registries](#platformio-sync) after the Arduino mirror updates.
+
 ### Traffic generator image
 
 `Publish Traffic Generator Image` copies the CI's `traffic-generator-image` archive to `ghcr.io/francescopace/espectre-traffic-generator` with `skopeo`, keeping its digests. It does not rebuild the image.
@@ -260,6 +262,19 @@ Setup, once:
 1. Create an SSH key pair, add the public key to the mirror as a deploy key with write access, and save the private key as the `ARDUINO_MIRROR_DEPLOY_KEY` secret in the GitHub `arduino-library` environment. Allow release tags (`*.*.*`) and the `develop` branch in that environment; the job itself skips prereleases.
 2. The first snapshot creates `develop`, which GitHub makes the mirror's default branch. After the first stable release creates `main`, make `main` the default branch.
 3. After the first stable release tags the mirror, register `https://github.com/francescopace/espectre-arduino` with a pull request to [arduino/library-registry](https://github.com/arduino/library-registry). The Library Manager then picks up each new tag on its own.
+
+#### PlatformIO sync
+
+PlatformIO imports [francescopace/ESPectre](https://registry.platformio.org/libraries/francescopace/ESPectre) from the Arduino library index. Its crawler [checks for updates every 24 hours](https://community.platformio.org/t/does-the-platformio-registry-scrape-the-arduino-library-registry-or-the-espressif-component-registry/48225/12). This happens independently of CD. **Do not run `pio pkg publish`** for this library. [Publishing manually disables automatic imports](https://community.platformio.org/t/does-the-platformio-registry-scrape-the-arduino-library-registry-or-the-espressif-component-registry/48225/10).
+
+After each stable release, confirm that Arduino Library Manager lists the exact tag. Then check the same version in the [PlatformIO Registry](https://registry.platformio.org/libraries/francescopace/ESPectre/versions) or run this read-only check with `SDK_VERSION` set to the tag.
+
+```sh
+curl -fsS --max-time 30 https://api.registry.platformio.org/v3/packages/francescopace/library/ESPectre |
+  jq -e --arg version "${SDK_VERSION:?Set SDK_VERSION to the release tag}" 'any(.versions[]; .name == $version)'
+```
+
+If the result is `false`, allow 24 hours from when the version appeared in Arduino Library Manager, then check again. If the version is still missing, verify the mirror tag and Arduino index entry before reporting the delay to PlatformIO.
 
 ### Website deployment
 

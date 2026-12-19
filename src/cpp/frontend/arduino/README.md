@@ -14,6 +14,8 @@ Your sketch keeps control of Wi-Fi and of everything else it does.
 
 ## Installation
 
+### Arduino IDE and CLI
+
 In the Arduino IDE, open **Sketch > Include Library > Manage Libraries**, search for **ESPectre**, and install it. With Arduino CLI, run:
 
 ```bash
@@ -22,11 +24,38 @@ arduino-cli lib install ESPectre
 
 For the development version, a ZIP archive, or an ESP-IDF project, see [other ways to install](#other-ways-to-install).
 
+### PlatformIO
+
+For `framework = arduino`, add [`francescopace/ESPectre`](https://registry.platformio.org/libraries/francescopace/ESPectre) to `lib_deps` in `platformio.ini`. PlatformIO installs the library on the first build. New releases can take time to appear in the PlatformIO Registry after they reach the Arduino Library Manager.
+
+For `framework = espidf`, follow the [SDK instructions for PlatformIO](https://espectre.dev/sdk/#docs-platformio-title).
+
+This example targets an ESP32 Dev Module. [Espressif 32 9.0.0](https://github.com/platformio/platform-espressif32/releases/tag/v9.0.0) includes Arduino-ESP32 4.0.0. For other boards, set `board` to your board ID. See the [tested board IDs and firmware sizes](#platformio-builds).
+
+```ini
+[env:esp32dev]
+platform = espressif32 @ ~9.0.0
+board = esp32dev
+framework = arduino
+lib_deps = francescopace/ESPectre
+monitor_speed = 115200
+```
+
+Save the [sketch below](#getting-started) as `src/main.cpp`. Copy [`arduino_secrets.h`](examples/MotionDetection/arduino_secrets.h) to `src/`, set your Wi-Fi credentials there, and keep that file out of version control.
+
+From the project folder, use `pio run` to check the build. With the board connected, upload the sketch and open the serial monitor at 115200 baud.
+
+```sh
+pio run -t upload
+pio device monitor
+```
+
 ## Getting started
 
-Open **File > Examples > ESPectre > MotionDetection**, set your network in `arduino_secrets.h`, and upload it. Open the serial monitor at 115200 baud. On ESP32-S2, the USB port prints only while the monitor holds DTR on.
+In the Arduino IDE, open **File > Examples > ESPectre > MotionDetection** and set your network in `arduino_secrets.h`. Upload the sketch and open the serial monitor at 115200 baud. On ESP32-S2, the USB port prints only while the monitor holds DTR on.
 
 ```cpp
+#include <Arduino.h>
 #include <WiFi.h>
 #include <ESPectre.h>
 #include "arduino_secrets.h"
@@ -64,7 +93,14 @@ The full [MotionDetection sketch](examples/MotionDetection/MotionDetection.ino) 
 
 ## Diagnostics
 
-If the board connects but keeps waiting for CSI, open **File > Examples > ESPectre > Diagnostics** (3.2.3 or later). Set the network in this sketch's own `arduino_secrets.h`, upload it, and open Serial Monitor at 115200 baud. The [sketch](examples/Diagnostics/Diagnostics.ino) reads `sensor.runtime().diagnostics_sample()` once per second and calls `diagnostics()` for cumulative counters. Allow a few reports for rates to settle.
+If the board connects but keeps waiting for CSI, run `Diagnostics` with ESPectre 3.2.3 or later.
+
+- **Arduino IDE** — Open **File > Examples > ESPectre > Diagnostics**. Set the network in this sketch's own `arduino_secrets.h`, upload it, and open Serial Monitor at 115200 baud.
+- **PlatformIO** — In a copy of the project, replace the contents of `src/main.cpp` with [`Diagnostics.ino`](examples/Diagnostics/Diagnostics.ino). Add `#include <Arduino.h>` at the top and keep your configured `src/arduino_secrets.h`. Use the same [upload and monitor commands](#platformio).
+
+If the PlatformIO Registry still offers an older version, set `lib_deps = https://github.com/francescopace/espectre-arduino.git#3.2.3` in `platformio.ini` to install the release directly.
+
+The sketch reads `sensor.runtime().diagnostics_sample()` once per second and calls `diagnostics()` for cumulative counters. Allow a few reports for rates to settle.
 
 | What you see | What to check |
 |---|---|
@@ -153,6 +189,8 @@ These apply to the Arduino library, not to the ESP-IDF component.
 
 ## Example builds and flash usage
 
+### Arduino CLI builds
+
 All 28 builds of the 3.2.3 development library compiled and linked on 2026-12-16 with Arduino CLI 1.6.0. We tested Arduino-ESP32 3.3.13 and 4.0.0. On each core, `MotionDetection` and `Diagnostics` built without warnings for all six chips. We built the two display sketches for their respective ESP32-S3 boards. These checks did not run the sketches on hardware.
 
 | Sketch | App partition | Space used | Least space left |
@@ -163,6 +201,21 @@ All 28 builds of the 3.2.3 development library compiled and linked on 2026-12-16
 | `WaveshareTouchLCD147` | 1,310,720 bytes | 78.54–83.62% | 214,676 bytes |
 
 Both general-purpose sketches used the least space on ESP32-S2 with core 3.3.13 and the most on ESP32-C5 with core 4.0.0. Check the space left after adding libraries. If your sketch no longer fits, choose a larger app partition under **Tools > Partition Scheme**.
+
+### PlatformIO builds
+
+On 2026-12-19, `MotionDetection` and `Diagnostics` compiled and linked for all six chips with `framework = arduino`, PlatformIO Core 6.2.0, Espressif 32 9.0.0, and Arduino-ESP32 4.0.0. We built both examples locally from the [ESPectre 3.2.3 Arduino release](https://github.com/francescopace/espectre-arduino/tree/3.2.3). These checks did not cover installation from the PlatformIO Registry or execution on hardware. CI uses Arduino CLI.
+
+The table gives the default app partition size and the size of each `firmware.bin` in bytes. Both examples fit on every board. `Diagnostics` on ESP32-C5 left the least space, with 71,648 bytes free.
+
+| Chip | PlatformIO board ID | App partition | `MotionDetection` | `Diagnostics` |
+|------|---------------------|--------------:|------------------:|--------------:|
+| ESP32 | `esp32dev` | 1,310,720 | 1,078,480 | 1,080,480 |
+| ESP32-S2 | `esp32-s2-saola-1` | 1,310,720 | 1,016,448 | 1,018,576 |
+| ESP32-S3 | `esp32-s3-devkitc-1` | 3,342,336 | 1,043,552 | 1,045,600 |
+| ESP32-C3 | `esp32-c3-devkitm-1` | 1,310,720 | 1,161,216 | 1,163,840 |
+| ESP32-C5 | `esp32-c5-devkitc-1` | 1,310,720 | 1,236,464 | 1,239,072 |
+| ESP32-C6 | `esp32-c6-devkitm-1` | 1,310,720 | 1,200,000 | 1,202,624 |
 
 ## Other ways to install
 

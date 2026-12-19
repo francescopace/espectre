@@ -5,7 +5,7 @@
 <article class="article guide-article" data-page-toc data-page-path="guides">
   <span class="guide-tag">ARDUINO · 3 MIN READ</span>
   <h1>Add ESPectre to an Arduino sketch</h1>
-  <p class="article-lead">Detect motion from Wi-Fi CSI in an Arduino-ESP32 sketch. Your sketch keeps control of Wi-Fi and of everything else it does.</p>
+  <p class="article-lead">Detect motion from Wi-Fi CSI on an ESP32 using the Arduino IDE, Arduino CLI, or <a href="#arduino-platformio">PlatformIO</a>. Your sketch keeps control of Wi-Fi.</p>
   <figure>
     <img src="/assets/images/guides/arduino-esp32-sketch-card.avif" alt="An ESP32 board connected to a laptop displaying the Arduino logo, sending a Wi-Fi CSI signal to a motion icon" width="1068" height="600" loading="eager">
     <figcaption>The sketch starts the sensor and calls its loop. ESPectre turns the Wi-Fi signal into motion events.</figcaption>
@@ -33,22 +33,36 @@
     <tbody>
       <tr><td>Board</td><td>ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, or ESP32-C6</td></tr>
       <tr><td>Core</td><td>CI compiles <code>MotionDetection</code> and <code>Diagnostics</code> on all six chips with Arduino-ESP32 3.3.13 and 4.0.0. For ESP32-C5, choose a core built on ESP-IDF 5.5.3 or later so the CSI configuration includes <code>lltf_bit_mode</code>.</td></tr>
-      <tr><td>Tools</td><td>Arduino IDE or Arduino CLI</td></tr>
+      <tr><td>Tools</td><td>Arduino IDE, Arduino CLI, or PlatformIO</td></tr>
       <tr><td>Network</td><td>A 2.4&nbsp;GHz access point that the board stays connected to, or a 5&nbsp;GHz one on ESP32-C5</td></tr>
     </tbody>
   </table></div>
 
   <h2 id="arduino-install">Installation</h2>
-  <p>From v3.2.0, install <strong>ESPectre</strong> from the Arduino Library Manager. With Arduino CLI:</p>
+  <h3 class="subheading">Arduino IDE and Arduino CLI</h3>
+  <p>In the Arduino IDE, install <strong>ESPectre</strong> from the Library Manager. For Arduino CLI, run the following command.</p>
   <pre class="code"><code>arduino-cli lib install ESPectre</code></pre>
-  <p>To try the development version, install the <code>develop</code> branch of <a href="https://github.com/francescopace/espectre-arduino" target="_blank" rel="noopener">espectre-arduino</a>, which follows every development build:</p>
+  <h3 id="arduino-platformio" class="subheading">PlatformIO</h3>
+  <p>For <code>framework = arduino</code>, add <a href="https://registry.platformio.org/libraries/francescopace/ESPectre" target="_blank" rel="noopener">francescopace/ESPectre</a> to <code>lib_deps</code> in <code>platformio.ini</code>. For <code>framework = espidf</code>, follow the <a href="/sdk/#docs-platformio-title">PlatformIO instructions for the C++ SDK</a>.</p>
+  <p>This example targets an ESP32 Dev Module with Arduino-ESP32 4.0.0. For other boards, set <code>board</code> to your board ID. See the <a href="#arduino-platformio-builds">PlatformIO build results</a> for all six chips.</p>
+  <pre class="code"><code>[env:esp32dev]
+platform = espressif32 @ ~9.0.0
+board = esp32dev
+framework = arduino
+lib_deps = francescopace/ESPectre
+monitor_speed = 115200</code></pre>
+  <p>PlatformIO installs the library on the first build. New releases may appear in Arduino Library Manager before they reach the PlatformIO Registry. Follow the <a href="#arduino-start">first sketch instructions</a> to build and upload.</p>
+  <h3 class="subheading">Development version</h3>
+  <p>Use Arduino CLI to install the <code>develop</code> branch of <a href="https://github.com/francescopace/espectre-arduino" target="_blank" rel="noopener">espectre-arduino</a>, which follows every development build.</p>
   <pre class="code"><code>arduino-cli config set library.enable_unsafe_install true
 arduino-cli lib install --git-url https://github.com/francescopace/espectre-arduino.git#develop</code></pre>
   <div class="note">ESP-IDF projects that use Arduino as a component do not need this library. Add the SDK from the ESP Component Registry and use <code>espectre::ESPectre</code>; see the <a href="/sdk/">SDK guide</a>.</div>
 
   <h2 id="arduino-start">Your first sketch</h2>
-  <p>Open <strong>File &gt; Examples &gt; ESPectre &gt; MotionDetection</strong>, set your network in <code>arduino_secrets.h</code>, and upload it. This shorter version shows how to combine motion and readiness changes.</p>
-  <pre class="code"><code>#include &lt;WiFi.h&gt;
+  <p>In the Arduino IDE, open <strong>File &gt; Examples &gt; ESPectre &gt; MotionDetection</strong>. Set your network in <code>arduino_secrets.h</code>, upload the sketch, and open Serial Monitor at 115200 baud.</p>
+  <p>In PlatformIO, save the shorter sketch below as <code>src/main.cpp</code> and copy the example’s <a href="https://github.com/francescopace/espectre-arduino/blob/main/examples/MotionDetection/arduino_secrets.h" target="_blank" rel="noopener"><code>arduino_secrets.h</code></a> into <code>src/</code>. Set your network in that file and keep it out of version control.</p>
+  <pre class="code"><code>#include &lt;Arduino.h&gt;
+#include &lt;WiFi.h&gt;
 #include &lt;ESPectre.h&gt;
 #include "arduino_secrets.h"
 
@@ -73,6 +87,9 @@ void loop() {
   }
   delay(10);
 }</code></pre>
+  <p>From the PlatformIO project folder, use <code>pio run</code> to check the build. With the board connected, upload the sketch and open the serial monitor at 115200 baud.</p>
+  <pre class="code"><code>pio run -t upload
+pio device monitor</code></pre>
   <ol class="steps-list">
     <li><h3>Start Wi-Fi, then the sensor</h3><p>Call <code>begin()</code> after <code>WiFi.begin()</code>. The connection does not have to be up yet.</p></li>
     <li><h3>Call <code>loop()</code> every time</h3><p>Callbacks run inside <code>begin()</code>, <code>loop()</code>, and <code>end()</code>, so keep them short.</p></li>
@@ -83,13 +100,18 @@ void loop() {
   <p>Two more examples show the result on a board with a display: <strong>FeatherReverseTFT</strong> for the Adafruit Feather ESP32-S3 Reverse TFT, and <strong>WaveshareTouchLCD147</strong> for the Waveshare ESP32-S3-Touch-LCD-1.47. See the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md#display-demos" target="_blank" rel="noopener">display demos</a>.</p>
 
   <h2 id="arduino-diagnostics">Check the CSI signal</h2>
-  <p>If the board stays connected but sensing never becomes ready, open <strong>File &gt; Examples &gt; ESPectre &gt; Diagnostics</strong> in library 3.2.3 or later. Set the network in the sketch's own <code>arduino_secrets.h</code>, upload it, and open Serial Monitor at 115200 baud. Wait for a few one-second reports.</p>
+  <p>If the board stays connected but sensing never becomes ready, run <code>Diagnostics</code> with ESPectre 3.2.3 or later.</p>
+  <p>In the Arduino IDE, open <strong>File &gt; Examples &gt; ESPectre &gt; Diagnostics</strong>. Set the network in the sketch's own <code>arduino_secrets.h</code>, upload it, and open Serial Monitor at 115200 baud.</p>
+  <p>In a copy of your PlatformIO project, replace the contents of <code>src/main.cpp</code> with <a href="https://github.com/francescopace/espectre-arduino/blob/main/examples/Diagnostics/Diagnostics.ino" target="_blank" rel="noopener"><code>Diagnostics.ino</code></a>. Add <code>#include &lt;Arduino.h&gt;</code> at the top and keep your configured <code>src/arduino_secrets.h</code>.</p>
+  <p>If the PlatformIO Registry still offers an older version, replace the <code>lib_deps</code> line in <code>platformio.ini</code> to install the release directly.</p>
+  <pre class="code"><code>lib_deps = https://github.com/francescopace/espectre-arduino.git#3.2.3</code></pre>
+  <p>Run <code>pio run -t upload</code> and <code>pio device monitor</code> in PlatformIO. Wait for a few one-second reports.</p>
   <ul class="checklist">
     <li>If <code>generator_pps</code> is positive but <code>callback_pps</code> stays at zero, check that the destination replies.</li>
     <li>Compare <code>accepted_pps</code> with <code>admitted_pps</code>. Packets that pass capture checks can still arrive too close together to fill separate detector slots.</li>
     <li>If <code>drop_pps</code> stays positive, move slow work out of the sensing loop. <code>drops_total</code> includes past drops.</li>
   </ul>
-  <p>The <a href="https://github.com/francescopace/espectre-arduino/tree/main/examples/Diagnostics" target="_blank" rel="noopener">Diagnostics sketch</a> shows how to read the SDK through <code>sensor.runtime()</code>. Change one setting at a time before <code>begin()</code> and compare the reports with the board in the same position.</p>
+  <p>The sketch shows how to read the SDK through <code>sensor.runtime()</code>. Change one setting at a time before <code>begin()</code> and compare the reports with the board in the same position.</p>
 
   <h2 id="arduino-wifi">Wi-Fi</h2>
   <ul class="checklist">
@@ -100,6 +122,7 @@ void loop() {
   </ul>
 
   <h2 id="arduino-build-results" data-toc-label="Build results">Check sketch size</h2>
+  <h3 class="subheading">Arduino CLI builds</h3>
   <p>All 28 builds of the 3.2.3 development library compiled and linked on December 16, 2026, with Arduino CLI 1.6.0. Both sketches below built without warnings on all six chips with Arduino-ESP32 3.3.13 and 4.0.0. These checks did not run the sketches on hardware.</p>
   <p>The default app partition held 1,310,720 bytes. Both sketches used the most space on ESP32-C5 with core 4.0.0.</p>
   <div class="table-wrap"><table>
@@ -112,6 +135,10 @@ void loop() {
   </table></div>
   <p>Check how much space remains after adding libraries. If your sketch no longer fits, choose a larger app partition under <strong>Tools &gt; Partition Scheme</strong>.</p>
   <p>Both <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md#example-builds-and-flash-usage" target="_blank" rel="noopener">display examples</a> also built for their respective ESP32-S3 boards on both cores. Only <code>FeatherReverseTFT</code> produced a warning, from the partition macro in the Arduino board definition.</p>
+
+  <h3 id="arduino-platformio-builds" class="subheading">PlatformIO builds</h3>
+  <p>With <code>framework = arduino</code>, <code>MotionDetection</code> and <code>Diagnostics</code> compiled and linked for all six chips. All 12 builds fit their default app partitions. See the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md#platformio-builds" target="_blank" rel="noopener">board IDs and firmware sizes</a>.</p>
+  <p>We built the <a href="https://github.com/francescopace/espectre-arduino/tree/3.2.3" target="_blank" rel="noopener">ESPectre 3.2.3 Arduino release</a> locally with PlatformIO Core 6.2.0, Espressif 32 9.0.0, and Arduino-ESP32 4.0.0. These checks did not cover registry installation or execution on hardware.</p>
 
   <h2 id="arduino-limits">Current limits</h2>
   <ul class="checklist">

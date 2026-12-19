@@ -83,6 +83,45 @@ idf.py -p YOUR_PORT flash monitor
 
 Set your SSID and password under **ESPectre example** in menuconfig. Both projects use the public SDK directly. In the diagnostics example, compare the one-second rates from `runtime.diagnostics_sample()` with the cumulative counters from `runtime.diagnostics()`. A nonzero drop count can come from an earlier interruption. Check the current drop rate before changing your loop.
 
+### PlatformIO
+
+Check `framework` in `platformio.ini`. For `framework = arduino`, install the [Arduino library with PlatformIO](../src/cpp/frontend/arduino/README.md#platformio) through `lib_deps`.
+
+For `framework = espidf`, use the ESP Component Registry. In an existing project, add the SDK to the `dependencies` section of `src/idf_component.yml`, or `main/idf_component.yml` if you use `src_dir = main`. This example pins SDK 3.2.3.
+
+```yaml
+dependencies:
+  francescopace/espectre: "3.2.3"
+```
+
+Set `CONFIG_ESP_WIFI_CSI_ENABLED=y` in `sdkconfig.defaults` before the first build. For an existing configuration, enable CSI with `pio run -t menuconfig`.
+
+To start a new project, download the motion detection example using Espressif's `compote` tool. Run these commands in a Python virtual environment with PlatformIO Core installed.
+
+```sh
+python -m pip install idf-component-manager==3.1.2
+compote project create-from-example "francescopace/espectre=3.2.3:wifi_motion_detection"
+cd wifi_motion_detection
+```
+
+The example already includes the dependency, CSI settings, and a partition table. For an ESP32-C3-DevKitM-1, save this `platformio.ini` beside the top-level `CMakeLists.txt`.
+
+```ini
+[platformio]
+src_dir = main
+
+[env:esp32c3]
+platform = espressif32 @ 9.0.0
+board = esp32-c3-devkitm-1
+framework = espidf
+board_build.partitions = partitions.csv
+monitor_speed = 115200
+```
+
+Run `pio run -e esp32c3 -t menuconfig` and set your Wi-Fi credentials under **ESPectre example**. For a build check, a placeholder SSID keeps the sensing code in the linked application. Keep the generated `sdkconfig.esp32c3` private. Build with `pio run -e esp32c3` and check the resolved SDK version in `dependencies.lock`.
+
+On 2026-12-19, both examples compiled and linked with PlatformIO Core 6.2.0, Espressif 32 9.0.0, ESP-IDF 6.1.1, and SDK 3.2.3. The `wifi_motion_detection` build for ESP32-C3 kept the original `main/` directory. The `wifi_diagnostics` build for ESP32-C6 used PlatformIO's default `src/` directory. Both builds included the sensing runtime. Neither was tested on hardware.
+
 ### Example build results
 
 Both ESP-IDF examples now use `partitions.csv` for a single **2 MiB factory app** on 4 MiB of flash, with no OTA slots. Adding the SDK as a component leaves your project's partition table unchanged. CI requires at least 256 KiB free in each ESP-IDF example it builds.
@@ -210,7 +249,7 @@ The [Diagnostics sketch](../src/cpp/frontend/arduino/examples/Diagnostics/Diagno
 
 It suits Arduino-style code, including ESP-IDF projects that use Arduino as a component. Its configuration starts from the SDK defaults and does not restore saved controls. Register a [log sink](#logging) before `begin()` as usual. Without one, `begin()` uses the Arduino core's log output when the build can see it.
 
-Arduino IDE and Arduino CLI sketches cannot use the component. They install the [Arduino library](../src/cpp/frontend/arduino/README.md), which ships the same sensing sources, names the class `ESPectre` through its `ESPectre.h` entry header, and sends logs to the Arduino core.
+For sketches built with the Arduino IDE, Arduino CLI, or [PlatformIO's Arduino framework](#platformio), install the [Arduino library](../src/cpp/frontend/arduino/README.md). It ships the same sensing sources, exposes `ESPectre` through `ESPectre.h`, and sends logs to the Arduino core.
 
 ### Reference firmware
 
