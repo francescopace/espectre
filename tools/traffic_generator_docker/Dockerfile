@@ -8,10 +8,11 @@ ARG PYTHON_IMAGE=python:3.14-alpine@sha256:601e99e090cb08c2784a42395487709500bc3
 # Resolve wheels on the build platform, so arm64 images build without emulation.
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS dependencies
 ARG TARGETARCH
-COPY tools/home_assistant_addon/requirements.txt /requirements.txt
+COPY tools/home_assistant_addon/requirements.txt /addon-requirements.txt
 COPY requirements.txt /repository-requirements.txt
-# Device discovery uses the CLI's zeroconf pin, so both stay on one version.
-RUN grep -E '^zeroconf==' /repository-requirements.txt | cut -d' ' -f1 >> /requirements.txt \
+# Only the HTTP server is shared with the add-on. Discovery uses the CLI's zeroconf pin.
+RUN grep -E '^aiohttp==' /addon-requirements.txt > /requirements.txt \
+    && grep -E '^zeroconf==' /repository-requirements.txt | cut -d' ' -f1 >> /requirements.txt \
     && case "$TARGETARCH" in \
       amd64) machine=x86_64 ;; \
       arm64) machine=aarch64 ;; \

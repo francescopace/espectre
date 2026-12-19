@@ -160,6 +160,13 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
     requested_pps = float(args.pps)
     if not math.isfinite(requested_pps) or requested_pps <= 0:
         raise ValueError(f"external traffic rate must be > 0 pps, got {requested_pps:g}")
+    no_udp = getattr(args, "no_udp", False)
+    source_ip = getattr(args, "source_ip", None) or None
+    if source_ip is not None and not no_udp:
+        from tools.home_assistant_addon.espectre_traffic_generator import source_address
+
+        # Reject invalid sender options before persisting external mode on the sensor.
+        source_ip = str(source_address(source_ip))
     with direct_client_cls(direct_endpoint) as control:
         capabilities = control.request("get", "capabilities")
         raw_capability = capabilities.get("csi", {})
@@ -182,13 +189,13 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
         options["expected_device_id"] = expected_id_text
     receiver = receiver_cls(direct_endpoint, buffer_size=4000, derive_complex=False, **options)
     receiver.requested_pps = requested_pps
-    if getattr(args, "no_udp", False):
+    if no_udp:
         return receiver, None, traffic_port
     generator = generator_cls(
         [traffic_target],
         port=traffic_port,
         rate_pps=requested_pps,
-        source_ip=getattr(args, "source_ip", None),
+        source_ip=source_ip,
     )
     return receiver, generator, traffic_port
 

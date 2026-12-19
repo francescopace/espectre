@@ -1,5 +1,5 @@
 name: "ESPectre Manager"
-version: "0.5.0"
+version: "0.5.1"
 breaking_versions:
   - "0.5.0"
 slug: "espectre_traffic_generator"

@@ -36,6 +36,12 @@ If you never saved the old defaults, Home Assistant can discard them during the 
 
 Fresh installations show the same choice. Select **Start empty** to keep the generator idle with **Multicast ping** selected. Manager remembers your choice across restarts.
 
+### Back up and restore the map
+
+Starting with version 0.5.1, Manager automatically encrypts the saved map and the device address cache on first use. It keeps the key in `/data/map.key`. A copy of `manager.json` or `device-addresses.json` alone cannot reveal device addresses. Anyone with a copy of the entire data folder also has the key, so keep app backups private.
+
+Restore the app data from a single backup. If the key is missing or does not match, or if Manager cannot recognize a saved file, startup stops and the unreadable file stays intact. To return to version 0.5.0, restore a backup from before the update.
+
 ## Sensing paths
 
 Drag between two devices, or select a sensor and use **Sensing path** in its details. Each sensor has one path, so a new path replaces the previous one. The manager waits for the sensors to confirm each change. If a change fails, it restores the previous settings and reports the error.

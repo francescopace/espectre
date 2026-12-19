@@ -925,6 +925,46 @@ def test_external_traffic_generator_configures_low_latency_multicast(monkeypatch
     assert (socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 8) in sock.options
 
 
+def test_traffic_addon_automatic_source_leaves_interface_selection_to_the_os():
+    options = {"targets": ["239.255.0.1"], "port": 5555, "rate_pps": 100}
+    for settings in (options, dict(options, source_ip="")):
+        validated = traffic_addon.validate_options(settings)
+        assert validated["source_ip"] is None
+        sock = Mock()
+        espectre_traffic_generator.configure_socket(sock, validated["targets"], validated["source_ip"])
+        sock.bind.assert_not_called()
+        assert (socket.IPPROTO_IP, socket.IP_MULTICAST_IF) not in {
+            call.args[:2] for call in sock.setsockopt.call_args_list
+        }
+    with pytest.raises(ValueError, match="source_ip"):
+        traffic_addon.validate_options(dict(options, source_ip=None))
+
+
+@pytest.mark.parametrize("source_ip", ["0.0.0.0", "0", "239.255.0.1", "255.255.255.255", "::1"])
+def test_external_traffic_generator_rejects_invalid_source_before_binding(source_ip):
+    targets = ["239.255.0.1"]
+    sock = Mock()
+    with pytest.raises(ValueError, match="source_ip"):
+        espectre_traffic_generator.configure_socket(sock, targets, source_ip)
+    sock.bind.assert_not_called()
+    with pytest.raises(ValueError, match="source_ip"):
+        espectre_traffic_generator.ExternalTrafficGenerator(targets, source_ip=source_ip)
+    with pytest.raises(ValueError, match="source_ip"):
+        traffic_addon.validate_options({"targets": targets, "port": 5555, "rate_pps": 100,
+                                        "source_ip": source_ip})
+
+
+def test_collect_sender_reports_an_invalid_source_to_the_parent():
+    from tools.lib.collect_traffic import CollectTrafficGenerator
+
+    generator = CollectTrafficGenerator(["127.0.0.1"], port=5555, rate_pps=100, source_ip="0.0.0.0")
+    try:
+        with pytest.raises(OSError, match="source_ip"):
+            generator.start()
+    finally:
+        generator.stop()
+
+
 def test_external_traffic_generator_uses_canonical_ghost_marker():
     assert espectre_traffic_generator.ExternalTrafficGenerator.TRAFFIC_MARKER == "👻"
     assert espectre_traffic_generator.ExternalTrafficGenerator.PAYLOAD == bytes.fromhex("f09f91bb")
@@ -1885,6 +1925,140 @@ class _MapHA:
 
     async def native_snapshot(self, registry_id, identity):
         return {}
+
+
+def test_ha_panel_encrypts_existing_map_and_device_addresses_on_upgrade(tmp_path):
+    from tools.home_assistant_addon import manager, map_settings
+
+    path = tmp_path / "manager.json"
+    addresses = tmp_path / "device-addresses.json"
+    mac = "02:00:00:00:00:20"
+    device = "manual:" + mac
+    settings = {
+        "routing_version": 1, "multicast_group": "239.1.1.1", "imported_group": "239.1.1.1",
+        "placed": [device], "manual": {device: {"name": "Radio", "mac": mac, "ip_address": None}},
+        "generator": {"mode": "udp-unicast", "protocol": "udp", "members": ["bed"],
+                      "targets": ["192.168.1.2"]},
+    }
+    known = {"tv": {"mac": mac, "ip": "192.168.1.20"}}
+    path.write_text(json.dumps(settings))
+    addresses.write_text(json.dumps(known))
+
+    assert map_settings.prepare_map(path, {}) == settings
+    app = manager.Manager(_MapHA(), _MapGenerator(), path)
+    assert app.known_addresses == known
+    for file in (path, addresses, tmp_path / "map.key"):
+        assert file.stat().st_mode & 0o777 == 0o600
+        assert mac not in file.read_text()
+    before = path.read_bytes(), addresses.read_bytes()
+    assert map_settings.prepare_map(path, {}) == settings
+    restored = manager.Manager(_MapHA(), _MapGenerator(), path)
+    assert restored.state == settings and restored.known_addresses == known
+    assert (path.read_bytes(), addresses.read_bytes()) == before
+
+
+@pytest.mark.parametrize("damage", ["missing_key", "wrong_key", "invalid_token", "damaged_field", "truncated"])
+def test_ha_panel_does_not_replace_unreadable_map_on_restart(tmp_path, damage):
+    from cryptography.fernet import Fernet
+    from tools.home_assistant_addon import map_settings
+
+    path = tmp_path / "manager.json"
+    key = tmp_path / "map.key"
+    map_settings.prepare_map(path, {"targets": ["192.168.1.2"]})
+    if damage == "missing_key":
+        key.unlink()
+    elif damage == "wrong_key":
+        key.write_bytes(Fernet.generate_key())
+    elif damage == "damaged_field":
+        path.write_text(json.dumps({"ferneT": json.loads(path.read_text())["fernet"]}))
+    elif damage == "truncated":
+        path.write_bytes(path.read_bytes()[:-1])
+    else:
+        path.write_text(json.dumps({"fernet": "invalid"}))
+    before = {file: file.read_bytes() for file in tmp_path.iterdir()}
+    with pytest.raises(ValueError, match="backup"):
+        map_settings.prepare_map(path, {})
+    assert {file: file.read_bytes() for file in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("filename, record", [
+    ("manager.json", {}),
+    ("manager.json", {"generator": {}}),
+    ("manager.json", {"routing_version": 1, "placed": []}),
+    ("device-addresses.json", {"ferneT": "unrecognized"}),
+    ("device-addresses.json", {"tv": {"ip": "192.168.1.20"}}),
+])
+def test_ha_panel_rejects_unknown_plaintext_before_creating_a_key(tmp_path, filename, record):
+    from tools.home_assistant_addon import map_settings
+
+    path = tmp_path / filename
+    original = json.dumps(record).encode()
+    path.write_bytes(original)
+    with pytest.raises(ValueError, match="backup"):
+        map_settings.read_state(path)
+    assert {file: file.read_bytes() for file in tmp_path.iterdir()} == {path: original}
+
+
+@pytest.mark.parametrize("protocol, second_target", [
+    ("udq", "192.168.10.9"),
+    ("udp", "192.168.10.x"),
+    ("icmp", "0.0.0.0"),
+])
+def test_ha_panel_preserves_plaintext_map_with_invalid_routing(tmp_path, protocol, second_target):
+    from tools.home_assistant_addon import map_settings
+
+    path = tmp_path / "manager.json"
+    original = json.dumps({
+        "routing_version": 1, "imported_group": "239.1.1.1", "multicast_group": "239.1.1.1",
+        "generator": {"mode": protocol + "-unicast", "protocol": protocol, "members": ["bed", "hall"],
+                      "targets": ["192.168.10.8", second_target]},
+    }).encode()
+    path.write_bytes(original)
+    with pytest.raises(ValueError, match="backup"):
+        map_settings.prepare_map(path, {})
+    with pytest.raises(ValueError, match="backup"):
+        map_settings.read_state(path)
+    assert {file: file.read_bytes() for file in tmp_path.iterdir()} == {path: original}
+
+
+def test_ha_panel_validates_rebuilt_recipients_before_saving_group_override(tmp_path):
+    from tools.home_assistant_addon import map_settings
+
+    path = tmp_path / "manager.json"
+    original = json.dumps({
+        "routing_version": 1, "imported_group": "239.1.1.1", "multicast_group": "239.1.1.1",
+        "generator": {"mode": "udp-multicast", "protocol": "udp", "targets": ["239.1.1.1"],
+                      "members": [map_settings.GROUP_MEMBER, "ip:127.0.0.1"], "mixed_unicast": ["127.0.0.1"]},
+    }).encode()
+    path.write_bytes(original)
+    with pytest.raises(ValueError):
+        map_settings.prepare_map(path, {}, "239.1.1.2")
+    assert {file: file.read_bytes() for file in tmp_path.iterdir()} == {path: original}
+
+
+def test_ha_panel_migrates_unconfigured_map_and_empty_address_cache(tmp_path):
+    from tools.home_assistant_addon import manager, map_settings
+
+    path = tmp_path / "manager.json"
+    path.write_text(json.dumps({"placed": ["tv"], "manual": {}, "generator": None}))
+    (tmp_path / "device-addresses.json").write_text("{}")
+    saved = map_settings.prepare_map(path, {"targets": ["192.168.1.2"]})
+    app = manager.Manager(_MapHA(), _MapGenerator(), path)
+    assert app.state == saved and app.state["placed"] == ["tv"]
+    assert app.generator.targets == ["192.168.1.2"]
+    assert app.known_addresses == {}
+
+
+def test_ha_panel_failed_map_write_preserves_previous_files(tmp_path, monkeypatch):
+    from tools.home_assistant_addon import map_settings
+
+    path = tmp_path / "manager.json"
+    map_settings.prepare_map(path, {"targets": ["239.1.2.3"]})
+    before = {file: file.read_bytes() for file in tmp_path.iterdir()}
+    monkeypatch.setattr(map_settings.os, "replace", Mock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError):
+        map_settings.prepare_map(path, {}, "239.1.2.4")
+    assert {file: file.read_bytes() for file in tmp_path.iterdir()} == before
 
 
 def test_ha_panel_migrates_all_addresses_once_and_edits_without_registry(tmp_path):
@@ -3074,6 +3248,55 @@ def test_ha_panel_dashboard_never_overwrites_or_retries_partial_writes(scenario:
     assert writes == expected
 
 
+@pytest.mark.parametrize("failure", [OSError, ValueError, TimeoutError])
+def test_ha_panel_map_action_keeps_internal_diagnostics_out_of_responses(monkeypatch, failure):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def exercise():
+        app = panel.create_app(_MapHA(), _MapGenerator(), allowed_peer="127.0.0.1")
+        async with TestClient(TestServer(app)) as client:
+            headers = {"X-ESPectre-CSRF": (await (await client.get("/api/status")).json())["csrf"]}
+            payload = {"action": "manual", "name": "Radio", "address": "invalid"}
+            invalid = await client.post("/api/map", json=payload, headers=headers)
+            assert invalid.status == 400
+            assert "MAC" in (await invalid.json())["error"]
+
+            diagnostic = "internal path /data/manager.json"
+            monkeypatch.setattr(app[panel.MANAGER], "edit_map", AsyncMock(side_effect=failure(diagnostic)))
+            response = await client.post("/api/map", json=payload, headers=headers)
+            assert response.status == 400
+            assert (await response.json())["error"]
+            assert diagnostic not in await response.text()
+            assert response.headers["Cache-Control"] == "no-store"
+
+    asyncio.run(exercise())
+
+
+def test_ha_panel_logs_save_failure_when_sensor_rollback_also_fails(monkeypatch, caplog):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    class FailedRollback(_MapHA):
+        async def set_source(self, key, mode, *, remember=None):
+            if mode == "ping":
+                raise ha_client.HomeAssistantError("Rollback failed")
+            await super().set_source(key, mode, remember=remember)
+
+    async def exercise():
+        app = panel.create_app(FailedRollback(), _MapGenerator(), allowed_peer="127.0.0.1")
+        failure = OSError("Disk full at /data/manager.json")
+        monkeypatch.setattr(app[panel.MANAGER], "save", Mock(side_effect=failure))
+        async with TestClient(TestServer(app)) as client:
+            headers = {"X-ESPectre-CSRF": (await (await client.get("/api/status")).json())["csrf"]}
+            payload = {"action": "path", "id": "bed", "peer": "ha"}
+            response = await client.post("/api/map", json=payload, headers=headers)
+            assert response.status == 400
+            assert "Bedroom" in (await response.json())["error"]
+            assert str(failure) not in await response.text()
+            assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
+
+    asyncio.run(exercise())
+
+
 def test_ha_panel_http_routes_restrict_ingress_csrf_and_action_scope():
     async def exercise():
         from aiohttp.test_utils import TestClient, TestServer
@@ -3191,6 +3414,7 @@ def test_ha_panel_recovers_saved_icmp_routing_over_ingress(tmp_path, monkeypatch
     path = tmp_path / "manager.json"
     targets = ["192.168.10.8", "192.168.10.9"]
     saved = map_settings.prepare_map(path, {"protocol": "icmp", "targets": targets})
+    original = path.read_bytes()
     denied = Mock(side_effect=OSError("ping and raw sockets denied"))
     monkeypatch.setattr(espectre_traffic_generator, "open_icmp_socket", denied)
     udp = Mock()
@@ -3211,7 +3435,7 @@ def test_ha_panel_recovers_saved_icmp_routing_over_ingress(tmp_path, monkeypatch
                 assert not data["generator"]["running"] and data["generator"]["has_recipients"]
                 assert "ICMP" in data["generator"]["error"] and "UDP" in data["generator"]["error"]
                 assert generator.protocol == "icmp" and generator.targets == targets
-                assert json.loads(path.read_text()) == saved
+                assert path.read_bytes() == original and map_settings.read_state(path) == saved
                 denied.assert_called_once()
                 udp.sendto.assert_not_called()
 
@@ -3219,12 +3443,15 @@ def test_ha_panel_recovers_saved_icmp_routing_over_ingress(tmp_path, monkeypatch
                 headers = {"X-ESPectre-CSRF": data["csrf"]}
                 with monkeypatch.context() as patch:
                     patch.setattr(manager, "write_state", Mock(side_effect=OSError("disk full")))
-                    assert (await client.post("/api/map", json=payload, headers=headers)).status == 400
+                    failed = await client.post("/api/map", json=payload, headers=headers)
+                    assert failed.status == 400
+                    assert "disk full" not in await failed.text()
                 async with asyncio.timeout(2):
                     while generator.running:
                         await asyncio.sleep(0.01)
                 assert not panel.generator_failed(app)
-                assert generator.protocol == "icmp" and json.loads(path.read_text()) == saved
+                assert generator.protocol == "icmp" and path.read_bytes() == original
+                assert map_settings.read_state(path) == saved
                 udp.sendto.reset_mock()
                 response = await client.post("/api/map", json=payload, headers=headers)
                 assert response.status == 200

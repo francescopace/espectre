@@ -295,7 +295,7 @@ On macOS, `collect` checks the selected receiver’s USB configuration before op
 | `--no-udp` | Use an external peer as the traffic source and skip the host UDP sender. Set `--pps` to the expected peer rate. |
 | `--usb-port` | Native Serial/JTAG port, required with `--transport usb` |
 | `--frontend` | Only consider `native`, `esphome`, or `matter` devices when searching |
-| `--source-ip` | Local IPv4 address to send from, on computers with several interfaces |
+| `--source-ip` | Local unicast IPv4 address for the host UDP sender. Omit it for automatic interface selection. The CLI rejects `0.0.0.0` before changing the device’s traffic mode and ignores this option with `--no-udp`. |
 | `--duration` | Stop after N seconds |
 | `--label` | Dataset label: 1–64 ASCII letters, digits, `_`, or `-`, starting with a letter or digit |
 | `--start-delay` | Wait N seconds before starting; requires `--duration` |

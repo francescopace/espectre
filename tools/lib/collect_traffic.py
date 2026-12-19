@@ -79,7 +79,7 @@ def _send_markers(target, port, source_ip, rate, stop, sent, errors, ready):
                         stop.wait((deadline - now) / 1_000_000_000)
                     else:
                         wait_until(deadline)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         ready.send(str(exc))
     finally:
         ready.close()

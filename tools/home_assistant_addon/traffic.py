@@ -7,9 +7,9 @@ import ipaddress
 import json
 
 if __package__:
-    from .espectre_traffic_generator import DSCP, MULTICAST_TTL, PROTOCOLS, run
+    from .espectre_traffic_generator import DSCP, MULTICAST_TTL, PROTOCOLS, run, source_address
 else:
-    from espectre_traffic_generator import DSCP, MULTICAST_TTL, PROTOCOLS, run
+    from espectre_traffic_generator import DSCP, MULTICAST_TTL, PROTOCOLS, run, source_address
 
 
 def load_options(path="/data/options.json"):
@@ -59,19 +59,9 @@ def validate_options(options, *, allow_empty=False):
         raise ValueError("protocol must be 'udp' or 'icmp'")
 
     source_ip = str(options.get("source_ip", "")).strip()
-    if source_ip:
-        try:
-            source = ipaddress.ip_address(source_ip)
-        except ValueError:
-            raise ValueError("source_ip must be a unicast IPv4 address") from None
-        if (source.version != 4 or source.is_unspecified or source.is_multicast
-                or source.is_reserved):
-            raise ValueError("source_ip must be a unicast IPv4 address")
-        source_ip = str(source)
-
     return {"targets": targets, "port": port, "rate_pps": rate_pps,
-            "source_ip": source_ip or None, "multicast_ttl": multicast_ttl, "dscp": dscp,
-            "protocol": protocol}
+            "source_ip": str(source_address(source_ip)) if source_ip else None,
+            "multicast_ttl": multicast_ttl, "dscp": dscp, "protocol": protocol}
 
 
 def main():

@@ -10,10 +10,10 @@ import re
 
 if __package__:
     from . import ha_client as client
-    from .manager import mqtt_device_ids
+    from .manager import MapActionError, mqtt_device_ids
 else:
     import ha_client as client
-    from manager import mqtt_device_ids
+    from manager import MapActionError, mqtt_device_ids
 
 
 def _load_template() -> dict:
@@ -201,7 +201,7 @@ async def _already_created(connection: client.Connection, path: str, dashboard_i
 async def create_dashboard(ha: client.HomeAssistant, device_id: str) -> dict:
     """Create once, preserving any subsequent changes the user makes in Home Assistant."""
     if not isinstance(device_id, str) or not re.fullmatch("[0-9a-f]{32}", device_id):
-        raise ValueError("Invalid Home Assistant device ID.")
+        raise MapActionError("Invalid Home Assistant device ID.")
     path = f"espectre-{device_id}"
     dashboard_id = f"espectre_{device_id}"
     try:
@@ -228,4 +228,4 @@ async def create_dashboard(ha: client.HomeAssistant, device_id: str) -> dict:
                 ) from error
             return {"url_path": path, "created": True}
     except _InvalidDashboard as error:
-        raise ValueError(str(error)) from error
+        raise MapActionError(str(error)) from error

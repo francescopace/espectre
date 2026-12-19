@@ -19,14 +19,16 @@ if __package__:
     from .dashboard import create_dashboard
     from .espectre_traffic_generator import ExternalTrafficGenerator
     from .ha_client import HomeAssistant, HomeAssistantError, HomeAssistantFeed
-    from .manager import Manager
+    from .manager import Manager, MapActionError
+    from .map_settings import read_state
     from .network_discovery import NetworkDiscovery
     from .traffic import validate_options
 else:
     from dashboard import create_dashboard
     from espectre_traffic_generator import ExternalTrafficGenerator
     from ha_client import HomeAssistant, HomeAssistantError, HomeAssistantFeed
-    from manager import Manager
+    from manager import Manager, MapActionError
+    from map_settings import read_state
     from network_discovery import NetworkDiscovery
     from traffic import validate_options
 
@@ -146,14 +148,17 @@ async def map_action(request):
             manager = request.app[MANAGER]
             if isinstance(payload, dict) and payload.get("action") == "create_dashboard":
                 if set(payload) != {"action", "id"}:
-                    raise ValueError("Select one ESPectre sensor for the dashboard.")
+                    raise MapActionError("Select one ESPectre sensor for the dashboard.")
                 dashboard = await create_dashboard(manager.ha, payload["id"])
                 return web.json_response({"ok": True, "dashboard": dashboard})
             result = await manager.edit_map(payload)
-        except (ValueError, OSError, TimeoutError) as error:
-            raise web.HTTPBadRequest(
-                text=json.dumps({"error": str(error) or "The operation timed out."}),
-                content_type="application/json") from error
+        except MapActionError as error:
+            return web.json_response({"error": error.public_message}, status=400)
+        except TimeoutError:
+            return web.json_response({"error": "The operation timed out."}, status=400)
+        except (ValueError, OSError):
+            logging.exception("Could not apply the map action")
+            return web.json_response({"error": "Could not apply the change. Check the app log."}, status=400)
         return web.json_response({"ok": True, "topology": result})
 
 
@@ -193,7 +198,7 @@ def create_app(ha, generator, *, allowed_peer=INGRESS_ADDRESS, state_path=None, 
 
 async def serve():
     state_path = Path("/data/manager.json")
-    routing = json.loads(state_path.read_text())["generator"]
+    routing = read_state(state_path)["generator"]
     network = json.loads(Path("/data/options.json").read_text())
     options = validate_options({**network, "protocol": routing["protocol"], "targets": routing["targets"]},
                                allow_empty=True)

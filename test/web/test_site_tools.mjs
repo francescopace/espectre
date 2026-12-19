@@ -9942,7 +9942,11 @@ describe('USB firmware installer', () => {
                 this.append(item);
             }
             get options() { return this.children; }
-            set innerHTML(html) { this.content = { textContent: html.replace(/<[^>]+>/g, '') }; }
+            set innerHTML(html) {
+                // Collect text nodes from the ANSI renderer's escaped output.
+                const textNodes = html.match(/(?<=^|>)[^<>]+/g) ?? [];
+                this.content = { textContent: textNodes.join('') };
+            }
             querySelector(selector) {
                 return this.children.find(node => '.' + node.className === selector)
                     || matches.get(selector)?.[0];
@@ -10768,7 +10772,7 @@ describe('USB firmware installer', () => {
         assert.deepEqual(calls.slice(-2), ['release', 'close']);
         const output = $('.js-flash-console-output');
         const displayed = output.children.map(node => node.textContent).join('');
-        assert.match(displayed, /boot[\s\S]+ready/);
+        assert.match(displayed, /^boot\n[\s\S]+ready/);
         assert.doesNotMatch(displayed, /private|\x1b/);
         let downloaded, revoked, filename;
         runtime.URL = class extends URL {

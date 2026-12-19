@@ -135,19 +135,30 @@ def next_send_deadline(previous_deadline, send_started, interval):
     return phase_deadline
 
 
+def source_address(value):
+    """Parse an explicit source interface without accepting wildcard addresses."""
+    try:
+        source = ipaddress.IPv4Address(str(value).strip())
+    except ValueError:
+        raise ValueError("source_ip must be a unicast IPv4 address") from None
+    if source.is_unspecified or source.is_multicast or source.is_reserved:
+        raise ValueError("source_ip must be a unicast IPv4 address")
+    return source
+
+
 def configure_socket(sock, targets=None, source_ip=None, multicast_ttl=MULTICAST_TTL,
                      dscp=DSCP):
     """Configure DSCP, multicast scope, and an optional source interface."""
     targets = TARGETS if targets is None else list(targets)
+    source = source_address(source_ip) if source_ip not in (None, "") else None
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, dscp << 2)
     if any(ipaddress.ip_address(target).is_multicast for target in targets):
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, multicast_ttl)
-        if source_ip:
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF,
-                            socket.inet_aton(source_ip))
-    if source_ip:
-        sock.bind((source_ip, 0))
+        if source is not None:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, source.packed)
+    if source is not None:
+        sock.bind((str(source), 0))
 
 
 def _atomic_write_text(path, text):
@@ -219,14 +230,9 @@ class ExternalTrafficGenerator:
             raise ValueError("dscp must be an integer in the 0-63 range")
         if protocol not in PROTOCOLS:
             raise ValueError("protocol must be 'udp' or 'icmp'")
-        if source_ip is not None:
-            source = ipaddress.ip_address(str(source_ip).strip())
-            if source.version != 4:
-                raise ValueError("source_ip must be IPv4")
-            source_ip = str(source)
         self.port = int(port)
         self.rate_pps = float(rate_pps)
-        self.source_ip = source_ip
+        self.source_ip = str(source_address(source_ip)) if source_ip is not None else None
         self.multicast_ttl = multicast_ttl
         self.dscp = dscp
         self.protocol = protocol

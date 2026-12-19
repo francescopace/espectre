@@ -745,9 +745,23 @@ def test_collect_resolves_full_device_id_through_direct_discovery(monkeypatch) -
     assert args.expected_discovery_device_id == selected.device_id
 
 
-@pytest.mark.parametrize("no_udp", [False, True])
+@pytest.mark.parametrize("source_ip", ["0.0.0.0", "239.255.0.1", "::1", "invalid"])
+def test_collect_rejects_invalid_udp_source_before_changing_device_mode(source_ip) -> None:
+    device = discovered_device()
+    args = collect_args(direct_endpoint=device.endpoint, traffic_target=device.ip_address, source_ip=source_ip)
+    control = MagicMock()
+
+    with pytest.raises(ValueError, match="source_ip"):
+        host._prepare_raw_http_collection(args, control, csi_io.DirectRawCSIReceiver, ExternalTrafficGenerator)
+    control.assert_not_called()
+
+
+@pytest.mark.parametrize(("no_udp", "source_ip"), [
+    (False, "192.168.1.8"), (False, None), (False, ""),
+    (True, "192.168.1.8"), (True, "0.0.0.0"),
+])
 @pytest.mark.parametrize("usb_port", [None, "COM3"])
-def test_prepare_raw_collection_persists_external_before_constructing_data_plane(usb_port, no_udp) -> None:
+def test_prepare_raw_collection_persists_external_before_constructing_data_plane(usb_port, no_udp, source_ip) -> None:
     calls: list[tuple[str, object]] = []
 
     class FakeControl:
@@ -793,7 +807,7 @@ def test_prepare_raw_collection_persists_external_before_constructing_data_plane
     args = SimpleNamespace(
         direct_endpoint=discovered_device().endpoint,
         traffic_target="192.168.1.23",
-        source_ip="192.168.1.8",
+        source_ip=source_ip,
         pps=400,
         usb_port=usb_port,
         no_udp=no_udp,
@@ -815,7 +829,7 @@ def test_prepare_raw_collection_persists_external_before_constructing_data_plane
         assert generator is None
     else:
         assert generator.targets == [args.traffic_target]
-        assert generator.kwargs == {"port": 6123, "rate_pps": 400.0, "source_ip": "192.168.1.8"}
+        assert generator.kwargs == {"port": 6123, "rate_pps": 400.0, "source_ip": source_ip or None}
     assert port == 6123
 
 

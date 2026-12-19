@@ -6,7 +6,6 @@ import asyncio
 import copy
 import hashlib
 import ipaddress
-import json
 import logging
 import re
 import socket
@@ -17,14 +16,14 @@ import aiooui
 
 if __package__:
     from .espectre_traffic_generator import PORT as DEFAULT_UDP_PORT
-    from .map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, write_state
+    from .map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, read_state, write_state
     from .traffic import target_address
     from .network_discovery import consistent_hardware, device_id
     from .ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
     from .ha_client import SENSING_OPTIONS, mac_address, supports_control
 else:
     from espectre_traffic_generator import PORT as DEFAULT_UDP_PORT
-    from map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, write_state
+    from map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, read_state, write_state
     from traffic import target_address
     from network_discovery import consistent_hardware, device_id
     from ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
@@ -40,6 +39,14 @@ MAP_REFRESH_SECONDS = 20
 # ESPHome 2026.10 bundles SDK 3.0; ESPHome 2026.11 is the first with SDK 3.1 or later.
 ESPECTRE_MULTICAST_PING = (3, 1)
 ESPHOME_MULTICAST_PING = (2026, 11)
+
+
+class MapActionError(ValueError):
+    """Validation or recovery guidance suitable for the Ingress panel."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.public_message = message
 
 
 def multicast_ping_requirement(node):
@@ -361,12 +368,12 @@ class Manager:
         self.address_path = path.with_name("device-addresses.json") if path else None
         self.known_addresses = {}
         if self.address_path and self.address_path.is_file():
-            self.known_addresses = json.loads(self.address_path.read_text())
+            self.known_addresses = read_state(self.address_path)
         self.probe_after = {}
         self.probe_limit = asyncio.Semaphore(12)
         self.state = {"placed": [], "manual": {}, "generator": None}
         if path and path.is_file():
-            self.state.update(json.loads(path.read_text()))
+            self.state.update(read_state(path))
         self.group = self.state.get("multicast_group", DEFAULT_GROUP)
         previous = self.state["generator"]
         if previous:
@@ -477,7 +484,7 @@ class Manager:
                 self.latest_map = {**self.latest_map, **self.build_map(*self.map_inputs)}
                 return self.latest_map
             if self.latest_map["inventory_error"] and action in ("path", "detach", "remove"):
-                raise ValueError(self.latest_map["inventory_error"])
+                raise MapActionError(self.latest_map["inventory_error"])
             changes = await self.apply(payload, self.latest_map)
             for node in self.map_inputs[1]:
                 if changes and node["id"] in changes:
@@ -496,19 +503,19 @@ class Manager:
         setting, value = payload.get("setting"), payload.get("value")
         expected = {"action", "id", "setting"} if setting == "calibrate" else {"action", "id", "setting", "value"}
         if set(payload) != expected or not all(isinstance(v, str) for v in payload.values()):
-            raise ValueError("Invalid sensing control.")
+            raise MapActionError("Invalid sensing control.")
         node = next((n for n in self.map_inputs[1] if n["id"] == payload["id"] and n["kind"] == "sensor"), None)
         if not node or not node["can_control"] or self.latest_map["inventory_error"]:
-            raise ValueError("Sensor unavailable.")
+            raise MapActionError("Sensor unavailable.")
         if not supports_control(node["sensing_controls"], setting, value):
-            raise ValueError("This sensor does not currently offer the requested sensing control.")
+            raise MapActionError("This sensor does not currently offer the requested sensing control.")
         node["sensing_controls"] = await self.ha.set_control(node["id"], setting, value)
 
     async def reset_raw_target(self, payload):
         node = next((n for n in self.map_inputs[1] if n["id"] == payload.get("id")), None)
         if (set(payload) != {"action", "id"} or self.latest_map["inventory_error"] or not node
                 or not node.get("can_reset_raw_target") or node.get("chip") == "ESP32-C6"):
-            raise ValueError("Wi-Fi Raw destination recovery is unavailable.")
+            raise MapActionError("Wi-Fi Raw destination recovery is unavailable.")
         await self.ha.reset_raw_target(node["id"])
         node["raw_target"] = node["fields"]["raw_target"]["value"] = "auto"
         node["can_reset_raw_target"] = False
@@ -776,13 +783,13 @@ class Manager:
 
     async def apply(self, payload, topo=None):
         if not isinstance(payload, dict) or not all(isinstance(v, str) for v in payload.values()):
-            raise ValueError("Expected a map action.")
+            raise MapActionError("Expected a map action.")
         action = payload.get("action")
         fields = {"add": {"id"}, "remove": {"id"}, "manual": {"name", "address"},
                   "add_ip": {"address"}, "remove_ip": {"id"}, "initial_routing": {"choice"},
                   "path": {"id", "peer", "mode"}, "generator": {"generator_mode"}, "detach": {"id", "peer"}}
         if action not in fields or set(payload) - {"action"} - fields[action]:
-            raise ValueError("Invalid map action.")
+            raise MapActionError("Invalid map action.")
         if topo is None:
             topo = await self.topology()
         nodes = {n["id"]: n for n in [*topo["inventory"], *topo["nodes"]]}
@@ -796,15 +803,15 @@ class Manager:
                 await self.probe_neighbor(ip)
                 mac = arp_cache().get(ip)
             if not mac or not 1 <= len(name) <= 64:
-                raise ValueError("Enter a name and a unicast MAC, or a local IPv4 address in the ARP cache.")
+                raise MapActionError("Enter a name and a unicast MAC, or a local IPv4 address in the ARP cache.")
             if any(n.get("mac") == mac for n in nodes.values()):
-                raise ValueError("This MAC already belongs to a device in the inventory.")
+                raise MapActionError("This MAC already belongs to a device in the inventory.")
             key = "manual:" + mac
             state["manual"][key] = {"name": name, "mac": mac, "ip_address": ip}
             state["placed"].append(key)
         elif action in {"add", "remove"}:
             if nodes.get(key, {}).get("kind") not in {"device", "manual"}:
-                raise ValueError("Choose a device from the inventory.")
+                raise MapActionError("Choose a device from the inventory.")
             if action == "remove":
                 aliases = nodes[key].get("aliases", [key])
                 state["placed"] = [i for i in state["placed"] if i not in aliases]
@@ -830,25 +837,28 @@ class Manager:
         choice = payload.get("generator_mode", topo["generator_mode"])
         if action == "initial_routing":
             if not state.get("routing_choice_pending"):
-                raise ValueError("Generator settings have already been saved.")
+                raise MapActionError("Generator settings have already been saved.")
             if payload.get("choice") == "udp":
                 action, choice = "add_ip", "udp-multicast"
                 payload = {"address": self.group}
             elif payload.get("choice") == "empty":
                 action, choice = "generator", "icmp-multicast"
             else:
-                raise ValueError("Choose whether to restore UDP multicast or start empty.")
+                raise MapActionError("Choose whether to restore UDP multicast or start empty.")
         if choice not in GENERATOR_MODES:
-            raise ValueError("Choose a supported generator protocol.")
+            raise MapActionError("Choose a supported generator protocol.")
         changes = {}
         if action == "add_ip":
-            ip = target_address(payload.get("address"))
+            try:
+                ip = target_address(payload.get("address"))
+            except ValueError:
+                raise MapActionError("Enter a routable IPv4 address.") from None
             if is_group(ip) and not choice.endswith("-multicast"):
-                raise ValueError("Choose a multicast protocol to add a multicast group.")
+                raise MapActionError("Choose a multicast protocol to add a multicast group.")
             if any(nodes[m].get("ip_address") == ip for m in members):
                 return
             if any(n["kind"] == "sensor" and n.get("ip_address") == ip for n in topo["nodes"]):
-                raise ValueError("This address belongs to a Home Assistant sensor. Select it under Recipients.")
+                raise MapActionError("This address belongs to a Home Assistant sensor. Select it under Recipients.")
             member = GROUP_MEMBER if ip == self.group else "ip:" + ip
             nodes[member] = {"id": member, "kind": "address", "name": ip, "ip_address": ip}
             members.append(member)
@@ -857,22 +867,22 @@ class Manager:
             recipient = nodes.get(key, {})
             if key not in members or (recipient.get("kind") == "sensor" and
                                       recipient.get("mode") == "external" and recipient.get("can_control")):
-                raise ValueError("Choose an existing IP recipient.")
+                raise MapActionError("Choose an existing IP recipient.")
             members.remove(key)
         elif action != "generator":
             key, peer = payload.get("id"), payload.get("peer")
             n = nodes.get(key)
             if not n or n["kind"] != "sensor" or not n["can_control"]:
-                raise ValueError("Sensor unavailable.")
+                raise MapActionError("Sensor unavailable.")
             if action == "detach":
                 if key not in members:
-                    raise ValueError("This sensor is not a generator recipient.")
+                    raise MapActionError("This sensor is not a generator recipient.")
                 peer = n["ap"]
             options = topo["choices"][key].get(peer, [])
             current = next((e["mode"] for e in topo["edges"] if e["from"] == key and e["to"] == peer), None)
             mode = payload.get("mode") or (current if current in options else next(iter(options), None))
             if not mode or mode not in options:
-                raise ValueError("No compatible path. Check the sensor capabilities and Wi-Fi channel.")
+                raise MapActionError("No compatible path. Check the sensor capabilities and Wi-Fi channel.")
             target = nodes[peer]
             endpoints = {key}
             if target["kind"] == "sensor":
@@ -884,8 +894,8 @@ class Manager:
                 sender = nodes[endpoint]
                 if sender["mode"] == "wifi_raw" and not sender.get("raw_target") and any(
                         r.get("mode") == "external" and r["id"] not in receivers for r in topo["nodes"]):
-                    raise ValueError(f"Restore {sender['name']}'s Wi-Fi Raw destination in Home Assistant "
-                                     "before replacing this path.")
+                    raise MapActionError(f"Restore {sender['name']}'s Wi-Fi Raw destination in Home Assistant "
+                                         "before replacing this path.")
             # A sensor can participate in exactly one configured sensing path.
             for e in topo["edges"]:
                 if e["to"] in endpoints and e["from"] not in endpoints | {GENERATOR}:
@@ -893,8 +903,8 @@ class Manager:
                 if e["from"] in endpoints and e["to"] not in endpoints and nodes[e["to"]]["kind"] == "sensor":
                     receiver = nodes[e["to"]]
                     if not receiver["can_control"]:
-                        raise ValueError(f"Wait for {receiver['name']}'s traffic source to become available "
-                                         "before replacing this Wi-Fi Raw path.")
+                        raise MapActionError(f"Wait for {receiver['name']}'s traffic source to become available "
+                                             "before replacing this Wi-Fi Raw path.")
                     if receiver["mode"] == "external":
                         changes[e["to"]] = ("ping", None)
             replaced = endpoints | {"ip:" + nodes[i]["ip_address"] for i in endpoints if nodes[i].get("ip_address")}
@@ -926,7 +936,7 @@ class Manager:
             for device, (mode, mac) in changes.items():
                 n = nodes[device]
                 if not n.get("can_control") or mode not in n["modes"]:
-                    raise ValueError(f"{n['name']} does not offer {mode}.")
+                    raise MapActionError(f"{n['name']} does not offer {mode}.")
 
                 def remember(undo, node=n):
                     applied.append((node, undo))
@@ -943,7 +953,7 @@ class Manager:
                     while pending := [ip for ip, sent in self.generator.sent_by_target.items() if not sent]:
                         if (not self.generator.running or self.generator.error
                                 or asyncio.get_running_loop().time() >= deadline):
-                            raise ValueError("Could not send traffic to " + ", ".join(pending) + ".")
+                            raise MapActionError("Could not send traffic to " + ", ".join(pending) + ".")
                         await asyncio.sleep(0.05)
             self.save(state)
         except PATH_ERRORS as error:
@@ -960,7 +970,13 @@ class Manager:
                     if n["name"] not in failures:
                         failures.append(n["name"])
             suffix = " Check device settings for " + ", ".join(failures) + "." if failures else ""
-            raise ValueError(str(error) + suffix) from error
+            if isinstance(error, (MapActionError, HomeAssistantError)):
+                raise MapActionError(str(error) + suffix) from error
+            if failures:
+                logging.exception("Map action failed and device rollback was incomplete")
+                raise MapActionError("Could not apply the change." + suffix) from error
+            # Keep system diagnostics available to callers without publishing them to Ingress.
+            raise ValueError(str(error)) from error
 
     def generator_settings(self, choice, members, nodes):
         protocol, delivery = choice.split("-")
@@ -981,23 +997,23 @@ class Manager:
                 member_ips[member] = ip
             if delivery == "unicast" or ip in mixed:
                 if not ip:
-                    raise ValueError(f"No IPv4 address for {n['name']}.")
+                    raise MapActionError(f"No IPv4 address for {n['name']}.")
                 if ip in targets:
-                    raise ValueError("Two selected devices report the same IPv4 address.")
+                    raise MapActionError("Two selected devices report the same IPv4 address.")
                 targets.append(ip)
             elif ip and is_group(ip):
                 targets.append(ip)
             else:
                 if n.get("group") is not None and n["group"] != self.group:
-                    raise ValueError(f"{n['name']} listens to a different multicast group.")
+                    raise MapActionError(f"{n['name']} listens to a different multicast group.")
                 targets.append(self.group)
             if protocol == "udp" and n.get("udp_port") and n["udp_port"] != self.generator.port:
-                raise ValueError(f"{n['name']} listens on a different UDP port.")
+                raise MapActionError(f"{n['name']} listens on a different UDP port.")
             if (protocol == "udp" and n.get("platform") == "esphome" and not n.get("udp_port")
                     and self.generator.port != DEFAULT_UDP_PORT):
-                raise ValueError(f"{n['name']} must report its UDP port to use a nonstandard port.")
+                raise MapActionError(f"{n['name']} must report its UDP port to use a nonstandard port.")
             required = multicast_ping_requirement(n)
             if delivery == "multicast" and ip not in mixed and protocol == "icmp" and required:
-                raise ValueError(f"{n['name']} requires {required} or later for multicast ping.")
+                raise MapActionError(f"{n['name']} requires {required} or later for multicast ping.")
         return {"members": selected, "member_ips": member_ips, "mode": choice, "protocol": protocol,
                 "targets": list(dict.fromkeys(targets)), "mixed_unicast": [ip for ip in targets if ip in mixed]}
