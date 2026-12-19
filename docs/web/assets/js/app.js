@@ -464,6 +464,7 @@
                     })
                 ]);
                 container.innerHTML = html;
+                if (route === 'licensing') window.initLicensing?.(container);
                 if (window.initPageTocs) window.initPageTocs(container);
                 if (window.initPagePaths) window.initPagePaths(container);
                 if (window.initSdkDownloadVersions) window.initSdkDownloadVersions(container);

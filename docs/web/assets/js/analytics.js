@@ -17,6 +17,7 @@ const CONSENT_MAX_AGE = 180 * 24 * 60 * 60 * 1000;
 const ADS_ID = 'AW-18265531777';
 const ADS_CONVERSIONS = Object.freeze({
     click_commercial_contact: `${ADS_ID}/fzhQCNPViZ0dEIHL14VE`,
+    generate_lead: `${ADS_ID}/WccfCLmrh9AdEIHL14VE`,
     sdk_download: `${ADS_ID}/tIafCOz4jp0dEIHL14VE`
 });
 const SITE_POLICY = window.ESPectreSite;
@@ -65,6 +66,10 @@ const ANALYTICS_EVENT_PARAMETERS = Object.freeze({
     autotune_applied: ['traffic_generator_mode', 'csi_sample_spacing'],
     calibration_observed: ['threshold', 'detector', 'traffic_generator_mode', 'firmware_version', 'chip'],
     click_commercial_contact: [],
+    commercial_form_start: [],
+    generate_lead: [],
+    licensing_cta_click: ['licensing_topic'],
+    licensing_plan_select: ['licensing_topic'],
     click_contact: [],
     click_security: [],
     configure_change: ['action', 'result', 'error_type'],
@@ -123,6 +128,9 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
         'clear_mqtt', 'clear_wifi', 'clear_wifi_bssid', 'recalibrate',
         'update_device', 'update_sensing', 'update_mqtt',
         'set_traffic_generator_mode', 'set_wifi_bssid'
+    ]),
+    licensing_topic: new Set([
+        'project', 'feasibility', 'evaluation', 'integration', 'startup', 'product', 'family', 'enterprise'
     ]),
     capability: new Set(['web_serial']),
     channel: new Set(['develop', 'preview', 'release']),
@@ -651,14 +659,13 @@ function initializeAutoTracking() {
             return;
         }
         const link = event.target.closest('a[href]');
-        if (!link) return;
-
-        const href = link.getAttribute('href') || '';
-        if (link.dataset.analyticsContact === 'commercial' && href.toLowerCase().startsWith('mailto:')) {
+        const href = link?.getAttribute('href') || '';
+        if (link?.dataset.analyticsContact === 'commercial' && href.toLowerCase().startsWith('mailto:')) {
             trackCampaignConversion('click_commercial_contact');
             trackEvent('click_commercial_contact');
             return;
         }
+        if (!link) return;
         if (href.toLowerCase().startsWith('mailto:contact@')) {
             trackEvent('click_contact');
             return;
@@ -740,6 +747,10 @@ function initializeAutoTracking() {
 // The router preserves only validated click IDs in the current page URL while the
 // visitor decides. They are neither written to storage nor forwarded before consent.
 window.espectreCampaignSearch = () => landingClickIds;
+window.trackLicensingLead = () => {
+    trackEvent('generate_lead');
+    trackCampaignConversion('generate_lead');
+};
 window.trackEvent = trackEvent;
 window.trackRouteView = trackRouteView;
 window.getSiteSection = getSiteSection;

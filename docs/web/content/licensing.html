@@ -3,18 +3,18 @@
   Commercial licensing available under separate agreement; see LICENSING.md.
 -->
 <div class="licensing-page" data-page-toc>
-  <h1 class="page-title">Commercial licensing</h1>
-  <p class="page-sub">For companies shipping ESPectre in closed-source ESP-IDF firmware.</p>
-  <div class="note"><strong>Using ESPectre at home or at work is free.</strong> ESPectre is open source under GPLv3. Anyone can install and use it at no cost, and you can even sell devices that run it if their firmware is also released under GPLv3. You only need a commercial license to ship ESPectre inside closed-source firmware.</div>
+  <span class="guide-tag">COMMERCIAL LICENSING</span>
+  <h1 class="page-title">Add Wi-Fi motion sensing to your product.</h1>
+  <p class="page-sub">Detect motion locally on your ESP32 without a camera or extra sensor. Keep your ESP-IDF firmware proprietary.</p>
 
   <section class="docs-start" aria-labelledby="licensing-start-title">
     <div class="docs-start-copy">
       <span class="guide-tag">PERPETUAL LICENSES</span>
       <h2 id="licensing-start-title" data-toc-label="Overview">Pay once. No per-device royalties.</h2>
-      <p>Product and product family licenses include the first year of maintenance.</p>
+      <p>Get a year of support with Product and Product Family licenses. <a href="#licensing-evaluation">Try ESPectre internally for free</a>.</p>
     </div>
     <div class="docs-start-actions">
-      <a href="#licensing-contact-title" class="btn-primary">Request a quote</a>
+      <a href="#licensing-contact-title" class="btn-primary" data-licensing-topic="project">Discuss your project</a>
       <a href="/sdk/" class="btn-secondary">Try the SDK</a>
     </div>
   </section>
@@ -23,31 +23,89 @@
     <div class="docs-section-head">
       <span class="guide-tag">PRICING</span>
       <h2 id="licensing-paths-title" data-toc-label="Pricing">Choose a license.</h2>
-      <p>Prices are indicative and in euros. Your quote confirms the final scope and fees.</p>
+      <p>For example, ship 10,000 units of one model and the €6,500 Product license works out to <strong>€0.65 per device</strong>. Making more units of that model adds no license fees.</p>
     </div>
     <div class="docs-paths">
+      <article class="docs-path">
+        <span class="docs-path-label">STARTUP</span>
+        <h3>€3,250</h3>
+        <p>Small startups get 50% off the Product license for one model.</p>
+        <a href="#licensing-contact-title" class="btn-secondary" data-licensing-topic="startup">Check eligibility</a>
+      </article>
       <article class="docs-path docs-path-recommended">
         <span class="docs-path-label">PRODUCT</span>
         <h3>€6,500</h3>
-        <p>One-time fee for one product model.</p>
-        <span class="docs-path-meta">Perpetual · royalty-free</span>
+        <p>One device model, such as a smart lamp.</p>
+        <a href="#licensing-contact-title" class="btn-primary" data-licensing-topic="product">Request a quote</a>
       </article>
       <article class="docs-path">
         <span class="docs-path-label">PRODUCT FAMILY</span>
         <h3>€18,000</h3>
-        <p>One-time fee for a family of related models.</p>
-        <span class="docs-path-meta">Perpetual · royalty-free</span>
+        <p>Related models in one line, such as a smart radiator in several sizes.</p>
+        <a href="#licensing-contact-title" class="btn-secondary" data-licensing-topic="family">Discuss your range</a>
       </article>
       <article class="docs-path">
         <span class="docs-path-label">ENTERPRISE</span>
         <h3>From €40,000</h3>
-        <p>Company-wide or platform use, on terms agreed for your business.</p>
-        <span class="docs-path-meta">Custom agreement</span>
+        <p>Company-wide or platform use under a custom agreement.</p>
+        <a href="#licensing-contact-title" class="btn-secondary" data-licensing-topic="enterprise">Discuss terms</a>
       </article>
     </div>
-    <p>A <strong>product</strong> is one specific device model, such as a smart lamp.<br>
-    A <strong>product family</strong> is a set of related models in the same line, such as one smart radiator in several sizes.<br>
-    Small startups get <strong>50% off the Product license</strong>.</p>
+    <p class="licensing-caption">Indicative prices in euros. The example excludes optional maintenance renewals and engineering services. Your quote confirms the scope and fees.</p>
+  </section>
+
+  <section class="docs-section" aria-labelledby="licensing-services-title">
+    <div class="docs-section-head">
+      <span class="guide-tag">TECHNICAL EVALUATION</span>
+      <h2 id="licensing-services-title" data-toc-label="Evaluation">Will ESPectre work on your hardware?</h2>
+      <p>Tell us which ESP32 you use and what motion you want to detect. You can start with a prototype, even if you have no launch date or production estimate yet.</p>
+    </div>
+    <div class="doc-links docs-link-grid">
+      <a href="/sdk/#sdk-fit-title" class="doc-link"><div class="doc-link-title">Check compatibility →</div><div class="doc-link-sub">Supported chips, Wi-Fi requirements, and ESP-IDF versions.</div></a>
+      <a href="/sdk/detectors/" class="doc-link"><div class="doc-link-title">See measured results →</div><div class="doc-link-sub">Detection performance, resource use, and known limits.</div></a>
+    </div>
+    <p>We can test feasibility on your hardware and help integrate the SDK. We agree on test criteria and deliverables with you and quote these services separately.</p>
+    <a href="#licensing-contact-title" class="btn-secondary" data-licensing-topic="feasibility">Discuss technical feasibility</a>
+  </section>
+
+  <section class="docs-section licensing-contact" aria-labelledby="licensing-contact-title">
+    <div class="docs-section-head">
+      <span class="guide-tag">CONTACT</span>
+      <h2 id="licensing-contact-title" data-toc-label="Contact">Let’s talk about your product.</h2>
+      <p>Ask a technical question, discuss a time-limited evaluation agreement, or request a quote. <a href="https://mercuriusplatform.com/" target="_blank" rel="noopener">Mercurius Platform ↗</a> is ESPectre’s official reseller for licenses and engineering services.</p>
+      <p><a href="mailto:info@mercuriusplatform.com?subject=ESPectre%20licensing" data-analytics-contact="commercial">info@mercuriusplatform.com</a></p>
+    </div>
+    <form class="docs-path fields licensing-form" aria-label="Contact Mercurius" method="post" action="https://espectre-licensing.francesco-pace.workers.dev/licensing" hidden>
+      <div class="field">
+        <label for="licensing-topic">What would you like to discuss?</label>
+        <select id="licensing-topic">
+          <option value="project">My ESPectre project</option>
+          <option value="feasibility">Technical feasibility</option>
+          <option value="evaluation">Commercial evaluation</option>
+          <option value="integration">Engineering support</option>
+          <option value="startup">Startup eligibility</option>
+          <option value="product">Product license quote</option>
+          <option value="family">Product Family license</option>
+          <option value="enterprise">Enterprise terms</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="licensing-email">Your email</label>
+        <input id="licensing-email" type="email" autocomplete="email" maxlength="254" required>
+      </div>
+      <div class="field">
+        <label for="licensing-company">Company <span class="opt">(optional)</span></label>
+        <input id="licensing-company" type="text" autocomplete="organization" maxlength="80">
+      </div>
+      <div class="field">
+        <label for="licensing-message">Your project or question</label>
+        <textarea id="licensing-message" rows="4" maxlength="2000" required placeholder="We’re building a lamp with an ESP32-C3. Can we detect movement near a desk?"></textarea>
+      </div>
+      <div data-sitekey="0x4AAAAAAG3lXG2KwuszvAGT"></div>
+      <button type="submit" class="btn-primary" aria-describedby="licensing-email-help">Send message</button>
+      <p class="licensing-caption" role="status" aria-live="polite" hidden></p>
+      <p class="licensing-caption" id="licensing-email-help">Cloudflare checks for spam and sends your inquiry to Mercurius. <a href="/privacy/#licensing-inquiries">Privacy details</a></p>
+    </form>
   </section>
 
   <section class="docs-section" aria-labelledby="licensing-scope-title">
@@ -55,7 +113,7 @@
       <span class="guide-tag">LICENSE DETAILS</span>
       <h2 id="licensing-scope-title" data-toc-label="License details">What’s included?</h2>
     </div>
-    <p>The license gives you a perpetual right to use ESPectre in proprietary firmware within the agreed scope, free of GPLv3’s copyleft obligations. It also includes certification of your hardware and the first year of maintenance and technical support. After the first year, you can renew maintenance to keep getting updates, compatibility fixes, and technical support. Integration work is quoted separately.</p>
+    <p>The license gives you a perpetual right to use ESPectre in proprietary firmware within the agreed scope, free of GPLv3’s copyleft obligations. Product and Product Family licenses include certification of your hardware and the first year of maintenance and technical support. Enterprise terms are agreed separately. After the first year, you can renew maintenance to keep getting updates, compatibility fixes, and technical support. Integration work is quoted separately.</p>
     <div class="article table-wrap"><table>
       <caption class="sr-only">Maintenance by license type</caption>
       <thead><tr><th scope="col">License</th><th scope="col">First year</th><th scope="col">Annual renewal</th></tr></thead>
@@ -78,35 +136,13 @@
         <p>Each license covers one legal entity and can’t be transferred. The agreement lists the ESPectre components, versions, product models, and permitted revisions it covers, and for Enterprise it also defines the scope. You can license the core, runtime, Native, Matter, and Arduino components. ESPHome stays GPLv3-only, and third-party license terms still apply, including the LGPL terms of the Arduino core.</p>
       </div>
     </details>
-    <details class="article-details">
+    <details class="article-details" id="licensing-evaluation" open>
       <summary>Can I use ESPectre for free, or try it first?</summary>
       <div class="article-details-body">
-        <p>Yes. ESPectre is licensed under GPLv3, which allows commercial use and sales as long as you follow its terms. You don’t need a commercial license to evaluate ESPectre internally, and you don’t have to publish changes you keep in-house. We also offer a time-limited commercial evaluation agreement.</p>
+        <p>Yes. ESPectre is licensed under GPLv3, which allows commercial use and sales as long as you follow its terms. You don’t need a commercial license to evaluate ESPectre internally, and you don’t have to publish changes you keep in-house. You can also <a href="#licensing-contact-title" data-licensing-topic="evaluation">ask for a time-limited commercial evaluation agreement</a>.</p>
         <p>You need a commercial license before you ship a covered integration in proprietary firmware. The <a href="https://github.com/francescopace/espectre/blob/main/LICENSING.md" target="_blank" rel="noopener">licensing overview ↗</a> explains GPLv3 obligations and which components each license applies to.</p>
       </div>
     </details>
-  </section>
-
-  <section class="docs-section" aria-labelledby="licensing-services-title">
-    <div class="docs-section-head">
-      <span class="guide-tag">ENGINEERING SERVICES</span>
-      <h2 id="licensing-services-title" data-toc-label="Engineering services">Need help with your hardware?</h2>
-      <p>We can test feasibility on your hardware and help you integrate the SDK. These services are optional and quoted separately from the license, with an agreed scope, test criteria, and deliverables.</p>
-    </div>
-  </section>
-
-  <section class="docs-section" aria-labelledby="licensing-contact-title">
-    <div class="docs-section-head">
-      <span class="guide-tag">BUY A LICENSE</span>
-      <h2 id="licensing-contact-title" data-toc-label="Contact">Get a quote for your product.</h2>
-    </div>
-    <div class="docs-start">
-      <div class="docs-start-copy">
-        <p>Commercial licenses and engineering services are sold through <a href="https://mercuriusplatform.com/" target="_blank" rel="noopener">Mercurius Platform ↗</a>, ESPectre’s official reseller. For a quote, send your target hardware, product models, and planned launch date. Final terms are set in the signed agreement.</p>
-      </div>
-      <div class="docs-start-actions">
-        <a href="mailto:info@mercuriusplatform.com?subject=ESPectre%20license%20quote" class="btn-primary" data-analytics-contact="commercial">Email Mercurius</a>
-      </div>
-    </div>
+    <p>Explore the <a href="/sdk/api/">C++ API</a>, <a href="/roadmap/">release roadmap</a>, and <a href="https://github.com/francescopace/espectre" target="_blank" rel="noopener">project activity on GitHub ↗</a>.</p>
   </section>
 </div>

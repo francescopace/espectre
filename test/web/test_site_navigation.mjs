@@ -428,6 +428,173 @@ describe('website navigation contracts', () => {
         assert.deepEqual(current(), []);
     });
 
+    it('keeps licensing anchors on the static page so a draft survives navigation', () => {
+        const document = navigationDocument();
+        document.documentElement = { dataset: { spaRoute: 'licensing' }, hasAttribute: key => key === 'data-static-page' };
+        const window = { location: new URL('/licensing/', routeManifest.siteOrigin), ESPectreRouteManifest: routeManifest };
+        runRegistry(window);
+        runNavigation({ document, window });
+        const anchor = document.createElement('a');
+        anchor.setAttribute('href', '#licensing-contact-title');
+        document.closest = () => anchor;
+        const click = Object.assign(new Event('click', { cancelable: true }), { button: 0 });
+        document.dispatchEvent(click);
+        assert.equal(click.defaultPrevented, false);
+    });
+
+    function licensingForm(respond = () => Response.json({ accepted: true }, { status: 202 })) {
+        const document = navigationDocument();
+        const form = Object.assign(new EventTarget(), {
+            hidden: true, isConnected: true, action: 'https://worker.example/contact',
+            reset() { controls['#licensing-message'].value = ''; }
+        });
+        const plan = Object.assign(new EventTarget(), { dataset: { licensingTopic: 'family' } });
+        const controls = Object.fromEntries([
+            '#licensing-topic', '#licensing-company', '#licensing-email', '#licensing-message',
+            '[data-sitekey]', 'button[type="submit"]', '[role="status"]'
+        ].map(key => [key, document.createElement('input')]));
+        const message = 'Can we use A+B?\n&cc=other@example.com';
+        controls['#licensing-company'].value = 'Test & Co';
+        controls['#licensing-email'].value = 'sender@example.org';
+        controls['#licensing-message'].value = message;
+        controls['[role="status"]'].hidden = true;
+        controls['button[type="submit"]'].disabled = false;
+        form.querySelector = selector => controls[selector];
+        document.querySelector = () => ({
+            querySelector: key => key === '.licensing-form' ? form : null,
+            querySelectorAll: () => [plan]
+        });
+        const events = [];
+        const requests = [];
+        const challenges = [];
+        let leads = 0;
+        const window = runNavigation({
+            document, setTimeout, clearTimeout, AbortSignal,
+            window: {
+                trackEvent: (...args) => events.push(args),
+                trackLicensingLead: () => leads++,
+                ESPectreSite: { directOriginKind: () => 'production' },
+                turnstile: {
+                    render(container, options) {
+                        challenges.push(options);
+                        options.callback('token-' + challenges.length);
+                        return 'widget';
+                    },
+                    remove() {}
+                }
+            },
+            fetch: async (url, options) => {
+                requests.push({ url, options });
+                return respond(requests.length);
+            }
+        });
+        window.initLicensing();
+        const submit = () => form.dispatchEvent(new Event('submit', { cancelable: true }));
+        return {
+            document, window, form, plan, controls, message, events, requests, challenges, submit,
+            get leads() { return leads; }
+        };
+    }
+
+    it('focuses a blank licensing message before requesting a challenge or sending data', () => {
+        const { document, controls, submit, challenges, requests } = licensingForm();
+        const message = controls['#licensing-message'];
+        message.value = '  \n ';
+        assert.equal(submit(), false);
+        assert.equal(document.activeElement, message);
+        assert.equal(controls['[role="status"]'].hidden, false);
+        assert.equal(controls['button[type="submit"]'].disabled, false);
+        assert.equal(challenges.length, 0);
+        assert.equal(requests.length, 0);
+    });
+
+    it('removes a failed Turnstile script and retries verification on the next submission', async () => {
+        const inquiry = licensingForm();
+        const { document, window, controls, submit, requests, message } = inquiry;
+        const turnstile = window.turnstile;
+        delete window.turnstile;
+        document.head = document.createElement('head');
+        submit();
+        const script = document.head.querySelector('script');
+        const checking = controls['[role="status"]'].textContent;
+        assert.equal(new URL(script.src).origin, 'https://challenges.cloudflare.com');
+        assert.equal(controls['button[type="submit"]'].disabled, true);
+        script.remove = () => document.head.replaceChildren();
+        script.onerror();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(document.head.querySelectorAll('script').length, 0);
+        assert.equal(controls['#licensing-message'].value, message);
+        assert.equal(controls['[role="status"]'].hidden, false);
+        assert.notEqual(controls['[role="status"]'].textContent, checking);
+        assert.equal(controls['button[type="submit"]'].disabled, false);
+        assert.equal(requests.length, 0);
+        assert.equal(inquiry.leads, 0);
+
+        submit();
+        const retry = document.head.querySelector('script');
+        assert.equal(retry.src, script.src);
+        assert.equal(requests.length, 0);
+        window.turnstile = turnstile;
+        retry.onload();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(requests.length, 1);
+        assert.equal(JSON.parse(requests[0].options.body).token, 'token-1');
+        assert.equal(inquiry.leads, 1);
+    });
+
+    it('preserves the licensing inquiry without counting a lead when the request fails', async () => {
+        let sending;
+        const inquiry = licensingForm(() => {
+            sending = controls['[role="status"]'].textContent;
+            throw new TypeError('Network unavailable');
+        });
+        const { controls, submit, requests, message } = inquiry;
+        submit();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(requests.length, 1);
+        assert.equal(inquiry.leads, 0);
+        assert.equal(controls['#licensing-message'].value, message);
+        assert.equal(controls['button[type="submit"]'].disabled, false);
+        assert.equal(controls['[role="status"]'].hidden, false);
+        assert.notEqual(controls['[role="status"]'].textContent, sending);
+    });
+
+    it('sends one verified licensing inquiry, preserves failed input, and only counts acceptance', async () => {
+        const inquiry = licensingForm(attempt => Response.json({ accepted: attempt === 2 }, { status: 202 }));
+        const { window, form, plan, controls, message, events, requests, challenges, submit } = inquiry;
+        window.initLicensing();
+        assert.equal(form.hidden, false);
+        plan.dispatchEvent(new Event('click'));
+        form.dispatchEvent(new Event('input'));
+        form.dispatchEvent(new Event('input'));
+        assert.deepEqual(events.map(([name]) => name), ['licensing_plan_select', 'commercial_form_start']);
+        assert.equal(events[0][1].licensing_topic, 'family');
+        assert.equal(events[1].length, 1);
+        assert.equal(submit(), false);
+        assert.equal(submit(), false);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(requests.length, 1);
+        assert.equal(challenges[0].action, 'licensing');
+        assert.equal(requests[0].url, form.action);
+        assert.equal(requests[0].options.method, 'POST');
+        assert.deepEqual(JSON.parse(requests[0].options.body), {
+            email: 'sender@example.org', topic: 'family', message, company: 'Test & Co', token: 'token-1'
+        });
+        assert.equal(inquiry.leads, 0);
+        assert.equal(controls['#licensing-message'].value, message);
+        assert.equal(controls['button[type="submit"]'].disabled, false);
+        submit();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(JSON.parse(requests[1].options.body).token, 'token-2');
+        assert.equal(inquiry.leads, 1);
+        assert.equal(controls['#licensing-message'].value, '');
+        assert.equal(controls['[role="status"]'].hidden, false);
+        window.ESPectreSite.directOriginKind = () => 'loopback';
+        form.hidden = true;
+        window.initLicensing();
+        assert.equal(controls['button[type="submit"]'].disabled, true);
+    });
+
     it('keeps focus and the displayed example aligned when switching code tabs', () => {
         const document = navigationDocument();
         const panels = ['cpp', 'python', 'shell'].map(id => ({ id }));

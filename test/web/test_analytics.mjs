@@ -577,7 +577,76 @@ describe('analytics route metadata', () => {
     });
 });
 
+const events = (window, name) => (window.dataLayer || []).filter((row) => row[0] === 'event' && row[1] === name);
+const preferences = (analytics, campaigns) => ({ version: 2, analytics, campaigns, updatedAt: Date.now() });
+
 describe('analytics automatic events', () => {
+    it('limits licensing analytics to predefined topics and measures email actions separately', async () => {
+        const { api, listeners, window } = analyticsContext({ path: '/licensing/' });
+        await listeners.get('DOMContentLoaded')();
+        const click = selector => listeners.get('click')({
+            target: { closest: key => key === selector ? {} : null }
+        });
+        window.trackLicensingLead();
+        assert.equal(window.dataLayer, undefined);
+        api.enableAnalytics();
+        const privateData = { email: 'visitor@example.org', company: 'Private company', message: 'A project idea' };
+        for (const [name, topic, expected] of [
+            ['licensing_cta_click', 'feasibility', 'feasibility'],
+            ['licensing_plan_select', 'startup', 'startup'],
+            ['licensing_plan_select', 'arbitrary text', 'unknown']
+        ]) {
+            assert.equal(api.trackEvent(name, { ...privateData, licensing_topic: topic }), true);
+            const params = window.dataLayer.at(-1)[2];
+            assert.equal(params.licensing_topic, expected);
+            assert.ok(!('company' in params || 'message' in params));
+        }
+        assert.equal(api.trackEvent('commercial_form_start', privateData), true);
+        const before = window.dataLayer.length;
+        click('select#licensing-topic');
+        assert.equal(window.dataLayer.length, before);
+        window.trackLicensingLead();
+        assert.equal(window.dataLayer.length, before + 1);
+        assert.equal(window.dataLayer.at(-1)[1], 'generate_lead');
+        assert.equal(events(window, 'conversion').length, 0);
+        assert.equal(api.trackEvent('generate_lead', privateData), true);
+        for (const value of Object.values(privateData)) assert.ok(!JSON.stringify(window.dataLayer).includes(value));
+    });
+
+    it('can count an accepted inquiry with only campaign consent', () => {
+        const { api, window } = analyticsContext({ preferences: preferences(false, true) });
+        api.initializeConsentControls();
+        window.trackLicensingLead();
+        assert.equal(events(window, 'generate_lead').length, 0);
+        assert.equal(events(window, 'conversion').length, 1);
+        assert.equal(events(window, 'conversion')[0][2].send_to, api.conversions.generate_lead);
+    });
+
+    it('sends direct email clicks and accepted inquiries to distinct Ads actions exactly once', async () => {
+        const { api, listeners, window } = analyticsContext({
+            path: '/licensing/', preferences: preferences(true, true)
+        });
+        await listeners.get('DOMContentLoaded')();
+        const link = {
+            dataset: { analyticsContact: 'commercial' },
+            getAttribute: () => 'mailto:sales@example.org?subject=private'
+        };
+        const destinations = () => Array.from(events(window, 'conversion'), row => row[2].send_to);
+        const { click_commercial_contact: email, generate_lead: form, sdk_download: sdk } = api.conversions;
+        assert.equal(new Set([email, form, sdk]).size, 3);
+        listeners.get('click')({
+            target: { closest: selector => selector === 'a[href]' ? link : null }
+        });
+        assert.deepEqual(destinations(), [email]);
+        assert.equal(events(window, 'generate_lead').length, 0);
+        window.trackLicensingLead();
+        assert.deepEqual(destinations(), [email, form]);
+        assert.equal(events(window, 'click_commercial_contact').length, 1);
+        assert.equal(events(window, 'generate_lead').length, 1);
+        assert.equal(events(window, 'generate_lead')[0][2].send_to, api.gaId);
+        assert.doesNotMatch(JSON.stringify(window.dataLayer), /sales@example|private/);
+    });
+
     it('records the commercial contact action only with consent and without email data', async () => {
         const fragment = read('docs/web/content/licensing.html');
         const anchor = fragment.match(/<a\b[^>]*\bdata-analytics-contact="commercial"[^>]*>/)?.[0];
@@ -678,8 +747,7 @@ describe('analytics automatic events', () => {
 
 
 describe('campaign consent and conversion boundaries', () => {
-    const events = (window, name) => (window.dataLayer || []).filter((row) => row[0] === 'event' && row[1] === name);
-    const preferences = (analytics, campaigns) => ({ version: 2, analytics, campaigns, updatedAt: Date.now() });
+
 
     it('offers independent unchecked preferences and does not load tags before a choice', () => {
         const { api, controls, appendedScripts, window } = analyticsContext();

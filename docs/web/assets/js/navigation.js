@@ -32,6 +32,8 @@
         const link = event.target.closest('a[href]');
         if (!link || link.classList?.contains('js-cookie-settings') || (link.target && link.target !== '_self')) return;
         const href = link.getAttribute('href');
+        // Keep the selected topic and unsent draft when jumping within the static licensing page.
+        if (href.startsWith('#') && document.documentElement.dataset.spaRoute === 'licensing') return;
         let target = window.ESPectreRoutes?.staticTargetForHref(href, window.location.href);
         let directTarget = '';
         if (!target) {
@@ -695,6 +697,141 @@
         });
     }
 
+    async function licensingToken(container) {
+        if (!window.turnstile) {
+            await new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                const timer = setTimeout(() => script.onerror(), 15000);
+                script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+                script.onload = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+                script.onerror = () => {
+                    clearTimeout(timer);
+                    script.remove();
+                    reject(new Error('Turnstile unavailable'));
+                };
+                document.head.append(script);
+            });
+        }
+        let widget;
+        let timer;
+        try {
+            return await new Promise((resolve, reject) => {
+                timer = setTimeout(reject, 120000);
+                widget = window.turnstile.render(container, {
+                    sitekey: container.dataset.sitekey,
+                    action: 'licensing',
+                    size: container.clientWidth < 300 ? 'compact' : 'flexible',
+                    appearance: 'interaction-only',
+                    retry: 'never',
+                    callback: resolve,
+                    'error-callback': reject,
+                    'expired-callback': reject,
+                    'timeout-callback': reject
+                });
+            });
+        } finally {
+            clearTimeout(timer);
+            if (widget !== undefined) window.turnstile.remove(widget);
+        }
+    }
+
+    function initLicensing(root = document) {
+        const page = root.querySelector('.licensing-page');
+        const form = page?.querySelector('.licensing-form');
+        if (!form || !form.hidden) return;
+        const topic = form.querySelector('#licensing-topic');
+        const email = form.querySelector('#licensing-email');
+        const company = form.querySelector('#licensing-company');
+        const message = form.querySelector('#licensing-message');
+        const submit = form.querySelector('button[type="submit"]');
+        const status = form.querySelector('[role="status"]');
+        const challenge = form.querySelector('[data-sitekey]');
+        const production = window.ESPectreSite?.directOriginKind(window.location) === 'production';
+
+        function report(text) {
+            status.hidden = false;
+            status.textContent = text;
+        }
+
+        function trackSelection() {
+            const plan = ['startup', 'product', 'family', 'enterprise'].includes(topic.value);
+            window.trackEvent?.(plan ? 'licensing_plan_select' : 'licensing_cta_click', {
+                licensing_topic: topic.value
+            });
+        }
+
+        page.querySelectorAll('[data-licensing-topic]').forEach(link => {
+            link.addEventListener('click', event => {
+                if (topic.disabled || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                topic.value = link.dataset.licensingTopic;
+                trackSelection();
+            });
+        });
+        form.addEventListener('input', () => window.trackEvent?.('commercial_form_start'), { once: true });
+        topic.addEventListener('change', trackSelection);
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (!production || submit.disabled) return;
+            if (!message.value.trim()) {
+                report('Please enter a message.');
+                message.focus();
+                return;
+            }
+            const fields = [topic, email, company, message, submit];
+            fields.forEach(field => { field.disabled = true; });
+            let accepted = false;
+            let sending = false;
+            try {
+                report('Checking for spam…');
+                const token = await licensingToken(challenge);
+                if (!form.isConnected) return;
+                report('Sending your message…');
+                sending = true;
+                const response = await fetch(form.action, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'omit',
+                    referrerPolicy: 'no-referrer',
+                    redirect: 'error',
+                    signal: AbortSignal.timeout(20000),
+                    body: JSON.stringify({
+                        topic: topic.value, email: email.value.trim(), company: company.value.trim(),
+                        message: message.value.trim(), token
+                    })
+                });
+                accepted = response.status === 202 && (await response.json()).accepted === true;
+                if (!accepted) {
+                    const errors = {
+                        400: 'Please check your email address and message, then try again.',
+                        403: 'Spam verification failed. Please try again or email Mercurius directly.',
+                        429: 'Too many attempts. Please wait a minute and try again.'
+                    };
+                    report(errors[response.status] || 'Unable to send. Please try again or email Mercurius directly.');
+                }
+            } catch {
+                report(sending
+                    ? 'We couldn’t confirm your submission. You can also email Mercurius directly.'
+                    : 'Spam verification is unavailable. Please try again or email Mercurius directly.');
+            } finally {
+                fields.forEach(field => { field.disabled = false; });
+            }
+            if (accepted) {
+                form.reset();
+                report('Thank you. Your message has been sent to Mercurius.');
+                window.trackLicensingLead?.();
+            }
+        });
+        if (!production) {
+            submit.disabled = true;
+            report('Preview only. Send messages from espectre.dev.');
+        }
+        form.hidden = false;
+    }
+
+    window.initLicensing = initLicensing;
     window.initPageTocs = initPageTocs;
     window.initPagePaths = initPagePaths;
     window.initSdkDownloadVersions = initSdkDownloadVersions;
@@ -727,6 +864,7 @@
         initPagePaths();
         initSdkDownloadVersions();
         initPublishedReleaseTags();
+        initLicensing();
         initCodeTabs();
         initApiReferenceBrowsers();
         const toggle = document.querySelector('.nav-toggle');

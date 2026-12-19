@@ -90,7 +90,7 @@ def render_consent_banner() -> str:
       <label for="consent-analytics"><input type="checkbox" id="consent-analytics" class="js-consent-analytics" aria-describedby="consent-analytics-help"> Website statistics</label>
       <p id="consent-analytics-help">Allow Google Analytics to measure pages visited and product interactions, so we can improve the site and tools.</p>
       <label for="consent-campaigns"><input type="checkbox" id="consent-campaigns" class="js-consent-campaigns" aria-describedby="consent-campaigns-help"> Campaign measurement</label>
-      <p id="consent-campaigns-help">Allow advertising cookies and share ad-click identifiers and contact or SDK link selections with Google Ads to measure campaign results.</p>
+      <p id="consent-campaigns-help">Allow advertising cookies and share ad-click IDs with Google Ads. Ads measures clicks on commercial email and SDK download links, plus accepted licensing form submissions. Form contents stay out of Ads.</p>
     </fieldset>
     <p>You can use every page and tool with both options off. Change your choice anytime through Cookie settings.</p>
     <button type="button" class="btn-secondary btn-sm js-consent-save">Save preferences</button>

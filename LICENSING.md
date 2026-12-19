@@ -16,7 +16,7 @@ Separate, independent applications do not become covered by GPLv3 merely because
 
 To distribute an eligible integration under proprietary terms without GPLv3's copyleft obligations, you must purchase a separate commercial license before distribution. The signed agreement defines the covered material, permitted uses, and fees.
 
-Commercial licenses are sold through [Mercurius Platform](https://mercuriusplatform.com/). For commercial licensing inquiries, contact <info@mercuriusplatform.com>.
+Commercial licenses are sold through [Mercurius Platform](https://mercuriusplatform.com/). For commercial licensing inquiries, use the [licensing form](https://espectre.dev/licensing/#licensing-contact-title) or email <info@mercuriusplatform.com>.
 
 ## Integration services
 
