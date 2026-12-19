@@ -103,8 +103,6 @@ pio device monitor</code></pre>
   <p>If the board stays connected but sensing never becomes ready, run <code>Diagnostics</code> with ESPectre 3.2.3 or later.</p>
   <p>In the Arduino IDE, open <strong>File &gt; Examples &gt; ESPectre &gt; Diagnostics</strong>. Set the network in the sketch's own <code>arduino_secrets.h</code>, upload it, and open Serial Monitor at 115200 baud.</p>
   <p>In a copy of your PlatformIO project, replace the contents of <code>src/main.cpp</code> with <a href="https://github.com/francescopace/espectre-arduino/blob/main/examples/Diagnostics/Diagnostics.ino" target="_blank" rel="noopener"><code>Diagnostics.ino</code></a>. Add <code>#include &lt;Arduino.h&gt;</code> at the top and keep your configured <code>src/arduino_secrets.h</code>.</p>
-  <p>If the PlatformIO Registry still offers an older version, replace the <code>lib_deps</code> line in <code>platformio.ini</code> to install the release directly.</p>
-  <pre class="code"><code>lib_deps = https://github.com/francescopace/espectre-arduino.git#3.2.3</code></pre>
   <p>Run <code>pio run -t upload</code> and <code>pio device monitor</code> in PlatformIO. Wait for a few one-second reports.</p>
   <ul class="checklist">
     <li>If <code>generator_pps</code> is positive but <code>callback_pps</code> stays at zero, check that the destination replies.</li>
@@ -138,7 +136,7 @@ pio device monitor</code></pre>
 
   <h3 id="arduino-platformio-builds" class="subheading">PlatformIO builds</h3>
   <p>With <code>framework = arduino</code>, <code>MotionDetection</code> and <code>Diagnostics</code> compiled and linked for all six chips. All 12 builds fit their default app partitions. See the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/arduino/README.md#platformio-builds" target="_blank" rel="noopener">board IDs and firmware sizes</a>.</p>
-  <p>We built the <a href="https://github.com/francescopace/espectre-arduino/tree/3.2.3" target="_blank" rel="noopener">ESPectre 3.2.3 Arduino release</a> locally with PlatformIO Core 6.2.0, Espressif 32 9.0.0, and Arduino-ESP32 4.0.0. These checks did not cover registry installation or execution on hardware.</p>
+  <p>We installed ESPectre 3.2.3 from the <a href="https://registry.platformio.org/libraries/francescopace/ESPectre" target="_blank" rel="noopener">PlatformIO Registry</a> and built both examples with PlatformIO Core 6.2.0, Espressif 32 9.0.0, and Arduino-ESP32 4.0.0. We did not run the examples on hardware.</p>
 
   <h2 id="arduino-limits">Current limits</h2>
   <ul class="checklist">

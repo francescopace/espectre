@@ -1,4 +1,4 @@
-[![Arduino Library Manager](https://www.ardu-badge.com/badge/ESPectre.svg)](https://www.ardu-badge.com/ESPectre)
+[![Arduino Library Manager](https://www.ardu-badge.com/badge/ESPectre.svg)](https://docs.arduino.cc/libraries/espectre/)
 
 # ESPectre Arduino library
 
@@ -97,8 +97,6 @@ If the board connects but keeps waiting for CSI, run `Diagnostics` with ESPectre
 
 - **Arduino IDE** — Open **File > Examples > ESPectre > Diagnostics**. Set the network in this sketch's own `arduino_secrets.h`, upload it, and open Serial Monitor at 115200 baud.
 - **PlatformIO** — In a copy of the project, replace the contents of `src/main.cpp` with [`Diagnostics.ino`](examples/Diagnostics/Diagnostics.ino). Add `#include <Arduino.h>` at the top and keep your configured `src/arduino_secrets.h`. Use the same [upload and monitor commands](#platformio).
-
-If the PlatformIO Registry still offers an older version, set `lib_deps = https://github.com/francescopace/espectre-arduino.git#3.2.3` in `platformio.ini` to install the release directly.
 
 The sketch reads `sensor.runtime().diagnostics_sample()` once per second and calls `diagnostics()` for cumulative counters. Allow a few reports for rates to settle.
 
@@ -204,7 +202,7 @@ Both general-purpose sketches used the least space on ESP32-S2 with core 3.3.13 
 
 ### PlatformIO builds
 
-On 2026-12-19, `MotionDetection` and `Diagnostics` compiled and linked for all six chips with `framework = arduino`, PlatformIO Core 6.2.0, Espressif 32 9.0.0, and Arduino-ESP32 4.0.0. We built both examples locally from the [ESPectre 3.2.3 Arduino release](https://github.com/francescopace/espectre-arduino/tree/3.2.3). These checks did not cover installation from the PlatformIO Registry or execution on hardware. CI uses Arduino CLI.
+On 2026-12-20, we installed ESPectre 3.2.3 from the [PlatformIO Registry](https://registry.platformio.org/libraries/francescopace/ESPectre) with `lib_deps = francescopace/ESPectre`. `MotionDetection` and `Diagnostics` compiled and linked for all six chips with `framework = arduino`, PlatformIO Core 6.2.0, Espressif 32 9.0.0, and Arduino-ESP32 4.0.0. We did not run the examples on hardware. CI uses Arduino CLI.
 
 The table gives the default app partition size and the size of each `firmware.bin` in bytes. Both examples fit on every board. `Diagnostics` on ESP32-C5 left the least space, with 71,648 bytes free.
 
@@ -215,7 +213,7 @@ The table gives the default app partition size and the size of each `firmware.bi
 | ESP32-S3 | `esp32-s3-devkitc-1` | 3,342,336 | 1,043,552 | 1,045,600 |
 | ESP32-C3 | `esp32-c3-devkitm-1` | 1,310,720 | 1,161,216 | 1,163,840 |
 | ESP32-C5 | `esp32-c5-devkitc-1` | 1,310,720 | 1,236,464 | 1,239,072 |
-| ESP32-C6 | `esp32-c6-devkitm-1` | 1,310,720 | 1,200,000 | 1,202,624 |
+| ESP32-C6 | `esp32-c6-devkitm-1` | 1,310,720 | 1,200,000 | 1,202,608 |
 
 ## Other ways to install
 

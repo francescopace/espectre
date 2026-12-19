@@ -1,5 +1,6 @@
 [![ESP-IDF component](https://img.shields.io/badge/ESP--IDF-component-E7352C?logo=espressif)](https://components.espressif.com/components/francescopace/espectre)
-[![Arduino library](https://img.shields.io/badge/Arduino-library-00878F?logo=arduino)](https://www.ardu-badge.com/ESPectre)
+[![Arduino library](https://img.shields.io/badge/Arduino-library-00878F?logo=arduino)](https://docs.arduino.cc/libraries/espectre/)
+[![PlatformIO library](https://img.shields.io/badge/PlatformIO-library-F5822A?logo=platformio)](https://registry.platformio.org/libraries/francescopace/ESPectre)
 [![C++ coverage](https://badgen.net/https/github.com/francescopace/espectre/releases/download/snapshot/coverage-cpp-runtime.json?cache=300)](https://github.com/francescopace/espectre/actions/workflows/ci.yml?query=branch%3Amain)
 [![Python coverage](https://badgen.net/https/github.com/francescopace/espectre/releases/download/snapshot/coverage-python.json?cache=300)](https://github.com/francescopace/espectre/actions/workflows/ci.yml?query=branch%3Amain)
 [![Web coverage](https://badgen.net/https/github.com/francescopace/espectre/releases/download/snapshot/coverage-web.json?cache=300)](https://github.com/francescopace/espectre/actions/workflows/ci.yml?query=branch%3Amain)
@@ -35,6 +36,8 @@ ESPectre detects changes in the radio environment. It does not identify people, 
 | **ESPHome** | Home Assistant users who want native entities, ESPHome provisioning, and Device Builder updates | [ESPHome frontend](src/cpp/frontend/esphome/README.md) |
 | **Matter** | Matter controllers with occupancy-sensor support; tested with Google Home, Apple Home, and Home Assistant | [Matter frontend](src/cpp/frontend/matter/README.md) |
 | **Micro-ESPectre** | Lightweight sensing in MicroPython with local, read-only Direct HTTP monitoring | [Micro-ESPectre README](src/python/micro_espectre/README.md) |
+
+**Building your own firmware?** Use the [Arduino library](https://espectre.dev/guides/arduino/) or the [C++ SDK for ESP-IDF](https://espectre.dev/sdk/). Both support [PlatformIO](https://espectre.dev/sdk/#docs-platformio-title).
 
 ## Quick start
 
