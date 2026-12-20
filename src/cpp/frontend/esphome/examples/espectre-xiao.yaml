@@ -1,4 +1,4 @@
-# Seeed Studio XIAO motion sensor for Home Assistant using ESPHome's built-in ESPectre component.
+# Seeed Studio XIAO motion sensor using ESPHome's built-in ESPectre component.
 # Copy this file into ESPHome Device Builder and choose your XIAO model below.
 # In secrets.yaml, set wifi_ssid, wifi_password, and xiao_api_key.
 # Use a unique base64-encoded 32-byte key for each device (openssl rand -base64 32).
@@ -24,6 +24,8 @@ wifi:
   password: !secret wifi_password
 
 api:
+  # Keep sensing while Home Assistant is offline or no API client is connected.
+  reboot_timeout: 0s
   encryption:
     key: !secret xiao_api_key
 
