@@ -41,6 +41,7 @@ espectre:
   id: espectre_csi
   movement_sensor:
     id: espectre_movement_score
+    name: "Movement Score"
     on_value:
       then:
         - lambda: |-
@@ -54,15 +55,19 @@ espectre:
             if (count < capacity) count++;
   motion_sensor:
     id: espectre_motion_detected
+    name: "Motion Detected"
   detector_select:
     id: espectre_detection_profile
     name: "Detection Profile"
   threshold_number:
     id: espectre_threshold
+    name: "Threshold"
   calibration_active_sensor:
     id: espectre_calibration_active
+    name: "Calibration Active"
   recalibrate_button:
     id: espectre_recalibrate
+    name: "Recalibrate"
 
 interval:
   - interval: 1s
