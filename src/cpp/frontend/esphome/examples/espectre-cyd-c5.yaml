@@ -1,11 +1,12 @@
 # ESPectre - NM-CYD-C5 (ESP32-C5 Cheap Yellow Display)
-# Extends the base ESP32-C5 config with a local 320x240 touch display.
+# Standalone configuration for ESPHome 2026.11.0 or later.
+# For installation and optional Direct HTTP, see NM-CYD-C5/USAGE-NM-CYD-C5.md.
 #
 # Board: NM-CYD-C5 (ESP32-C5-WROOM-1, 16MB Flash / 8MB PSRAM)
-# https://github.com/RockBase-iot/NM-CYD-C5
+# https://github.com/RockBase-lab/NM-CYD-C5
 #
 # Display notes: NM-CYD-C5/DISPLAY-NM-CYD-C5.md
-# Contributed by: @RockBase-iot (https://github.com/RockBase-iot)
+# Contributed by: @RockBase-iot
 #
 # On-screen features:
 # - Scrolling Movement score curve with adaptive Threshold line
@@ -19,11 +20,47 @@
 # - SD:    CS=GPIO10 (unused here, shares the same SPI bus)
 # - RGB:   WS2812 on GPIO27 (unused here)
 
-substitutions:
-  example_config: espectre-cyd-c5.yaml
+esphome:
+  name: espectre
+  friendly_name: ESPectre
+  min_version: 2026.11.0
+  # Keep the hostname unique when installing on multiple devices.
+  name_add_mac_suffix: true
 
-packages:
-  base: !include espectre-c5.yaml
+esp32:
+  variant: ESP32C5
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+# WiFi with fallback AP for provisioning
+wifi:
+  power_save_mode: none  # Keep the radio awake for CSI measurements.
+  ap:
+    ssid: "ESPectre Fallback"
+
+captive_portal:
+
+# Improv provisioning via USB
+improv_serial:
+
+# Logging
+logger:
+  level: INFO
+  #hardware_uart: UART0  # Uncomment for boards with external USB-UART bridges (CH340, CP2102, etc.)
+
+# Keep the touchscreen running even when Home Assistant is offline or absent.
+api:
+  reboot_timeout: 0s
+
+# OTA updates
+ota:
+  - platform: esphome
+
+text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: WiFi BSSID
 
 # Store one point per published score, including repeats. The display and
 # touchscreen share the SPI bus, so only the interval below redraws the graph.
@@ -37,35 +74,40 @@ globals:
     type: int
     initial_value: '0'
 
+# ESPHome's built-in ESPectre component handles sensing and local controls.
 espectre:
   id: espectre_csi
-  movement_sensor:
-    id: espectre_movement_score
-    name: "Movement Score"
-    on_value:
-      then:
-        - lambda: |-
-            if (!std::isfinite(x)) return;
-            auto &hist = id(movement_history);
-            int &head = id(movement_head);
-            int &count = id(movement_count);
-            const int capacity = hist.size();
-            hist[head] = x;
-            head = (head + 1) % capacity;
-            if (count < capacity) count++;
-  motion_sensor:
-    id: espectre_motion_detected
-    name: "Motion Detected"
-  detector_select:
-    id: espectre_detection_profile
-    name: "Detection Profile"
-  threshold_number:
-    id: espectre_threshold
-    name: "Threshold"
-  calibration_active_sensor:
-    id: espectre_calibration_active
-    name: "Calibration Active"
-  recalibrate_button:
+  detection_algorithm: lightweight
+  traffic_generator_mode: ping
+  evaluation_interval: 250ms
+
+select:
+  - platform: espectre
+    detection_algorithm:
+      id: espectre_detection_profile
+      name: "Detection Profile"
+    traffic_generator_mode:
+      name: "CSI Traffic Source"
+    csi_sample_spacing:
+      name: "CSI Packet Spacing"
+
+number:
+  - platform: espectre
+    threshold:
+      id: espectre_threshold
+      name: "Threshold"
+    motion_on_hits:
+      name: "Motion On Hits"
+    motion_off_hits:
+      name: "Motion Off Hits"
+
+switch:
+  - platform: espectre
+    sensing:
+      name: "Sensing Enabled"
+
+button:
+  - platform: espectre
     id: espectre_recalibrate
     name: "Recalibrate"
 
@@ -75,6 +117,22 @@ interval:
       - component.update: cyd_display
 
 sensor:
+  - platform: espectre
+    movement:
+      id: espectre_movement_score
+      name: "Movement Score"
+      accuracy_decimals: 2
+      on_value:
+        then:
+          - lambda: |-
+              if (!std::isfinite(x)) return;
+              auto &hist = id(movement_history);
+              int &head = id(movement_head);
+              int &count = id(movement_count);
+              const int capacity = hist.size();
+              hist[head] = x;
+              head = (head + 1) % capacity;
+              if (count < capacity) count++;
   - platform: wifi_signal
     name: "WiFi Signal"
     id: wifi_rssi
@@ -238,6 +296,13 @@ touchscreen:
       mirror_y: false
 
 binary_sensor:
+  - platform: espectre
+    motion:
+      id: espectre_motion_detected
+      name: "Motion Detected"
+    calibrating:
+      id: espectre_calibration_active
+      name: "Calibration Active"
   - platform: touchscreen
     touchscreen_id: cyd_touch
     id: btn_thr_minus

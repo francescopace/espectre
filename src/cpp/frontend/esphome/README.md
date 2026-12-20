@@ -15,7 +15,7 @@ After flashing, configure Wi-Fi with one of these provisioning paths:
 | USB | Use Improv Serial with `./espectre provision --ssid MyNetwork` or any Improv Serial-compatible web flasher, such as the [ESPectre web flasher](https://espectre.dev/tools/flash/) |
 | Captive portal | Connect to the `ESPectre Fallback` network and finish setup in the browser |
 
-The examples keep the SSID, password, and BSSID out of YAML. After provisioning, Improv Serial returns a link to Device settings.
+The default chip examples keep the SSID, password, and BSSID out of YAML. After provisioning, Improv Serial returns a link to Device settings on those images.
 
 On ESP32-S2, Improv Serial uses the ESPHome logger's USB CDC console by default. The external component requires ESPHome 2026.12.0b4 or later for this configuration because earlier versions can truncate Improv replies. For a board connected through a USB-to-UART bridge, set `logger.hardware_uart` to `UART0`. UART provisioning has no additional version requirement.
 
@@ -230,6 +230,8 @@ Since ESPHome 2026.10, `espectre` is also built into ESPHome, so a YAML needs no
 
 For a Seeed Studio XIAO ESP32-C3, C5, C6, or S3, start with the [XIAO example](examples/espectre-xiao.yaml). Set `xiao_board` to your model and add your Wi-Fi credentials and API encryption key to `secrets.yaml`. In Home Assistant, you can check motion, calibration status, and movement score, adjust the threshold, and recalibrate the sensor.
 
+For the RockBase NM-CYD-C5 touchscreen, import the [standalone example](examples/espectre-cyd-c5.yaml) into ESPHome 2026.11.0 or later. The graph, touch controls, and Home Assistant work with Direct HTTP off. The [NM-CYD-C5 guide](examples/NM-CYD-C5/USAGE-NM-CYD-C5.md) covers USB installation, Wi-Fi setup, and the optional Direct add-on.
+
 Add `espectre_direct` to an ESPHome configuration with Wi-Fi to use the [browser tools](https://espectre.dev/tools/) and CLI with built-in sensing. Leave `espectre` out of `external_components` so ESPHome keeps its built-in component.
 
 ```yaml
@@ -321,7 +323,7 @@ In the built-in component, `segmentation_window_size_ms` becomes `window_size`, 
 
 ### As an ESPHome external component
 
-Each maintained chip has one example configuration. By default it includes `espectre-source-github.yaml`, which resolves the component from GitHub:
+Each chip's default example includes `espectre-source-github.yaml` to load the external component from GitHub.
 
 ```yaml
 external_components:

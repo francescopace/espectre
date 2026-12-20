@@ -1,21 +1,20 @@
-# NM-CYD-C5 display solution (ESPectre × Cheap Yellow Display C5)
+# NM-CYD-C5 display and touch controls
 
-> Goal: bring [NM-CYD-C5](https://github.com/RockBase-iot/NM-CYD-C5) (the ESP32-C5 version of the "Cheap Yellow Display", 320×240 ST7789 + XPT2046 resistive touch) into ESPectre, and show a live Movement-score curve with the Movement Threshold line on the local display — with on-screen threshold adjustment and one-tap calibration.
+The [NM-CYD-C5](https://github.com/RockBase-lab/NM-CYD-C5) pairs an ESP32-C5 with a 320×240 ST7789 display and XPT2046 resistive touch panel. The [standalone configuration](../espectre-cyd-c5.yaml) uses ESPHome's built-in ESPectre component. See the [usage guide](USAGE-NM-CYD-C5.md) for installation, Wi-Fi setup, and optional Direct HTTP.
 
-## 1. What the ESPectre component exposes
+## 1. ESPHome entities
 
-The ESPHome component (`src/cpp/frontend/esphome/components/espectre/`) auto-creates its core entities with defaults; the example only needs to give them IDs. The ones used by the display and touch buttons:
+The YAML declares each entity on its ESPHome platform. The display and touch controls use the IDs below. Each entity also has a name so Home Assistant can use it. The three touch zones remain internal to the device.
 
-| # | Data / State | Entity | Update cadence |
-|---|---|---|---|
-| 1 | **Movement score** (detector metric) | `movement_sensor` (sensor) | Every `evaluation_interval_ms` (default 250 ms → 4 Hz) |
-| 2 | **Motion state** (IDLE / MOTION, with on/off hit hysteresis) | `motion_sensor` (binary_sensor) | On state change |
-| 3 | **Movement Threshold** (normalized, 0.0–1.0, step 0.01; auto-selected at startup, runtime-adjustable) | `threshold_number` (number) | On calibration complete / manual change |
-| 4 | **Calibration state** | `calibration_active_sensor` (binary_sensor) | On trigger / completion |
-| 5 | **Recalibrate trigger** | `recalibrate_button` (button) | On press |
-| 6 | **Active detection profile** | `detector_select` (select) | At startup and when the profile changes |
-
-**Conclusion**: these entities cover everything needed for the requested features — **curve (1) + threshold line (3) + threshold adjustment (3) + calibration (4/5)**. The full loop is possible without touching C++ component code.
+| Entity | ESPHome platform and key | YAML ID |
+|---|---|---|
+| Movement Score | `sensor` → `movement` | `espectre_movement_score` |
+| Motion Detected | `binary_sensor` → `motion` | `espectre_motion_detected` |
+| Threshold | `number` → `threshold` | `espectre_threshold` |
+| Calibration Active | `binary_sensor` → `calibrating` | `espectre_calibration_active` |
+| Recalibrate | `button` → `espectre` | `espectre_recalibrate` |
+| Detection Profile | `select` → `detection_algorithm` | `espectre_detection_profile` |
+| WiFi Signal | `sensor` → `wifi_signal` | `wifi_rssi` |
 
 ## 2. NM-CYD-C5 hardware notes (port mapping)
 
@@ -27,29 +26,27 @@ The ESPHome component (`src/cpp/frontend/esphome/components/espectre/`) auto-cre
 | Touch XPT2046 | CS=GPIO1, IRQ not wired | ESPHome `touchscreen: xpt2046`, polled mode; calibration X:185–3700 / Y:250–3800 (from the factory demo) |
 | SD card | CS=GPIO10 | Unused here (shares the SPI bus) |
 | WS2812 RGB LED | GPIO27 | Optional: motion indicator |
-| MCU | ESP32-C5-WROOM-1 (16MB Flash / 8MB PSRAM), 240 MHz | Reuses the base `espectre-c5.yaml` `esp-idf` setup |
-
-The approach mirrors `examples/espectre-s3-touch-lcd.yaml` (Waveshare S3 1.47" display): **add one example YAML, no component code changes**.
+| MCU | ESP32-C5-WROOM-1 (16 MB flash, 8 MB PSRAM), 240 MHz | ESPHome with the ESP-IDF framework |
 
 ## 3. Screen layout (320×240 landscape)
 
 ```
 ┌──────────────────────────────────────────────┐  y=0
-│ 192.168.1.100   ●MOTION / ●IDLE / CAL…  algo  │  header 0–26
+│ 192.168.1.100   MOTION           lightweight │  header 0–26
 ├──────────────────────────────────────────────┤
-│ 0.5┐                              mv:0.32    │
+│ 0.5┐                                         │
 │    │      ╭─╮        ← Movement curve (cyan)  │
 │    │     ╱   ╲╭─╮      over-threshold in red  │
 │ thr├─ ─ ─ ─ ─ ─ ─ ─ ─  ← Threshold dash (yellow)│
-│ 0.0└──────────────────────────  thr:0.25     │
+│ 0.0└──────────────────────────               │
 ├──────────────────────────────────────────────┤  y=156
-│  Mv 0.32   Thr 0.25   CAL/OK   RSSI -55dBm   │  values 156–186
+│  0.32 mv   0.25 thr                 -55dBm   │  values 156–186
 ├────────────┬──────────────────┬──────────────┤
-│  THR −0.05 │    ⟳ CALIBRATE   │   THR +0.05  │  touch buttons 190–240
+│  THR -0.05 │    CALIBRATE     │   THR +0.05  │  touch buttons 190–236
 └────────────┴──────────────────┴──────────────┘  y=240
 ```
 
-- **Graph area** (y 28–154): a 272-point ring buffer, one point per published Movement value (~4 points/s at the default 250 ms evaluation interval, one screen ≈ 68 s of history); Y axis auto-scales to `max(2×threshold, history peak, 0.5)`; the threshold is drawn as a yellow dashed line; curve segments above threshold are red, others cyan.
+- The **graph** stores each finite movement score, including repeated values. With `evaluation_interval: 250ms`, the 272-point buffer holds about 68 seconds of history. The vertical scale leaves 5% headroom above the largest of 0.5, twice the threshold, and the recorded peak. The dashed yellow line marks the threshold. Segments above it are red, and the rest are cyan.
 - **Header** shows the IP address while connected ("NO WIFI" otherwise) and the current state (red MOTION, green IDLE, yellow BOOT, or blue CALIBRATING). The active profile (`lightweight` or `high_accuracy`) appears on the right when the selector has a value. Changes appear on the next one-second refresh.
 - **Values row**: current Movement, Threshold (large font), WiFi RSSI.
 - **Buttons row**: three touch zones (touchscreen binary_sensor), see §4.
@@ -58,19 +55,15 @@ The approach mirrors `examples/espectre-s3-touch-lcd.yaml` (Waveshare S3 1.47" d
 
 | Touch button | Action |
 |---|---|
-| `THR −0.05` | `threshold_number` call −0.05, takes effect immediately (clamped 0.0–1.0) |
-| `THR +0.05` | same, +0.05 |
-| `⟳ CALIBRATE` | `button.press` on `recalibrate_button` → recalibration (about 10 s of valid input; keep the room still). `calibration_active_sensor` turns on during calibration and off when done |
+| `THR -0.05` | Lower `espectre_threshold` by 0.05, down to 0. |
+| `THR +0.05` | Raise `espectre_threshold` by 0.05, up to 1. |
+| `CALIBRATE` | Press `espectre_recalibrate`. The button shows `...WAIT...` while `espectre_calibration_active` is on. |
 
-Refresh: the display uses `update_interval: never`, and one 1-second `interval` on the main loop redraws everything. ESPectre entity callbacks can run on other tasks, so **none of them may call `component.update` on the display**: that would collide with the touchscreen's SPI polling on the same bus and reboot the device with `spi_master: Cannot acquire bus when a polling transaction is in progress`. The graph skips duplicate points, so the fixed rate loses nothing; button presses show up on the next redraw.
+## 5. Display refresh and the shared SPI bus
 
-## 5. Deliverables
+The display uses `update_interval: never`. A one-second `interval` calls `component.update` on `cyd_display` from the main loop. Touch adjustments appear on the next redraw.
 
-| File | Description |
-|---|---|
-| `src/cpp/frontend/esphome/examples/espectre-cyd-c5.yaml` | Complete NM-CYD-C5 config (extends `espectre-c5.yaml`, with display + touch + buttons) |
-| [Display design](DISPLAY-NM-CYD-C5.md) | This design document |
-| [Usage guide](USAGE-NM-CYD-C5.md) | Usage guide |
+Keep display writes out of sensor callbacks. The movement callback only updates the history buffer. Drawing during touch polling can trigger an `spi_master: Cannot acquire bus when a polling transaction is in progress` assertion and restart the device.
 
 ## 6. Optional future extensions (require component changes)
 

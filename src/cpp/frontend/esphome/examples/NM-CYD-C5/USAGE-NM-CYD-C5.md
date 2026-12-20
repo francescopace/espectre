@@ -1,35 +1,41 @@
 # ESPectre × NM-CYD-C5 user guide
 
-> Firmware: `src/cpp/frontend/esphome/examples/espectre-cyd-c5.yaml` (extends `espectre-c5.yaml`)
-> Hardware: NM-CYD-C5 (external-antenna version recommended, nm-cyd-c5-ant; ESP32-C5, 2.8" 320×240 ST7789 touch display)
+ESPectre detects motion from Wi-Fi signals. The NM-CYD-C5 touchscreen shows a live motion graph and lets you adjust the threshold and recalibrate. Home Assistant is optional. The display keeps running without an ESPHome API client because the board configuration sets `api.reboot_timeout` to `0s`.
 
-ESPectre detects motion from Wi-Fi signals. On the NM-CYD-C5, this firmware adds a touch screen: a live motion graph with the threshold line, buttons to adjust the threshold, and one-tap calibration. Home Assistant and the web tools work as usual.
-
----
+Use [espectre-cyd-c5.yaml](../espectre-cyd-c5.yaml) with **ESPHome 2026.11.0 or later**. This standalone file uses ESPHome's built-in ESPectre component. It targets the [NM-CYD-C5](DISPLAY-NM-CYD-C5.md) with a 2.8-inch ST7789 touchscreen. We recommend the external-antenna model (`nm-cyd-c5-ant`).
 
 ## 1. Feature overview
 
 | Feature | Access |
 |---|---|
-| Motion detection (Lightweight or High Accuracy) | Automatic; nothing to wear |
-| Movement curve + Threshold line | On-device display (320×240) |
-| Touch threshold adjustment (±0.05, range 0–1) | Screen buttons / HA |
-| Calibration (automatic threshold) | Screen CALIBRATE button / HA Recalibrate button |
+| Motion detection (Lightweight or High Accuracy) | Runs on the board |
+| Movement graph and threshold line | On-device display (320×240) |
+| Threshold adjustment (±0.05, range 0–1) | Touchscreen or Home Assistant |
+| Calibration | **CALIBRATE** on the touchscreen or **Recalibrate** in Home Assistant |
 | Home Assistant integration | Native ESPHome API (auto-discovery) |
-| Web tools (entity control, device settings) | https://espectre.dev/tools/ |
+| ESPectre web tools and CLI over HTTP | [Optional Direct HTTP add-on](#5-optional-direct-http) |
 
-## 2. First-time provisioning
+## 2. Installation and Wi-Fi setup
 
-Build this board's configuration from the repository root:
+Download [espectre-cyd-c5.yaml](../espectre-cyd-c5.yaml) and import it into ESPHome Device Builder. Connect the board by USB and select **Install**. The first build needs internet access for the ESPectre SDK from the ESP Component Registry, the Roboto font, and other dependencies. The default configuration needs no additional files from the ESPectre repository.
+
+If you prefer the ESPHome command line, run these commands in the folder containing the YAML and select the board's USB port when prompted.
+
+```bash
+esphome config espectre-cyd-c5.yaml
+esphome run espectre-cyd-c5.yaml --no-logs
+```
+
+From an ESPectre checkout, you can also validate and build this example with the repository CLI.
 
 ```bash
 ./espectre esphome config --chip c5 --config src/cpp/frontend/esphome/examples/espectre-cyd-c5.yaml
 ./espectre esphome build --chip c5 --config src/cpp/frontend/esphome/examples/espectre-cyd-c5.yaml
 ```
 
-The standard C5 image does not include the display. General setup and update instructions are in the [ESPHome guide](../../README.md).
+Keep using this YAML for updates. The standard C5 image lacks display support. After the first USB installation, you can update over Wi-Fi with ESPHome.
 
-After flashing, the device has no Wi-Fi settings and opens a setup hotspot:
+If the board has no saved Wi-Fi credentials, it opens a setup hotspot. Choose a trusted network.
 
 1. On your phone or computer, connect to the **`ESPectre Fallback`** Wi-Fi network.
 2. The setup page opens by itself (otherwise, go to `192.168.4.1`).
@@ -37,26 +43,27 @@ After flashing, the device has no Wi-Fi settings and opens a setup hotspot:
 4. The device restarts and connects.
 5. **Its IP address appears at the top left of the screen.** Yellow `NO WIFI` means it is not connected.
 
-> You can also provision over USB with Improv Serial, e.g. `./espectre provision --ssid MyNetwork` or the web flasher at https://espectre.dev/tools/flash/.
+You can also configure Wi-Fi over USB with Improv Serial using [ESPHome Web](https://web.esphome.io/) or `./espectre provision --frontend esphome --ssid MyNetwork`.
 
 ## 3. Adding to Home Assistant
 
-Prerequisite: the device and Home Assistant are on the **same subnet**.
+1. Connect the device and Home Assistant to the same network.
+2. In **Settings → Devices & services**, look for `espectre-` followed by the last six characters of the board's MAC address. Select **Configure**.
+3. If it does not appear, select **Add integration → ESPHome** and enter the IP address shown on the screen and port `6053`.
 
-1. Install the **ESPHome** integration (Settings → Devices & Services → Add Integration → ESPHome).
-2. Home Assistant finds the device by itself (as `espectre-` plus the last six characters of its MAC address). Click it and confirm.
-3. If it does not appear, add it with the IP address shown on the screen.
-
-Once added, the main entities are:
+The touchscreen and Home Assistant share these entities.
 
 | Entity | Type | Description |
 |---|---|---|
 | Movement Score | sensor | Motion score (data source of the curve) |
 | Motion Detected | binary_sensor | Motion state (usable as an automation trigger) |
+| Detection Profile | select | Switches between Lightweight and High Accuracy |
 | Threshold | number | Threshold, normalized range 0–1 (linked with the screen buttons) |
 | Calibration Active | binary_sensor | ON while calibration is running |
-| Recalibrate | button | Triggers re-calibration |
+| Recalibrate | button | Starts recalibration |
 | WiFi Signal | sensor | Signal strength in dBm |
+
+If you are switching from the external component, check any automations that use diagnostics or advanced controls. ESPHome 2026.12.1 supports 1–20 consecutive readings for **Motion On Hits** and **Motion Off Hits**. See [moving to the built-in component](../../README.md#moving-to-the-built-in-component) for diagnostic sensors and the optional Wi-Fi Raw destination control.
 
 ## 4. Screen layout and controls
 
@@ -74,23 +81,39 @@ Once added, the main entities are:
 └────────────┴──────────────────┴──────────────┘
 ```
 
-- **Graph**: about 68 seconds of history (about 4 points per second), with automatic scale. Parts of the curve above the yellow threshold line turn red.
-- **THR −0.05 / +0.05**: lower or raise the threshold (0–1); the change is immediate.
-- **CALIBRATE**: recalculates the threshold in about 10 seconds. Keep the room still meanwhile; `Calibration Active` is ON while it runs.
-- Status text: `MOTION` (red) / `IDLE` (green) / `CALIBRATING...` (blue) / `BOOT` (yellow).
+- The graph shows about 68 seconds of history at four readings per second. Segments above the dashed yellow threshold turn red.
+- Tap **THR −0.05** or **THR +0.05** to adjust the threshold between 0 and 1. Recalibration, a profile change, or a restart resets it.
+- Tap **CALIBRATE** to recalculate the threshold. Keep the room still until `CALIBRATING...` clears.
+- The header shows `MOTION` in red, `IDLE` in green, `CALIBRATING...` in blue, or `BOOT` in yellow.
 
-## 5. Web tools
+## 5. Optional Direct HTTP
 
-Open https://espectre.dev/tools/device-settings/ and connect with the IP shown on the screen, or use **Auto-discovery** (see the [discovery reference](../../../../../../docs/DISCOVERY.md)).
+Direct HTTP is off by default. The touchscreen, Wi-Fi setup, and Home Assistant work without it. To use the [ESPectre web tools](https://espectre.dev/tools/) or the CLI over HTTP, append both blocks below to the downloaded YAML. Keep the existing `espectre:` section.
 
-To update the firmware, use the ESPHome dashboard or `esphome upload` over Wi-Fi.
+```yaml
+external_components:
+  - source:
+      type: git
+      url: https://github.com/francescopace/espectre
+      ref: "3.2.3"
+      path: src/cpp/frontend/esphome/components
+    components: [espectre_direct]
+    refresh: never
+
+espectre_direct:
+```
+
+Validate and reinstall the configuration. This option downloads the add-on and its matching SDK from GitHub. ESPHome may report that a registry version was `replaced by None` when it selects the SDK directory from the checkout. See the [ESPHome guide](../../README.md#the-component-built-into-esphome) for SDK selection and supported controls.
+
+On the same trusted network, open [Device settings](https://espectre.dev/tools/device-settings/) and enter the IP address on the screen. To disable Direct HTTP, remove both blocks and reinstall.
 
 ## 6. Everyday tips
 
-- **Placement:** avoid metal between the device and the router; see the [placement guide](https://espectre.dev/guides/placement/).
-- **Recalibrate** after moving the device or rearranging the room, or when false alarms or missed movements increase. Keep the room empty and still. You can also use Recalibrate in Home Assistant.
-- **Threshold:** too many false alarms → raise it; missed movements → lower it. For small movements, recalibrate before fine-tuning.
-- **Network loss:** the device reconnects and resumes detection by itself.
+- Avoid metal between the device and the router. See the [placement guide](https://espectre.dev/guides/placement/).
+- **Restart the board** after moving it to a new location.
+- **Recalibrate** after rearranging the room. Keep the room still during calibration.
+- Raise the threshold if the sensor reports motion in an empty room. Lower it if the sensor misses movement.
+- After a Wi-Fi outage, the device reconnects and resumes detection automatically.
 
 ## 7. Troubleshooting
 
