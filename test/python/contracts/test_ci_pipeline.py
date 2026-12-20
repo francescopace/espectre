@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -1231,14 +1232,23 @@ def test_firmware_workaround_reviews_match_dependency_pins() -> None:
     requirements = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
     esphome = re.search(
         r"^esphome(?:==(?P<version>[^\s#]+)|"
-        r" @ git\+https://github\.com/esphome/esphome\.git@(?P<commit>[0-9a-f]{40}))(?=\s|#|$)",
+        r" @ git\+https://github\.com/esphome/esphome\.git@(?P<ref>[0-9a-f]{40}|dev))(?=\s|#|$)",
         requirements,
         re.MULTILINE,
     )
-    assert esphome, "Expected an exact ESPHome pin in requirements.txt"
+    assert esphome, "Expected an ESPHome release, full commit, or upstream dev branch"
+    revision = esphome["ref"]
+    if revision == "dev":
+        # A development version can span many commits. Review the one pip installed.
+        source = json.loads(importlib.metadata.distribution("esphome").read_text("direct_url.json") or "{}")
+        assert source.get("url") == "https://github.com/esphome/esphome.git"
+        vcs = source["vcs_info"]
+        assert vcs["vcs"] == "git" and vcs["requested_revision"] == "dev"
+        revision = vcs["commit_id"]
+        assert re.fullmatch(r"[0-9a-f]{40}", revision)
     pins = {
         "esp-idf": IDF_VERSION,
-        "esphome": esphome["version"] or esphome["commit"][:12],
+        "esphome": esphome["version"] or revision[:12],
         "micropython": MICROPYTHON_FIRMWARE_BUILD,
         "tinyusb": s2_dependencies["espressif/tinyusb"]["version"][:12],
     }

@@ -29,6 +29,14 @@ All notable changes to this project will be documented in this file.
 - Updated ESPHome to 2027.01.
 - The examples use the SDK from the same revision as the Direct add-on. Override it with `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
 
+### SDK and discovery
+
+- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
+- On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
+- The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
+- `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
+- Direct now supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
+
 ### Browser tools and USB installation
 
 - [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
@@ -55,19 +63,11 @@ All notable changes to this project will be documented in this file.
 - CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
 - Changes to CSI decoding now invalidate cached replays. Performance and dataset quality reports use project defaults, so local device settings and firmware builds no longer make them appear out of date.
 
-### SDK and discovery
-
-- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
-- On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
-- The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
-- `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
-- Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
-
 ### Upgrading from 3.2.x
 
 - Use ESPHome 2026.12.0 or later for all examples.
 - Remove `espectre` from `external_components`. Keep the top-level `espectre:` block. Load `espectre_direct` separately if you need the Direct API.
-- Before upgrading, record the detection profile, CSI traffic source, packet spacing, motion hit counts, and any BSSID pin or fixed destination. Reapply them after the first boot. The built-in component accepts 1–20 hits.
+- Before upgrading, record the detection profile, CSI traffic source, packet spacing, motion hit counts, and any BSSID pin or fixed destination. Reapply them after the first boot. To restore counts above 20, use an ESPHome build that includes [#24572](https://github.com/esphome/esphome/pull/24572). It accepts 1–255 hits and keeps the defaults of 4 for ON and 3 for OFF.
 - Update your Home Assistant dashboards. Only the C5 examples keep WiFi Channel. All examples drop the admitted, filtered, stale, and out-of-order CSI rates. Supported Wi-Fi Raw senders now expose **CSI Traffic Target MAC** by default.
 - See the [migration guide](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) for renamed YAML options and entity mappings.
 

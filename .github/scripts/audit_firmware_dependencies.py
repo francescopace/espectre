@@ -235,7 +235,7 @@ def write_reports(directory: Path, frontend: str, errors: list[str], unknown: li
     if failure:
         return
     results, rules = [], {}
-    # ESPHome images take their components from the ESPHome release pinned in requirements.txt.
+    # requirements.txt selects the ESPHome source that declares the firmware components.
     manifest = ("requirements.txt" if frontend == "esphome"
                 else f"src/cpp/frontend/{frontend}/espectre/idf_component.yml")
     for finding in result["findings"]:
