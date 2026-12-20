@@ -1,6 +1,6 @@
 # ML data collection guide
 
-This guide explains how to record CSI datasets for the High Accuracy model: `empty`, `static_presence`, and `motion` recordings. If you are new, read [Quick start](#quick-start), [Labels](#labels), and [Contributing data](#contributing-data). The rest is reference for dataset curators.
+This guide covers CSI recordings for the High Accuracy model and mixed sessions for offline research. If you are new, read [Quick start](#quick-start), [Labels](#labels), and [Contributing data](#contributing-data). The rest is reference for dataset curators.
 
 Terms:
 
@@ -13,13 +13,14 @@ Related: the [setup guide](SETUP.md) to install a device, the [ML training guide
 
 ## What to collect
 
-For v3, collect only three labels. The model maps them to two states:
+The motion model uses three labels. The catalog also accepts mixed sessions for analysis.
 
 | Label | Room state | Model state |
 |-------|------------|-------------|
 | `empty` | Nobody in the room, quiet | `IDLE` |
 | `static_presence` | Someone present but mostly still | `IDLE` |
 | `motion` | Normal movement | `MOTION` |
+| `mixed` | Activity or occupancy can change during the session | Excluded |
 
 ## How collection works
 
@@ -68,8 +69,9 @@ The device stays in external mode afterwards.
 - `empty`: nobody in the room, and nothing moving.
 - `static_presence`: someone in the room, mostly still.
 - `motion`: normal movement in the room.
+- `mixed`: a session that can contain different activities or occupancy transitions. Use `./espectre collect --label mixed` and keep every segment under the same `session_id`. The collector sets `dataset_role` to `exclude`. Keep that role even when a particular segment looks quiet. The validator checks the catalog and embedded label, and the binary trainer and pairing tools skip the session.
 
-Use a label only if it is true for the whole recording; mixed recordings are not supported. Long quiet recordings used to test false alarms are also `empty`, marked with `long_recording: true` in the catalog. They are never used for training.
+Use a training label only when it describes the entire recording. Long quiet recordings used to test false alarms are also `empty`, marked with `long_recording: true` in the catalog. They are never used for training.
 
 A good session:
 
@@ -92,9 +94,15 @@ Each recording has an entry in `data/dataset_info.json`. The collector fills in 
 ```
 
 - `environment`: a room name. Use the same name for all recordings from the same room.
-- `dataset_role`: start with `exclude` while you review the recording. Changing it to `train`, `selection`, or `holdout` is a deliberate decision about the corpus.
+- `dataset_role`: start with `exclude` while you review the recording. Only single-activity files are eligible for `train`, `selection`, or `holdout`.
 
 Do not add pair fields yourself: the validator creates them.
+
+### Presence experiments
+
+Save recordings directly under `data/empty/`, `data/static_presence/`, or `data/mixed/` through the collector. Keep a single copy of each recording. Select the files for replay from `data/dataset_info.json` by `session_id` and, for concurrent streams, by `block`. Use `experiment: breathing` and `dataset_role: exclude` for these exploratory breathing sessions.
+
+Record confirmed room occupancy, sensor placement, and relevant environmental observations in `description`. Identify uncertain observations explicitly. If someone left during the session but the time is unknown, describe the change at session level and omit counts for segments whose occupancy is uncertain. Keep possible interference sources separate from measured CSI events. A detector alarm alone cannot establish when an appliance was running.
 
 ## Check the dataset
 
@@ -146,7 +154,8 @@ data/
 ├── dataset_info.json
 ├── empty/
 ├── static_presence/
-└── motion/
+├── motion/
+└── mixed/
 ```
 
 File names follow `{label}_{chip}_{num_sc}sc_{device_token}_{timestamp}_{save_index}.npz`. Each file holds one device; mixed-device files are not supported.
@@ -161,7 +170,14 @@ File names follow `{label}_{chip}_{num_sc}sc_{device_token}_{timestamp}_{save_in
 | `contributor`, `collected_at`, `description` | Who, when, and notes |
 | `duration_ms`, `num_packets` | Length of the recording |
 | `environment` | Room name (set by hand) |
-| `dataset_role` | `train`, `selection`, `holdout`, or `exclude` (set by hand). `selection` files are used to choose between candidate models; `holdout` files stay sealed until the final check of the chosen model. The trainer treats a missing role as `exclude`, but the validator fails until every entry has one |
+| `dataset_role` | `train`, `selection`, `holdout`, or `exclude` (`mixed` always uses `exclude`). `selection` files are used to choose between candidate models; `holdout` files stay sealed until the final check of the chosen model. The trainer treats a missing role as `exclude`, but the validator fails until every entry has one |
+| `experiment`, `session_id`, `trial` | Optional protocol, shared session, and trial identifiers. For breathing experiments, use `experiment: breathing` on `empty` controls, `static_presence` trials, and `mixed` sessions. Order segments within a session by `trial` (for example, `N001`, `N002`) |
+| `block`, `traffic_path` | Optional stream identifier within a session and the recorded sensing path. `wifi_raw_peer` uses a peer transmitter and an external receiver. `wifi_raw_ap` targets the associated access point. |
+| `received_first`, `received_last` | Optional host timestamps of the first and last packets in a segment, with the UTC offset. Use the packet clock for signal timing |
+| `occupancy_expected`, `occupancy_transition` | Optional operator context for mixed recordings. Give an expected count only when it applies to the whole segment. For a change, record `from_people`, `to_people`, `earliest`, `latest`, and `source` on every affected segment. The interval describes one uncertain event across the session and does not establish an exact time or a measured respiration count |
+| `band`, `channel`, `capture_profile` | Recorded Wi-Fi band (`2g` or `5g`), channel, and packet format (`ht20` or `vht20`). Only mark a file `vht20` when every packet uses that format. Keep it excluded from training |
+| `posture`, `distance_to_wall_m`, `alignment` | Observed posture and approximate position, when known |
+| `phases` | Breathing intervals in seconds from capture start, including `start_s` and excluding `end_s`. Use `mode: spontaneous` or `mode: paced`. For paced intervals, `target_cpm` records the cue rate in cycles per minute. Actual breathing was not measured independently |
 | `optimal_pair_motion_file`, `optimal_pair_static_presence_file` | The matching recording of the pair (set by the validator) |
 | `low_rssi: true` | Weak-signal recording. Allows up to 5% missing records instead of 3% (warning above 1% for both) |
 | `synthetic: true` | Generated, not a real measurement |

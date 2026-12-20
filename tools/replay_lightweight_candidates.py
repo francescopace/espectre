@@ -64,6 +64,7 @@ from tools.lib.csi_io import load_npz_as_packets  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
     dataset_role,
     detector_window_packets,
+    excluded_vht20_capture,
     load_dataset_info,
     measure_packet_interval_us,
     paired_dataset_role,
@@ -407,7 +408,7 @@ def iter_empty_replays(
     files = load_dataset_info(dataset_info_path)["files"]
     empties: List[Dict[str, Any]] = []
     for entry in files["empty"]:
-        if bool(entry.get("synthetic")):
+        if entry.get("synthetic") or excluded_vht20_capture(entry):
             continue
         role = dataset_role(entry)
         if role not in REPLAY_ROLES:

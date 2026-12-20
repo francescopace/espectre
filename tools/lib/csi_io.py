@@ -1511,6 +1511,8 @@ class CSICollector:
         return f"{self.label}_{chip}_{num_subcarriers}sc_{format_device_token(device_id)}_{timestamp}_{self._sample_count:04d}.npz"
 
     def _build_default_description(self) -> str:
+        if self.label == dataset_metadata.MIXED_LABEL:
+            return dataset_metadata.MIXED_LABEL_DESCRIPTION
         return f"HT20 {str(self.label).replace('_', ' ').strip()} sample"
 
     @staticmethod
@@ -1753,8 +1755,10 @@ class CSICollector:
         admission_provenance: Optional[Dict[str, int]] = None,
         transport_metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
+        mixed = self.label == dataset_metadata.MIXED_LABEL
         if self.label not in info["labels"]:
-            info["labels"][self.label] = {"description": ""}
+            label_description = dataset_metadata.MIXED_LABEL_DESCRIPTION if mixed else ""
+            info["labels"][self.label] = {"description": label_description}
         info["updated_at"] = datetime.now().isoformat()
         if filename and num_subcarriers:
             info.setdefault("files", {})
@@ -1785,6 +1789,8 @@ class CSICollector:
                     )
                 if transport_metadata is not None:
                     file_info.update(transport_metadata)
+                if mixed:
+                    file_info["dataset_role"] = "exclude"
                 info["files"][self.label].append(file_info)
 
     def _drain_udp_backlog(self, max_packets: int = 10000) -> int:

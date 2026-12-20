@@ -14,7 +14,9 @@ import numpy as np
 from functools import lru_cache
 from pathlib import Path
 from tools.lib.dataset_metadata import (
+    MIXED_LABEL,
     dataset_role,
+    excluded_vht20_capture,
     measure_packet_interval_us,  # noqa: F401 - re-exported for training callers
 )
 from tools.lib.repo_paths import (
@@ -274,6 +276,7 @@ def _build_file_context(label, file_info, dataset_info=None):
         # grouped CV cannot train on one representation and validate on the other.
         'lineage_group': lineage_group,
         'dataset_role': role,
+        'excluded_vht20': excluded_vht20_capture(file_info),
         'synthetic': bool(file_info.get('synthetic', False)),
         'long_recording': bool(file_info.get('long_recording', False)),
         # Keep a dedicated environment field so future datasets can report
@@ -525,9 +528,19 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
         if not subdir.is_dir() or subdir.name in excluded_dirs:
             continue
 
+        if subdir.name == MIXED_LABEL:
+            # Even a diagnostic replay including excluded roles needs a single class per file.
+            stats['excluded_labels'].add(MIXED_LABEL)
+            continue
+
         # Load all npz files in this directory
         for npz_file in sorted(subdir.glob('*.npz')):
             try:
+                meta = file_metadata.get(npz_file.name)
+                if meta and meta.get("excluded_vht20"):
+                    # Even diagnostics that include excluded files need HT20 rows.
+                    stats['excluded_dataset_roles'].add('exclude')
+                    continue
                 source_metadata = _load_or_compute_training_source_metadata(
                     npz_file
                 )
@@ -536,7 +549,7 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
                 label = source_metadata.get('label', subdir.name)
 
                 label_lc = str(label).lower()
-                if allowed_labels is not None and label_lc not in allowed_labels:
+                if label_lc == MIXED_LABEL or (allowed_labels is not None and label_lc not in allowed_labels):
                     stats['excluded_labels'].add(label_lc)
                     continue
 
@@ -546,8 +559,6 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
                     stats['excluded_chips'].add(chip)
                     continue
 
-                # Get file-specific metadata
-                meta = file_metadata.get(npz_file.name)
                 if meta is None:
                     meta = _fallback_file_context(
                         npz_file.name,

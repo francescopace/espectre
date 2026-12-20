@@ -96,7 +96,7 @@ const std::vector<PacketRateSourceSelection>& source_pairs() {
       throw std::runtime_error("Cannot open " + dataset_info_path);
     }
 
-    DynamicJsonDocument doc(128 * 1024);
+    DynamicJsonDocument doc(csi_test_data::dataset_info_capacity(in));
     const auto err = deserializeJson(doc, in);
     if (err) {
       throw std::runtime_error(

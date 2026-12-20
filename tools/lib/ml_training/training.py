@@ -23,7 +23,7 @@ from tools.lib.atomic_io import atomic_write_set, atomic_write_text
 from contextlib import contextmanager
 from datetime import datetime
 from time import perf_counter
-from tools.lib.dataset_metadata import DATA_DIR
+from tools.lib.dataset_metadata import DATA_DIR, MIXED_LABEL
 from tools.lib.csi_features import (
     DEFAULT_FEATURES,
 )
@@ -1362,7 +1362,10 @@ def show_info():
 
     print("Labels defined in dataset_info.json:")
     for label, info in dataset_info.get('labels', {}).items():
-        label_type = "MOTION" if label == 'motion' else "IDLE"
+        if label == MIXED_LABEL:
+            label_type = "EXCLUDED"
+        else:
+            label_type = "MOTION" if label == 'motion' else "IDLE"
         print(f"  {label} -> {label_type}")
         if info.get('description'):
             print(f"    {info['description']}")

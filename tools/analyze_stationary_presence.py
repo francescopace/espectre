@@ -61,10 +61,11 @@ from tools.lib.bootstrap import setup_paths  # noqa: E402
 
 setup_paths()
 
-from tools.lib.csi_io import load_npz_sensing_arrays  # noqa: E402
+from tools.lib.csi_io import load_npz_arrays, load_npz_sensing_arrays  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
     admitted_dataset_role,
     dataset_role,
+    excluded_vht20_capture,
     load_dataset_info,
     resolve_entry_path,
 )
@@ -93,13 +94,32 @@ class CaptureWindows:
     breaths_per_min: np.ndarray
 
 
-def binned_amplitude_profiles(path: Path, bin_s: float = BIN_S) -> Tuple[np.ndarray, np.ndarray]:
+def load_presence_arrays(path: Path, entry: Dict[str, Any]):
+    """Allow homogeneous VHT20 only for excluded offline presence experiments."""
+    if not excluded_vht20_capture(entry):
+        return load_npz_sensing_arrays(path)
+    arrays = load_npz_arrays(path)
+    # Both 20 MHz profiles use the same 56 live tones in a 64-bin layout.
+    if not (
+        len(arrays["csi_data"])
+        and arrays["csi_data"].shape[1:] == (128,)
+        and np.all(arrays["phy_mode"] == "vht")
+        and np.all(arrays["ltf_type"] == "vht-ltf")
+        and np.all(arrays["channel_width"] == "20")
+    ):
+        raise ValueError(f"{path.name} does not match its VHT20 capture profile")
+    return arrays
+
+
+def binned_amplitude_profiles(
+    path: Path, bin_s: float = BIN_S, *, entry=None
+) -> Tuple[np.ndarray, np.ndarray]:
     """Return gain-normalized live-band amplitude profiles on a fixed time grid.
 
     The second array marks which bins received at least one packet; empty bins
     are linearly interpolated so spectra see a uniform grid.
     """
-    arrays = load_npz_sensing_arrays(path)
+    arrays = load_presence_arrays(path, entry or {})
     if "device_ticks_us" not in arrays:
         raise ValueError(f"{path.name} has no device_ticks_us; cannot build a time grid")
     csi = np.asarray(arrays["csi_data"], dtype=np.int8)
@@ -172,7 +192,7 @@ def capture_windows(
     hop_s: float,
 ) -> CaptureWindows:
     """Measure every sufficiently occupied window of one capture."""
-    profiles, occupied = binned_amplitude_profiles(resolve_entry_path(label, entry))
+    profiles, occupied = binned_amplitude_profiles(resolve_entry_path(label, entry), entry=entry)
     width = int(round(window_s / BIN_S))
     hop = int(round(hop_s / BIN_S))
     starts: List[float] = []
@@ -261,6 +281,8 @@ def same_session_pairs(
             if presence.get("device_id") != empty.get("device_id"):
                 continue
             if presence.get("environment") != empty.get("environment"):
+                continue
+            if any(empty.get(key) != presence.get(key) for key in ("session_id", "band", "channel")):
                 continue
             gap = abs((_collected_at(presence) - _collected_at(empty)).total_seconds()) / 60.0
             candidates.append((gap, presence))

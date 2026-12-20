@@ -5,6 +5,7 @@
 import numpy as np
 
 from tools.lib.csi_features import DEFAULT_FEATURES
+from tools.lib.dataset_metadata import MIXED_LABEL
 
 MIN_PACKETS = 5000
 
@@ -156,10 +157,11 @@ EMPIRICAL_MIN_CHIP_ROWS = 4
 EMPIRICAL_PROFILE_GLOBAL_KEY = "__all__"
 
 
-METADATA_LABELS = ('empty', 'static_presence', 'motion')
+PER_FILE_QUALITY_LABELS = ('empty', 'static_presence', 'motion')
 
 
-PER_FILE_QUALITY_LABELS = METADATA_LABELS
+# Mixed captures have catalog metadata but no single ground truth for replay.
+METADATA_LABELS = (*PER_FILE_QUALITY_LABELS, MIXED_LABEL)
 
 
 REQUIRED_PAIR_FIELD_BY_LABEL = {

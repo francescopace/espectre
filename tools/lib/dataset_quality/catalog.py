@@ -4,15 +4,18 @@
 
 from . import core
 import re
+from zipfile import BadZipFile
 
 import numpy as np
 
 from tools.lib import dataset_metadata
 from tools.lib.dataset_metadata import (
     DATASET_ROLES,
+    MIXED_LABEL,
     admitted_dataset_role,
     dataset_role,
 )
+from .capture import _read_scalar_metadata
 from .core import (
     ValidationResult,
     _result_counts,
@@ -132,15 +135,19 @@ def save_dataset_info(info):
 
 
 def validate_metadata_completeness(dataset_info, chip_filter=None):
-    """Check derived/manual dataset_info fields required by training workflows."""
+    """Check catalog metadata for admitted captures and mixed recordings."""
     results = []
     files_by_label = dataset_info.get('files', {})
     filtered_entries = {}
     filename_index = {}
 
     for label in METADATA_LABELS:
+        entries = []
         for entry in files_by_label.get(label, []):
             if not _entry_matches_chip(entry, chip_filter):
+                continue
+            if label == MIXED_LABEL:
+                entries.append(entry)
                 continue
             filename = str(entry.get('filename', '<missing filename>'))
             raw_role = entry.get("dataset_role")
@@ -159,11 +166,8 @@ def validate_metadata_completeness(dataset_info, chip_filter=None):
                     "FAIL",
                     f"invalid dataset_role: {raw_role!r}",
                 ))
-        entries = [
-            entry for entry in files_by_label.get(label, [])
-            if _entry_matches_chip(entry, chip_filter)
-            and not _is_excluded_entry(entry)
-        ]
+            elif not _is_excluded_entry(entry):
+                entries.append(entry)
         filtered_entries[label] = entries
         filename_index[label] = {
             str(entry.get('filename')): entry
@@ -182,9 +186,25 @@ def validate_metadata_completeness(dataset_info, chip_filter=None):
                 if _is_missing_metadata_value(entry.get(required_field)):
                     entry_errors.append(f"missing {required_field}")
 
-            primary_path = dataset_metadata.resolve_entry_path(label, entry)
-            if filename != '<missing filename>' and not primary_path.exists():
-                entry_errors.append("metadata entry target file is missing")
+            if label == MIXED_LABEL:
+                if entry.get("dataset_role") != "exclude":
+                    entry_errors.append("mixed recordings require dataset_role=exclude")
+                if any(entry.get(field) for field in REQUIRED_PAIR_FIELD_BY_LABEL.values()):
+                    entry_errors.append("mixed recordings cannot have a motion or static presence pair")
+
+            if entry.get("filename"):
+                primary_path = dataset_metadata.resolve_entry_path(label, entry)
+                if not primary_path.is_file():
+                    entry_errors.append("metadata entry target file is missing")
+                elif label == MIXED_LABEL:
+                    # Check only the label. Mixed captures can use PHY formats
+                    # outside the HT20 sensing contract used for detector replay.
+                    try:
+                        with np.load(primary_path, allow_pickle=False) as data:
+                            if str(_read_scalar_metadata(data, "label")).lower() != label:
+                                entry_errors.append("embedded label must match the mixed catalog label")
+                    except (OSError, ValueError, EOFError, BadZipFile) as exc:
+                        entry_errors.append(f"cannot read embedded label: {exc}")
 
             pair_field = REQUIRED_PAIR_FIELD_BY_LABEL.get(label)
             if pair_field:
