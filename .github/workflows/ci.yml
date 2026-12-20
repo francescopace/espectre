@@ -233,6 +233,8 @@ jobs:
     name: Python Unit Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      esphome_requirement: ${{ steps.dependencies.outputs.esphome_requirement }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -248,9 +250,13 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install Dependencies
+        id: dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          # Freeze the installed commit once so all six images use the tested revision.
+          resolved=$(python -m pip freeze | grep -E '^esphome(==| @ )')
+          echo "esphome_requirement=$resolved" >> "$GITHUB_OUTPUT"
 
       - name: Restore shared NPZ cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -336,9 +342,13 @@ jobs:
           cache-dependency-path: requirements.txt
       
       - name: Install ESPHome
+        env:
+          ESPHOME_REQUIREMENT: ${{ needs.test-python.outputs.esphome_requirement }}
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          test -n "$ESPHOME_REQUIREMENT"
+          awk -v resolved="$ESPHOME_REQUIREMENT" '/^esphome(==| @ )/ { $0 = resolved } 1' requirements.txt > .ci-requirements.txt
+          pip install -r .ci-requirements.txt
 
       - name: Compile signed ESPHome firmware
         id: esphome-artifacts

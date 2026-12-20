@@ -104,8 +104,8 @@ At boot, the threshold starts from the selected profile's SDK default: High Accu
 | `binary_sensor`, `motion` | `Motion Detected` | Motion state, published when it changes |
 | `binary_sensor`, `calibrating` | `Calibration Active` | Whether calibration is running |
 | `number`, `threshold` | `Threshold` | Runtime probability threshold (0.0–1.0) |
-| `number`, `motion_on_hits` | `Motion On Hits` | Runtime motion-on debounce count (1–20) |
-| `number`, `motion_off_hits` | `Motion Off Hits` | Runtime motion-off debounce count (1–20) |
+| `number`, `motion_on_hits` | `Motion On Hits` | Consecutive readings required to report motion (default 4) |
+| `number`, `motion_off_hits` | `Motion Off Hits` | Consecutive readings required to clear motion (default 3) |
 | `select`, `detection_algorithm` | `Detection Profile` | Runtime `lightweight` / `high_accuracy` selection |
 | `select`, `traffic_generator_mode` | `CSI Traffic Source` | Runtime `ping` / `dns` (UDP) / `dns_tcp` / `wifi_raw` / `external` selection |
 | `text`, `traffic_generator_target_mac` | `CSI Traffic Target MAC` | Optional `wifi_raw` destination. See [internal traffic generator](#internal-traffic-generator) for availability and setup. |
@@ -127,6 +127,8 @@ At boot, the threshold starts from the selected profile's SDK default: High Accu
 | `sensor` (`wifi_signal`) | `WiFi RSSI` | Current associated Wi-Fi RSSI |
 
 The names match the entities of earlier ESPectre images, so dashboards and automations keep working after an update.
+
+ESPHome 2026.12.0 and 2026.12.1 accept 1–20 readings for both motion counts. The [development build](#build-toolchain) includes [ESPHome #24572](https://github.com/esphome/esphome/pull/24572) and accepts 1–255 in YAML and the Home Assistant number entities. For Direct, check `capabilities.limits.motion_hits` and the [SDK requirements](#the-direct-api-add-on).
 
 All entities support standard ESPHome options such as `name`, `internal`, `icon`, and `disabled_by_default`. The movement sensor also supports ESPHome [sensor filters](https://esphome.io/components/sensor/#sensor-filters). In your own YAML, declare only the entities you want:
 
@@ -281,14 +283,14 @@ From ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout.
 | `raw_csi` | `true` | Offer CSI collection |
 | `sdk` | SDK from the add-on checkout, if present | Set either `version` for an exact registry release or `path` for a local SDK. The minimum depends on the built-in component. |
 
-The built-in component determines which SDK you can use, even if you leave both motion counts at their defaults or omit the number entities.
+Choose an SDK that supports both ESPHome’s mDNS version and the built-in component’s full motion hit range, even if you keep the default counts.
 
-| Built-in motion hit range | Minimum SDK for Direct |
+| Built-in motion hit range | Minimum SDK for motion hit support |
 |---------------------------|------------------------|
 | No motion hit controls, or 1 through 20 | 3.2.0 |
 | 1 through 255 | 3.2.3, with `RuntimeConfig::motion_hits_max` and `RuntimeControlSink::motion_hits_max` |
 
-Leave `sdk` unset to use the matching checkout. With ESPHome 2026.12.1 or earlier, you can pin a published registry release with `espectre_direct.sdk.version`, for example `sdk: {version: "3.2.3"}`. The add-on checks the selected SDK during code generation. If an override is incompatible, remove it or select a compatible release or local directory. SDK 3.2.0 also excludes mDNS 1.15.0 when Direct is enabled.
+Leave `sdk` unset to use the matching checkout. With ESPHome 2026.12.1 or earlier, you can pin a published registry release with `espectre_direct.sdk.version`, for example `sdk: {version: "3.2.3"}`. The add-on checks motion hit support during code generation. ESP-IDF checks the mDNS dependency during the build. If an override is incompatible, remove it or select a compatible release or local directory. SDK 3.2.0 also excludes mDNS 1.15.0 when Direct is enabled.
 
 For a local SDK, point `sdk.path` to the directory containing `espectre_sdk.h` in a checkout or extracted SDK bundle. Any directory name works. ESPHome resolves relative paths from the main YAML and then from the included package. To override the checkout without editing YAML, set `ESPECTRE_SDK_ROOT` to the absolute SDK directory. Explicit YAML settings take priority.
 
@@ -358,7 +360,16 @@ The CLI builds the chip's example YAML with the add-on and the SDK from your loc
 
 ### Build toolchain
 
-The ESPHome examples use the native ESP-IDF backend from the ESPHome version pinned in [`requirements.txt`](../../../../requirements.txt). The examples take the SDK from the add-on checkout. A configuration using only the built-in component gets its SDK from the ESP Component Registry.
+For ESPectre 3.3.0 development, [`requirements.txt`](../../../../requirements.txt) follows ESPHome’s `dev` branch. The examples use ESPHome’s native ESP-IDF backend and the SDK from the Direct add-on checkout. A configuration using only the built-in component gets its SDK from the ESP Component Registry.
+
+Several commits can share the same development version. To refresh an existing virtual environment from the repository root, reinstall ESPHome and then check the full dependency set. The last command prints the installed commit.
+
+```bash
+.venv/bin/python -m pip install --force-reinstall --no-deps "$(grep '^esphome @ ' requirements.txt)"
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip check
+.venv/bin/python -m pip freeze | grep '^esphome '
+```
 
 ### Automatic SDK configuration
 

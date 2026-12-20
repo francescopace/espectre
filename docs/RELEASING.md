@@ -90,7 +90,9 @@ Use a fresh, empty destination outside the checkout for each example, target, an
 
 The verifier's `--docker` option mounts only the extracted consumer directory. To select another [pinned image](../.github/scripts/verify_sdk_component.py), add `--idf-version` to `build --docker`, for example `--idf-version 5.5.3`. For other versions, run both steps in the matching ESP-IDF environment, such as a shell inside the corresponding Docker image, and omit `--docker` and `--idf-version`.
 
-The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.17.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions. The range includes the mDNS versions that ESPHome pins: 1.14.0 in 2026.10, 1.15.0 from 2026.11 to 2026.12.1, and 1.16.1 in 2026.12.2. Before raising the upper bound, build Direct with the new version and confirm that `mdns_priv_receive_action` is still called from another source file, so `--wrap` intercepts it.
+The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.17.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions.
+
+ESPHome 2026.10 uses mDNS 1.14.0. Versions 2026.11 through 2026.12.1 use 1.15.0. ESPHome 2026.12.2, ESPHome 2027.1.0-dev, Native, and Matter use 1.16.1. Before raising the upper bound, build Direct with the new version. Verify that `mdns_service.c` calls `mdns_priv_receive_action` defined in a different source file. In the linked firmware, check that the call goes through `__wrap_mdns_priv_receive_action`.
 
 ### SDK source compatibility
 
@@ -113,6 +115,8 @@ These are build checks only. Before publishing, verify on hardware that the devi
 The Native and ESPHome S2 images use the ESP-IDF ROM USB CDC console. Check Improv Serial on both images with a response longer than 64 bytes.
 
 ### Review workarounds when dependencies change
+
+During 3.3.0 development, [ESPHome follows `dev`](../requirements.txt). The Python test job records the installed commit and passes it to all six ESPHome firmware builds. The workaround check uses that commit because the development version can stay the same across revisions. [Refresh the local environment](../src/cpp/frontend/esphome/README.md#build-toolchain) before checking a new revision. Switch to a stable 2027.1.x release before shipping 3.3.0.
 
 Run `.venv/bin/pytest test/python/contracts/test_ci_pipeline.py -q -k firmware_workaround` after changing ESP-IDF, ESPHome, MicroPython, or the S2 TinyUSB pin. CI lists each affected source location. Keep a `WORKAROUND(name)` comment next to each fix, followed by the reviewed `dependency=version` pairs. Use the first 12 characters for Git revisions. The next lines should identify the upstream behavior and the condition for removal.
 
