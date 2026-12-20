@@ -420,6 +420,54 @@ def test_relative_path_catalog_does_not_scan_source_directory_for_orphans(
     assert not any(result.name.startswith("metadata_orphan/") for result in results)
 
 
+@pytest.mark.parametrize(
+    ("fields", "embedded_label", "expected"),
+    [
+        ({}, "mixed", "PASS"),
+        ({"dataset_role": None}, "mixed", "FAIL"),
+        ({"dataset_role": "train"}, "mixed", "FAIL"),
+        ({"dataset_role": "selection"}, "mixed", "FAIL"),
+        ({"dataset_role": "holdout"}, "mixed", "FAIL"),
+        ({"optimal_pair_motion_file": "motion.npz"}, "mixed", "FAIL"),
+        ({"optimal_pair_static_presence_file": "still.npz"}, "mixed", "FAIL"),
+        ({}, "static_presence", "FAIL"),
+    ],
+)
+def test_mixed_catalog_requires_exclusion_and_consistent_label(
+    tmp_path, fields, embedded_label, expected
+) -> None:
+    core.configure_dataset_paths(tmp_path)
+    directory = tmp_path / "mixed"
+    directory.mkdir()
+    np.savez(directory / "session.npz", label=embedded_label)
+    entry = {
+        "filename": "session.npz",
+        "chip": "C5",
+        "subcarriers": 64,
+        "num_packets": 30000,
+        "collected_at": "2026-12-20T07:00:00+01:00",
+        "environment": "bedroom",
+        "capture_profile": "vht20",
+        "dataset_role": "exclude",
+        **fields,
+    }
+
+    results = catalog.validate_metadata_completeness({"files": {"mixed": [entry]}})
+
+    assert _by_name(results)["metadata_mixed/session.npz"].status == expected
+
+
+def test_mixed_catalog_detects_orphan_recordings(tmp_path) -> None:
+    core.configure_dataset_paths(tmp_path)
+    directory = tmp_path / "mixed"
+    directory.mkdir()
+    (directory / "unregistered.npz").touch()
+
+    results = catalog.validate_metadata_completeness({"files": {}})
+
+    assert _by_name(results)["metadata_orphan/mixed/unregistered.npz"].status == "FAIL"
+
+
 def test_logical_pair_aliases_are_deduplicated_for_per_file_evidence(
     tmp_path, monkeypatch
 ) -> None:

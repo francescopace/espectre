@@ -525,6 +525,15 @@ inline CsiData slice_packets(const CsiData& source, int start_idx, int end_idx) 
     return result;
 }
 
+// ArduinoJson stores object slots as well as strings. Scale the host-side
+// allocation with the catalog, including metadata for excluded recordings.
+inline size_t dataset_info_capacity(std::ifstream& in) {
+    in.seekg(0, std::ios::end);
+    const std::streamoff bytes = in.tellg();
+    in.seekg(0);
+    return bytes > 0 ? 2U * static_cast<size_t>(bytes) : 0U;
+}
+
 inline bool load_real_low_rssi_cache() {
     if (g_low_rssi_cache_loaded) {
         return true;
@@ -537,7 +546,7 @@ inline bool load_real_low_rssi_cache() {
         return false;
     }
 
-    DynamicJsonDocument doc(128 * 1024);
+    DynamicJsonDocument doc(dataset_info_capacity(in));
     auto err = deserializeJson(doc, in);
     if (err) {
         std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());
@@ -668,7 +677,7 @@ inline bool load_tuning_cache() {
         return false;
     }
 
-    DynamicJsonDocument doc(128 * 1024);
+    DynamicJsonDocument doc(dataset_info_capacity(in));
     auto err = deserializeJson(doc, in);
     if (err) {
         std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());
@@ -848,7 +857,7 @@ inline bool load_long_recording_cache() {
         return false;
     }
 
-    DynamicJsonDocument doc(128 * 1024);
+    DynamicJsonDocument doc(dataset_info_capacity(in));
     auto err = deserializeJson(doc, in);
     if (err) {
         std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());
@@ -1010,7 +1019,7 @@ inline bool load_empty_room_cache() {
         return false;
     }
 
-    DynamicJsonDocument doc(128 * 1024);
+    DynamicJsonDocument doc(dataset_info_capacity(in));
     auto err = deserializeJson(doc, in);
     if (err) {
         std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());

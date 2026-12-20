@@ -297,7 +297,7 @@ On macOS, `collect` checks the selected receiver’s USB configuration before op
 | `--frontend` | Only consider `native`, `esphome`, or `matter` devices when searching |
 | `--source-ip` | Local unicast IPv4 address for the host UDP sender. Omit it for automatic interface selection. The CLI rejects `0.0.0.0` before changing the device’s traffic mode and ignores this option with `--no-udp`. |
 | `--duration` | Stop after N seconds |
-| `--label` | Dataset label: 1–64 ASCII letters, digits, `_`, or `-`, starting with a letter or digit |
+| `--label` | Use 1–64 ASCII letters, digits, `_`, or `-`, starting with a letter or digit. Choose [`mixed`](ML_DATA_COLLECTION.md#labels) for recordings with changing activity. The collector excludes them from motion training |
 | `--start-delay` | Wait N seconds before starting; requires `--duration` |
 | `--pps` | Target host UDP sends per second (default 100), or expected peer rate with `--no-udp`. Stored as the requested rate. |
 | `--detector` | `lightweight` or `high_accuracy` for the readiness check; a comma-separated list compares both in live view |

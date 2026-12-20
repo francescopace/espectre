@@ -104,7 +104,7 @@ The quality and performance commands use the project defaults from `config.py`. 
 If a collector updates the catalog during pair analysis, the validator stops before overwriting the new entries. Run validation again after collection finishes.
 
 - Occupancy below 85% gives a warning, below 70% a failure. Review scores are informative; failures are what block training.
-- Every catalog entry needs a `dataset_role`, set by hand. The validator never assigns one.
+- Every catalog entry needs a `dataset_role`. The collector assigns `exclude` to `mixed` sessions. Set other roles by hand. The validator checks the metadata and embedded label for mixed files and skips their single-activity quality metrics.
 - Excluded quiet recordings with no usable rows are listed first in the report, as `n/a ⚠️`.
 - `--chip` limits the check to one chip. `--check-current` must use the same `--chip` as the run that wrote the report. A filtered run still overwrites the default report; use `--report-output` to write elsewhere.
 - `--data-dir` checks a separate corpus in ESPectre format, with its report in `<data-dir>/auto_generated/`. Add `--preserve-pairs` if that catalog already has its own pairs.

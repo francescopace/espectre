@@ -58,7 +58,10 @@ def _add_collect_parser(
     collect_parser.add_argument(
         "--label",
         "-l",
-        help="Dataset label used when saving collected CSI; omit for live inspection without saving",
+        help=(
+            "Dataset label for saved CSI. Use mixed for changing activity, excluded from training. "
+            "Omit for live inspection without saving"
+        ),
     )
     collect_parser.add_argument(
         "--duration",

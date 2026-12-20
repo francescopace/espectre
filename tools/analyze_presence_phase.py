@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Offline HT20 phase and stationary-presence experiment. No production artifacts.
+"""Offline HT20 and VHT20 phase and stationary-presence experiment. No production artifacts.
 
 Choose the pair, spectral bin, and fusion weights on one block. Freeze them for
 the next nonoverlapping block. Compare all arms on the same recording grid.
@@ -30,7 +30,7 @@ from tools.analyze_stationary_presence import (
     admitted_dataset_role,
     dataset_role,
     load_dataset_info,
-    load_npz_sensing_arrays,
+    load_presence_arrays,
     resolve_entry_path,
     same_session_pairs,
     window_auc,
@@ -296,7 +296,7 @@ def evaluate_block(block, past, rng, *, motion_features=False):
 
 def analyze_capture(label, entry, *, motion_features=False):
     path = resolve_entry_path(label, entry)
-    arrays = load_npz_sensing_arrays(path)
+    arrays = load_presence_arrays(path, entry)
     ticks = arrays["device_ticks_us"].astype(np.int64)
     iq = arrays["csi_data"].reshape(len(ticks), 64, 2)[:, HT20_LIVE_BINS].astype(np.float32)
     channel = iq[:, :, 1] + 1j * iq[:, :, 0]

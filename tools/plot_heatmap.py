@@ -40,6 +40,7 @@ setup_paths()
 from tools.lib.csi_analysis import extract_amplitudes_matrix  # noqa: E402
 from tools.lib.csi_io import load_npz_csi_data  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
+    excluded_vht20_capture,
     load_dataset_info,
     resolve_entry_path,
 )
@@ -98,6 +99,8 @@ def select_metadata_samples(
         entries = list(files_section.get(label, []))
         matches = []
         for entry in entries:
+            if excluded_vht20_capture(entry):
+                continue
             if chip is not None and str(entry.get("chip", "")).upper() != chip.upper():
                 continue
             if environment is not None and str(entry.get("environment", "")) != environment:

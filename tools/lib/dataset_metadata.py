@@ -76,6 +76,8 @@ DATASET_FORMAT_VERSION = "1.2"
 ADMITTED_DATASET_ROLES = frozenset({"train", "selection", "holdout"})
 DATASET_ROLES = ADMITTED_DATASET_ROLES | {"exclude"}
 DEFAULT_DATASET_ROLE = "exclude"
+MIXED_LABEL = "mixed"
+MIXED_LABEL_DESCRIPTION = "Activity changes during the recording, with no single motion or stillness label"
 DATA_DIR = data_dir()
 DATASET_INFO_FILE = DATA_DIR / "dataset_info.json"
 _DATASET_LABEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
@@ -98,6 +100,11 @@ def dataset_role(entry: Mapping[str, Any]) -> str:
     """Return one normalized role, defaulting unclassified entries to exclude."""
     role = str(entry.get("dataset_role", DEFAULT_DATASET_ROLE)).strip().lower()
     return role or DEFAULT_DATASET_ROLE
+
+
+def excluded_vht20_capture(entry: Mapping[str, Any]) -> bool:
+    """Identify explicitly excluded VHT20 recordings outside the HT20 view."""
+    return entry.get("capture_profile") == "vht20" and entry.get("dataset_role") == "exclude"
 
 
 def admitted_dataset_role(

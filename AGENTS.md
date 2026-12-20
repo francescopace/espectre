@@ -33,6 +33,7 @@
 - Enforce the dependency direction `Frontend -> Runtime -> Core`; lower layers must not include, query, or call higher layers.
 - Do not modify the CSI data format without updating both `C++` and Python implementations.
 - Prototype sensing and detector changes in Python, validate them, and then port production behavior to the shared `C++` layers and relevant frontends. Keep shared detection and calibration algorithms aligned between `C++` and Python.
+- Use `data/dataset_info.json` for presence experiments. Save new captures directly to the official label directories under `data/`, with one catalog entry per recording. Keep only scripts, derived results, and logs in experiment folders. Follow the [collection guide](docs/ML_DATA_COLLECTION.md) for session annotations.
 - Do not hardcode WiFi or MQTT credentials. Use local configuration files that remain outside production defaults.
 
 ## Workflow And Validation

@@ -1281,6 +1281,37 @@ def test_dataset_stats_total_every_environment(capsys) -> None:
     assert "Grand total:" in output
 
 
+def test_collect_mixed_saves_excluded_capture_and_counts_it_in_info(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(csi_io.dataset_metadata, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(csi_io.dataset_metadata, "DATASET_INFO_FILE", tmp_path / "dataset_info.json")
+    args = build_parser().parse_args(["collect", "--label", "mixed"])
+    packet = csi_io.CSIPacket(
+        timestamp=1.0,
+        seq_num=1,
+        num_subcarriers=64,
+        iq_raw=np.ones(128, dtype=np.int8),
+        chip="c5",
+        device_id=1,
+        device_ticks_us=10000,
+        phy_mode="vht",
+        ltf_type="vht-ltf",
+        channel_width="20",
+    )
+
+    path = csi_io.CSICollector(label=args.label, contributor="tester").save_sample([packet])
+
+    assert path.parent == tmp_path / "mixed"
+    with np.load(path, allow_pickle=False) as archive:
+        assert archive["label"].item() == "mixed"
+    info = csi_io.dataset_metadata.load_dataset_info()
+    assert info["labels"]["mixed"]["description"]
+    entry, = info["files"]["mixed"]
+    assert entry["filename"] == path.name
+    assert entry["dataset_role"] == "exclude"
+    host.collect_csi_data(build_parser().parse_args(["collect", "--info"]))
+    assert ["mixed", "1", "1"] in [line.split() for line in capsys.readouterr().out.splitlines()]
+
+
 def test_dataset_info_prints_the_catalog_statistics(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
         "tools.lib.dataset_metadata.get_dataset_catalog_stats",

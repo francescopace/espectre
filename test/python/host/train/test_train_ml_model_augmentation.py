@@ -435,6 +435,46 @@ def test_vectorized_scaled_iq_noise_matches_scalar_reference():
     np.testing.assert_array_equal(actual, expected)
 
 
+def test_mixed_session_is_not_binary_training_input(monkeypatch, tmp_path):
+    monkeypatch.setattr(dataset, "DATA_DIR", tmp_path)
+    folder = tmp_path / "mixed"
+    folder.mkdir()
+    path = folder / "mixed_capture.npz"
+    np.savez(path, label="mixed", csi_data=np.zeros((4, 128), dtype=np.int8))
+    entry = {"filename": path.name, "dataset_role": "exclude"}
+    (tmp_path / "dataset_info.json").write_text(json.dumps({"files": {"mixed": [entry]}}))
+    records, stats = dataset._load_training_file_records(
+        allowed_labels=None, dataset_roles=("train", "exclude")
+    )
+    assert not records
+    assert stats["excluded_labels"] == ["mixed"]
+    assert stats["total"] == 0
+
+
+def test_excluded_vht20_capture_does_not_block_ht20_training(monkeypatch, tmp_path):
+    monkeypatch.setattr(dataset, "DATA_DIR", tmp_path)
+    monkeypatch.setenv(feature_cache.npz_cache.NPZ_CACHE_DIR_ENV, str(tmp_path / ".cache"))
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    path = folder / "control.npz"
+    np.savez(
+        path, csi_data=np.zeros((2, 128), dtype=np.int8), num_subcarriers=64,
+        label="empty", chip="C5", phy_mode=["vht"] * 2, ltf_type=["vht-ltf"] * 2,
+        channel_width=["20"] * 2,
+    )
+    entry = {"filename": path.name, "capture_profile": "vht20", "dataset_role": "exclude"}
+    catalog = tmp_path / "dataset_info.json"
+    catalog.write_text(json.dumps({"files": {"empty": [entry]}}))
+    assert dataset.load_training_stats()["excluded_dataset_roles"] == ["exclude"]
+    records, _ = dataset._load_training_file_records(dataset_roles=("train", "exclude"))
+    assert not records
+
+    entry["dataset_role"] = "train"
+    catalog.write_text(json.dumps({"files": {"empty": [entry]}}))
+    with pytest.raises(RuntimeError, match="no HT20"):
+        dataset.load_training_stats()
+
+
 def test_training_source_metadata_cache_avoids_reloading_packet_rows(
     monkeypatch,
     tmp_path,
