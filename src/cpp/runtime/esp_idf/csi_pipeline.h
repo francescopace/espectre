@@ -18,6 +18,7 @@
 #include <mutex>
 
 #include "core/base_detector.h"
+#include "core/presence_detector.h"
 #include "csi_capture_service.h"
 #include "csi_frame_identity.h"
 #include "runtime/evaluation_cadence.h"
@@ -119,6 +120,9 @@ class CsiPipeline {
    */
   bool set_threshold(float threshold);
   void set_detector(BaseDetector *detector);
+  // Optional estimator owned by the runtime. Never touched by the Wi-Fi callback.
+  void set_presence_detector(PresenceDetector *detector) { presence_ = detector; }
+  void reset_presence() { if (presence_ != nullptr) presence_->reset(); }
   void set_evaluation_interval_ms(uint32_t interval_ms) { cadence_.set_interval_ms(interval_ms); }
   bool set_segmentation_window_size_ms(uint32_t window_size_ms) {
     if (!sampler_.configure(sampler_.target_pps(), window_size_ms)) {
@@ -144,7 +148,10 @@ class CsiPipeline {
     return true;
   }
   /** Switch the admission spacing rule for later packets, keeping the window. */
-  void set_csi_sample_spacing(TemporalCsiSpacing spacing) { sampler_.set_spacing(spacing); }
+  void set_csi_sample_spacing(TemporalCsiSpacing spacing) {
+    if (sampler_.spacing() != spacing) reset_presence();
+    sampler_.set_spacing(spacing);
+  }
   TemporalCsiSpacing csi_sample_spacing() const { return sampler_.spacing(); }
   void set_motion_on_hits(uint8_t hits) { motion_on_hits_ = hits > 0 ? hits : 1; }
   void set_motion_off_hits(uint8_t hits) { motion_off_hits_ = hits > 0 ? hits : 1; }
@@ -311,7 +318,7 @@ class CsiPipeline {
   /**
    * Clear detector buffer (for calibration reset)
    */
-  void clear_detector_buffer();
+  void clear_detector_buffer(bool preserve_presence = false);
   void set_traffic_filter(const CsiFrameFilterConfig &config);
   bool take_detection_timing(DetectionTimingStats *stats);
   
@@ -350,7 +357,7 @@ class CsiPipeline {
   static void capture_channel_change_callback_(void *context,
                                                uint8_t previous_channel,
                                                uint8_t current_channel);
-  void clear_detector_state_();
+  void clear_detector_state_(bool preserve_presence = false);
   void request_motion_state_callback_(MotionState previous_state, MotionState current_state);
   void dispatch_motion_state_();
   MotionState update_effective_motion_state_(MotionState detector_state);
@@ -358,6 +365,7 @@ class CsiPipeline {
   
   bool enabled_{false};
   BaseDetector* detector_{nullptr};
+  PresenceDetector *presence_{nullptr};
   csi_packet_interceptor_t packet_interceptor_{nullptr};
   void *packet_interceptor_context_{nullptr};
   csi_processed_callback_t packet_callback_;

@@ -230,8 +230,8 @@ struct RuntimeSnapshot {
   /**
    * The runtime is calibrated, linked, and its output is safe to act on.
    *
-   * Gate every user-visible publication on this. It goes false again when the
-   * Wi-Fi link drops, while calibrating, and when detector input is one window
+   * Gate motion publications on this. Use presence_known separately for presence.
+   * Motion readiness clears on link loss, during calibration, or when input is one window
    * old. Window coverage under the valid-slot floor clears it only after it
    * lasts one detector window.
    */
@@ -260,6 +260,24 @@ struct RuntimeSnapshot {
   CalibrationReason calibration_reason{CalibrationReason::NONE};
   /** Outcome associated with `calibration_id`, independent of detector readiness. */
   CalibrationResult calibration_result{CalibrationResult::NONE};
+  /** The presence estimator is active, even while collecting its first window. */
+  bool presence_enabled{false};
+  /** Presence has a complete, fresh window and a usable noise estimate. */
+  bool presence_known{false};
+  /** Experimental stationary presence, meaningful only when presence_known. */
+  bool presence{false};
+  /** Change energy divided by local noise energy, valid when presence_known. */
+  float presence_score{0.0f};
+  /** Sequence of half-second bins, used to sample the live trace once per bin. */
+  uint32_t presence_sequence{0U};
+  /** A measured, normalized oscillation sample is available. */
+  bool presence_wave_valid{false};
+  /** Signed oscillation in [-1, 1], only meaningful when presence_wave_valid. */
+  float presence_wave{0.0f};
+  /** Anonymous spectral peaks in cycles/minute. Zero means absent. Never a person count. */
+  float presence_rates[2]{};
+  /** Whole seconds needed to complete the initial presence window. Zero outside warmup. */
+  uint8_t presence_warmup_s{0U};
 };
 
 }  // namespace espectre

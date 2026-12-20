@@ -348,6 +348,20 @@ The same production feature set is used by:
 - `src/cpp/core/ml_*`
 - `tools/train_ml_model.py` exports
 
+## Experimental stationary presence
+
+The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-stationary-presence) uses `PresenceDetector` alongside either motion profile throughout sensing. It reuses the direct and five-bin neighborhood coefficients of variation before Hampel filtering. Both are invariant to a common amplitude scale within a packet. This branch learns no empty-room profile and consumes neither the motion decision nor a trained model.
+
+At every supported target rate, split admitted packets in each 500 ms bin into alternating groups. For each CV, let `A` and `B` be the group means and `n` and `m` their counts. Store the full mean `(n A + m B) / (n + m)` and a local noise estimate `(A - B) sqrt(n m) / (n + m)`. With independent, equal-variance packet noise, both estimates have the same noise variance. Correlated interference can violate that assumption.
+
+Fit and remove a linear trend from each of the four series over 60 consecutive bins. Divide the sum of residual energies of the two means by the sum of residual energies of the two noise estimates. A score strictly above 2 indicates presence. The first verdict needs 30 seconds, then the window advances by five seconds. A missing or non-finite score or negligible noise energy yields unknown. A bin with fewer than ten admitted packets, a gap of at least one second, or a sensing path change restarts the window. At low rates the detector may never fill the window. Motion calibration can run concurrently.
+
+Wi-Fi Raw uses the same two CVs after the [LLTF edge tones are filled](CSI.md#detector-input-and-raw-collection). The [replay results](FEATURES.md#stationary-presence-without-an-empty-room-reference) cover ESP32-C5 VHT20 at 100 packets/s only.
+
+While presence is on, the trace takes the latest signed residual of the mean series with higher energy every half second, divides it by three times the series RMS, and clips it to ±1. The source can change between bins. This is measured channel variation, which may include movement and interference.
+
+At each positive decision, a Hann window and Goertzel filters estimate combined spectral power from both detrended means. Candidate peaks span 8–36 cycles/min in steps of two. The strongest candidate must contain at least 22% of non-DC power and 35% with its immediate neighbors. A second peak needs 14% and 25%, respectively, and a separation of at least six cycles/min. The detector rejects likely harmonic pairs at multiples of two through four within one bin. A clear peak is optional. [Replay results](FEATURES.md#stationary-presence-without-an-empty-room-reference) show why peak count cannot establish occupant count.
+
 ## Calibration summary
 
 | Detection profile | Threshold | Startup behavior |

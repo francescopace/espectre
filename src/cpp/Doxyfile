@@ -73,6 +73,7 @@ INPUT                  = src/cpp/espectre_sdk.h \
                          src/cpp/core/filter_config.h \
                          src/cpp/core/csi_types.h \
                          src/cpp/core/lightweight_detector.h \
+                         src/cpp/core/presence_detector.h \
                          src/cpp/core/high_accuracy_detector.h \
                          src/cpp/core/csi_format.h \
                          src/cpp/core/temporal_csi_sampler.h \

@@ -73,8 +73,11 @@ FrontendCommandResult NativeCommandBindings::execute(const EspectreCommand &comm
   }
   FrontendCommandResult result = engine_.execute(
       command, FrontendCommandContext{origin, connection_token}, capabilities,
-      [this, allow_local_config, capabilities](const EspectreCommand &read) {
+      [this, allow_local_config, capabilities, origin](const EspectreCommand &read) {
         if (read.command == "capabilities") {
+          if (origin == FrontendCommandOrigin::DIRECT && allow_local_config) {
+            return this->owner_.direct_frontend_->capabilities_payload();
+          }
           return espectre_capabilities_payload(this->owner_.device_config_, this->owner_.mqtt_protocol_device_info_(),
                                                capabilities);
         }

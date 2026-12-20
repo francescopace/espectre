@@ -80,8 +80,22 @@ public:
                                 uint8_t num_subcarriers = 0,
                                 int8_t rssi_dbm = INT8_MIN);
 
+    /**
+     * Consume the most recent direct and neighborhood CVs before filtering.
+     * Returns false if the current packet did not produce both measurements.
+     * Set the packet timestamp before processing to delimit each packet.
+     */
+    bool take_raw_turbulence_pair(float &direct, float &aggregated) {
+        if (!have_raw_pair_) return false;
+        direct = raw_direct_;
+        aggregated = raw_aggregated_;
+        have_raw_pair_ = false;
+        return true;
+    }
+
     /** Supply the monotonic arrival timestamp consumed by time-binned features. */
     void set_packet_timestamp_us(uint64_t timestamp_us) {
+        have_raw_pair_ = false;
         packet_timestamp_us_ = timestamp_us;
         has_packet_timestamp_ = true;
     }
@@ -311,6 +325,13 @@ protected:
     /** Add the spatial turbulence of one amplitude frame to the ring. */
     void process_amplitudes(const float* amplitudes, uint8_t count);
 
+    /** Share both unfiltered CVs with the optional presence path. */
+    void record_raw_turbulence_pair(float direct, float aggregated) {
+        raw_direct_ = direct;
+        raw_aggregated_ = aggregated;
+        have_raw_pair_ = true;
+    }
+
     /** Timestamp set by set_packet_timestamp_us() for this packet, or `fallback`. */
     uint64_t packet_timestamp_us_or(uint64_t fallback) const {
         return has_packet_timestamp_ ? packet_timestamp_us_ : fallback;
@@ -379,6 +400,11 @@ protected:
     hampel_filter_state_t hampel_state_;
     /** Low-pass filter applied before the ring. */
     lowpass_filter_state_t lowpass_state_;
+
+private:
+    float raw_direct_{0.0f};
+    float raw_aggregated_{0.0f};
+    bool have_raw_pair_{false};
     
 };
 

@@ -71,15 +71,18 @@ void LightweightDetector::process_packet(const int8_t* csi_data, size_t csi_len,
   const uint8_t amplitude_count = select_subcarrier_amplitudes(
       packet_amplitudes, packet_count, resolved_subcarriers, resolved_count,
       amplitudes, HT20_SELECTED_BAND_SIZE);
-  process_amplitudes(amplitudes, amplitude_count);
+  const float direct = calculate_spatial_turbulence_from_amplitudes(amplitudes, amplitude_count);
+  add_turbulence_to_buffer(direct);
   float aggregated_amplitudes[HT20_SELECTED_BAND_SIZE]{};
   const uint8_t aggregated_count =
       select_adjacent_aggregated_subcarrier_amplitudes(
           packet_amplitudes, packet_count, resolved_subcarriers, resolved_count,
           TURB_IQR_AGGREGATION_WIDTH, aggregated_amplitudes,
           HT20_SELECTED_BAND_SIZE);
-  add_aggregated_turbulence_(calculate_spatial_turbulence_from_amplitudes(
-      aggregated_amplitudes, aggregated_count));
+  const float aggregated = calculate_spatial_turbulence_from_amplitudes(
+      aggregated_amplitudes, aggregated_count);
+  record_raw_turbulence_pair(direct, aggregated);
+  add_aggregated_turbulence_(aggregated);
 }
 
 bool LightweightDetector::is_ready() const {

@@ -30,6 +30,7 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "csi_format.h"
+#include "csi_frame_identity.h"
 #include "core/lightweight_detector.h"
 #include "csi_traffic_fakes.h"
 #include "nvs.h"
@@ -264,6 +265,43 @@ void test_runtime_healthy_startup_does_not_scan_even_when_csi_is_rejected(void) 
   }
 }
 
+void test_presence_requires_a_c5_and_accepts_all_supported_rates(void) {
+  for (const bool enabled : {false, true}) {
+    for (const uint32_t rate : {RUNTIME_CSI_TARGET_PPS_MIN, RUNTIME_CSI_TARGET_PPS_DEFAULT,
+                                RUNTIME_CSI_TARGET_PPS_MAX}) {
+      RuntimeConfig config;
+      config.csi_target_pps = rate;
+      config.window_size_ms = RUNTIME_WINDOW_SIZE_MS_MAX;
+      if (enabled) config.experimental_presence = true;
+      FakeCsiTrafficGenerator generator;
+      FakeCsiTrafficIngress ingress;
+      EspIdfRuntime runtime(config, generator, ingress);
+      TEST_ASSERT_TRUE(runtime.setup());
+#if CONFIG_IDF_TARGET_ESP32C5
+      TEST_ASSERT_EQUAL(enabled, runtime.get_snapshot().presence_enabled);
+#else
+      TEST_ASSERT_FALSE(runtime.get_snapshot().presence_enabled);
+#endif
+      TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+      runtime.shutdown();
+    }
+  }
+  RuntimeConfig legacy;
+  legacy.experimental_presence = true;
+  legacy.csi_capture_policy = CsiCapturePolicy::LLTF;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(legacy, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+#if CONFIG_IDF_TARGET_ESP32C5
+  TEST_ASSERT_TRUE(runtime.get_snapshot().presence_enabled);
+#else
+  TEST_ASSERT_FALSE(runtime.get_snapshot().presence_enabled);
+#endif
+  TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);
+  runtime.shutdown();
+}
+
 #if CONFIG_IDF_TARGET_ESP32C5
 namespace {
 void connect_c5(EspIdfRuntime &runtime, uint8_t channel = 48U) {
@@ -276,7 +314,7 @@ void connect_c5(EspIdfRuntime &runtime, uint8_t channel = 48U) {
 
 // The same direct Null Data frame is foreign to managed IP traffic and
 // valid for external capture, even when the UDP listener is silent.
-void deliver_vht_peer(unsigned count) {
+void deliver_vht_peer(unsigned count, uint32_t packet = 0U) {
   uint8_t header[24] = {0x48U};
   int8_t payload[HT20_CSI_LEN_SHORT]{};
   wifi_csi_info_t info{};
@@ -291,11 +329,107 @@ void deliver_vht_peer(unsigned count) {
   std::memcpy(info.dmac, g_esp_wifi_mock.mac, 6);
   std::memcpy(header + 4, info.dmac, 6);
   std::memcpy(header + 10, info.mac, 6);
+  if (packet != 0U) {
+    // MAC and callback clocks have different origins. One direct tone
+    // carries a slow oscillation and a smaller alternating noise term.
+    info.rx_ctrl.timestamp = 3000000000U + packet * 10000U;
+    for (size_t j = 0U; j < sizeof(payload); j += 2U) payload[j] = 32;
+    const float phase = static_cast<float>(packet) * 0.01256637061f;
+    const int noise = (packet & 1U) ? 1 : -1;
+    payload[8] = static_cast<int8_t>(60 + std::lround(14.0f * std::sin(phase)) + noise);
+  }
   for (unsigned i = 0; i < count; ++i) {
     g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
   }
 }
+void deliver_lltf_ack(uint32_t packet) {
+  uint8_t header[10] = {0xD4U};
+  std::memcpy(header + 4, g_esp_wifi_mock.mac, 6);
+  int8_t payload[LLTF20_CSI_LEN_SHORT]{};
+  for (size_t j = 0U; j < sizeof(payload); j += 2U) payload[j] = 32;
+  // Compact LLTF starts at centered bin 6. Modulate bin 8 as in the VHT test.
+  const float phase = static_cast<float>(packet) * 0.01256637061f;
+  payload[4] = static_cast<int8_t>(60 + std::lround(14.0f * std::sin(phase)) + ((packet & 1U) ? 1 : -1));
+  wifi_csi_info_t info{};
+  info.hdr = header;
+  info.buf = payload;
+  info.len = sizeof(payload);
+  info.rx_ctrl.sig_len = sizeof(header) + 4U;
+  info.rx_ctrl.cur_bb_format = RX_BB_FORMAT_11G;
+  info.rx_ctrl.rx_channel_estimate_info_vld = 1U;
+  info.rx_ctrl.channel = 48U;
+  info.rx_ctrl.timestamp = 3000000000U + packet * 10000U;
+  csi_station_ack_credit().arm(static_cast<uint32_t>(esp_timer_get_time()));
+  g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
+}
 }  // namespace
+
+void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(void) {
+  for (auto profile : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
+    esp_timer_mock::reset(10000000, 0);
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.experimental_presence = true;
+    config.detection_algorithm = profile;
+    config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    TEST_ASSERT_TRUE(runtime.setup());
+    connect_c5(runtime);
+    const auto feed = [&runtime](uint32_t first_slot, uint32_t count) {
+      for (uint32_t i = 1U; i <= count; ++i) {
+        esp_timer_mock::advance(10000);
+        deliver_vht_peer(1U, first_slot + i);
+        runtime.loop();
+        if (i <= 3000U) TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+      }
+    };
+    feed(0U, 3010U);
+    const auto result = runtime.get_snapshot();
+    TEST_ASSERT_TRUE(result.presence_enabled);
+    TEST_ASSERT_TRUE(result.presence_known);
+    TEST_ASSERT_TRUE(result.presence);
+    TEST_ASSERT_TRUE(result.presence_score > 2.0f);
+    TEST_ASSERT_TRUE(result.presence_wave_valid);
+    esp_timer_mock::advance(1000000);
+    runtime.loop();
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_valid);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, runtime.get_snapshot().presence_rates[0]);
+    // Keep the MAC clock advancing through the same one-second gap.
+    feed(3110U, 3010U);
+    TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_TRUE(runtime.set_csi_sample_spacing(TemporalCsiSpacing::HALF_SLOT));
+    TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_TRUE(runtime.set_csi_sample_spacing(TemporalCsiSpacing::DISTINCT));
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+    feed(6120U, 3010U);
+    TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::WIFI_RAW));
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_valid);
+    TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);
+    TEST_ASSERT_EQUAL(CsiCaptureProfile::LLTF20, runtime.get_snapshot().csi_capture_profile);
+    for (uint32_t i = 1; i <= 3010U; ++i) {
+      esp_timer_mock::advance(10000);
+      deliver_lltf_ack(9130U + i);
+      runtime.loop();
+      if (i == 10U) TEST_ASSERT_EQUAL_UINT8(30U, runtime.get_snapshot().presence_warmup_s);
+      if (i == 1510U) TEST_ASSERT_EQUAL_UINT8(15U, runtime.get_snapshot().presence_warmup_s);
+      if (i <= 3000U) TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+    }
+    const auto ack = runtime.get_snapshot();
+    TEST_ASSERT_EQUAL_UINT8(0U, ack.presence_warmup_s);
+    TEST_ASSERT_TRUE(ack.presence_known);
+    TEST_ASSERT_TRUE(ack.presence);
+    TEST_ASSERT_TRUE(ack.presence_wave_valid);
+    TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::EXTERNAL_HOST));
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);
+    runtime.shutdown();
+  }
+}
 
 void test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples(void) {
   for (auto mode : {TrafficGeneratorMode::PING, TrafficGeneratorMode::DNS, TrafficGeneratorMode::DNS_TCP}) {
@@ -958,6 +1092,42 @@ void feed_motion_frame(EspIdfRuntime &runtime, bool moving, unsigned index, uint
 }
 
 }  // namespace
+
+#if CONFIG_IDF_TARGET_ESP32C5
+void test_c5_presence_at_50_pps_without_live_telemetry_rejects_sparse_input(void) {
+  esp_timer_mock::reset(10000000, 0);
+  RuntimeConfig config;
+  config.experimental_presence = true;
+  config.csi_target_pps = 50U;
+  config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+  config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+  FakeCsiTrafficGenerator generator;
+  FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(config, generator, ingress);
+  runtime.set_live_telemetry_enabled(false);
+  TEST_ASSERT_TRUE(runtime.setup());
+  esp_netif_ip_info_t ip{};
+  ip.ip.addr = 0x3701A8C0U;
+  ip.gw.addr = 0x0101A8C0U;
+  runtime.on_wifi_connected_(ip);
+
+  const uint32_t spacing_us = 1000000U / config.csi_target_pps;
+  unsigned packet = 0U;
+  for (; packet < 30U * config.csi_target_pps; ++packet) {
+    feed_motion_frame(runtime, true, packet, spacing_us);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+  }
+  for (unsigned i = 0; i < 5U; ++i) feed_motion_frame(runtime, true, packet++, spacing_us);
+  TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
+  TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);
+
+  // Keep the link active at five packets per half-second, below the minimum.
+  for (unsigned i = 0; i < 12U; ++i) feed_motion_frame(runtime, true, packet++, 100000U);
+  TEST_ASSERT_TRUE(runtime.get_snapshot().presence_enabled);
+  TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+  runtime.shutdown();
+}
+#endif
 
 void test_runtime_motion_callback_includes_the_transition_score(void) {
   for (bool telemetry : {false, true}) {
@@ -3753,7 +3923,10 @@ int main(int argc, char **argv) {
   RUN_TEST(test_raw_destination_persists_and_restarts_only_raw_traffic);
   RUN_TEST(test_csi_sample_spacing_reaches_the_sampler_and_persists);
   RUN_TEST(test_runtime_healthy_startup_does_not_scan_even_when_csi_is_rejected);
+  RUN_TEST(test_presence_requires_a_c5_and_accepts_all_supported_rates);
 #if CONFIG_IDF_TARGET_ESP32C5
+  RUN_TEST(test_c5_presence_at_50_pps_without_live_telemetry_rejects_sparse_input);
+  RUN_TEST(test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss);
   RUN_TEST(test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples);
   RUN_TEST(test_c5_external_requires_markers_and_rearms_after_mode_change);
   RUN_TEST(test_c5_one_accepted_vht_sample_does_not_hide_a_stalled_receiver);

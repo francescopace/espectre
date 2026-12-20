@@ -236,6 +236,17 @@ bool EspIdfRuntime::setup() {
   csi_traffic_service_.init(to_csi_traffic_config(config_));
 
   csi_pipeline_.init(detector_.get());
+#if defined(CONFIG_IDF_TARGET_ESP32C5) && CONFIG_IDF_TARGET_ESP32C5
+  if (config_.experimental_presence) {
+    presence_.reset(new (std::nothrow) PresenceDetector());
+    if (!presence_) {
+      notify_fault_("Failed to allocate the experimental presence detector");
+      return false;
+    }
+  }
+  csi_pipeline_.set_presence_detector(presence_.get());
+  snapshot_.presence_enabled = presence_ != nullptr;
+#endif
   csi_pipeline_.set_evaluation_interval_ms(config_.evaluation_interval_ms);
   if (!csi_pipeline_.set_csi_target_pps(config_.csi_target_pps) ||
       !csi_pipeline_.set_segmentation_window_size_ms(config_.window_size_ms)) {
@@ -352,6 +363,20 @@ void EspIdfRuntime::loop() {
 
 RuntimeSnapshot EspIdfRuntime::get_snapshot() const {
   RuntimeSnapshot result = snapshot_;
+  // Motion calibration and presence use different readiness criteria.
+  if (presence_ && !capture_updates_suppressed_ && !deferred_traffic_recalibrate_ &&
+      operation_state() == RuntimeOperationState::SENSING && csi_pipeline_.is_enabled() &&
+      csi_pipeline_.has_current_detector_input(static_cast<int64_t>(monotonic_now_us()))) {
+    result.presence_known = presence_->known();
+    result.presence_warmup_s = presence_->warmup_s();
+    result.presence = presence_->presence();
+    result.presence_score = presence_->score();
+    result.presence_sequence = presence_->sequence();
+    result.presence_wave_valid = presence_->wave_valid();
+    result.presence_wave = presence_->wave();
+    result.presence_rates[0] = presence_->rate(0U);
+    result.presence_rates[1] = presence_->rate(1U);
+  }
   // The internal publishing gate also serves calibration and lifecycle work.
   // Public readiness additionally requires a current, valid detector window;
   // loop() folds brief coverage dips into readiness_gate_. The window check
@@ -845,6 +870,7 @@ void EspIdfRuntime::recalibrate_for_traffic_change_() {
 }
 
 bool EspIdfRuntime::apply_traffic_runtime_config_(bool restart_service, bool recalibrate_if_active) {
+  csi_pipeline_.reset_presence();
   if (restart_service) {
     if (csi_receive_path_track_replies_) end_csi_receive_path_check_();
     csi_traffic_service_.stop();
@@ -1769,7 +1795,9 @@ void EspIdfRuntime::finish_threshold_calibration_(bool success) {
       // metric, so only the applied threshold is meaningful.
       ESPECTRE_LOGD(RUNTIME_TAG, "Adaptive threshold: %.6f", applied_threshold);
     }
-    csi_pipeline_.clear_detector_buffer();
+    // These packets still belong to the same radio path. Completing motion
+    // calibration must not add another 30 s to the presence warmup.
+    csi_pipeline_.clear_detector_buffer(true);
     calibrated_setup_.valid = true;
     calibrated_setup_.channel = wifi_channel_;
     calibrated_setup_.capture_profile = csi_pipeline_.capture_profile();

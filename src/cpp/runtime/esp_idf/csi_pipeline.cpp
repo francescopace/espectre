@@ -74,12 +74,12 @@ void CsiPipeline::set_detector(BaseDetector *detector) {
   ESPECTRE_LOGD(TAG, "Detector updated to %s", detector_ != nullptr ? detector_->get_name() : "NULL");
 }
 
-void CsiPipeline::clear_detector_buffer() {
+void CsiPipeline::clear_detector_buffer(bool preserve_presence) {
   // Frames accepted before this reset belong to the previous calibration or
   // channel epoch and must not repopulate the freshly cleared detector.
   pending_frames_.clear();
   live_telemetry_event_.clear();
-  clear_detector_state_();
+  clear_detector_state_(preserve_presence);
   dispatch_motion_state_();
 }
 
@@ -115,7 +115,8 @@ void CsiPipeline::stop_raw_capture() {
   clear_detector_state_();
 }
 
-void CsiPipeline::clear_detector_state_() {
+void CsiPipeline::clear_detector_state_(bool preserve_presence) {
+  if (!preserve_presence) reset_presence();
   has_detector_input_ = false;
   if (detector_) {
     MotionState previous_state = effective_motion_state_;
@@ -163,6 +164,12 @@ void CsiPipeline::process_capture() {
       process_admitted_candidate_();
     }
   }
+  // Idle time can invalidate a result even when no further packet arrives.
+  // Never close a bin ahead of a candidate held by the temporal sampler.
+  if (presence_ != nullptr && has_detector_input_ &&
+      esp_timer_get_time() - last_detector_input_us_ >= PresenceDetector::GAP_US) {
+    reset_presence();
+  }
   capture_service_.loop();
 }
 
@@ -193,6 +200,7 @@ void CsiPipeline::heartbeat_if_due(uint32_t now_ms) {
 }
 
 void CsiPipeline::set_traffic_filter(const CsiFrameFilterConfig &config) {
+  reset_presence();
   std::lock_guard<detail::PendingEventLock> lock(traffic_filter_lock_);
   traffic_filter_ = config;
   traffic_filter_configured_ = true;
@@ -303,6 +311,7 @@ void CsiPipeline::drain_pending_frames_() {
 }
 
 void CsiPipeline::apply_gap_history_reset_() {
+  reset_presence();
   if (detector_ == nullptr) {
     return;
   }
@@ -326,6 +335,7 @@ void CsiPipeline::process_admitted_candidate_() {
   const uint32_t timestamp_us = pending_candidate_.timestamp_us;
   detector_->set_packet_timestamp_us(timestamp_us);
   if (sampler_.reset_required()) {
+    reset_presence();
     const MotionState previous_state = effective_motion_state_;
     detector_->clear_buffer();
     cadence_.reset_window();
@@ -342,17 +352,26 @@ void CsiPipeline::process_admitted_candidate_() {
   // feature processing. Elapsed packet time still drives the deadline.
   const bool cadence_due = cadence_.observe(timestamp_us);
 
-  if (packet_interceptor_ &&
+  const bool intercepted = packet_interceptor_ &&
       packet_interceptor_(packet_interceptor_context_, csi_data, csi_len, rssi_dbm,
                           cadence_due, cadence_.packets_since_evaluation(),
-                          sampler_.reset_required())) {
-    if (cadence_due) {
-      cadence_.after_evaluation();
+                          sampler_.reset_required());
+  if (!intercepted) {
+    detector_->process_packet(csi_data, csi_len, DEFAULT_SUBCARRIERS, NUM_SUBCARRIERS, rssi_dbm);
+  }
+  // The startup interceptor also feeds the motion detector. Reuse its
+  // pre-Hampel CV pair once, with the same arrival clock as offline replay.
+  if (presence_ != nullptr) {
+    float direct = 0.0f;
+    float aggregated = 0.0f;
+    if (detector_->take_raw_turbulence_pair(direct, aggregated)) {
+      presence_->process(static_cast<uint32_t>(last_detector_input_us_), direct, aggregated);
     }
+  }
+  if (intercepted) {
+    if (cadence_due) cadence_.after_evaluation();
     return;
   }
-
-  detector_->process_packet(csi_data, csi_len, DEFAULT_SUBCARRIERS, NUM_SUBCARRIERS, rssi_dbm);
 
   packets_processed_.fetch_add(1U, std::memory_order_relaxed);
 

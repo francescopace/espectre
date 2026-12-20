@@ -17,7 +17,7 @@
 
 It also moves official ESPHome images to the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API, and removes the external component.
 
-Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
+Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only. Releasing stationary presence requires passing the validation gates below and in the [research pipeline](#research-pipeline).
 
 **Items**:
 
@@ -33,7 +33,9 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [ ] Repeat the [C5 feedback comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-vht-multi-user-feedback) on other access points and frontends. Check CSI rate and reconnection after provisioning and roaming.
 - [x] Reduce the cost of full Direct diagnostics reads while preserving the shared response format.
 - [ ] Ship the capture profile, CSI rate, and window changes that the presence detector depends on (R1 to R3 in the [research pipeline](#research-pipeline)), with C++/Python parity
-- [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
+- [x] Enable [experimental stationary presence](../src/cpp/frontend/native/README.md#experimental-stationary-presence) on Native ESP32-C5 at any supported CSI target rate. Run the SDK detector independently of connected clients and show the result separately from motion in the web monitor over Direct.
+- [ ] Measure cold starts in occupied rooms, sustained false positives in empty rooms, and time to clear after the last person leaves on independent C5 links, including Wi-Fi Raw (LLTF) and External (HT20 and VHT20)
+- [ ] Validate stationary presence across representative hardware, packet rates, and environments using paired same-session evidence
 - [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates
 - [ ] Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
 - [ ] Upgrade the Matter frontend to Matter 1.7 on all supported targets. Keep `OccupancySensing.Occupancy` with `kRFSensing` and verify both state changes and automation triggers in Apple Home, Google Home, and Home Assistant.

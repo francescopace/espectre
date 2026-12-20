@@ -188,6 +188,14 @@ When one `loop()` iteration, or the wait since the previous one, reaches 100 ms,
 
 `performance.runtime_load_percent` measures wall time spent inside the ESPectre runtime loop, not whole-system CPU utilization. Wi-Fi callbacks only normalize and enqueue CSI; detector processing, inference, state transitions, and listener callback delivery run in the owning loop task. Transport work on private tasks is outside this measurement. Detector timing is sampled on an evaluation tick after approximately 1,000 detector packets. For High Accuracy, it covers ML feature extraction, inference, and state update.
 
+@subsection integration_experimental_presence Experimental stationary presence
+
+Native sets `RuntimeConfig::experimental_presence` automatically. Custom SDK applications can set it before setup. On ESP32-C5 the estimator runs at any supported CSI target rate, independently of live telemetry subscriptions. Other targets ignore the request. The detector needs at least ten admitted packets in every half-second interval. It supports LLTF, HT20, and VHT20. Wi-Fi Raw supplies LLTF from acknowledgments. A change of sensing path clears the window.
+
+Check `RuntimeSnapshot::presence_enabled` for availability and `presence_known` for a fresh verdict. Read `presence` and `presence_score` only while known, independently of motion readiness. Expect the first decision after 30 seconds of usable CSI and subsequent decisions every five seconds. The estimator needs no saved room reference. Discard old results across signal loss or sensing path changes.
+
+While `presence_warmup_s` is positive, show that many seconds remaining until the first full window. Zero can also mean that the detector is waiting for input. Use `presence_sequence` to avoid displaying a sample twice. Plot `presence_wave` only with `presence_wave_valid`. Nonzero `presence_rates` entries are anonymous spectral peaks in cycles per minute. A peak cannot establish the number or identity of occupants. Native advertises this optional event on Direct only.
+
 @section integration_transport_adapters Transport adapters
 
 Pass parsed requests through `FrontendCommandEngine`. Return query results to the requester and publish state changes to active transports. See the [protocol contract](https://github.com/francescopace/espectre/blob/main/docs/API.md#contract-principles) and [transport architecture](https://github.com/francescopace/espectre/blob/main/docs/ARCHITECTURE.md#shared-protocol-and-transport-services).

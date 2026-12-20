@@ -630,6 +630,151 @@ void test_native_frontend_mqtt_info_and_stats_commands_publish_protocol_payloads
   TEST_ASSERT_TRUE(http_diagnostics.find("\"traffic_rx_pps\":120") != std::string::npos);
 }
 
+static void check_direct_presence_isolation(bool enabled) {
+  auto &backend = frontend_runtime_shim::state;
+  backend.snapshot = make_ready_snapshot();
+  backend.snapshot.presence_enabled = enabled;
+  MockMqttTransport mqtt;
+  MockDirectHttpService direct;
+  NativeFrontend frontend(&mqtt, nullptr, &direct);
+  RuntimeConfig runtime_config;
+  runtime_config.csi_target_pps = 50U;
+  frontend.set_runtime_config(runtime_config);
+  EspectreDeviceConfig config;
+  config.device_id = 0x0000111122223333ULL;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  frontend.set_device_config(config);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Lab";
+  frontend.set_wifi_provisioning_info(wifi);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  TEST_ASSERT_TRUE(frontend.setup());
+  TEST_ASSERT_TRUE(frontend.runtime_config().experimental_presence);
+  TEST_ASSERT_EQUAL(50U, frontend.runtime_config().csi_target_pps);
+  mqtt.emit_connection(true);
+  direct.emit_client_count(1U);
+  const auto caps = direct.emit_request(DirectRequest{"caps", "capabilities", "{}"});
+  TEST_ASSERT_EQUAL(enabled, caps.find("\"presence\"") != std::string::npos);
+  const auto mqtt_caps = espectre_topic(config, "capabilities");
+  TEST_ASSERT_TRUE(has_mqtt_publish(mqtt_caps));
+  TEST_ASSERT_FALSE(has_mqtt_publish_containing(mqtt_caps, "\"presence\""));
+
+  auto &events = direct_http_service_mock::state.published_events;
+  auto &publishes = mqtt_transport_mock::state.publishes;
+  const auto topic = espectre_topic(config, "presence");
+  backend.snapshot.presence = true;
+  backend.snapshot.presence_score = 3.25f;
+  backend.snapshot.presence_wave_valid = true;
+  backend.snapshot.presence_wave = -0.5f;
+  backend.snapshot.presence_rates[0] = 15.0f;
+  for (bool known : {true, false}) {
+    events.clear();
+    publishes.clear();
+    backend.snapshot.presence_known = known;
+    if (known) ++backend.snapshot.presence_sequence;
+    backend.apply_snapshot_on_next_loop = true;
+    frontend.loop();
+    const auto live = std::find_if(events.begin(), events.end(), [](const auto &event) {
+      return event.event_name == "presence";
+    });
+    TEST_ASSERT_FALSE(has_mqtt_publish(topic));
+    TEST_ASSERT_FALSE(has_mqtt_publish(espectre_topic(config, "motion")));
+    TEST_ASSERT_EQUAL(enabled, live != events.end());
+    if (!enabled) continue;
+    TEST_ASSERT_TRUE(live->replaceable_telemetry);
+    const char *fields = known ? R"("state":"ON","score":3.25,"wave":-0.5,"rates":[15])"
+                               : R"("state":null,"score":null,"wave":null,"rates":[])";
+    TEST_ASSERT_TRUE(live->data_json.find(fields) != std::string::npos);
+    events.clear();
+    publishes.clear();
+    frontend.loop();
+    TEST_ASSERT_FALSE(has_mqtt_publish(topic));
+    TEST_ASSERT_TRUE(std::none_of(events.begin(), events.end(), [](const auto &event) {
+      return event.event_name == "presence";
+    }));
+  }
+}
+
+void test_native_presence_is_available_only_to_direct_clients(void) {
+  check_direct_presence_isolation(true);
+}
+
+void test_native_presence_is_absent_when_disabled(void) {
+  check_direct_presence_isolation(false);
+}
+
+void test_native_requests_presence_without_event_clients(void) {
+  MockMqttTransport mqtt;
+  NativeFrontend frontend(&mqtt);
+  TEST_ASSERT_TRUE(frontend.setup());
+  TEST_ASSERT_TRUE(frontend.runtime_config().experimental_presence);
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.live_telemetry_enabled);
+}
+
+void test_native_presence_warmup_follows_usable_csi_and_clears_during_raw_collection(void) {
+  auto &backend = frontend_runtime_shim::state;
+  backend.snapshot = make_ready_snapshot();
+  backend.snapshot.presence_enabled = true;
+  backend.capabilities.supports_raw_csi = true;
+  MockDirectHttpService direct;
+  NativeFrontend frontend(nullptr, nullptr, &direct);
+  EspectreDeviceConfig config;
+  config.device_id = 0x112233445566ULL;
+  frontend.set_device_config(config);
+  EspectreDeviceInfo info;
+  info.chip = "esp32c5";
+  info.network.ip_address = "192.168.1.23";
+  frontend.set_device_info(info);
+  TEST_ASSERT_TRUE(frontend.setup());
+  direct.emit_client_count(1U);
+
+  enum class Expected { SILENT, WARMING, UNAVAILABLE };
+  const auto check = [&](uint8_t seconds, Expected expected) {
+    auto &events = direct_http_service_mock::state.published_events;
+    events.clear();
+    backend.snapshot.presence_warmup_s = seconds;
+    backend.apply_snapshot_on_next_loop = true;
+    frontend.loop();
+    const auto live = std::find_if(events.begin(), events.end(), [](const auto &event) {
+      return event.event_name == "presence";
+    });
+    TEST_ASSERT_EQUAL(expected != Expected::SILENT, live != events.end());
+    if (expected == Expected::SILENT) return;
+    TEST_ASSERT_TRUE(live->replaceable_telemetry);
+    std::vector<JsonObjectField> fields;
+    TEST_ASSERT_TRUE(parse_json_object_fields(live->data_json, &fields));
+    const auto *state = find_json_object_field(fields, "state");
+    TEST_ASSERT_TRUE(state && state->type == JsonValueType::NULL_VALUE);
+    const auto *progress = find_json_object_field(fields, "warmup_s");
+    TEST_ASSERT_EQUAL(expected == Expected::WARMING, progress != nullptr);
+    if (progress) {
+      TEST_ASSERT_TRUE(progress->type == JsonValueType::NUMBER);
+      TEST_ASSERT_TRUE(progress->value == std::to_string(seconds));
+    }
+  };
+  esp_timer_mock::reset(0, 0);
+  check(30U, Expected::WARMING);
+  ++backend.snapshot.presence_sequence;
+  check(30U, Expected::SILENT);
+  check(29U, Expected::WARMING);
+  esp_timer_mock::advance(4999000);
+  check(29U, Expected::SILENT);
+  esp_timer_mock::advance(1000);
+  check(29U, Expected::WARMING);
+  check(0U, Expected::UNAVAILABLE);
+  check(30U, Expected::WARMING);
+  std::string message;
+  TEST_ASSERT_TRUE(direct.emit_raw_session_request(&message));
+  check(30U, Expected::UNAVAILABLE);
+  check(29U, Expected::SILENT);
+  TEST_ASSERT_TRUE(direct.stop_raw_session(RawCsiStopReason::REQUESTED));
+  esp_timer_mock::reset();
+}
+
 void test_native_frontend_serializes_telemetry_once_for_active_transports(void) {
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
   MockMqttTransport mqtt;
@@ -755,6 +900,10 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_mqtt_traffic_commands_update_runtime);
   RUN_TEST(test_native_frontend_mqtt_rejects_direct_local_commands_with_forbidden);
   RUN_TEST(test_native_frontend_mqtt_info_and_stats_commands_publish_protocol_payloads);
+  RUN_TEST(test_native_presence_is_available_only_to_direct_clients);
+  RUN_TEST(test_native_presence_is_absent_when_disabled);
+  RUN_TEST(test_native_requests_presence_without_event_clients);
+  RUN_TEST(test_native_presence_warmup_follows_usable_csi_and_clears_during_raw_collection);
   RUN_TEST(test_native_frontend_serializes_telemetry_once_for_active_transports);
   RUN_TEST(test_native_frontend_adaptive_threshold_publishes_sensing_without_extra_motion);
   return UNITY_END();

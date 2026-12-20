@@ -40,6 +40,7 @@ For a custom port, enter an address such as `192.168.1.42:62800`. ESPHome and Ma
 Rules for clients:
 
 - Build all URLs (`/events`, `/csi`, and resources) from `path`, then read `GET /capabilities` for what the device supports. The `capabilities` TXT value is only a display hint, not a permission.
+- Show experimental stationary presence only when the Direct response lists `presence` in [`capabilities.events`](API.md#capabilities). The DNS-SD hints and the `motion` event alone do not indicate support.
 - `txtvers` is the version of this TXT layout. `protovers` is the same protocol version as `capabilities.protocol_version`. An unknown value of either means the device is incompatible. Unknown keys are ignored.
 - Compare TXT keys and DNS names without regard to ASCII case. If a key appears twice, the first one wins, even if it is empty. Values keep their case.
 - A record is valid only with an IPv4 address, a non-zero port, a valid `device_id`, a known `frontend`, the exact `txtvers`, `protovers`, and `transport` values above, and `path=/espectre/v1`. `name`, `firmware`, `chip`, and `capabilities` are extra information, not identity.

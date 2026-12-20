@@ -29,5 +29,6 @@
 #include "core/filter_config.h"
 #include "core/high_accuracy_detector.h"
 #include "core/lightweight_detector.h"
+#include "core/presence_detector.h"
 #include "core/temporal_csi_sampler.h"
 #include "core/wrapping_timestamp_order.h"
