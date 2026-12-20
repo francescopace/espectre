@@ -135,6 +135,8 @@ enum class EspectreEvent : uint8_t {
   CONFIG,
   /** `fault`. */
   FAULT,
+  /** Optional experimental `presence` telemetry. */
+  PRESENCE,
   /** Number of values; not an event. */
   COUNT,
 };
@@ -235,8 +237,8 @@ struct EspectreCapabilityProfile {
   std::array<bool, static_cast<size_t>(EspectreDirectMethod::COUNT)> methods{};
   /** Readable sections, indexed by `EspectreConfigSection`. All off by default. */
   std::array<bool, static_cast<size_t>(EspectreConfigSection::COUNT)> config_sections{};
-  /** Published event families, indexed by `EspectreEvent`. All on by default. */
-  std::array<bool, static_cast<size_t>(EspectreEvent::COUNT)> events{{true, true, true, true, true}};
+  /** Published event families, indexed by `EspectreEvent`. Presence is opt-in. */
+  std::array<bool, static_cast<size_t>(EspectreEvent::COUNT)> events{{true, true, true, true, true, false}};
   /** Optional frontend-owned catalog, shared with its transport parsers. */
   const EspectreProtocolExtension *extension{nullptr};
   /**
@@ -595,6 +597,13 @@ std::string espectre_motion_payload(const EspectreDeviceConfig &config,
                                     uint32_t uptime_s,
                                     const char *frontend);
 /**
+ * Non-retained experimental presence event. Unknown evaluations carry null
+ * state and score. While collecting the first window, warmup_s reports the
+ * remaining seconds. Only a positive verdict can include an oscillation sample
+ * or anonymous candidate frequencies. They do not identify or count people.
+ */
+std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t timestamp_ms);
+/**
  * Health counters plus optional rate and link diagnostics.
  *
  * `diagnostics` carries CSI and link rates from `RuntimeDiagnosticsSampler`.
@@ -627,7 +636,7 @@ std::string espectre_command_request_payload(const std::string &command_id,
 std::string espectre_fault_payload(const EspectreDeviceConfig &config,
                                    const char *message,
                                    uint32_t timestamp_ms);
-/** One sample of every canonical message, for protocol inspection and conformance tests. */
+/** Samples of the shared baseline messages for protocol inspection and conformance tests. */
 std::string espectre_message_catalog_payload(const EspectreProtocolExtension *extension = nullptr);
 /** @} */
 

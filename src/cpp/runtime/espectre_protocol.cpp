@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "core/base_detector.h"
+#include "core/presence_detector.h"
 #include "protocol_json.h"
 #include "raw_csi.h"
 #include "runtime_diagnostics_protocol.h"
@@ -88,6 +89,7 @@ constexpr EspectreApiEventDescriptor kApiEvents[] = {
     {"sensing", EspectreEvent::CONFIG, EspectreDirectMethod::CONFIG},
     {"wifi", EspectreEvent::CONFIG, EspectreDirectMethod::WIFI_ACCESS_POINTS},
     {"fault", EspectreEvent::FAULT, EspectreDirectMethod::STATUS},
+    {"presence", EspectreEvent::PRESENCE, EspectreDirectMethod::STATUS},
 };
 
 }  // namespace
@@ -1159,6 +1161,49 @@ std::string espectre_motion_payload(const EspectreDeviceConfig &config,
                 motion_state_name(snapshot.motion_state),
                 json_finite(snapshot.movement_metric));
   return line;
+}
+
+std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t timestamp_ms) {
+  std::string out;
+  out.reserve(144U);
+  out += "{\"timestamp_ms\":";
+  out += std::to_string(timestamp_ms);
+  if (!snapshot.presence_enabled || !snapshot.presence_known ||
+      !std::isfinite(snapshot.presence_score) || snapshot.presence_score < 0.0f) {
+    out += ",\"state\":null,\"score\":null,\"wave\":null,\"rates\":[]";
+    if (snapshot.presence_enabled && !snapshot.presence_known &&
+        snapshot.presence_warmup_s > 0U && snapshot.presence_warmup_s <= PresenceDetector::WINDOW_SECONDS) {
+      append_json_uint_field(&out, "warmup_s", snapshot.presence_warmup_s);
+    }
+    out += '}';
+    return out;
+  }
+
+  append_json_pair(&out, "state", snapshot.presence ? "ON" : "OFF");
+  // Preserve scores just above the threshold when a client parses the event.
+  char number[32];
+  std::snprintf(number, sizeof(number), "%.*g", std::numeric_limits<float>::max_digits10,
+                static_cast<double>(snapshot.presence_score));
+  append_json_field_prefix(&out, "score");
+  out += number;
+  if (snapshot.presence && snapshot.presence_wave_valid && std::fabs(snapshot.presence_wave) <= 1.0f) {
+    append_json_float_field(&out, "wave", snapshot.presence_wave);
+  } else {
+    append_json_null_field(&out, "wave");
+  }
+  out += ",\"rates\":[";
+  if (snapshot.presence) {
+    bool first = true;
+    for (float rate : snapshot.presence_rates) {
+      if (!(rate >= 8.0f && rate <= 36.0f)) continue;
+      if (!first) out += ',';
+      std::snprintf(number, sizeof(number), "%.6g", static_cast<double>(rate));
+      out += number;
+      first = false;
+    }
+  }
+  out += "]}";
+  return out;
 }
 
 std::string espectre_diagnostics_payload(const EspectreDeviceConfig &config,

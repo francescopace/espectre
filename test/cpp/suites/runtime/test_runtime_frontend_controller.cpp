@@ -311,10 +311,16 @@ void test_runtime_frontend_controller_stages_and_gates_csi_sample_spacing(void) 
   unsupported.shutdown();
 
   frontend_runtime_shim::state.capabilities.supports_csi_sample_spacing = true;
+  frontend_runtime_shim::state.snapshot.presence_enabled = true;
+  frontend_runtime_shim::state.snapshot.presence_known = true;
   RuntimeFrontendController controller;
   TEST_ASSERT_TRUE(controller.setup(nullptr));
+  TEST_ASSERT_TRUE(controller.snapshot().presence_known);
   TEST_ASSERT_TRUE(controller.validate_control_update(update, &message));
+  TEST_ASSERT_TRUE(controller.set_csi_sample_spacing(TemporalCsiSpacing::HALF_SLOT));
+  TEST_ASSERT_TRUE(controller.snapshot().presence_known);
   TEST_ASSERT_TRUE(controller.set_csi_sample_spacing(TemporalCsiSpacing::DISTINCT));
+  TEST_ASSERT_FALSE(controller.snapshot().presence_known);
   TEST_ASSERT_TRUE(controller.config().csi_sample_spacing == TemporalCsiSpacing::DISTINCT);
 }
 

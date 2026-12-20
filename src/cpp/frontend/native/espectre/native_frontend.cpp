@@ -102,6 +102,7 @@ void NativeFrontend::resume_after_wifi_reconfigure() {
 }
 
 bool NativeFrontend::setup() {
+  runtime_.config().experimental_presence = true;
   update_live_telemetry_enabled_();
   if (!runtime_.setup(this)) {
     ESP_LOGE(TAG, "ESPectre runtime setup failed");

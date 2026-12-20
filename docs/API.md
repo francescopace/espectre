@@ -343,7 +343,7 @@ Success returns HTTP `200`. `DELETE /mqtt` takes no parameters, clears the broke
 
 ## Events
 
-`GET /espectre/v1/events` is the SSE stream. C++ frontends publish `health`, `device`, `sensing`, `wifi`, `ota`, `motion`, and `fault`, as listed in `capabilities`. Resource events carry the full resource. MQTT settings, diagnostics, discovery, and CSI never appear here.
+`GET /espectre/v1/events` is the SSE stream. C++ frontends can publish `health`, `device`, `sensing`, `wifi`, `ota`, `motion`, `presence`, and `fault`. Check `capabilities.events` for the supported subset. Resource events carry the full resource. MQTT settings, diagnostics, discovery, and CSI never appear here.
 
 A `motion` event is produced for each detector evaluation:
 
@@ -351,7 +351,28 @@ A `motion` event is produced for each detector evaluation:
 {"timestamp_ms":42000,"state":"idle","score":0.0123}
 ```
 
-`state` is `idle` or `motion`, and `score` is the detector output; the threshold is in `sensing`. `idle` means no motion, not an empty room. If the client is slow, motion events may be dropped; the count is in `direct_http.dropped_motion_events`. Future events such as presence and gestures will use the same stream.
+The motion `state` is `idle` or `motion`, and `score` is the detector output. The threshold is in `sensing`. An idle room may still be occupied. The `direct_http.dropped_motion_events` counter includes any replaceable telemetry dropped when a client queue is full, including motion and presence.
+
+Native runs experimental stationary presence detection on ESP32-C5 at any supported CSI target rate. Detection continues during sensing even when Direct is unavailable or no client is connected, so the first event can already contain a verdict. Only connected Direct clients receive presence events. Check for `presence` in the Direct `capabilities.events` array before displaying it. MQTT does not advertise or carry this event.
+
+```json
+{"timestamp_ms":42000,"state":"ON","score":3.25,"wave":-0.18,"rates":[14,20]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `timestamp_ms` | Device monotonic clock in milliseconds, wrapping at 32 bits |
+| `state` | `"ON"` or `"OFF"` for a valid verdict, or JSON `null` while unknown |
+| `score` | Ratio of measured variation to estimated noise energy. Values above 2 indicate presence. Unknown verdicts carry JSON `null`. |
+| `warmup_s` | Optional integer from 1 to 30 while `state` is `null`. Seconds remaining in the initial window, rounded up from completed half-second bins. Omitted while waiting for input and after the window fills. |
+| `wave` | Signed oscillation sample normalized to the range −1 to 1, or JSON `null` when unavailable |
+| `rates` | Up to two anonymous candidate peaks in cycles per minute, in the range 8–36. An empty array indicates no reliable peak. |
+
+The first verdict requires at least ten admitted packets in each half-second over 30 consecutive seconds. A new sensing path or a shortfall restarts the countdown. Low packet rates can leave the state unknown indefinitely. During collection, the device sends an event when the remaining seconds change. Display the reported value without advancing it locally.
+
+The detector updates the verdict every five seconds. Each new half-second bin can produce a wave sample between decisions. Unknown verdicts repeat every five seconds until the signal recovers. Both `"OFF"` and unknown verdicts clear the estimates with `"wave":null` and `"rates":[]`. Clear stale readings on disconnect, a null state, or raw CSI collection. Presence has its own readiness, independent of the motion verdict. Missing events do not establish that the room is empty.
+
+The signal reflects changes in the radio path. The peaks can come from the same source or from unrelated changes. Never use them to count or identify people or as vital signs.
 
 A `fault` event reports a runtime error without changing a resource payload:
 

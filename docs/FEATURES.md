@@ -777,6 +777,68 @@ The host replay reused the augmented BUET classifiers, seed, gain normalization,
 
 **Decision.** Repeat the three-path comparison on synchronized C5 captures before considering deployment. Post-exit false positives fell in every episode but remained at 34.1% on C3. The worst configuration regressed. Include a still person who moves and then sits back down, an actual exit, an occupied start, and a separate empty control. This tests whether the cue distinguishes exit from a brief change of posture.
 
+#### Dual-band C5 presence and bounded reference updates
+
+**Scope.** Two ESP32-C5 boards yielded 14 Wi-Fi Raw captures at 100 packets/s in one session with spontaneous and paced breathing. Host analyses L2-normalized each packet’s amplitudes to cancel common gain. The 38 disjoint 30 s windows include just two from the single occupied 2.4 GHz capture. No post-exit control was available.
+
+**Spectral concentration.** Pool detrended, Hann-windowed power from eight evenly spaced tones at 2 Hz. The largest share of 8–36 cycles/min power in three adjacent bins measures periodicity. At a threshold of 0.5, all seven tone offsets detected 16/16 occupied windows with 0/22 false alarms. Across 65 historical captures, median scores detected only 2–3 of 47 occupied files. The first offset gave 7/216 false windows and worst-pair AUC 0.00.
+
+**Transfer.** We compared 132 tabular variants and three spectral CNNs trained on ten 5 GHz and 34 historical training captures. Only training used augmentation (packet seeds 20260807 and 20260808, model seed 20261212, and five consecutive seeds for neural models). On 31 previously inspected selection and holdout files, Extra Trees reached file AUC 0.764 with five amplitude inputs, 0.759 with five mixed amplitude and phase inputs, and 0.614 with all 23. The five amplitude inputs were breathing-band power fraction, peak concentration, micro-motion energy, pooled spectral power fraction, and three-bin concentration. The first model detected 7/20 occupied files with 1/11 false positives at a median score of 0.5. Worst-pair AUC was 0.00. The best CNN reached file AUC 0.618. Formal redundancy against production features remains unmeasured.
+
+**Local calibration.** A separate Extra Trees fit used the five amplitude inputs on historical training files excluding the test receiver. Scaling each input by the training empty median divided by the local first-minute empty median raised mean and worst window AUC across 15 pairs from 0.540 and 0.00 to 0.760 and 0.25. False alarms fell from 21 to 4 per 100 empty windows, but detections fell from 23 to 16 per 90 occupied windows. Only three pairs had the empty recording first. The remaining windows of each empty file served as controls.
+
+**Bounded adaptation.** At 2 Hz, use a 60 s empty template for C5 and CSI Sense Zero or 120 s for OpenCSI. Two further empty 30 s windows set thresholds at 1.25 times each maximum. Require a profile change and either excess micro-motion energy or a respiratory peak. Among 18 deterministic policies, `bounded_pair` updates after two consecutive negative windows with both activity cues at or below threshold. The update smooths the profile and two-window activity maxima with a 60 s half-life. Profile displacement cannot exceed the maximum empty distance observed during calibration. Activity thresholds stay within ±10% of their initial values. Decisions precede updates. Insufficient coverage freezes the reference.
+
+| 2 Hz replay, 30 s windows | Fixed | Unconditional, 60 s half-life | Bounded |
+| --- | ---: | ---: | ---: |
+| C5 detections / 14 | 14 | 9 | 14 |
+| C5 false alarms / 14 | 0 | 0 | 0 |
+| CSI Sense Zero detections / 62 | 62 | 24 | 62 |
+| CSI Sense Zero false alarms / 59 | 4 | 2 | 1 |
+| OpenCSI detections / 365 | 279 | 155 | 275 |
+| OpenCSI false alarms after exit / 219 | 31 | 30 | 26 |
+
+**Limits.** C5 retained one reference per band across files. Both CSI Sense Zero templates gave identical detection counts on the same 15- and 16-minute recordings. OpenCSI counts pool 73 directed links observing three episodes. Bounded updates raised worst-link balanced accuracy from 0.417 to 0.500, but 22 links still triggered after exit. Across six update offsets spaced 5 s apart, the bounded rule still updated on 36–49 valid windows during seated occupancy. The number of post-exit false alarms ranged from 26 to 30.
+
+**Spiking readout.** A separate logistic readout of 24 fixed leaky integrate-and-fire neurons reached mean balanced accuracy 0.782 versus 0.795 for event counts across three held-out episodes (5% training dropout, seeds 20260807 and 20260808), and both triggered on all 59 windows from separate empty files in CSI Sense Zero.
+
+**Decision.** Keep bounded updates and the fixed control host-side. Both flagged all 20 empty C6 windows after a 19-day gap. Validate long occupancy, posture changes, actual exits, and independent empty captures on unchanged links.
+
+#### Reusing Lightweight inputs for stationary presence
+
+**Host experiment.** Keep the fixed empty-room reference and the distance plus activity rule above. Average the inputs every 500 ms, then score disjoint 30 s windows. A uses the direct spatial coefficient of variation after the default Hampel filter. B adds the corresponding filtered coefficient from five-bin neighborhoods. C and D retain the 12 direct or 12 locally averaged amplitudes, respectively, and L2-normalize each packet. These ratios and profiles cancel common gain. A and B compress the channel shape to one or two values. No fitting, augmentation, or random seed enters the scores.
+
+**Spectrum.** Detrend each channel, apply a Hann taper, and measure the strongest 0.13–0.6 Hz bin and its in-band neighbors relative to power at 0.05 Hz and above. SVD takes the largest concentration among up to three components. Pooling sums power across signals before locating the peak. With one signal the two methods agree. Recalibrate on the same empty controls for each input and method.
+
+| Input | Float32 history | C5 quiet detections / 246 | C5 false positives / 14 | Historical detections / 18 | Historical false positives / 144 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A · direct turbulence | 240 B | 244 / 244 | 0 / 0 | 13 / 13 | 31 / 31 |
+| B · both turbulence streams | 480 B | 246 / 246 | 0 / 0 | 15 / 14 | 26 / 28 |
+| C · direct amplitudes | 2,880 B | 244 / 246 | 0 / 1 | 7 / 8 | 28 / 18 |
+| D · neighborhood amplitudes | 2,880 B | 246 / 246 | 1 / 1 | 11 / 12 | 32 / 35 |
+| Reference · 56 tones | 13,440 B | 242 / 246 | 0 / 1 | 5 / 6 | 28 / 17 |
+
+Each cell gives **SVD / pooled** counts. C5 uses the 100 pps temporal sampler with half-slot spacing. B1 and B2 calibrate 5 GHz, C2 and C3 calibrate 2.4 GHz. All methods detected all 14 occupied windows in D through I. The 14 empty controls are B3, B4, and C4. The overnight subset uses windows with neither motion nor unknown evaluations in a conservative two-detector replay. The room remained occupied throughout. It provides no last-person exit test. The history sizes exclude scratch space, calibration, and the motion detector.
+
+Historical replays use all available packets. Only three occupied recordings followed a matching empty capture on the same device, room, and channel within 48 hours. The empty controls come from nine files after their own 120 s calibrations. In the worst empty file for each method, pooled B triggered in 10/16 windows and pooled C in 8/16. Both triggered in 20/20 empty windows when reusing a C6 reference after 19 days. Rotating three earlier 5 GHz calibration pairs on the same B4 control gave 0–2/10 false positives for pooled B and 0/10 for pooled C.
+
+**Decision.** Compare B for memory-constrained operation and C for lower empty-room activity on independent sessions. Both remain host-side. Test reference drift and actual exits before considering a runtime implementation.
+
+#### Stationary presence without an empty-room reference
+
+The [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) compares the pooled energy of the two pre-filter CVs with local alternating-packet noise. Its 60 bins use 960 bytes of history. Both motion profiles already compute these inputs. The detector starts in an occupied room and uses no reference session, startup learning, or trained weights.
+
+The exploratory replay uses the 79 local C5 `breathing` recordings at 5 GHz on channel 48, with VHT20, 100 pps, and half-slot admission. The receiver used External traffic from a Wi-Fi Raw peer. Preserve continuous time across adjacent night files and split on gaps. The Python and C++ implementations agreed on 4,168 decisions and on the reported spectral peaks. These are overlapping 30-second windows with a five-second stride, sampled from one bedroom where the method was developed.
+
+| Recording | Observed result |
+| --- | --- |
+| Empty B1–B4 | 0 positive decisions out of 76 in about eight minutes |
+| Seated A and supine I | 26 positive decisions out of 26 |
+| Occupied night, including motion | 4,038 positive decisions out of 4,038. At least one peak in 2,715 updates, two in 103 |
+| Paced breathing | The dominant peak matched the 12 or 18 cycles/min cue in six disjoint 30-second windows |
+
+The guided rates are cues without an independent respiration measurement. Two peaks were uncommon with two occupants and also occurred with one occupant. The room was occupied throughout the night. Neither the number of people nor the delay after the last person leaves can be inferred from these data. Test occupied cold starts, long empty controls, interference, room changes, and actual exits on independent hardware before promotion.
+
 ### Delay/Doppler or CIR dynamics
 
 **Status:** Deferred

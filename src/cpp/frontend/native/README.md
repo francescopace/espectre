@@ -74,6 +74,25 @@ The [Direct and MQTT command](../../../../docs/API.md#temporary-wi-fi-band-selec
 
 If the station cannot obtain IPv4 on the selected band within 60 seconds, Native restores its previous policy once, even if it was Auto. Normal Wi-Fi retries handle any further outage. An unavailable broker or poor CSI coverage cannot trigger this rollback. Check the Wi-Fi Raw destination after switching. A fixed peer must share the new channel. The `auto` destination follows the associated access point.
 
+## Experimental stationary presence
+
+Native automatically runs stationary presence detection on ESP32-C5 at any supported CSI target rate. The detector runs throughout sensing, even with MQTT alone or no clients connected. It can start in an occupied room without empty-room calibration. Both motion profiles still calibrate independently. Other chips, ESPHome, and Matter leave presence disabled.
+
+1. Choose a sensing path. With **Wi-Fi Raw**, a single board can use the default access point target. It measures LLTF from acknowledgments returned by the access point or the selected peer. With **External**, the board measures traffic from another device.
+2. Connect **Motion detection** at `/tools/monitor/` to the board over Direct. The monitor shows **Presence** below the motion chart when the device advertises the [presence event](../../../../docs/API.md#events). Only connected Direct clients receive these readings. Keep the device on a trusted network.
+3. The monitor counts down any time left in the first 30 seconds of usable CSI. Each half-second needs at least ten admitted packets. A shortfall or a path change restarts the window, so low packet rates can leave the result **Unknown** indefinitely. Once the window fills, the verdict updates every five seconds. Recording raw CSI pauses detection, including on Wi-Fi Raw links.
+4. The green trace shows normalized CSI changes. Up to two estimates in cycles per minute can appear when a periodic signal stands out. Nearby movement or other changes in the radio path can produce similar readings. A missing rate does not mean the room is empty. The readings cannot count people, assign a rate to a person, or monitor health.
+
+The [reference recordings](../../../../docs/FEATURES.md#stationary-presence-without-an-empty-room-reference) used two ESP32-C5 boards on the same 5 GHz channel at 100 packets/s. To reproduce that link, set the sender to **Wi-Fi Raw** with the receiver as its destination. Set the receiver to **External** and check for VHT20. A separate C5 hardware check confirmed that the countdown and first verdict work with Wi-Fi Raw LLTF. Accuracy at other rates and on other capture profiles still needs validation.
+
+For a private [local browser preview](../../../../docs/web/README.md#local-preview), use a development build with loopback origins enabled. Keep loopback origins disabled in shared firmware.
+
+### Trial feedback
+
+Test only with everyone’s knowledge and consent. Start with someone already seated and still for two minutes. Note the first presence verdict and any dropouts. Record when the last person leaves, then keep the room empty for at least ten minutes. Note the time to clear, any false detections, and periods of unknown status. Repeat with an empty start or a different layout if possible.
+
+Share the build, room layout, approximate distances, traffic mode, capture profile, channel, packet rate, and elapsed times. Mention nearby motion or a running fan. Leave out personal details, network identifiers, and raw recordings.
+
 ## Optional MQTT and Home Assistant
 
 MQTT is disabled until configured. It runs alongside Direct HTTP, and broker failures do not disable Direct sensing. Motion detection in the browser always uses Direct HTTP.

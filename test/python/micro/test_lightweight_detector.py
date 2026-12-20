@@ -10,6 +10,7 @@ import pytest
 from config import EXPECTED_CSI_LEN
 from lightweight_detector import LightweightDetector
 import micro_espectre.lightweight_detector as micro_lightweight_module
+from micro_espectre.device_utils import normalize_ht20_csi_payload, prepare_ht20_detector_input
 from micro_espectre.lightweight_detector import (
     LightweightDetector as MicroLightweightDetector,
 )
@@ -21,6 +22,7 @@ from detector_interface import (
 )
 from csi_features import TURB_IQR_AGGREGATION_WIDTH, calc_autocorrelation
 from segmentation import SegmentationContext
+from tools.lib.presence_detector import PresenceDetector
 
 
 def test_registry_exposes_lightweight_detector() -> None:
@@ -515,3 +517,278 @@ def test_reset_preserves_threshold_and_clears_feature_state() -> None:
     assert detector.get_motion_metric() == 0.0
     assert detector._startup_logits == []
     assert detector.get_state() == MotionState.IDLE
+
+
+def _presence_bin(detector: PresenceDetector, index: int, origin: int = 0, count: int | None = None) -> None:
+    """Shared parity waveform with unequal half-bin counts and a linear trend."""
+    for j in range(10 + index % 2 if count is None else count):
+        t = (origin + index * 500_000 + j * 40_000) & 0xFFFFFFFF
+        sign = 1 if j % 2 == 0 else -1
+        direct = (64 + index + 8 * (index % 3) + sign * (2 + index % 5)) / 256
+        aggregated = (128 - index // 2 + 4 * (index % 4) + sign * (1 + index % 7)) / 256
+        detector.process(t, direct, aggregated)
+
+
+@pytest.mark.parametrize("origin", [0, 0xFFF00000])
+def test_presence_cold_start_and_rolling_parity(origin: int) -> None:
+    detector = PresenceDetector()
+    assert detector.warmup_s == 0
+    for i in range(60):
+        _presence_bin(detector, i, origin)
+        assert detector.warmup_s == 30 - i // 2
+    end = (origin + 30_000_000) & 0xFFFFFFFF
+    detector.advance(end - 1)
+    assert detector.warmup_s == 1
+    assert not detector.known and detector.presence is None
+    detector.advance(end)
+    assert detector.warmup_s == 0
+    # Independent least-squares fit over the two means and two differences.
+    assert detector.score == pytest.approx(10.895606355951958)
+    assert detector.known and detector.presence is True
+    for i in range(60, 70):
+        _presence_bin(detector, i, origin)
+        assert detector.warmup_s == 0
+        assert detector.score == pytest.approx(10.895606355951958)
+    detector.advance(end + 5_000_000)
+    assert detector.score == pytest.approx(10.921688502176682)
+    detector.reset()
+    assert detector.warmup_s == 0
+    assert detector.presence is None and detector.score is None
+
+
+@pytest.mark.parametrize(("signal", "expected"), [(0, False), (1, False), (2, True)])
+def test_presence_threshold_is_strict(signal: int, expected: bool) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        # The four-bin pattern has zero mean and zero linear trend.
+        d = (1 if i % 4 in (0, 3) else -1) / 16
+        for j in range(10):
+            detector.process(i * 500_000 + j * 40_000,
+                             0.25 + (0 if j % 2 else 2 * d), 0.25 + signal * d)
+    detector.advance(30_000_000)
+    assert detector.score == 1 + signal * signal
+    assert detector.presence is expected
+
+
+def test_presence_resolves_adjacent_scores() -> None:
+    limit = PresenceDetector.THRESHOLD
+    for score in (math.nextafter(limit, 0.0), limit, math.nextafter(limit, math.inf)):
+        detector = PresenceDetector()
+        # The final +--+ pulse gives each channel the same energy as the direct
+        # noise. Moving only the two troughs shifts the ratio by one float step.
+        d = 1 / 16
+        trough = d + d * (limit - score)
+        pulses = [0.0] * (detector.WINDOW_BINS - 4) + [d, -d, -d, d]
+        for i, pulse in enumerate(pulses):
+            for j in range(10):
+                detector.process(
+                    i * detector.BIN_US + j * 40_000,
+                    2 * d + (0 if j % 2 else 2 * pulse), trough if pulse < 0 else 2 * d + pulse,
+                )
+        detector.advance(detector.WINDOW_BINS * detector.BIN_US)
+        assert detector.score == score
+        assert detector.presence is (score > limit)
+
+
+def test_presence_bin_admission_and_clock_reset_boundaries() -> None:
+    required = PresenceDetector.MIN_PACKETS
+    for count in (required - 1, required, required + 1):
+        detector = PresenceDetector()
+        _presence_bin(detector, 0, count=count)
+        detector.advance(detector.BIN_US - 1)
+        assert detector.sequence == 0
+        detector.advance(detector.BIN_US)
+        assert detector.sequence == int(count >= required)
+        detector.advance(detector.BIN_US + 1)
+        assert detector.sequence == int(count >= required)
+
+    # An empty bin clears the verdict. Only a full gap resets the sequence number.
+    detector = PresenceDetector()
+    _presence_bin(detector, 0, count=required)
+    reset_at = (required - 1) * 40_000 + detector.GAP_US
+    detector.advance(reset_at - 1)
+    assert detector.sequence == 1
+    detector.advance(reset_at)
+    assert detector.sequence == 0
+    detector.advance(reset_at + 1)
+    assert detector.sequence == 0
+
+
+def test_presence_incomplete_bins_invalidate_until_a_full_window_recovers() -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        _presence_bin(detector, i)
+    _presence_bin(detector, 60, count=9)
+    assert detector.known
+    # Neither a duplicate nor an older packet can supply the missing tenth sample.
+    detector.process(30_320_000, 0.25, 0.25)
+    detector.process(30_310_000, 0.25, 0.25)
+    for i in range(61, 121):
+        _presence_bin(detector, i)
+        assert detector.warmup_s == 30 - (i - 61) // 2
+        assert detector.presence is None
+    detector.advance(60_500_000)
+    assert detector.warmup_s == 0
+    assert detector.known
+
+
+def test_presence_accepts_lightweight_cvs_from_compact_lltf_acks() -> None:
+    motion = LightweightDetector(enable_hampel=False)
+    presence = PresenceDetector()
+    for i in range(60):
+        for j in range(50):
+            # Only the two live edge tones vary. The detector view extends them
+            # to the outer selected bins, while packet gain alternates.
+            gain = 1 + j % 2
+            edge = 36 + 4 * (i % 3) + (i % 5 if j % 2 else 0)
+            packet = bytearray([0, 20 * gain] * 53)
+            packet[1] = packet[-1] = edge * gain
+            packet[53] = 0  # DC
+            raw, _, _ = normalize_ht20_csi_payload(packet)
+            motion.process_packet(prepare_ht20_detector_input(raw, lltf=True))
+            presence.process(
+                i * 500_000 + j * 10_000,
+                motion._context.last_turbulence,
+                motion._aggregated_context.last_turbulence,
+            )
+    presence.advance(30_000_000)
+    assert presence.warmup_s == 0
+    assert presence.presence is True
+
+
+def test_presence_countdown_clears_on_silence_and_restarts_at_first_packet() -> None:
+    detector = PresenceDetector()
+    detector.advance(0)
+    assert detector.warmup_s == 0
+    for i in range(3):
+        _presence_bin(detector, i)
+    assert detector.warmup_s == 29
+    detector.advance(2_360_000)  # One second since the last packet.
+    assert detector.warmup_s == 0
+    detector.process(2_370_000, 0.25, 0.25)
+    assert detector.warmup_s == 30
+
+
+@pytest.mark.parametrize("stop", ["idle", "gap", "nonfinite", "negative"])
+def test_presence_invalidates_on_lost_or_invalid_input(stop: str) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        _presence_bin(detector, i)
+    detector.advance(30_000_000)
+    assert detector.known
+    if stop == "idle":
+        detector.advance(30_500_000)
+        assert detector.warmup_s == 0
+    elif stop == "gap":
+        detector.process(30_900_000, 0.25, 0.25)  # 1 s after the last packet
+        assert detector.warmup_s == 30
+    else:
+        detector.process(30_010_000, float("nan") if stop == "nonfinite" else -0.1, 0.25)
+    assert detector.score is None and detector.presence is None
+
+
+def test_presence_zero_noise_invalidates_a_previous_verdict() -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        _presence_bin(detector, i)
+    detector.advance(30_000_000)
+    assert detector.known
+    for i in range(60, 120):
+        for j in range(10):
+            detector.process(i * 500_000 + j * 40_000, 0.25 + (i % 2) / 16, 0.25)
+    detector.advance(60_000_000)
+    assert not detector.known and detector.presence is None
+    assert detector.warmup_s == 0
+
+
+def _tone_bin(detector: PresenceDetector, index: int, first: int, second: int,
+              *, broadband: bool = False, weak: bool = False) -> None:
+    """Supply measured means for two independent profiles and alternating packet noise."""
+    phase = math.tau * index / 120
+    if broadband:
+        # Fixed pseudo-random fixture shared with the host C++ test.
+        x = ((index + 1) * 2654435761) & 0xFFFFFFFF
+        a = ((x ^ (x >> 13)) % 101 - 50) / 50
+        b = ((x ^ (x >> 7)) % 113 - 56) / 56
+    else:
+        a = math.sin(first * phase)
+        b = 0.8 * math.sin(second * phase)
+    scale = 0.001 if weak else 0.0625
+    for j in range(10):
+        noise = (1 if j % 2 == 0 else -1) * (1 + index % 5) / 1024
+        detector.process(index * 500_000 + j * 40_000, 0.5 + scale * a + noise, 0.25 + scale * b - noise)
+    detector.advance((index + 1) * 500_000)
+
+
+@pytest.mark.parametrize(("first", "second", "rates"), [
+    (12, 0, (12, 0)), (8, 0, (8, 0)), (0, 36, (36, 0)), (6, 0, (0, 0)), (38, 0, (0, 0)),
+    # Separation of two, three, and four bins.
+    (12, 16, (12, 0)), (12, 18, (12, 18)), (12, 20, (12, 20)),
+    # Harmonic offsets from -2 through +2 bins, starting with the 12/20 pair above.
+    (12, 22, (12, 0)), (12, 24, (12, 0)), (12, 26, (12, 0)), (12, 28, (12, 28)),
+    # A stronger third harmonic still yields to the fundamental.
+    (26, 10, (26, 10)), (28, 10, (10, 0)), (30, 10, (10, 0)), (32, 10, (10, 0)), (34, 10, (34, 10)),
+    (8, 28, (8, 28)), (8, 30, (8, 0)), (8, 32, (8, 0)), (8, 34, (8, 0)), (8, 36, (8, 36)),
+])
+def test_presence_anonymous_spectral_peaks(first: int, second: int, rates: tuple[int, int]) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        _tone_bin(detector, i, first, second)
+        assert detector.sequence == i + 1
+        if i < 59:
+            assert not detector.wave_valid and detector.wave == 0.0
+            assert detector.rate(0) == detector.rate(1) == 0.0
+    assert detector.presence and detector.wave_valid
+    assert (detector.rate(0), detector.rate(1)) == rates
+    assert detector.rate(2) == 0.0
+    detector.reset()
+    assert detector.sequence == 0 and not detector.wave_valid and detector.rate(0) == 0.0
+
+
+@pytest.mark.parametrize(("secondary", "limit", "neighbor"), [
+    (False, 0.22, 0.15), (False, 0.35, 0.0),
+    (True, 0.14, 0.125), (True, 0.25, 0.0),
+])
+def test_presence_peak_power_limits(secondary: bool, limit: float, neighbor: float) -> None:
+    # A neighbor satisfies the three-bin minimum while we vary the center.
+    # With no neighbor the center supplies the entire three-bin power.
+    power = [0.0] * 20
+    power[8] = neighbor
+    if secondary:
+        power[14] = 0.4
+    for level in (math.nextafter(limit, 0.0), limit, math.nextafter(limit, 1.0)):
+        power[9] = level
+        rate = 18 if level >= limit else 0
+        assert PresenceDetector._select_peaks(power, 1.0) == ((28, rate) if secondary else (rate, 0))
+
+
+def test_presence_rejects_negligible_spectral_power() -> None:
+    limit = 1e-15
+    for total in (math.nextafter(limit, 0.0), limit, math.nextafter(limit, 1.0)):
+        power = [0.0] * 20
+        power[9] = total
+        assert PresenceDetector._select_peaks(power, total) == (18 if total > limit else 0, 0)
+
+
+def test_presence_wave_is_measured_each_bin_and_clears_on_missing_input() -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        _tone_bin(detector, i, 12, 18)
+    assert detector.wave == pytest.approx(-0.20737602, abs=1e-5)
+    score = detector.score
+    _tone_bin(detector, 60, 12, 18)
+    assert detector.wave == pytest.approx(0.07192262, abs=1e-5)
+    assert detector.score == score
+    detector.advance(31_000_000)
+    assert not detector.wave_valid and detector.wave == 0.0
+    assert detector.rate(0) == detector.rate(1) == 0.0
+
+
+@pytest.mark.parametrize("weak", [True, False])
+def test_presence_rejects_rates_for_background_and_broadband_motion(weak: bool) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        _tone_bin(detector, i, 12, 18, broadband=not weak, weak=weak)
+    assert detector.known and detector.presence != weak
+    assert detector.wave_valid != weak and -1 <= detector.wave <= 1
+    assert detector.rate(0) == detector.rate(1) == 0.0

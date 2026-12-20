@@ -112,6 +112,7 @@ void NativeDirectFrontend::refresh() {
   config.allow_http_loopback_origins = true;
 #endif
   const auto client_count_changed = [this](size_t client_count) {
+    if (this->client_count_ == 0U && client_count != 0U) this->presence_published_ = false;
     this->client_count_ = client_count;
     this->owner_.update_live_telemetry_enabled_();
   };
@@ -151,13 +152,40 @@ void NativeDirectFrontend::loop() {
   if (service_ != nullptr && service_->running()) {
     raw_session_controller_.ensure_runtime_consistency();
     service_->loop();
+    if (client_count_ != 0U) publish_presence_if_due_();
   }
   if (peer_discovery_ != nullptr) {
     peer_discovery_->loop();
   }
 }
 
+void NativeDirectFrontend::publish_presence_if_due_() {
+  const RuntimeSnapshot &snapshot = owner_.runtime_.snapshot();
+  if (!snapshot.presence_enabled) return;
+  const bool sensing = owner_.runtime_.operation_state() == RuntimeOperationState::SENSING;
+  const bool known = sensing && snapshot.presence_known;
+  const uint8_t warmup_s = sensing && !known ? snapshot.presence_warmup_s : 0U;
+  const uint32_t now = owner_.now_ms_();
+  // Publish completed bins after warmup and each change in remaining seconds
+  // before it. The heartbeat never advances the countdown on its own.
+  if (presence_published_ && known == presence_known_ && warmup_s == presence_warmup_s_ &&
+      (!known || snapshot.presence_sequence == presence_sequence_) &&
+      now - presence_published_ms_ < 5000U) {
+    return;
+  }
+  RuntimeSnapshot sample = snapshot;
+  sample.presence_known = known;
+  sample.presence_warmup_s = warmup_s;
+  publish_event("presence", espectre_presence_payload(sample, now), true);
+  presence_published_ = true;
+  presence_known_ = known;
+  presence_warmup_s_ = warmup_s;
+  presence_sequence_ = snapshot.presence_sequence;
+  presence_published_ms_ = now;
+}
+
 void NativeDirectFrontend::shutdown() {
+  presence_published_ = false;
   raw_session_controller_.detach();
   if (service_ != nullptr && service_->running()) {
     service_->shutdown();
@@ -308,8 +336,9 @@ IDirectHttpService::DeferredRequestResult NativeDirectFrontend::handle_deferred_
 }
 
 std::string NativeDirectFrontend::capabilities_payload() const {
-  return espectre_capabilities_payload(owner_.device_config_, owner_.mqtt_protocol_device_info_(),
-                                       owner_.command_capability_profile_(true));
+  auto profile = owner_.command_capability_profile_(true);
+  profile.set(EspectreEvent::PRESENCE, owner_.runtime_.snapshot().presence_enabled);
+  return espectre_capabilities_payload(owner_.device_config_, owner_.mqtt_protocol_device_info_(), profile);
 }
 
 std::string NativeDirectFrontend::device_payload() const {

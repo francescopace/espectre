@@ -129,6 +129,10 @@ bool EspIdfRuntime::set_traffic_generator_target_mac(const std::string &target) 
 
 bool EspIdfRuntime::set_csi_sample_spacing(TemporalCsiSpacing spacing) {
   frontend_runtime_shim::state.set_csi_sample_spacing_calls++;
+  if (config_.csi_sample_spacing != spacing) {
+    snapshot_.presence_known = false;
+    frontend_runtime_shim::state.snapshot.presence_known = false;
+  }
   config_.csi_sample_spacing = spacing;
   return true;
 }

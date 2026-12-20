@@ -387,7 +387,11 @@ bool RuntimeFrontendController::set_csi_sample_spacing(TemporalCsiSpacing spacin
     return false;
   }
   if (!staged_for_next_setup) config_.csi_sample_spacing = spacing;
-  if (runtime_) active_config_.csi_sample_spacing = spacing;
+  if (runtime_) {
+    active_config_.csi_sample_spacing = spacing;
+    // A spacing change starts a new presence window immediately.
+    cache_snapshot_(runtime_->get_snapshot());
+  }
   apply_deferred_shutdown_();
   return true;
 }

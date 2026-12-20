@@ -257,6 +257,10 @@ It suits Arduino-style code, including ESP-IDF projects that use Arduino as a co
 
 For sketches built with the Arduino IDE, Arduino CLI, or [PlatformIO's Arduino framework](#platformio), install the [Arduino library](../src/cpp/frontend/arduino/README.md). It ships the same sensing sources, exposes `ESPectre` through `ESPectre.h`, and sends logs to the Arduino core.
 
+### Experimental stationary presence
+
+[Native on ESP32-C5](../src/cpp/frontend/native/README.md#experimental-stationary-presence) runs stationary presence detection alongside motion, even without a connected client. Only Direct publishes the estimates. In a custom SDK application, set `RuntimeConfig::experimental_presence` before setup. Any supported target rate is accepted. A verdict requires 30 seconds with at least ten admitted packets in each half-second interval. Check `runtime_.snapshot().presence_enabled` and `presence_known` before using `presence`. Motion readiness and callbacks keep their existing meaning. Applications that admit their own CSI can feed the same pre-filter CV pair to `PresenceDetector` from `espectre_core_sdk.h`. See the [algorithm and input requirements](ALGORITHMS.md#experimental-stationary-presence).
+
 ### Reference firmware
 
 The repository has three complete firmware built on the public SDK. They are not part of the SDK package.
@@ -321,6 +325,7 @@ Set these `RuntimeConfig` fields before setup. The defaults are those of a plain
 | `wifi_band_policy` | `WifiBandPolicy`: `BAND_2G`, `BAND_5G`, or `AUTO` | `AUTO` | `AUTO` uses every band the chip has. `BAND_5G` needs ESP32-C5 and fails setup elsewhere |
 | `detection_algorithm` | `DetectionAlgorithm`: `LIGHTWEIGHT` or `HIGH_ACCURACY` | `LIGHTWEIGHT` | See [choosing a detection profile](#choosing-a-detection-profile) |
 | `threshold` | `float` | `RUNTIME_THRESHOLD_DETECTOR_DEFAULT` | `0-1`. The default follows the detector: Lightweight calibrates it, High Accuracy uses a fixed value |
+| `experimental_presence` | `bool` | `false` | Enables experimental presence on ESP32-C5 with LLTF, HT20, or VHT20 capture. Native sets it automatically |
 | `runtime_detector_selection_enabled` | `bool` | `false` | Allows `set_detection_algorithm()` at runtime; both detectors are then built into flash |
 | `window_size_ms` | `uint32_t` | `1000` | `1000-2000` ms detector window |
 | `csi_target_pps` | `uint32_t` | `100` | `1-500` packets per second the detector and managed traffic aim for |

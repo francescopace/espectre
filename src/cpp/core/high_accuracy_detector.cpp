@@ -274,8 +274,9 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
         resolved_count, amplitudes, HT20_SELECTED_BAND_SIZE);
     const MeanVariance amplitude_stats =
         calculate_mean_variance_two_pass(amplitudes, amplitude_count);
-    add_turbulence_to_buffer(apply_cv_normalization(
-        std::sqrt(amplitude_stats.variance), amplitude_stats.mean));
+    const float direct = apply_cv_normalization(
+        std::sqrt(amplitude_stats.variance), amplitude_stats.mean);
+    add_turbulence_to_buffer(direct);
 
     if (uses_aggregated_turbulence_) {
         float aggregated_amplitudes[HT20_SELECTED_BAND_SIZE]{};
@@ -285,9 +286,10 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
                 resolved_subcarriers, resolved_count,
                 TURB_IQR_AGGREGATION_WIDTH, aggregated_amplitudes,
                 HT20_SELECTED_BAND_SIZE);
-        add_aggregated_turbulence_(
-            calculate_spatial_turbulence_from_amplitudes(
-                aggregated_amplitudes, aggregated_count));
+        const float aggregated = calculate_spatial_turbulence_from_amplitudes(
+            aggregated_amplitudes, aggregated_count);
+        record_raw_turbulence_pair(direct, aggregated);
+        add_aggregated_turbulence_(aggregated);
     }
 
     if (!uses_l1_tracker_) {

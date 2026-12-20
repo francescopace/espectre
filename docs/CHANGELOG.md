@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - work in progress
 
+### Experimental stationary presence on ESP32-C5
+
+- Native enables [stationary presence](../src/cpp/frontend/native/README.md#experimental-stationary-presence) automatically at any supported CSI target rate. The detector can start in an occupied room and runs even with the monitor closed. The web monitor counts down the first 30 seconds of usable CSI and shows a separate presence estimate, a live CSI trace, and up to two anonymous breathing-like rates over Direct. Low packet rates can leave the verdict unknown. Motion and Home Assistant entities are unchanged.
+
 ### Wi-Fi band on ESP32-C5
 
 - Choose **Auto**, **2.4 GHz**, or **5 GHz** in ESPectre Manager 0.5.3. It shows the connected band and channel separately and warns about incompatible Wi-Fi Raw destinations.

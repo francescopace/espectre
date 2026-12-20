@@ -118,6 +118,8 @@ BaseDetector& BaseDetector::operator=(BaseDetector&& other) noexcept {
         total_packets_ = other.total_packets_;
         packet_timestamp_us_ = other.packet_timestamp_us_;
         has_packet_timestamp_ = other.has_packet_timestamp_;
+        raw_direct_ = raw_aggregated_ = 0.0f;
+        have_raw_pair_ = false;
         lowpass_state_ = other.lowpass_state_;
         hampel_state_ = other.hampel_state_;
 
@@ -190,6 +192,7 @@ void BaseDetector::reset() {
     clear_evaluation_state_();
     total_packets_ = 0;
     has_packet_timestamp_ = false;
+    have_raw_pair_ = false;
 
     // Don't clear buffer - preserve "warm" state
 }
@@ -217,6 +220,7 @@ void BaseDetector::clear_buffer() {
     buffer_count_ = 0;
     valid_buffer_count_ = 0;
     has_packet_timestamp_ = false;
+    have_raw_pair_ = false;
     clear_evaluation_state_();
 
     // Reset filters

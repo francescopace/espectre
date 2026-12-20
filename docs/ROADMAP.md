@@ -17,12 +17,14 @@
 
 It also moves official ESPHome images to the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API, and removes the external component.
 
-The [Monitor](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) previews are available in Demo mode and with compatible firmware. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
+The [Monitor](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) previews are available in Demo mode and with compatible firmware. Devices running 3.2.3 still report motion only. The Native trial is available for testing. Releasing stationary presence requires passing the validation gates below and in the [research pipeline](#research-pipeline).
 
 **Items**:
 
 - [ ] Ship the capture profile, CSI rate, and window changes that the presence detector depends on (R1 to R3 in the [research pipeline](#research-pipeline)), with C++/Python parity
-- [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
+- [x] Enable [experimental stationary presence](../src/cpp/frontend/native/README.md#experimental-stationary-presence) on Native ESP32-C5 at any supported CSI target rate. Run the SDK detector independently of connected clients and show the result separately from motion in the web monitor over Direct.
+- [ ] Measure cold starts in occupied rooms, sustained false positives in empty rooms, and time to clear after the last person leaves on independent C5 links, including Wi-Fi Raw (LLTF) and External (HT20 and VHT20)
+- [ ] Validate stationary presence across representative hardware, packet rates, and environments using paired same-session evidence
 - [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates
 - [ ] Add the validated presence state to the shared runtime, protocol, maintained frontends, and user-facing privacy guidance without changing the meaning of the existing motion state, the Matter occupancy attribute, or the Home Assistant motion entity
 - [ ] Upgrade the Matter frontend to Matter 1.7 on all supported targets. Keep `OccupancySensing.Occupancy` with `kRFSensing` and verify both state changes and automation triggers in Apple Home, Google Home, and Home Assistant.

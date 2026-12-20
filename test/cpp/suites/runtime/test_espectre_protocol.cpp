@@ -390,6 +390,90 @@ void test_mqtt_host_validation_follows_ip_literal_and_dns_label_grammar(void) {
   TEST_ASSERT_TRUE(validate_espectre_mqtt_config(longest, &error));
 }
 
+void test_presence_event_is_opt_in_and_independent_of_motion(void) {
+  EspectreCommandProfile profile;
+  profile.set(EspectreDirectMethod::STATUS);
+  TEST_ASSERT_FALSE(profile.publishes(EspectreEvent::PRESENCE));
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find("\"presence\"") == std::string::npos);
+
+  profile.clear_events();
+  profile.set(EspectreEvent::PRESENCE);
+  const std::string catalog = espectre_capabilities_payload({}, {}, profile);
+  TEST_ASSERT_TRUE(catalog.find("\"events\":[\"presence\"]") != std::string::npos);
+  profile.set(EspectreDirectMethod::STATUS, false);
+  TEST_ASSERT_TRUE(espectre_capabilities_payload({}, {}, profile).find("\"presence\"") == std::string::npos);
+  EspectreProtocolExtension duplicate;
+  duplicate.events.push_back("presence");
+  TEST_ASSERT_FALSE(validate_protocol_extension(duplicate));
+}
+
+void test_presence_event_clears_unavailable_scores_and_anonymous_peaks(void) {
+  RuntimeSnapshot snapshot;
+  snapshot.presence_enabled = true;
+  snapshot.presence_known = true;
+  snapshot.presence = true;
+  snapshot.presence_score = 3.25f;
+  snapshot.presence_wave_valid = true;
+  snapshot.presence_wave = -0.75f;
+  snapshot.presence_rates[0] = 12.5f;
+  snapshot.presence_rates[1] = 18.0f;
+  auto event = [&snapshot]() { return espectre_presence_payload(snapshot, 222U); };
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":3.25,"wave":-0.75,"rates":[12.5,18]})",
+                           event().c_str());
+
+  snapshot.presence_wave_valid = false;
+  snapshot.presence_rates[0] = 0.0f;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":3.25,"wave":null,"rates":[18]})",
+                           event().c_str());
+  snapshot.presence_wave_valid = true;
+  snapshot.presence_wave = 1.1f;
+  snapshot.presence_rates[0] = 7.0f;
+  snapshot.presence_rates[1] = 37.0f;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":3.25,"wave":null,"rates":[]})",
+                           event().c_str());
+  snapshot.presence_wave = NAN;
+  snapshot.presence_rates[0] = INFINITY;
+  snapshot.presence_rates[1] = NAN;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":3.25,"wave":null,"rates":[]})",
+                           event().c_str());
+
+  snapshot.presence_wave = 1.0f;
+  snapshot.presence_rates[0] = 8.0f;
+  snapshot.presence_rates[1] = 36.0f;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":3.25,"wave":1,"rates":[8,36]})",
+                           event().c_str());
+  snapshot.presence = false;
+  snapshot.presence_score = 2.0f;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"OFF","score":2,"wave":null,"rates":[]})",
+                           event().c_str());
+
+  const char *unknown = R"({"timestamp_ms":222,"state":null,"score":null,"wave":null,"rates":[]})";
+  snapshot.presence = true;
+  snapshot.presence_known = false;
+  TEST_ASSERT_EQUAL_STRING(unknown, event().c_str());
+  snapshot.presence_warmup_s = 30U;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":null,"score":null,"wave":null,"rates":[],"warmup_s":30})",
+                           event().c_str());
+  snapshot.presence_warmup_s = 1U;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":null,"score":null,"wave":null,"rates":[],"warmup_s":1})",
+                           event().c_str());
+  snapshot.presence_warmup_s = 31U;
+  TEST_ASSERT_EQUAL_STRING(unknown, event().c_str());
+  snapshot.presence_warmup_s = 12U;
+  snapshot.presence_enabled = false;
+  TEST_ASSERT_EQUAL_STRING(unknown, event().c_str());
+  snapshot.presence_enabled = true;
+  snapshot.presence_known = true;
+  TEST_ASSERT_TRUE(event().find("\"warmup_s\"") == std::string::npos);
+  snapshot.presence_enabled = false;
+  TEST_ASSERT_EQUAL_STRING(unknown, event().c_str());
+  snapshot.presence_enabled = true;
+  for (float invalid : {NAN, INFINITY, -1.0f}) {
+    snapshot.presence_score = invalid;
+    TEST_ASSERT_EQUAL_STRING(unknown, event().c_str());
+  }
+}
+
 void test_status_telemetry_and_diagnostics_payloads_include_expected_fields(void) {
   EspectreDeviceConfig config;
   config.device_id = 0x0000000000000007ULL;
@@ -1798,6 +1882,8 @@ int process(void) {
   RUN_TEST(test_clear_mqtt_config_resets_runtime_defaults);
   RUN_TEST(test_parse_mqtt_batch_config_command_updates_all_fields);
   RUN_TEST(test_mqtt_config_validation_rejects_uri_framing_and_preserves_the_previous_config);
+  RUN_TEST(test_presence_event_is_opt_in_and_independent_of_motion);
+  RUN_TEST(test_presence_event_clears_unavailable_scores_and_anonymous_peaks);
   RUN_TEST(test_status_telemetry_and_diagnostics_payloads_include_expected_fields);
   RUN_TEST(test_diagnostics_payload_includes_enabled_runtime_sample);
   RUN_TEST(test_info_payload_uses_defaults_and_optional_sections);
