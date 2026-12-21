@@ -29,9 +29,7 @@ The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-st
 #### ESPHome release and upgrades
 
 - [ ] Switch [ESPHome](../requirements.txt) to stable 2027.1.x. Confirm the C5 band selector and restart fix, the Improv Serial fix, the higher motion hit limits, ESPectre SDK 3.2.3 or later, and mDNS compatibility. Build signed images for all six targets.
-- [ ] On hardware, set and read back both motion hit counts at the limits of 1 and 255 in Home Assistant and Direct. Verify that the values survive a reboot.
-- [ ] On ESP32-S2 with stable ESPHome 2027.1.x, verify that macOS can reopen the same USB CDC port after flashing and after reset. Check that Improv Serial returns complete device information and provisioning URLs in responses longer than 64 bytes.
-- [ ] Verify that the browser tools and CLI support the same sensing controls as on the 3.2.x images.
+- [ ] Repeat the [ESP32-S2 USB CDC checks](RELEASING.md#review-workarounds-when-dependencies-change) on macOS with stable ESPHome 2027.1.x. Reopen the same port after flashing and after reset, and verify complete Improv Serial responses longer than 64 bytes.
 - [ ] Upgrade an official 3.2.x ESPHome image via OTA to a signed 3.3.0 image built with stable ESPHome. Confirm browser and CLI access after reboot.
 
 #### Matter 1.7
@@ -47,10 +45,6 @@ The [controller tests on ESP-Matter 1.6.1](../src/cpp/frontend/matter/README.md#
 
 #### Quality and performance
 
-- [ ] Test each shared detector, calibration, sampler, and configuration limit in C++ and Python at the boundary and immediately on both sides.
-- [ ] Fuzz shared MQTT and Direct HTTP operations on the host. Check that both transports accept or reject the same inputs and return matching application result codes.
-- [ ] Run the full [C++/Python parity check](../test/cpp/README.md#performance-report-parity-gate) on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
-- [ ] Test Direct HTTP in a real browser against the firmware emulator. Verify that a settings change persists and that live detector state reaches the browser.
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release.
 
 ### Completed for v3.3.0
@@ -64,14 +58,24 @@ The [controller tests on ESP-Matter 1.6.1](../src/cpp/frontend/matter/README.md#
 #### ESPHome and Wi-Fi controls
 
 - [x] [Migrate all six official configurations](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) to the built-in `espectre` component with `espectre_direct` for Direct. Remove the external sensing component.
+- [x] Verify all eight sensing fields and manual calibration in the Monitor and CLI on an emulated ESP32-S3. The [comparison with the official 3.2.3 image](../tools/README.md#firmware-integration-checks) confirmed the same controls and motion hit range (1–255) on 3.3.0-dev.
 - [x] Follow [ESPHome `dev`](../requirements.txt) during development. Use the same tested commit for all six CI firmware builds and keep the minimum ESPHome version at 2026.12.0 for all examples.
 - [x] Support mDNS 1.16.x in the Direct SDK and align ESPHome, Native, and Matter on 1.16.1.
 - [x] Adopt the upstream [Improv Serial fix for long USB CDC responses](https://github.com/esphome/esphome/pull/24287) through ESPHome `dev`.
+- [x] Verify ESP32-S2 with ESPHome 2027.1.0-dev on macOS. The same USB CDC port reopened after flashing, a watchdog reset, and a software reset. Improv Serial returned complete device information (79 bytes) and the provisioning URL (77 bytes). Closing the port left the device running.
 - [x] Raise the maximum for `motion_on_hits` and `motion_off_hits` from 20 to 255 through [ESPHome #24572](https://github.com/esphome/esphome/pull/24572) and [ESPectre SDK 3.2.3](https://github.com/francescopace/espectre/releases/tag/3.2.3). Keep the defaults at 4 for ON and 3 for OFF.
 - [x] Verify that all six official examples generate the 1–255 range for both hit counts in Home Assistant number entities and Direct.
+- [x] Verify motion hit count persistence on ESP32-C3 with ESPHome 2027.1.0-dev. Set ON/OFF to 1/255 and 255/1 through Home Assistant Core and then through Direct. Both interfaces reported the saved values after each of four reboots.
 - [x] Enable the `traffic_generator_target_mac` text entity and its Direct control by default in ESPHome images and examples that support `wifi_raw`.
 - [x] Add temporary C5 band selection to ESPectre Manager, Native MQTT and Direct, and the ESPHome examples. ESPHome uses its [Wi-Fi selector](https://github.com/esphome/esphome/pull/24226), [keeps the selection across SDK restarts](https://github.com/esphome/esphome/pull/24286), and follows its configured Wi-Fi recovery.
 - [x] [Verify band changes and local rollback on Native hardware](CSI.md#esp32-c5-band-selection-on-hardware). The C5 restores the previous policy after 60 seconds without a successful Wi-Fi connection, even without MQTT or Home Assistant.
+
+#### Host tests and CI
+
+- [x] Compare [MQTT and Direct HTTP command results](../test/cpp/README.md#mqtt-and-direct-http-parity) on the host. Cover all seven shared commands and generate valid and invalid requests for every nonempty combination of sensing controls. Verify acceptance and application result codes on both transports.
+- [x] Test [Direct HTTP in Chromium](../tools/README.md#firmware-integration-checks) against the emulated S3. Confirm that settings survive a fresh browser session and a firmware restart, and that the Monitor shows live motion followed by idle.
+- [x] Test shared detector, calibration, sampler, and configuration limits in C++ and Python at the boundary and immediately on both sides. Cover motion and presence decisions, spectral peaks, startup calibration, packet timing, and motion hit counts.
+- [x] Run the full [C++/Python parity check](../test/cpp/README.md#performance-report-parity-gate) on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
 
 ## v3.4.0 - Room occupancy, sensor fusion, and the C API
 

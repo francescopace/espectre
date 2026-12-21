@@ -49,6 +49,25 @@ int usb_serial_jtag_write_bytes(const void *data, size_t size, TickType_t wait_t
   return static_cast<int>(size);
 }
 
+void test_usb_cdc_hangup_does_not_trigger_reset_or_arm_a_stale_edge(void) {
+  ::espectre::UsbCdcLineState lines;
+  TEST_ASSERT_TRUE(lines.forward_change(true, true));
+  TEST_ASSERT_FALSE(lines.forward_change(false, false));  // macOS closes the port.
+  TEST_ASSERT_FALSE(lines.forward_change(false, false));
+  TEST_ASSERT_FALSE(lines.forward_change(false, true));   // DTR rises first on reopen.
+  TEST_ASSERT_TRUE(lines.forward_change(true, true));
+  TEST_ASSERT_TRUE(lines.forward_change(false, true));    // Bootloader request.
+}
+
+void test_usb_cdc_explicit_reset_and_download_sequences_reach_idf(void) {
+  ::espectre::UsbCdcLineState lines;
+  TEST_ASSERT_TRUE(lines.forward_change(true, true));
+  TEST_ASSERT_TRUE(lines.forward_change(true, false));
+  TEST_ASSERT_TRUE(lines.forward_change(false, false));  // Normal reset with DTR already low.
+  TEST_ASSERT_TRUE(lines.forward_change(true, false));
+  TEST_ASSERT_TRUE(lines.forward_change(false, true));   // Simultaneous RTS fall and DTR rise.
+}
+
 void test_usb_console_writes_complete_lines_without_waiting_and_recovers_after_truncation(void) {
   usb_console = {};
   ::espectre::use_nonblocking_usb_log_output();
@@ -242,6 +261,8 @@ int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
+  RUN_TEST(test_usb_cdc_hangup_does_not_trigger_reset_or_arm_a_stale_edge);
+  RUN_TEST(test_usb_cdc_explicit_reset_and_download_sequences_reach_idf);
   RUN_TEST(test_usb_console_writes_complete_lines_without_waiting_and_recovers_after_truncation);
   RUN_TEST(test_frontend_loop_timer_records_complete_bodies_and_excludes_idle_time);
   RUN_TEST(test_native_frontend_setup_registers_runtime_listener);

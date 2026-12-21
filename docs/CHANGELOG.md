@@ -19,12 +19,14 @@ All notable changes to this project will be documented in this file.
 - The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
 - **Breaking:** Removed the external `espectre` component, deprecated in 3.2.0.
 - Official images and examples now use ESPHome’s built-in `espectre` component with the `espectre_direct` add-on.
-- Updated ESPHome to 2027.01.
+- On ESP32-S2, the Direct add-on restores the USB CDC console fix so macOS can find the same serial port after flashing. Closing the port no longer restarts the board when macOS drops both control lines together.
+- Development builds follow ESPHome `dev`. The ESP32-C3 retained motion hit counts of 1 and 255 after a reboot, whether set through Home Assistant or Direct.
 - The examples use the SDK from the same revision as the Direct add-on. Override it with `espectre_direct.sdk.path` or `ESPECTRE_SDK_ROOT`.
 
 ### SDK and discovery
 
 - Direct now supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
+- Fixed Direct connections to `localhost` and `[::1]` in Chromium browsers that distinguish loopback addresses from LAN devices.
 
 ### Browser tools and USB installation
 

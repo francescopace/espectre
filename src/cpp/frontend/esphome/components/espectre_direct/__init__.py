@@ -17,8 +17,9 @@ import re
 import esphome.codegen as cg
 from esphome.components import esp32, espectre, socket, wifi
 from esphome.components.esp32.const import KEY_COMPONENTS, KEY_ESP32, KEY_PATH, KEY_REF, KEY_REPO
+from esphome.components.logger import USB_CDC
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_PATH, CONF_PORT, CONF_VERSION
+from esphome.const import CONF_HARDWARE_UART, CONF_ID, CONF_LOGGER, CONF_PATH, CONF_PORT, CONF_VERSION
 from esphome.core import CORE, EsphomeError
 from esphome.coroutine import CoroPriority, coroutine_with_priority
 from esphome.helpers import copy_file_if_changed
@@ -197,5 +198,11 @@ async def to_code(config):
         if (checkout_sdk / "espectre_sdk.h").is_file():
             esp32.add_idf_component(name=SDK_COMPONENT, path=str(_stage_sdk(checkout_sdk)))
     CORE.add_job(_require_compatible_sdk, motion_hits_max)
+    # The built-in sensor and the SDK do not link the firmware's S2 console fix.
+    if (esp32.get_esp32_variant() == esp32.VARIANT_ESP32S2
+            and CORE.config.get(CONF_LOGGER, {}).get(CONF_HARDWARE_UART) == USB_CDC):
+        console = Path(__file__).resolve().parents[2] / "espectre_s2_cdc"
+        if console.is_dir():
+            esp32.add_idf_component(name=console.name, path=str(console))
     esp32.add_idf_sdkconfig_option("CONFIG_ESPECTRE_SDK_ENABLE_DIRECT", True)
     esp32.include_builtin_idf_component("esp_http_server")

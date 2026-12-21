@@ -12,6 +12,8 @@
 #if CONFIG_IDF_TARGET_ESP32S2 && CONFIG_ESP_CONSOLE_USB_CDC
 #include <esp32s2/rom/usb/cdc_acm.h>
 #include <esp32s2/rom/usb/usb_common.h>
+#include <esp32s2/rom/usb/usb_dc.h>
+#include <esp_attr.h>
 
 extern "C" cdc_acm_device *__real_cdc_acm_init(void *memory, int size);
 
@@ -24,6 +26,37 @@ extern "C" cdc_acm_device *__wrap_cdc_acm_init(void *memory, int size) {
   // The bootloader's USB descriptor points into RAM reused by the app.
   rom_usb_curr_desc = &acm_usb_descriptors;
   return __real_cdc_acm_init(memory, size);
+}
+
+// WORKAROUND(s2-cdc-hangup) esp-idf=6.1.1
+// IDF treats a terminal hangup as a reset. Remove this wrapper and its
+// linker option when closing the macOS port leaves the application running.
+extern "C" void __real_cdc_acm_irq_callback_set(cdc_acm_device *dev, uart_irq_callback_t callback);
+
+namespace {
+uart_irq_callback_t console_callback;
+espectre::UsbCdcLineState console_lines;
+
+void IRAM_ATTR console_event(cdc_acm_device *dev, int status) {
+  if (status == USB_DC_RESET || status == USB_DC_CONNECTED) {
+    console_lines = {};
+  } else if (status == ACM_STATUS_LINESTATE_CHANGED) {
+    uint32_t rts = 0;
+    uint32_t dtr = 0;
+    if (cdc_acm_line_ctrl_get(dev, LINE_CTRL_RTS, &rts) == 0 &&
+        cdc_acm_line_ctrl_get(dev, LINE_CTRL_DTR, &dtr) == 0 &&
+        !console_lines.forward_change(rts != 0, dtr != 0)) {
+      return;
+    }
+  }
+  console_callback(dev, status);
+}
+}  // namespace
+
+extern "C" void __wrap_cdc_acm_irq_callback_set(cdc_acm_device *dev, uart_irq_callback_t callback) {
+  console_lines = {};
+  console_callback = callback;
+  __real_cdc_acm_irq_callback_set(dev, callback ? console_event : nullptr);
 }
 #elif CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
 #include <cstdarg>

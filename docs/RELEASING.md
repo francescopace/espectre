@@ -125,12 +125,17 @@ Test the affected path without the workaround. Record the evidence in the change
 | Workaround | Check before removal |
 |---|---|
 | `s2-log-v2` | Check that [Log V2](https://github.com/espressif/esp-idf/blob/v6.1.1/components/log/include/esp_private/log_print.h#L35-L43) uses ROM for early output. Cold-boot Native and the packaged `wifi_motion_detection` example on S2 with INFO enabled. Verify startup, normal log tags, and timestamps. Check Log V1 separately. |
-| `s2-usb-cdc` | After [ESP-IDF #18841](https://github.com/espressif/esp-idf/issues/18841), test Native with the wrapper and its linker option removed together. The built-in ESPHome component does not link this wrapper. On macOS, reopen the same port after flashing and resetting each image. Verify complete Improv replies longer than 64 bytes on both. |
+| `s2-usb-cdc` | After [ESP-IDF #18841](https://github.com/espressif/esp-idf/issues/18841), test Native and ESPHome with the wrapper and its linker option removed together. The Direct add-on links the [shared console fix](../src/cpp/frontend/esphome/espectre_s2_cdc/CMakeLists.txt) for the S2 USB CDC logger. On macOS, reopen the same port after flashing and resetting each image. Verify complete Improv device information and provisioning URLs in replies longer than 64 bytes on both. |
+| `s2-cdc-hangup` | Remove the `cdc_acm_irq_callback_set` wrapper and linker option together. On macOS, close and reopen the port several times. Confirm through Direct that uptime keeps increasing. A simultaneous drop of RTS and DTR must leave the application running. Lowering RTS with DTR already low must still restart it, and lowering RTS with DTR high must enter the bootloader. |
 | `c6-usb-sof` | Check that the [USB Serial/JTAG driver](https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_driver_usb_serial_jtag/src/usb_serial_jtag.c) clears or handles a retained SOF interrupt. On C6, check Improv receive and transmit after a warm reset without interrupt starvation. |
 | `c5-vht20` | Repeat the [two-board VHT20 comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-raw-vht20-driver-compatibility). Verify 5 GHz peer traffic in automatic band mode after switching destinations and bands. |
 | `legacy-raw-tx` | On ESP32, S2, S3, and C3, repeat the [AP-directed rate comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#ap-directed-raw-tx-rate). Check the rate reported by the TX completion callback and the accepted CSI rate. A successful return alone is insufficient. |
 | `micro-vfs` | On a board with 8 MiB of flash, boot a 4 MiB image. Check that the filesystem mounts, stays inside the configured flash range, and retains a written file after reset. |
 | `micro-s2-usb` | Follow the S2 port on macOS from download mode to the TinyUSB REPL. Reconnect with `mpremote` on the same path after reset. |
+
+On macOS 27.3 with ESPHome 2027.1.0-dev (`543812dbbce4`) and ESP-IDF 6.1.1, the S2 disappeared from USB after flashing without the descriptor fix. With that fix alone, closing the port reset the board even with `HUPCL` cleared. With both fixes, Direct confirmed that uptime kept increasing across three successive reopens after a clean flash and again after a watchdog reset. Both Improv replies passed length and checksum checks.
+
+For a software reset over CDC, complete the pulse by raising RTS and then DTR before closing the port. The same three reopens passed after that sequence. Closing with both lines still low during the restart left the port visible but Improv unresponsive. Use a hardware reset to recover.
 
 ### Registry setup
 
