@@ -374,6 +374,8 @@ RuntimeSnapshot EspIdfRuntime::get_snapshot() const {
     result.presence_sequence = presence_->sequence();
     result.presence_wave_valid = presence_->wave_valid();
     result.presence_wave = presence_->wave();
+    result.presence_wave_filtered_valid = result.presence_wave_valid;
+    result.presence_wave_filtered = presence_->wave_filtered();
     result.presence_rates[0] = presence_->rate(0U);
     result.presence_rates[1] = presence_->rate(1U);
   }

@@ -81,7 +81,7 @@ void LightweightDetector::process_packet(const int8_t* csi_data, size_t csi_len,
           HT20_SELECTED_BAND_SIZE);
   const float aggregated = calculate_spatial_turbulence_from_amplitudes(
       aggregated_amplitudes, aggregated_count);
-  record_raw_turbulence_pair(direct, aggregated);
+  record_presence_shares(aggregated_amplitudes, aggregated_count);
   add_aggregated_turbulence_(aggregated);
 }
 

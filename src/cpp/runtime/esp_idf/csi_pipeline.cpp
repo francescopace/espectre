@@ -352,6 +352,8 @@ void CsiPipeline::process_admitted_candidate_() {
   // feature processing. Elapsed packet time still drives the deadline.
   const bool cadence_due = cadence_.observe(timestamp_us);
 
+  // The startup interceptor also processes the packet during calibration.
+  if (presence_ != nullptr) detector_->request_presence_shares();
   const bool intercepted = packet_interceptor_ &&
       packet_interceptor_(packet_interceptor_context_, csi_data, csi_len, rssi_dbm,
                           cadence_due, cadence_.packets_since_evaluation(),
@@ -359,13 +361,14 @@ void CsiPipeline::process_admitted_candidate_() {
   if (!intercepted) {
     detector_->process_packet(csi_data, csi_len, DEFAULT_SUBCARRIERS, NUM_SUBCARRIERS, rssi_dbm);
   }
-  // The startup interceptor also feeds the motion detector. Reuse its
-  // pre-Hampel CV pair once, with the same arrival clock as offline replay.
   if (presence_ != nullptr) {
-    float direct = 0.0f;
-    float aggregated = 0.0f;
-    if (detector_->take_raw_turbulence_pair(direct, aggregated)) {
-      presence_->process(static_cast<uint32_t>(last_detector_input_us_), direct, aggregated);
+    const auto arrival_us = static_cast<uint32_t>(last_detector_input_us_);
+    float low, high;
+    if (detector_->take_presence_shares(low, high)) {
+      presence_->process(arrival_us, low, high);
+    } else {
+      // Invalid profiles still advance time. Traffic alone cannot keep a verdict fresh.
+      presence_->advance(arrival_us);
     }
   }
   if (intercepted) {

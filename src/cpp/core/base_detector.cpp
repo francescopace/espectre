@@ -9,6 +9,7 @@
  */
 #include "base_detector.h"
 #include "csi_format.h"
+#include "presence_detector.h"
 #include "utils.h"
 #include <cstring>
 #include <cmath>
@@ -118,8 +119,8 @@ BaseDetector& BaseDetector::operator=(BaseDetector&& other) noexcept {
         total_packets_ = other.total_packets_;
         packet_timestamp_us_ = other.packet_timestamp_us_;
         has_packet_timestamp_ = other.has_packet_timestamp_;
-        raw_direct_ = raw_aggregated_ = 0.0f;
-        have_raw_pair_ = false;
+        low_share_ = high_share_ = 0.0f;
+        shares_state_ = SharesState::NONE;
         lowpass_state_ = other.lowpass_state_;
         hampel_state_ = other.hampel_state_;
 
@@ -188,11 +189,17 @@ void BaseDetector::process_amplitudes(const float* amplitudes, uint8_t count) {
     add_turbulence_to_buffer(calculate_spatial_turbulence_from_amplitudes(amplitudes, count));
 }
 
+void BaseDetector::record_presence_shares(const float *amplitudes, uint8_t count) {
+    if (shares_state_ != SharesState::REQUESTED) return;
+    shares_state_ = PresenceDetector::amplitude_shares(amplitudes, count, low_share_, high_share_)
+        ? SharesState::READY : SharesState::NONE;
+}
+
 void BaseDetector::reset() {
     clear_evaluation_state_();
     total_packets_ = 0;
     has_packet_timestamp_ = false;
-    have_raw_pair_ = false;
+    shares_state_ = SharesState::NONE;
 
     // Don't clear buffer - preserve "warm" state
 }
@@ -220,7 +227,7 @@ void BaseDetector::clear_buffer() {
     buffer_count_ = 0;
     valid_buffer_count_ = 0;
     has_packet_timestamp_ = false;
-    have_raw_pair_ = false;
+    shares_state_ = SharesState::NONE;
     clear_evaluation_state_();
 
     // Reset filters

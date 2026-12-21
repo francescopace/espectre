@@ -421,24 +421,127 @@ void test_presence_threshold_is_strict(void) {
 
 void test_presence_resolves_adjacent_scores(void) {
   constexpr float limit = PresenceDetector::THRESHOLD;
-  for (float score : {std::nextafter(limit, 0.0f), limit, std::nextafter(limit, INFINITY)}) {
+  // One trailing +--+ impulse is broadband. Three repeats put most power in band.
+  for (uint32_t repeats : {1U, 3U}) {
+    for (float score : {std::nextafter(limit, 0.0f), limit, std::nextafter(limit, INFINITY)}) {
+      PresenceDetector detector;
+      // Moving the troughs shifts the ratio by one float step.
+      constexpr float d = 0.0625f;
+      // With three repeats the lower neighbor needs two ULPs at the trough.
+      const float step = repeats == 3U && score < limit ? 2 * d : d;
+      const float trough = d + step * (limit - score);
+      for (uint32_t i = 0; i < PresenceDetector::WINDOW_BINS; ++i) {
+        const auto left = PresenceDetector::WINDOW_BINS - i;
+        const float pulse = left > 4U * repeats ? 0.0f : (i % 4U == 0U || i % 4U == 3U ? d : -d);
+        for (uint32_t j = 0; j < 10U; ++j) {
+          detector.process(i * PresenceDetector::BIN_US + j * 40000U,
+                           2 * d + (j % 2 == 0 ? 2 * pulse : 0.0f), pulse < 0 ? trough : 2 * d + pulse);
+        }
+      }
+      detector.advance(PresenceDetector::WINDOW_BINS * PresenceDetector::BIN_US);
+      TEST_ASSERT_TRUE(detector.score() == score);
+      TEST_ASSERT_EQUAL(score > limit && repeats == 3U, detector.presence());
+    }
+  }
+}
+
+void test_presence_shares_preserve_frequency_order_and_cancel_packet_gain(void) {
+  float low, high;
+  float profile[HT20_SELECTED_BAND_SIZE]{};
+  TEST_ASSERT_FALSE(PresenceDetector::amplitude_shares(nullptr, 12, low, high));
+  TEST_ASSERT_FALSE(PresenceDetector::amplitude_shares(profile, 12, low, high));
+  for (float gain : {0.25f, 1.0f, 8.0f}) {
+    for (int i = 0; i < 12; ++i) profile[i] = gain * (i < 4 ? 1 : i < 8 ? 2 : 5);
+    TEST_ASSERT_TRUE(PresenceDetector::amplitude_shares(profile, 12, low, high));
+    TEST_ASSERT_EQUAL_FLOAT(0.125f, low);
+    TEST_ASSERT_EQUAL_FLOAT(0.625f, high);
+    std::reverse(profile, profile + 12);
+    TEST_ASSERT_TRUE(PresenceDetector::amplitude_shares(profile, 12, low, high));
+    TEST_ASSERT_EQUAL_FLOAT(0.625f, low);
+    TEST_ASSERT_EQUAL_FLOAT(0.125f, high);
+  }
+  TEST_ASSERT_FALSE(PresenceDetector::amplitude_shares(profile, 11, low, high));
+  for (float invalid : {-1.0f, NAN, INFINITY}) {
+    profile[4] = invalid;
+    TEST_ASSERT_FALSE(PresenceDetector::amplitude_shares(profile, 12, low, high));
+  }
+}
+
+void test_presence_shares_are_requested_and_consumed_per_packet(void) {
+  LightweightDetector detector;
+  int8_t csi[HT20_NUM_SUBCARRIERS * 2]{};
+  for (size_t i = 0; i < sizeof(csi); i += 2) csi[i] = 32;
+  float low, high;
+  detector.process_packet(csi, sizeof(csi));
+  TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
+  detector.request_presence_shares();
+  detector.process_packet(csi, sizeof(csi));
+  TEST_ASSERT_TRUE(detector.take_presence_shares(low, high));
+  TEST_ASSERT_EQUAL_FLOAT(1.0f / 3.0f, low);
+  TEST_ASSERT_EQUAL_FLOAT(1.0f / 3.0f, high);
+  TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
+  detector.request_presence_shares();
+  detector.process_packet(csi, sizeof(csi));
+  detector.set_packet_timestamp_us(20000U);
+  TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
+  detector.request_presence_shares();
+  std::fill_n(csi, sizeof(csi), 0);
+  detector.process_packet(csi, sizeof(csi));
+  TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
+}
+
+void test_presence_spectral_gate_has_strict_boundaries(void) {
+  PresenceDetector::Spectrum power{};
+  power[3] = power[19] = 0.5f;
+  power[4] = power[18] = 1.0f;
+  TEST_ASSERT_FALSE(PresenceDetector::in_band_(power, 3.0f));
+  TEST_ASSERT_TRUE(PresenceDetector::in_band_(power, std::nextafter(3.0f, 0.0f)));
+  TEST_ASSERT_FALSE(PresenceDetector::in_band_(power, 0.0f));
+  for (int scale : {2, 4}) {
     PresenceDetector detector;
-    // The final +--+ pulse gives each channel the same energy as the direct
-    // noise. Moving only the two troughs shifts the ratio by one float step.
-    constexpr float d = 0.0625f;
-    const float trough = d + d * (limit - score);
-    for (uint32_t i = 0; i < PresenceDetector::WINDOW_BINS; ++i) {
-      const auto left = PresenceDetector::WINDOW_BINS - i;
-      const float pulse = left > 4U ? 0.0f : (left == 4U || left == 1U ? d : -d);
+    // Nyquist is outside the breathing band. Signal and noise have the
+    // same alternating shape so their energy ratio is exactly 8 or 32.
+    for (uint32_t i = 0; i < 60U; ++i) {
+      const float pulse = (i % 2U == 0 ? 1.0f : -1.0f) / 64;
+      const float mean = 0.25f + scale * pulse;
       for (uint32_t j = 0; j < 10U; ++j) {
-        detector.process(i * PresenceDetector::BIN_US + j * 40000U,
-                         2 * d + (j % 2 == 0 ? 2 * pulse : 0.0f), pulse < 0 ? trough : 2 * d + pulse);
+        detector.process(i * 500000U + j * 40000U, mean + (j % 2U ? pulse : -pulse), mean);
       }
     }
-    detector.advance(PresenceDetector::WINDOW_BINS * PresenceDetector::BIN_US);
-    TEST_ASSERT_TRUE(detector.score() == score);
-    TEST_ASSERT_EQUAL(score > limit, detector.presence());
+    detector.advance(30000000U);
+    TEST_ASSERT_EQUAL_FLOAT(2 * scale * scale, detector.score());
+    TEST_ASSERT_EQUAL(scale == 4, detector.presence());
+    TEST_ASSERT_EQUAL(scale == 4, detector.wave_valid());
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
   }
+}
+
+void test_presence_spectral_gate_clears_peak_and_wave_but_preserves_score(void) {
+  PresenceDetector detector;
+  for (uint32_t i = 0; i < 120; ++i) {
+    const double phase = 6.283185307179586 * i / 120;
+    const float low = 0.25f + static_cast<float>((i < 60 ? 3 : 2) * std::sin(12 * phase) / 64);
+    const float high = 0.25f + static_cast<float>(i < 60 ? 0 : std::sin(52 * phase) / 32);
+    for (uint32_t j = 0; j < 10U; ++j) {
+      const float noise = ((i + j) % 2U == 0 ? 1.0f : -1.0f) / 64;
+      detector.process(i * 500000U + j * 40000U, low + noise, high);
+    }
+    detector.advance((i + 1U) * 500000U);
+    if (i == 59U) {
+      TEST_ASSERT_FLOAT_WITHIN(2e-5f, 4.43263413f, detector.score());
+      TEST_ASSERT_TRUE(detector.presence());
+      TEST_ASSERT_TRUE(detector.wave_valid());
+      TEST_ASSERT_EQUAL_FLOAT(12.0f, detector.rate(0));
+    }
+  }
+  TEST_ASSERT_FLOAT_WITHIN(2e-5f, 3.97157737f, detector.score());
+  TEST_ASSERT_TRUE(detector.known());
+  TEST_ASSERT_FALSE(detector.presence());
+  TEST_ASSERT_FALSE(detector.wave_valid());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave_filtered());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(1));
 }
 
 void test_presence_bin_admission_and_clock_reset_boundaries(void) {
@@ -524,6 +627,15 @@ void test_presence_zero_noise_invalidates_a_previous_verdict(void) {
 }
 
 // Same signed sinusoidal and pseudo-random profiles as the Python reference.
+static void share_bin(PresenceDetector &detector, uint32_t i, double low, double high) {
+  for (int j = 0; j < 10; ++j) {
+    const double noise = (j % 2 == 0 ? 1.0 : -1.0) * (1U + i % 5U) / 1024.0;
+    detector.process(i * 500000U + j * 40000U, static_cast<float>(0.5 + low + noise),
+                     static_cast<float>(0.25 + high - noise));
+  }
+  detector.advance((i + 1U) * 500000U);
+}
+
 static void tone_bin(PresenceDetector &detector, uint32_t i, int first, int second,
                      bool broadband = false, bool weak = false) {
   const double phase = 6.283185307179586 * i / 120.0;
@@ -533,12 +645,7 @@ static void tone_bin(PresenceDetector &detector, uint32_t i, int first, int seco
   const double b = broadband ? (static_cast<int>((x ^ (x >> 7U)) % 113U) - 56) / 56.0
                              : 0.8 * std::sin(second * phase);
   const double scale = weak ? 0.001 : 0.0625;
-  for (int j = 0; j < 10; ++j) {
-    const double noise = (j % 2 == 0 ? 1.0 : -1.0) * (1U + i % 5U) / 1024.0;
-    detector.process(i * 500000U + j * 40000U, static_cast<float>(0.5 + scale * a + noise),
-                     static_cast<float>(0.25 + scale * b - noise));
-  }
-  detector.advance((i + 1U) * 500000U);
+  share_bin(detector, i, scale * a, scale * b);
 }
 
 void test_presence_anonymous_spectral_peaks(void) {
@@ -559,6 +666,7 @@ void test_presence_anonymous_spectral_peaks(void) {
       if (i < 59U) {
         TEST_ASSERT_FALSE(detector.wave_valid());
         TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave());
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave_filtered());
         TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
         TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(1));
       }
@@ -571,6 +679,7 @@ void test_presence_anonymous_spectral_peaks(void) {
     detector.reset();
     TEST_ASSERT_EQUAL(0U, detector.sequence());
     TEST_ASSERT_FALSE(detector.wave_valid());
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave_filtered());
     TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
   }
 }
@@ -610,15 +719,48 @@ void test_presence_wave_is_measured_each_bin_and_clears_on_missing_input(void) {
   PresenceDetector detector;
   for (uint32_t i = 0U; i < 60U; ++i) tone_bin(detector, i, 12, 18);
   TEST_ASSERT_FLOAT_WITHIN(1e-5f, -0.20737602f, detector.wave());
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.05455466f, detector.wave_filtered());
   const float score = detector.score();
   tone_bin(detector, 60U, 12, 18);
   TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.07192262f, detector.wave());
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.31354044f, detector.wave_filtered());
   TEST_ASSERT_EQUAL_FLOAT(score, detector.score());
   detector.advance(31000000U);
   TEST_ASSERT_FALSE(detector.wave_valid());
   TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave_filtered());
   TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
   TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(1));
+}
+
+void test_presence_wave_aligns_opposing_shares_only_during_continuous_input(void) {
+  PresenceDetector reference, mirrored;
+  const auto tone = [](uint32_t i) { return std::sin(6.283185307179586 * i / 10.0) / 16.0; };
+  // Alternate the dominant share. Only the second detector sees it in antiphase.
+  for (uint32_t i = 0; i < 240; ++i) {
+    const bool low_dominant = (i / 60U) % 2U == 0U;
+    const double low = low_dominant ? tone(i) : 0.875 * tone(i);
+    const double high = low_dominant ? 0.75 * tone(i) : tone(i);
+    share_bin(reference, i, low, high);
+    share_bin(mirrored, i, low, -high);
+    if (i < 59) continue;
+    TEST_ASSERT_TRUE(reference.wave_valid() && mirrored.wave_valid());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, reference.wave(), mirrored.wave());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, reference.wave_filtered(), mirrored.wave_filtered());
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, mirrored.rate(0));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, mirrored.rate(1));
+    if ((i + 1U) % 60U == 0U) {
+      TEST_ASSERT_FLOAT_WITHIN(1e-5f, -0.20737602f, reference.wave());
+      TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.05455466f, reference.wave_filtered());
+    }
+  }
+
+  // After an OFF verdict the high share starts a new trace in its own orientation.
+  for (uint32_t i = 240; i < 300; ++i) share_bin(mirrored, i, 0.0, 0.0);
+  TEST_ASSERT_TRUE(mirrored.known() && !mirrored.presence());
+  for (uint32_t i = 300; i < 360; ++i) share_bin(mirrored, i, 0.0, -tone(i));
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.20737602f, mirrored.wave());
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, -0.05455466f, mirrored.wave_filtered());
 }
 
 void test_presence_rejects_rates_for_background_and_broadband_motion(void) {
@@ -628,10 +770,47 @@ void test_presence_rejects_rates_for_background_and_broadband_motion(void) {
     TEST_ASSERT_TRUE(detector.known());
     TEST_ASSERT_EQUAL(!weak, detector.presence());
     TEST_ASSERT_EQUAL(!weak, detector.wave_valid());
+    TEST_ASSERT_TRUE(std::fabs(detector.wave_filtered()) <= 1.0f);
     TEST_ASSERT_TRUE(std::fabs(detector.wave()) <= 1.0f);
     TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
     TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(1));
   }
+}
+
+void test_presence_filters_the_selected_profile_before_display_scaling(void) {
+  const int tones[][2] = {{12, 0}, {0, 18}, {2, 0}, {0, 52}};
+  for (const auto &pair : tones) {
+    PresenceDetector detector;
+    float raw = 0.0f;
+    float filtered = 0.0f;
+    for (uint32_t i = 0U; i < 120U; ++i) {
+      tone_bin(detector, i, pair[0], pair[1]);
+      if (i < 60U) continue;
+      TEST_ASSERT_TRUE(detector.wave_valid());
+      raw += detector.wave() * detector.wave();
+      filtered += detector.wave_filtered() * detector.wave_filtered();
+    }
+    const float ratio = std::sqrt(filtered / raw);
+    if (pair[0] == 12 || pair[1] == 18) {
+      TEST_ASSERT_FLOAT_WITHIN(0.1f, 1.0f, ratio);
+    } else {
+      TEST_ASSERT_TRUE(ratio < 0.1f);
+    }
+  }
+}
+
+void test_presence_filtered_wave_clears_when_the_score_falls_below_threshold(void) {
+  PresenceDetector detector;
+  for (uint32_t i = 0U; i < 60U; ++i) tone_bin(detector, i, 12, 18);
+  TEST_ASSERT_TRUE(detector.presence());
+  TEST_ASSERT_TRUE(detector.wave_filtered() != 0.0f);
+  for (uint32_t i = 60U; i < 120U; ++i) tone_bin(detector, i, 0, 0, false, true);
+  TEST_ASSERT_TRUE(detector.known());
+  TEST_ASSERT_FALSE(detector.presence());
+  TEST_ASSERT_FALSE(detector.wave_valid());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.wave_filtered());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(1));
 }
 
 int process(void) {
@@ -655,6 +834,10 @@ int process(void) {
   RUN_TEST(test_presence_cold_start_and_rolling_parity);
   RUN_TEST(test_presence_threshold_is_strict);
   RUN_TEST(test_presence_resolves_adjacent_scores);
+  RUN_TEST(test_presence_shares_preserve_frequency_order_and_cancel_packet_gain);
+  RUN_TEST(test_presence_shares_are_requested_and_consumed_per_packet);
+  RUN_TEST(test_presence_spectral_gate_has_strict_boundaries);
+  RUN_TEST(test_presence_spectral_gate_clears_peak_and_wave_but_preserves_score);
   RUN_TEST(test_presence_bin_admission_and_clock_reset_boundaries);
   RUN_TEST(test_presence_incomplete_bins_require_a_new_full_window);
   RUN_TEST(test_presence_invalidates_on_lost_or_invalid_input);
@@ -662,6 +845,9 @@ int process(void) {
   RUN_TEST(test_presence_anonymous_spectral_peaks);
   RUN_TEST(test_presence_peak_power_limits);
   RUN_TEST(test_presence_wave_is_measured_each_bin_and_clears_on_missing_input);
+  RUN_TEST(test_presence_wave_aligns_opposing_shares_only_during_continuous_input);
+  RUN_TEST(test_presence_filters_the_selected_profile_before_display_scaling);
+  RUN_TEST(test_presence_filtered_wave_clears_when_the_score_falls_below_threshold);
   RUN_TEST(test_presence_rejects_rates_for_background_and_broadband_motion);
   return UNITY_END();
 }

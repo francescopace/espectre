@@ -118,6 +118,7 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Motion features for stationary presence](#motion-features-for-stationary-presence) | Research | Slow variation in phase–amplitude correlation warrants a controlled repeat. Spatial coherence changed direction across devices. |
 | [Empty-room calibration for stationary presence](#empty-room-calibration-for-stationary-presence) | Research | Profile distance complements micro-motion energy, but a second empty session can trigger continuous false presence. |
 | [Updating the empty reference and detecting exit](#updating-the-empty-reference-and-detecting-exit) | Research | Keep a fixed reference for now. Rechecking presence after motion reduced post-exit errors on average but hurt the worst three-link configuration. |
+| [Stationary presence without an empty-room reference](#stationary-presence-without-an-empty-room-reference) | Research | Trial two amplitude shares with spectral confirmation on Native C5. Independent empty-room and exit recordings are still needed. |
 | [Delay/Doppler or CIR dynamics](#delaydoppler-or-cir-dynamics) | Deferred | Revisit only when the sensing contract can support and validate the map. |
 
 ### `chan_coh_lag_ratio`
@@ -826,9 +827,37 @@ Historical replays use all available packets. Only three occupied recordings fol
 
 #### Stationary presence without an empty-room reference
 
-The [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) compares the pooled energy of the two pre-filter CVs with local alternating-packet noise. Its 60 bins use 960 bytes of history. Both motion profiles already compute these inputs. The detector starts in an occupied room and uses no reference session, startup learning, or trained weights.
+The [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) tracks the fractions of total amplitude carried by the first and last four of the 12 five-bin neighborhood averages. Both motion profiles already compute those averages. Packet gain cancels in the fractions, and the middle fraction follows from the other two. Unlike the coefficient of variation (CV), the pair preserves shifts between opposite ends of the channel. The detector compares slow variation with alternating-packet noise. Its 60 bins still use 960 bytes of history. It needs no reference session, startup learning, or trained weights.
 
-The exploratory replay uses the 79 local C5 `breathing` recordings at 5 GHz on channel 48, with VHT20, 100 pps, and half-slot admission. The receiver used External traffic from a Wi-Fi Raw peer. Preserve continuous time across adjacent night files and split on gaps. The Python and C++ implementations agreed on 4,168 decisions and on the reported spectral peaks. These are overlapping 30-second windows with a five-second stride, sampled from one bedroom where the method was developed.
+**Amplitude shares and spectral confirmation.** The 2026-12-21 C5 replay alternated between channel 40 (5 GHz, VHT20) and channel 3 (2.4 GHz, HT20) in an occupied bedroom. The External receiver used a Wi-Fi Raw peer at 100 pps with half-slot admission. Compare the original direct and neighborhood CVs, the two shares alone, and the shares with the spectral check. Counts are positive decisions on complete 30-second windows every five seconds. Preserve continuity across files and restart on gaps or band changes.
+
+| Recording | CV pair | Shares | Shares with spectral check |
+| --- | ---: | ---: | ---: |
+| Occupied, channel 40 | 1,479/1,912 | 1,912/1,912 | 1,908/1,912 |
+| Occupied, channel 3 | 1,071/1,653 | 1,213/1,653 | 1,094/1,653 |
+| Previous occupied night, channel 48 | 4,038/4,038 | 4,038/4,038 | 4,030/4,038 |
+| Seated and supine trials A and D–I, channels 3 and 48 | 54/54 | 54/54 | 54/54 |
+| Empty B1–B4, channel 48 | 0/72 | 0/72 | 0/72 |
+| Empty C2–C4, channel 3 | 6/18 | 13/18 | 0/18 |
+| Two October empty controls, channel 4 | 58/132 | 53/132 | 0/132 |
+
+On channel 40 the CV pair fell from 710/711 positive decisions in the second block to 287/711 in the third. The shares with spectral confirmation recovered 707/711 in the third block, reducing the longest run of misses from 415 to 10 seconds. On channel 3, the worst block reached only 259/711 (36.4%), with 725 seconds of consecutive misses. In the final short block the count fell from 150/231 with the CV pair to 138/231 with spectral confirmation.
+
+**Host parity.** Lightweight and High Accuracy supplied identical shares for all 3,906,833 admitted packets across 25 continuous segments. The C++ and Python detectors agreed on all 7,879 verdicts and both peak readings. Across 70,823 valid half-second samples, the original and filtered waveforms agreed within 0.000008 on the ±1 scale. The independent NumPy replay also matched every verdict and primary peak.
+
+**Waveform continuity.** Across 967 switches between consecutive valid samples, count a jump when the displayed value changes by more than 0.5 on the ±1 scale and continuing the previous share would have changed it by less than 0.12. This measures a display artifact using the same recording. No independent breathing reference was available.
+
+| Polarity rule at a switch | Original trace jumps | Filtered trace jumps |
+| --- | ---: | ---: |
+| Keep the incoming share's sign | 214 | 133 |
+| Align using all 30 seconds | 35 | 23 |
+| Align using the latest five seconds | 31 | 18 |
+
+The [five-second rule](ALGORITHMS.md#experimental-stationary-presence) reversed polarity at 873 switches. In the third channel 40 block, filtered jumps fell from 28 to zero across 133 switches. The worst remaining segment was the first stretch of the previous night on channel 48, with 9 filtered jumps across 194 switches, down from 25. The correction preserves both sample magnitudes, all scores, verdicts, and both rate estimates. The comparison used the same recordings to choose and evaluate the window.
+
+**Decision.** Keep spectral confirmation in the trial because it reduced false positives on the 2.4 GHz controls. The deterministic comparison used no random seed or held-out split. The thresholds were explored on the same recordings. B1–B4 and C2–C4 provide only 12 and three disjoint windows, respectively. Channel 40 lacks a matching empty control. These results neither isolate the effect of frequency nor validate the detector on independent links.
+
+**Earlier CV baseline and display tests.** The original replay used the 79 local C5 `breathing` recordings at 5 GHz on channel 48, with VHT20, 100 pps, and half-slot admission. It advanced the replay clock to each daytime recording's nominal end, adding one final decision per file compared with stopping at the last packet above. The Python and C++ implementations agreed on 4,168 decisions and on the reported spectral peaks.
 
 | Recording | Observed result |
 | --- | --- |
@@ -836,6 +865,14 @@ The exploratory replay uses the 79 local C5 `breathing` recordings at 5 GHz on c
 | Seated A and supine I | 26 positive decisions out of 26 |
 | Occupied night, including motion | 4,038 positive decisions out of 4,038. At least one peak in 2,715 updates, two in 103 |
 | Paced breathing | The dominant peak matched the 12 or 18 cycles/min cue in six disjoint 30-second windows |
+
+**Display filter.** Four full paced phases remained after the initial 30-second warm-up. The first 12 cycles/min phase of both seated trials fell within warm-up. On each available 30-second trace, remove a linear trend, apply a Hann window, and measure the share of non-DC power outside 8–36 cycles/min. Compared with the unfiltered display trace, a causal Butterworth filter with two second-order sections reduced that share from 54.91% to 2.64% on E at 18 cycles/min, 4.59% to 0.74% on F at 18, 27.95% to 2.71% on I at 12, and 28.59% to 3.55% on I at 18. The median fell from 28.27% to 2.67%. Both traces kept the dominant peak at the cue in all four phases. A single section left more out-of-band power (median 6.09%). Three sections reduced it to 1.97% with a larger phase shift at 12 cycles/min. Two sections balance suppression, phase shift, and cost for display.
+
+The same replay produced 40,852 positive half-second samples. The C++ and Python filtered outputs differed by less than 0.000006 on the ±1 scale. The display filter leaves the score, verdict, and rate selection unchanged. These results measure signal conditioning on a single link.
+
+**Delayed phase experiment.** Centered Hann projections over 10, 15, and 20 seconds yielded 95th-percentile phase step errors of 10.80°, 7.15°, and 5.22° on the night replay. This measures continuity between successive half-second samples at the same rate and on the same profile, after subtracting the expected phase advance. The most stable trace required a 10-second delay. At a minimum fit of 0.2, it yielded 120 traces in 222 eligible half-second bins of E, F, and I. Of these samples, 105 matched the guided frequency.
+
+We kept the latest waveform and removed the delayed projection and spectrum export. Replaying all 42,453 updates preserved the verdicts, candidate rates, and both waveform samples exactly within each implementation. The median positive Direct payload fell from 533 to 113 bytes. The detector occupied 1,040 bytes in the host build, down from 1,152.
 
 The guided rates are cues without an independent respiration measurement. Two peaks were uncommon with two occupants and also occurred with one occupant. The room was occupied throughout the night. Neither the number of people nor the delay after the last person leaves can be inferred from these data. Test occupied cold starts, long empty controls, interference, room changes, and actual exits on independent hardware before promotion.
 

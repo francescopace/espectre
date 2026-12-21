@@ -356,21 +356,24 @@ The motion `state` is `idle` or `motion`, and `score` is the detector output. Th
 Native runs experimental stationary presence detection on ESP32-C5 at any supported CSI target rate. Detection continues during sensing even when Direct is unavailable or no client is connected, so the first event can already contain a verdict. Only connected Direct clients receive presence events. Check for `presence` in the Direct `capabilities.events` array before displaying it. MQTT does not advertise or carry this event.
 
 ```json
-{"timestamp_ms":42000,"state":"ON","score":3.25,"wave":-0.18,"rates":[14,20]}
+{"timestamp_ms":42000,"state":"ON","score":3.25,"wave":-0.18,"rates":[12,18],"wave_filtered":-0.12}
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `timestamp_ms` | Device monotonic clock in milliseconds, wrapping at 32 bits |
 | `state` | `"ON"` or `"OFF"` for a valid verdict, or JSON `null` while unknown |
-| `score` | Ratio of measured variation to estimated noise energy. Values above 2 indicate presence. Unknown verdicts carry JSON `null`. |
+| `score` | Ratio of measured variation to estimated noise energy before the spectral check. Unknown verdicts carry JSON `null`. |
 | `warmup_s` | Optional integer from 1 to 30 while `state` is `null`. Seconds remaining in the initial window, rounded up from completed half-second bins. Omitted while waiting for input and after the window fills. |
 | `wave` | Signed oscillation sample normalized to the range −1 to 1, or JSON `null` when unavailable |
+| `wave_filtered` | Optional signed sample from the same profile, band-pass filtered at 8–36 cycles/min before scaling and clipping to −1 to 1. Only available with a valid `wave`. |
 | `rates` | Up to two anonymous candidate peaks in cycles per minute, in the range 8–36. An empty array indicates no reliable peak. |
 
 The first verdict requires at least ten admitted packets in each half-second over 30 consecutive seconds. A new sensing path or a shortfall restarts the countdown. Low packet rates can leave the state unknown indefinitely. During collection, the device sends an event when the remaining seconds change. Display the reported value without advancing it locally.
 
 The detector updates the verdict every five seconds. Each new half-second bin can produce a wave sample between decisions. Unknown verdicts repeat every five seconds until the signal recovers. Both `"OFF"` and unknown verdicts clear the estimates with `"wave":null` and `"rates":[]`. Clear stale readings on disconnect, a null state, or raw CSI collection. Presence has its own readiness, independent of the motion verdict. Missing events do not establish that the room is empty.
+
+Use the reported `state` for the verdict. A score above 2 can still accompany `"OFF"` when the [spectral check](ALGORITHMS.md#experimental-stationary-presence) fails. Plot `score` on both positive and negative verdicts. The detector holds this value between decisions. The signed waveform has a separate scale. The detector aligns the polarity of both traces when switching shares. The sign is relative to each uninterrupted trace and has no fixed breathing direction. Use `rates` for the estimated frequencies. Display samples as received and leave gaps when values are missing. Earlier firmware can omit `wave_filtered`.
 
 The signal reflects changes in the radio path. The peaks can come from the same source or from unrelated changes. Never use them to count or identify people or as vital signs.
 

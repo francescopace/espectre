@@ -20,6 +20,7 @@
 #include "runtime_diagnostics.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
@@ -442,7 +443,10 @@ void test_presence_event_clears_unavailable_scores_and_anonymous_peaks(void) {
   snapshot.presence_rates[1] = 36.0f;
   TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":3.25,"wave":1,"rates":[8,36]})",
                            event().c_str());
+  // A weak score can exceed the lower threshold without spectral confirmation.
   snapshot.presence = false;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"OFF","score":3.25,"wave":null,"rates":[]})",
+                           event().c_str());
   snapshot.presence_score = 2.0f;
   TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"OFF","score":2,"wave":null,"rates":[]})",
                            event().c_str());
@@ -472,6 +476,37 @@ void test_presence_event_clears_unavailable_scores_and_anonymous_peaks(void) {
     snapshot.presence_score = invalid;
     TEST_ASSERT_EQUAL_STRING(unknown, event().c_str());
   }
+}
+
+void test_presence_event_preserves_score_and_only_includes_valid_filtered_samples(void) {
+  RuntimeSnapshot snapshot;
+  snapshot.presence_enabled = snapshot.presence_known = snapshot.presence = true;
+  snapshot.presence_score = std::nextafter(2.0f, 3.0f);
+  snapshot.presence_wave_valid = snapshot.presence_wave_filtered_valid = true;
+  snapshot.presence_wave_filtered = -0.123456789f;
+  const auto event = [&]() { return espectre_presence_payload(snapshot, 222U); };
+  std::vector<JsonObjectField> fields;
+  TEST_ASSERT_TRUE(parse_json_object_fields(event(), &fields));
+  const auto *score = find_json_object_field(fields, "score");
+  const auto *wave = find_json_object_field(fields, "wave_filtered");
+  TEST_ASSERT_NOT_NULL(score);
+  TEST_ASSERT_NOT_NULL(wave);
+  TEST_ASSERT_TRUE(std::strtof(score->value.c_str(), nullptr) == snapshot.presence_score);
+  TEST_ASSERT_TRUE(std::strtof(wave->value.c_str(), nullptr) == snapshot.presence_wave_filtered);
+
+  for (float invalid : {NAN, INFINITY, 1.1f, -1.1f}) {
+    snapshot.presence_wave_filtered = invalid;
+    TEST_ASSERT_TRUE(event().find("\"wave_filtered\"") == std::string::npos);
+  }
+  snapshot.presence_wave_filtered = 0.5f;
+  snapshot.presence_wave_valid = false;
+  TEST_ASSERT_TRUE(event().find("\"wave_filtered\"") == std::string::npos);
+  snapshot.presence_wave_valid = true;
+  snapshot.presence = false;
+  TEST_ASSERT_TRUE(event().find("\"wave_filtered\"") == std::string::npos);
+  snapshot.presence = true;
+  snapshot.presence_known = false;
+  TEST_ASSERT_TRUE(event().find("\"wave_filtered\"") == std::string::npos);
 }
 
 void test_status_telemetry_and_diagnostics_payloads_include_expected_fields(void) {
@@ -1884,6 +1919,7 @@ int process(void) {
   RUN_TEST(test_mqtt_config_validation_rejects_uri_framing_and_preserves_the_previous_config);
   RUN_TEST(test_presence_event_is_opt_in_and_independent_of_motion);
   RUN_TEST(test_presence_event_clears_unavailable_scores_and_anonymous_peaks);
+  RUN_TEST(test_presence_event_preserves_score_and_only_includes_valid_filtered_samples);
   RUN_TEST(test_status_telemetry_and_diagnostics_payloads_include_expected_fields);
   RUN_TEST(test_diagnostics_payload_includes_enabled_runtime_sample);
   RUN_TEST(test_info_payload_uses_defaults_and_optional_sections);

@@ -15,13 +15,13 @@
 
 The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-stationary-presence) can start in an occupied room without empty-room calibration. It reports stationary presence separately from motion. It cannot identify, count, or locate people.
 
-**Next priority** — Test the detector on independent links in other rooms. The [C5 replay](FEATURES.md#stationary-presence-without-an-empty-room-reference) covers one bedroom. The room stayed occupied overnight, so the recordings cannot establish how quickly presence clears after the last person leaves.
+**Next priority** — Collect an empty-room control on the same 5 GHz channel 40 link and test the detector on independent links in other rooms. The [overnight C5 replays](FEATURES.md#stationary-presence-without-an-empty-room-reference) cover one occupied bedroom. Performance varied widely at 2.4 GHz, and the recordings cannot establish how quickly presence clears after the last person leaves.
 
 ### Remaining work
 
 #### Stationary presence
 
-- [ ] Measure occupied cold starts, sustained false positives in empty rooms, and time to clear after the last exit on independent C5 links. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
+- [ ] Validate the amplitude shares and spectral check on C5 hardware. Measure occupied cold starts, sustained false positives in empty rooms, and time to clear after the last exit on independent links. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline and capture decisions](#research-pipeline). Ship any capture profile, CSI rate, or window changes the detector needs, with C++/Python parity.
 - [ ] Validate the scale-invariant detector on paired, same-session recordings across representative hardware, packet rates, and environments. The detector must meet the limits for both false and missed presence.
 - [ ] Expose the validated result consistently in the shared runtime, protocol, and maintained frontends. Update privacy guidance and preserve the existing motion state, Matter occupancy attribute, and Home Assistant motion entity.
@@ -49,14 +49,10 @@ The [controller tests on ESP-Matter 1.6.1](../src/cpp/frontend/matter/README.md#
 
 ### Completed for v3.3.0
 
-#### Native ESP32-C5 trial
-
 - [x] Run the [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) alongside both motion profiles at any supported CSI target rate, even without connected clients. Show presence separately in the web monitor over Direct.
-- [x] Verify that C++ and Python agree on presence decisions and spectral peaks across the [C5 recordings](FEATURES.md#stationary-presence-without-an-empty-room-reference) with External traffic (5 GHz, VHT20, 100 pps).
-- [x] Verify the warm-up countdown and first verdict on C5 hardware with Wi-Fi Raw (LLTF). Accuracy on this path still needs validation.
-
-#### ESPHome and Wi-Fi controls
-
+- [x] Replay the amplitude shares and spectral check on the [C5 recordings](FEATURES.md#stationary-presence-without-an-empty-room-reference). Verify that the two motion profiles supply identical shares and that C++ and Python agree on presence decisions and both spectral peaks.
+- [x] Show the C5's presence score and filtered waveform in one live chart. Align the original and filtered samples in the SDK when the dominant share changes and verify [waveform parity on the C5 recordings](FEATURES.md#stationary-presence-without-an-empty-room-reference).
+- [x] Verify the warm-up countdown and first verdict on C5 hardware with Wi-Fi Raw (LLTF) using the earlier CV detector. The new amplitude shares still need hardware validation.
 - [x] [Migrate all six official configurations](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) to the built-in `espectre` component with `espectre_direct` for Direct. Remove the external sensing component.
 - [x] Verify all eight sensing fields and manual calibration in the Monitor and CLI on an emulated ESP32-S3. The [comparison with the official 3.2.3 image](../tools/README.md#firmware-integration-checks) confirmed the same controls and motion hit range (1–255) on 3.3.0-dev.
 - [x] Follow [ESPHome `dev`](../requirements.txt) during development. Use the same tested commit for all six CI firmware builds and keep the minimum ESPHome version at 2026.12.0 for all examples.
@@ -69,9 +65,6 @@ The [controller tests on ESP-Matter 1.6.1](../src/cpp/frontend/matter/README.md#
 - [x] Enable the `traffic_generator_target_mac` text entity and its Direct control by default in ESPHome images and examples that support `wifi_raw`.
 - [x] Add temporary C5 band selection to ESPectre Manager, Native MQTT and Direct, and the ESPHome examples. ESPHome uses its [Wi-Fi selector](https://github.com/esphome/esphome/pull/24226), [keeps the selection across SDK restarts](https://github.com/esphome/esphome/pull/24286), and follows its configured Wi-Fi recovery.
 - [x] [Verify band changes and local rollback on Native hardware](CSI.md#esp32-c5-band-selection-on-hardware). The C5 restores the previous policy after 60 seconds without a successful Wi-Fi connection, even without MQTT or Home Assistant.
-
-#### Host tests and CI
-
 - [x] Compare [MQTT and Direct HTTP command results](../test/cpp/README.md#mqtt-and-direct-http-parity) on the host. Cover all seven shared commands and generate valid and invalid requests for every nonempty combination of sensing controls. Verify acceptance and application result codes on both transports.
 - [x] Test [Direct HTTP in Chromium](../tools/README.md#firmware-integration-checks) against the emulated S3. Confirm that settings survive a fresh browser session and a firmware restart, and that the Monitor shows live motion followed by idle.
 - [x] Test shared detector, calibration, sampler, and configuration limits in C++ and Python at the boundary and immediately on both sides. Cover motion and presence decisions, spectral peaks, startup calibration, packet timing, and motion hit counts.

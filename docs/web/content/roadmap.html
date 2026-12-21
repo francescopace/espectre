@@ -52,7 +52,7 @@
           <p>The v3 line brings ESPectre closer to real products, with more integrations, SDK support, and new sensing features.</p>
         </div>
         <ol class="roadmap-release-sequence" aria-label="Version 3 minor release sequence">
-          <li id="roadmap-v3-3"><strong>v3.3</strong><span><strong>In progress</strong> · Detect stationary presence and move the official ESPHome firmware to the built-in component.</span></li>
+          <li id="roadmap-v3-3"><strong>v3.3</strong><span><strong>In progress</strong> · Test stationary presence on Native ESP32-C5 and move the official ESPHome firmware to the built-in component.</span></li>
           <li id="roadmap-v3-4"><strong>v3.4</strong><span><strong>Planned</strong> · Estimate room occupancy from Wi-Fi alone. Add optional sensor fusion with mmWave radar and PIR motion sensors on the same device, plus a C API for ESP-IDF applications.</span></li>
         </ol>
       </div>
@@ -140,10 +140,10 @@
       </article>
       <article><span>02</span><div><h3>HE20 and HT40 sensing profiles</h3><p>Adapt both CSI formats to the detectors, compare their benefits and costs, and adopt one if it proves better.</p></div></article>
       <article><span>03</span><div><h3>Longer and multi-scale windows</h3><p>Look at longer stretches of time to catch very small, slow movements, without slowing down normal detection.</p></div></article>
-      <article><span>04</span><div><h3>Stationary presence</h3><p>Try the presence timeline in the <a href="/tools/monitor/">Monitor demo</a>. The v3.3 goal is to distinguish a still person from an empty room across different homes.</p></div></article>
+      <article><span>04</span><div><h3>Stationary presence</h3><p>Try the <a href="/tools/monitor/">experimental monitor</a> in Demo or with the Native 3.3 preview on ESP32-C5. We’re testing empty rooms, different sensor positions, and how quickly the reading clears after someone leaves.</p></div></article>
       <article><span>05</span><div><h3>Room occupancy</h3><p>Combine Wi-Fi motion and stationary presence over time. Check that ESPectre keeps reporting the room as occupied while someone sits still and detects when they leave.</p></div></article>
       <article><span>06</span><div><h3>Sensor fusion</h3><p>Link existing radar or PIR sensors to the ESPectre component in ESPHome YAML. Test whether combining their readings with Wi-Fi reduces errors compared with each sensor alone.</p></div></article>
-      <article><span>07</span><div><h3>Breathing-related motion</h3><p>Explore the waveform in the <a href="/tools/breathing/">Breathing demo</a> or with compatible firmware. The estimates are experimental and unsuitable for medical use.</p></div></article>
+      <article><span>07</span><div><h3>Breathing-related motion</h3><p>The monitor shows candidate rates. We’re checking how reliably they track breathing when other movements affect the same Wi-Fi signal.</p></div></article>
       <article><span>08</span><div><h3>Brief gestures</h3><p>Record gesture data once the higher packet rate captures fast enough movements.</p></div></article>
     </div>
   </section>

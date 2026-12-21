@@ -10,12 +10,13 @@
 #include <cmath>
 #include <cstdint>
 
+#include "csi_types.h"
 #include "wrapping_timestamp_order.h"
 
 namespace espectre {
 
 /**
- * Compare slow variation in two spatial coefficients of variation (CVs)
+ * Compare slow variation in two shares of the CSI amplitude profile
  * with local noise estimated from alternating packets in each half second.
  * No empty-room recording, motion state, or trained weights are required.
  *
@@ -35,6 +36,28 @@ class PresenceDetector {
   static constexpr uint32_t STRIDE_BINS = 10U;   ///< Bins between subsequent decisions.
   static constexpr float THRESHOLD = 2.0f;       ///< Presence requires a strictly higher score.
 
+  static constexpr float STRONG_THRESHOLD = 8.0f;  ///< Scores above this need no spectral confirmation.
+
+  /**
+   * Split the 12 frequency-ordered five-tone averages into three equal groups.
+   * Return the lower and upper groups' shares of total amplitude. Common packet
+   * gain cancels. An incomplete, invalid, or zero-power profile returns false.
+   */
+  static bool amplitude_shares(const float *amplitudes, uint8_t count, float &low_share, float &high_share) {
+    static_assert(HT20_SELECTED_BAND_SIZE == 12U, "Presence requires three groups of four amplitudes");
+    if (amplitudes == nullptr || count != HT20_SELECTED_BAND_SIZE) return false;
+    float sums[3]{};
+    for (uint8_t i = 0; i < HT20_SELECTED_BAND_SIZE; ++i) {
+      if (amplitudes[i] < 0.0f) return false;
+      sums[i / 4U] += amplitudes[i];
+    }
+    const float total = sums[0] + sums[1] + sums[2];
+    if (!std::isfinite(total) || total <= 0.0f) return false;
+    low_share = sums[0] / total;
+    high_share = sums[2] / total;
+    return true;
+  }
+
   /** Drop the verdict and history. The next packet starts a new window. */
   void reset() {
     has_time_ = false;
@@ -45,16 +68,16 @@ class PresenceDetector {
   }
 
   /**
-   * Add one pair of direct and five-bin neighborhood CVs before Hampel
-   * filtering. Older and duplicate packets are ignored. Invalid CVs reset
-   * the detector. An arrival on a bin boundary belongs to the new bin.
+   * Add one pair from amplitude_shares(). Older and duplicate packets are
+   * ignored. Nonfinite or negative inputs reset the detector. A packet on a
+   * bin boundary belongs to the new bin.
    */
-  void process(uint32_t timestamp_us, float direct_cv, float aggregated_cv) {
+  void process(uint32_t timestamp_us, float low_share, float high_share) {
     if ((has_packet_ && timestamp_us == last_packet_us_) || !advance_(timestamp_us)) {
       return;
     }
-    if (!std::isfinite(direct_cv) || !std::isfinite(aggregated_cv) ||
-        direct_cv < 0.0f || aggregated_cv < 0.0f) {
+    if (!std::isfinite(low_share) || !std::isfinite(high_share) ||
+        low_share < 0.0f || high_share < 0.0f) {
       reset();
       return;
     }
@@ -66,12 +89,12 @@ class PresenceDetector {
     // Center on the first observation to avoid cancellation when the two
     // groups have slightly different counts but nearly identical means.
     if (count_ == 0U) {
-      direct_ = {direct_cv, {0.0f, 0.0f}};
-      aggregated_ = {aggregated_cv, {0.0f, 0.0f}};
+      low_ = {low_share, {0.0f, 0.0f}};
+      high_ = {high_share, {0.0f, 0.0f}};
     }
     const uint32_t group = count_ & 1U;
-    direct_.sum[group] += direct_cv - direct_.origin;
-    aggregated_.sum[group] += aggregated_cv - aggregated_.origin;
+    low_.sum[group] += low_share - low_.origin;
+    high_.sum[group] += high_share - high_.origin;
     ++count_;
   }
 
@@ -86,8 +109,8 @@ class PresenceDetector {
     if (window_full_ || (remaining_ == WINDOW_BINS && count_ == 0U)) return 0U;
     return static_cast<uint8_t>((remaining_ * BIN_US + 999999U) / 1000000U);
   }
-  /** Whether the last valid score exceeded the threshold. False while unknown. */
-  bool presence() const { return score_ > THRESHOLD; }
+  /** Latest decision, including spectral confirmation for scores in (2, 8]. False while unknown. */
+  bool presence() const { return present_; }
   /** Detrended signal energy divided by detrended noise energy, or zero while unknown. */
   float score() const { return score_; }
   /** Number of complete, usable half-second bins since reset, wrapping at 32 bits. */
@@ -95,10 +118,16 @@ class PresenceDetector {
   /** Whether wave() is a current sample of the measured signal. */
   bool wave_valid() const { return wave_valid_; }
   /**
-   * Latest signed, detrended sample of the more energetic CV profile, normalized
-   * to three RMS and clipped to [-1, 1]. Returns zero while invalid.
+   * Latest detrended sample of the more energetic amplitude share, normalized
+   * to three RMS and clipped to [-1, 1]. Both traces align their polarity on a
+   * share switch. The sign is relative to the current trace. Zero while invalid.
    */
   float wave() const { return wave_; }
+  /**
+   * Causal 8–36 cycles/min band-pass output for the same profile and RMS
+   * scale and polarity as wave(). Returns zero when wave_valid() is false.
+   */
+  float wave_filtered() const { return wave_filtered_; }
   /**
    * Anonymous spectral peak 0 or 1 in cycles per minute (8–36, in steps of 2).
    * Returns zero if absent, if presence is off or unknown, or for other indices.
@@ -112,10 +141,10 @@ class PresenceDetector {
     float sum[2];
   };
   struct Bin {
-    float direct;
-    float aggregated;
-    float noise_direct;
-    float noise_aggregated;
+    float low;
+    float high;
+    float noise_low;
+    float noise_high;
   };
 
   void clear_history_() {
@@ -123,9 +152,11 @@ class PresenceDetector {
     remaining_ = WINDOW_BINS;
     window_full_ = false;
     known_ = false;
+    present_ = false;
     score_ = 0.0f;
     wave_valid_ = false;
     wave_ = 0.0f;
+    wave_filtered_ = 0.0f;
     rates_[0] = rates_[1] = 0.0f;
   }
 
@@ -156,10 +187,10 @@ class PresenceDetector {
       // same expected variance as the full mean even for odd packet counts.
       const float scale = std::sqrt(a * b) / (a + b);
       bins_[next_] = {
-          direct_.origin + (direct_.sum[0] + direct_.sum[1]) / (a + b),
-          aggregated_.origin + (aggregated_.sum[0] + aggregated_.sum[1]) / (a + b),
-          (direct_.sum[0] / a - direct_.sum[1] / b) * scale,
-          (aggregated_.sum[0] / a - aggregated_.sum[1] / b) * scale};
+          low_.origin + (low_.sum[0] + low_.sum[1]) / (a + b),
+          high_.origin + (high_.sum[0] + high_.sum[1]) / (a + b),
+          (low_.sum[0] / a - low_.sum[1] / b) * scale,
+          (high_.sum[0] / a - high_.sum[1] / b) * scale};
       if (++next_ == WINDOW_BINS) next_ = 0U;
       ++sequence_;
       if (--remaining_ == 0U) {
@@ -208,11 +239,43 @@ class PresenceDetector {
     return trend;
   }
 
+  // Two Butterworth sections at 2 Hz, matching the host reference. Replaying
+  // only the selected profile's 30 s history avoids mixing profiles on a switch.
+  float bandpass_(const Trend &trend, float Bin::*member) const {
+    float a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f, y = 0.0f;
+    uint32_t index = next_;
+    for (uint32_t i = 0U; i < WINDOW_BINS; ++i) {
+      const float x = 0.262874029586f * trend.residual(bins_[index].*member, i);
+      const float u = x + a;
+      a = 2.0f * x - 0.264813817360f * u + b;
+      b = x - 0.291667102623f * u;
+      y = u + c;
+      c = -2.0f * u + 1.426628594749f * y + d;
+      d = u - 0.597384284307f * y;
+      if (++index == WINDOW_BINS) index = 0U;
+    }
+    return y;
+  }
+
+  // Only on a switch, compare the last five seconds of the two detrended shares.
+  // A negative dot product favors reversing the incoming trace over keeping its sign.
+  bool opposing_shares_(const Trend &low, const Trend &high) const {
+    constexpr uint32_t POLARITY_BINS = 10U;
+    uint32_t index = (next_ + WINDOW_BINS - POLARITY_BINS) % WINDOW_BINS;
+    float dot = 0.0f;
+    for (uint32_t i = WINDOW_BINS - POLARITY_BINS; i < WINDOW_BINS; ++i) {
+      const Bin &bin = bins_[index];
+      dot += low.residual(bin.low, i) * high.residual(bin.high, i);
+      if (++index == WINDOW_BINS) index = 0U;
+    }
+    return dot < 0.0f;
+  }
+
   void update_(bool evaluate) {
-    const Trend a = fit_(&Bin::direct);
-    const Trend b = fit_(&Bin::aggregated);
+    const Trend a = fit_(&Bin::low);
+    const Trend b = fit_(&Bin::high);
     if (evaluate) {
-      const float noise = fit_(&Bin::noise_direct).energy + fit_(&Bin::noise_aggregated).energy;
+      const float noise = fit_(&Bin::noise_low).energy + fit_(&Bin::noise_high).energy;
       known_ = std::isfinite(noise) && noise > 1e-15f;
       if (known_) {
         score_ = (a.energy + b.energy) / noise;
@@ -220,18 +283,29 @@ class PresenceDetector {
       }
       if (!known_) score_ = 0.0f;
       rates_[0] = rates_[1] = 0.0f;
-      if (presence()) estimate_rates_(a, b);
+      present_ = score_ > THRESHOLD && confirm_presence_(a, b);
     }
 
     // Display the latest observation even when there is no distinct peak.
-    const bool direct = a.energy >= b.energy;
-    const Trend &trend = direct ? a : b;
+    const bool use_low = a.energy >= b.energy;
+    const Trend &trend = use_low ? a : b;
+    const bool continuing = wave_valid_;
     wave_valid_ = presence() && std::isfinite(trend.energy) && trend.energy > 1e-15f;
     wave_ = 0.0f;
+    wave_filtered_ = 0.0f;
     if (wave_valid_) {
+      if (!continuing) {
+        wave_inverted_ = false;
+      } else if (use_low != wave_low_ && opposing_shares_(a, b)) {
+        wave_inverted_ = !wave_inverted_;
+      }
+      wave_low_ = use_low;
       const Bin &last = bins_[next_ == 0U ? WINDOW_BINS - 1U : next_ - 1U];
-      const float sample = trend.residual(direct ? last.direct : last.aggregated, WINDOW_BINS - 1U);
-      wave_ = std::clamp(sample / (3.0f * std::sqrt(trend.energy / WINDOW_BINS)), -1.0f, 1.0f);
+      const float sample = trend.residual(use_low ? last.low : last.high, WINDOW_BINS - 1U);
+      const float filtered = bandpass_(trend, use_low ? &Bin::low : &Bin::high);
+      const float scale = (wave_inverted_ ? -3.0f : 3.0f) * std::sqrt(trend.energy / WINDOW_BINS);
+      wave_ = std::clamp(sample / scale, -1.0f, 1.0f);
+      wave_filtered_ = std::clamp(filtered / scale, -1.0f, 1.0f);
     }
   }
 
@@ -279,11 +353,22 @@ class PresenceDetector {
     return 0.5f * (WINDOW_BINS * energy - sum * sum);
   }
 
-  void estimate_rates_(const Trend &a, const Trend &b) {
+  static bool in_band_(const Spectrum &power, float total) {
+    if (!std::isfinite(total) || total <= 1e-15f) return false;
+    float band = 0.0f;
+    for (unsigned k = 4U; k <= 18U; ++k) band += power[k];
+    return band * 3.0f > total * 2.0f;
+  }
+
+  bool confirm_presence_(const Trend &a, const Trend &b) {
     Spectrum power{};
-    float total = add_power_(a, &Bin::direct, power);
-    total += add_power_(b, &Bin::aggregated, power);
+    float total = add_power_(a, &Bin::low, power);
+    total += add_power_(b, &Bin::high, power);
+    // A weak change must concentrate more than two thirds of its power in
+    // the breathing band. Strong changes can be broadband and have no peaks.
+    if (score_ <= STRONG_THRESHOLD && !in_band_(power, total)) return false;
     select_peaks_(power, total);
+    return true;
   }
 
   void select_peaks_(const Spectrum &power, float total) {
@@ -320,8 +405,8 @@ class PresenceDetector {
   }
 
   Bin bins_[WINDOW_BINS]{};
-  Channel direct_{};
-  Channel aggregated_{};
+  Channel low_{};
+  Channel high_{};
   uint32_t next_{0U};
   uint32_t remaining_{WINDOW_BINS};
   uint32_t count_{0U};
@@ -332,11 +417,15 @@ class PresenceDetector {
   float score_{0.0f};
   float rates_[2]{};
   float wave_{0.0f};
+  float wave_filtered_{0.0f};
   bool wave_valid_{false};
+  bool wave_low_{false};
+  bool wave_inverted_{false};
   bool has_time_{false};
   bool has_packet_{false};
   bool window_full_{false};
   bool known_{false};
+  bool present_{false};
 };
 
 }  // namespace espectre

@@ -314,7 +314,7 @@ void connect_c5(EspIdfRuntime &runtime, uint8_t channel = 48U) {
 
 // The same direct Null Data frame is foreign to managed IP traffic and
 // valid for external capture, even when the UDP listener is silent.
-void deliver_vht_peer(unsigned count, uint32_t packet = 0U) {
+void deliver_vht_peer(unsigned count, uint32_t packet = 0U, bool zero_power = false) {
   uint8_t header[24] = {0x48U};
   int8_t payload[HT20_CSI_LEN_SHORT]{};
   wifi_csi_info_t info{};
@@ -329,10 +329,10 @@ void deliver_vht_peer(unsigned count, uint32_t packet = 0U) {
   std::memcpy(info.dmac, g_esp_wifi_mock.mac, 6);
   std::memcpy(header + 4, info.dmac, 6);
   std::memcpy(header + 10, info.mac, 6);
-  if (packet != 0U) {
+  if (packet != 0U) info.rx_ctrl.timestamp = 3000000000U + packet * 10000U;
+  if (packet != 0U && !zero_power) {
     // MAC and callback clocks have different origins. One direct tone
     // carries a slow oscillation and a smaller alternating noise term.
-    info.rx_ctrl.timestamp = 3000000000U + packet * 10000U;
     for (size_t j = 0U; j < sizeof(payload); j += 2U) payload[j] = 32;
     const float phase = static_cast<float>(packet) * 0.01256637061f;
     const int noise = (packet & 1U) ? 1 : -1;
@@ -392,10 +392,14 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     TEST_ASSERT_TRUE(result.presence);
     TEST_ASSERT_TRUE(result.presence_score > 2.0f);
     TEST_ASSERT_TRUE(result.presence_wave_valid);
+    TEST_ASSERT_TRUE(result.presence_wave_filtered_valid);
+    TEST_ASSERT_TRUE(std::fabs(result.presence_wave_filtered) <= 1.0f);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, result.presence_rates[0]);
     esp_timer_mock::advance(1000000);
     runtime.loop();
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_valid);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_filtered_valid);
     TEST_ASSERT_EQUAL_FLOAT(0.0f, runtime.get_snapshot().presence_rates[0]);
     // Keep the MAC clock advancing through the same one-second gap.
     feed(3110U, 3010U);
@@ -406,14 +410,26 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
     feed(6120U, 3010U);
     TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
+
+    // Packets keep arriving but no usable amplitude profile reaches presence.
+    for (uint32_t i = 1U; i <= 110U; ++i) {
+      esp_timer_mock::advance(10000);
+      deliver_vht_peer(1U, 9130U + i, true);
+      runtime.loop();
+    }
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_valid);
+    feed(9240U, 3010U);
+    TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::WIFI_RAW));
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_valid);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_filtered_valid);
     TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);
     TEST_ASSERT_EQUAL(CsiCaptureProfile::LLTF20, runtime.get_snapshot().csi_capture_profile);
     for (uint32_t i = 1; i <= 3010U; ++i) {
       esp_timer_mock::advance(10000);
-      deliver_lltf_ack(9130U + i);
+      deliver_lltf_ack(12250U + i);
       runtime.loop();
       if (i == 10U) TEST_ASSERT_EQUAL_UINT8(30U, runtime.get_snapshot().presence_warmup_s);
       if (i == 1510U) TEST_ASSERT_EQUAL_UINT8(15U, runtime.get_snapshot().presence_warmup_s);
@@ -424,6 +440,8 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     TEST_ASSERT_TRUE(ack.presence_known);
     TEST_ASSERT_TRUE(ack.presence);
     TEST_ASSERT_TRUE(ack.presence_wave_valid);
+    TEST_ASSERT_TRUE(ack.presence_wave_filtered_valid);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, ack.presence_rates[0]);
     TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::EXTERNAL_HOST));
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);

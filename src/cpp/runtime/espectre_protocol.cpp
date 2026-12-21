@@ -1165,7 +1165,7 @@ std::string espectre_motion_payload(const EspectreDeviceConfig &config,
 
 std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t timestamp_ms) {
   std::string out;
-  out.reserve(144U);
+  out.reserve(176U);
   out += "{\"timestamp_ms\":";
   out += std::to_string(timestamp_ms);
   if (!snapshot.presence_enabled || !snapshot.presence_known ||
@@ -1180,13 +1180,18 @@ std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t 
   }
 
   append_json_pair(&out, "state", snapshot.presence ? "ON" : "OFF");
-  // Preserve scores just above the threshold when a client parses the event.
+  // Preserve scores just above the threshold and filtered samples on round trip.
   char number[32];
-  std::snprintf(number, sizeof(number), "%.*g", std::numeric_limits<float>::max_digits10,
-                static_cast<double>(snapshot.presence_score));
-  append_json_field_prefix(&out, "score");
-  out += number;
-  if (snapshot.presence && snapshot.presence_wave_valid && std::fabs(snapshot.presence_wave) <= 1.0f) {
+  const auto append_precise = [&](const char *key, float value) {
+    append_json_field_prefix(&out, key);
+    std::snprintf(number, sizeof(number), "%.*g", std::numeric_limits<float>::max_digits10,
+                  static_cast<double>(value));
+    out += number;
+  };
+  append_precise("score", snapshot.presence_score);
+  const bool wave_valid = snapshot.presence && snapshot.presence_wave_valid &&
+                          std::fabs(snapshot.presence_wave) <= 1.0f;
+  if (wave_valid) {
     append_json_float_field(&out, "wave", snapshot.presence_wave);
   } else {
     append_json_null_field(&out, "wave");
@@ -1202,7 +1207,11 @@ std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t 
       first = false;
     }
   }
-  out += "]}";
+  out += ']';
+  if (wave_valid && snapshot.presence_wave_filtered_valid && std::fabs(snapshot.presence_wave_filtered) <= 1.0f) {
+    append_precise("wave_filtered", snapshot.presence_wave_filtered);
+  }
+  out += '}';
   return out;
 }
 

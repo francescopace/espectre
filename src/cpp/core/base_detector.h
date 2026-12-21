@@ -81,21 +81,25 @@ public:
                                 int8_t rssi_dbm = INT8_MIN);
 
     /**
-     * Consume the most recent direct and neighborhood CVs before filtering.
-     * Returns false if the current packet did not produce both measurements.
-     * Set the packet timestamp before processing to delimit each packet.
+     * Request the two gain-invariant amplitude shares for one packet. Call
+     * after set_packet_timestamp_us() and before process_packet() with the
+     * default frequency-ordered subcarriers. Motion-only callers skip this work.
      */
-    bool take_raw_turbulence_pair(float &direct, float &aggregated) {
-        if (!have_raw_pair_) return false;
-        direct = raw_direct_;
-        aggregated = raw_aggregated_;
-        have_raw_pair_ = false;
+    void request_presence_shares() { shares_state_ = SharesState::REQUESTED; }
+
+    /** Consume the requested pair once. Returns false if no usable profile was produced. */
+    bool take_presence_shares(float &low, float &high) {
+        const bool ready = shares_state_ == SharesState::READY;
+        shares_state_ = SharesState::NONE;
+        if (!ready) return false;
+        low = low_share_;
+        high = high_share_;
         return true;
     }
 
     /** Supply the monotonic arrival timestamp consumed by time-binned features. */
     void set_packet_timestamp_us(uint64_t timestamp_us) {
-        have_raw_pair_ = false;
+        shares_state_ = SharesState::NONE;
         packet_timestamp_us_ = timestamp_us;
         has_packet_timestamp_ = true;
     }
@@ -325,12 +329,11 @@ protected:
     /** Add the spatial turbulence of one amplitude frame to the ring. */
     void process_amplitudes(const float* amplitudes, uint8_t count);
 
-    /** Share both unfiltered CVs with the optional presence path. */
-    void record_raw_turbulence_pair(float direct, float aggregated) {
-        raw_direct_ = direct;
-        raw_aggregated_ = aggregated;
-        have_raw_pair_ = true;
-    }
+    /** Whether this packet needs five-tone averages independently of the motion model. */
+    bool presence_shares_requested() const { return shares_state_ == SharesState::REQUESTED; }
+
+    /** Reuse the motion detector's five-tone averages for a pending presence request. */
+    void record_presence_shares(const float *amplitudes, uint8_t count);
 
     /** Timestamp set by set_packet_timestamp_us() for this packet, or `fallback`. */
     uint64_t packet_timestamp_us_or(uint64_t fallback) const {
@@ -402,9 +405,10 @@ protected:
     lowpass_filter_state_t lowpass_state_;
 
 private:
-    float raw_direct_{0.0f};
-    float raw_aggregated_{0.0f};
-    bool have_raw_pair_{false};
+    enum class SharesState : uint8_t { NONE, REQUESTED, READY };
+    float low_share_{0.0f};
+    float high_share_{0.0f};
+    SharesState shares_state_{SharesState::NONE};
     
 };
 

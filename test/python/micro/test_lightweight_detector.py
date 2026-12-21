@@ -524,9 +524,9 @@ def _presence_bin(detector: PresenceDetector, index: int, origin: int = 0, count
     for j in range(10 + index % 2 if count is None else count):
         t = (origin + index * 500_000 + j * 40_000) & 0xFFFFFFFF
         sign = 1 if j % 2 == 0 else -1
-        direct = (64 + index + 8 * (index % 3) + sign * (2 + index % 5)) / 256
-        aggregated = (128 - index // 2 + 4 * (index % 4) + sign * (1 + index % 7)) / 256
-        detector.process(t, direct, aggregated)
+        low = (64 + index + 8 * (index % 3) + sign * (2 + index % 5)) / 256
+        high = (128 - index // 2 + 4 * (index % 4) + sign * (1 + index % 7)) / 256
+        detector.process(t, low, high)
 
 
 @pytest.mark.parametrize("origin", [0, 0xFFF00000])
@@ -570,15 +570,16 @@ def test_presence_threshold_is_strict(signal: int, expected: bool) -> None:
     assert detector.presence is expected
 
 
-def test_presence_resolves_adjacent_scores() -> None:
+@pytest.mark.parametrize("repeats", [1, 4])
+def test_presence_resolves_adjacent_scores(repeats: int) -> None:
     limit = PresenceDetector.THRESHOLD
     for score in (math.nextafter(limit, 0.0), limit, math.nextafter(limit, math.inf)):
         detector = PresenceDetector()
-        # The final +--+ pulse gives each channel the same energy as the direct
-        # noise. Moving only the two troughs shifts the ratio by one float step.
+        # A single +--+ pulse is broadband. Four repeats put most energy
+        # in band. Moving only the troughs shifts the ratio by one float step.
         d = 1 / 16
         trough = d + d * (limit - score)
-        pulses = [0.0] * (detector.WINDOW_BINS - 4) + [d, -d, -d, d]
+        pulses = [0.0] * (detector.WINDOW_BINS - 4 * repeats) + [d, -d, -d, d] * repeats
         for i, pulse in enumerate(pulses):
             for j in range(10):
                 detector.process(
@@ -587,7 +588,54 @@ def test_presence_resolves_adjacent_scores() -> None:
                 )
         detector.advance(detector.WINDOW_BINS * detector.BIN_US)
         assert detector.score == score
-        assert detector.presence is (score > limit)
+        assert detector.presence is (score > limit and repeats == 4)
+
+
+@pytest.mark.parametrize(("scale", "expected"), [(2, False), (3, True)])
+def test_presence_strong_score_bypass_is_strict(scale: int, expected: bool) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        # Nyquist is outside the breathing band. Both means and the low
+        # channel's noise have the same shape, so the ratio is exact.
+        pulse = (1 if i % 2 == 0 else -1) / 64
+        mean = 0.25 + scale * pulse
+        for j in range(10):
+            detector.process(i * 500_000 + j * 40_000, mean + (pulse if j % 2 else -pulse), mean)
+    detector.advance(30_000_000)
+    assert detector.score == 2 * scale**2
+    assert detector.presence is expected
+    assert detector.wave_valid is expected
+    assert detector.rate(0) == detector.rate(1) == 0.0
+
+
+def test_presence_band_fraction_is_strict_and_excludes_neighbor_bins() -> None:
+    power = [0.0] * 20
+    power[3] = power[19] = 0.5
+    power[4] = power[18] = 1.0
+    assert not PresenceDetector._in_band(power, 3.0)
+    assert PresenceDetector._in_band(power, math.nextafter(3.0, 0.0))
+    assert not PresenceDetector._in_band(power, 0.0)
+
+
+def test_presence_guard_clears_an_existing_peak_without_hiding_score() -> None:
+    detector = PresenceDetector()
+    for i in range(120):
+        phase = math.tau * i / 120
+        # The second window still has a 12 cpm peak, but half of its
+        # power is at 52 cpm. Both windows have scores between 2 and 8.
+        low = 0.25 + (3 if i < 60 else 2) * math.sin(12 * phase) / 64
+        high = 0.25 + (0 if i < 60 else math.sin(52 * phase) / 32)
+        for j in range(10):
+            noise = (1 if (i + j) % 2 == 0 else -1) / 64
+            detector.process(i * 500_000 + j * 40_000, low + noise, high)
+        detector.advance((i + 1) * 500_000)
+        if i == 59:
+            assert detector.score == pytest.approx(4.43263413)
+            assert detector.presence and detector.wave_valid and detector.rate(0) == 12
+    assert detector.score == pytest.approx(3.97157737)
+    assert detector.known and detector.presence is False
+    assert not detector.wave_valid and detector.wave == detector.wave_filtered == 0.0
+    assert detector.rate(0) == detector.rate(1) == 0.0
 
 
 def test_presence_bin_admission_and_clock_reset_boundaries() -> None:
@@ -632,7 +680,25 @@ def test_presence_incomplete_bins_invalidate_until_a_full_window_recovers() -> N
     assert detector.known
 
 
-def test_presence_accepts_lightweight_cvs_from_compact_lltf_acks() -> None:
+def test_presence_amplitude_shares_preserve_frequency_order_under_gain_changes() -> None:
+    # Reversing the profile leaves its CV unchanged and exchanges the shares.
+    amplitudes = [1.0] * 4 + [2.0] * 4 + [5.0] * 4
+    for gain in (0.25, 1.0, 7.0):
+        profile = [value * gain for value in amplitudes]
+        assert PresenceDetector.amplitude_shares(profile) == (0.125, 0.625)
+        assert PresenceDetector.amplitude_shares(profile[::-1]) == (0.625, 0.125)
+    assert PresenceDetector.amplitude_shares([0.0] * 8 + [1.0] * 4) == (0.0, 1.0)
+
+
+@pytest.mark.parametrize("profile", [
+    [1.0] * 11, [1.0] * 13, [0.0] * 12, [1.0] * 11 + [-0.5],
+    [math.nan] + [1.0] * 11, [1.0] * 5 + [math.inf] + [1.0] * 6,
+])
+def test_presence_amplitude_shares_reject_unusable_profiles(profile: list[float]) -> None:
+    assert PresenceDetector.amplitude_shares(profile) is None
+
+
+def test_presence_accepts_lightweight_shares_from_compact_lltf_acks() -> None:
     motion = LightweightDetector(enable_hampel=False)
     presence = PresenceDetector()
     for i in range(60):
@@ -646,11 +712,10 @@ def test_presence_accepts_lightweight_cvs_from_compact_lltf_acks() -> None:
             packet[53] = 0  # DC
             raw, _, _ = normalize_ht20_csi_payload(packet)
             motion.process_packet(prepare_ht20_detector_input(raw, lltf=True))
-            presence.process(
-                i * 500_000 + j * 10_000,
-                motion._context.last_turbulence,
-                motion._aggregated_context.last_turbulence,
-            )
+            context = motion._aggregated_context
+            shares = presence.amplitude_shares(context._amplitude_buffer[:context._amplitude_count])
+            assert shares is not None
+            presence.process(i * 500_000 + j * 10_000, *shares)
     presence.advance(30_000_000)
     assert presence.warmup_s == 0
     assert presence.presence is True
@@ -701,6 +766,13 @@ def test_presence_zero_noise_invalidates_a_previous_verdict() -> None:
     assert detector.warmup_s == 0
 
 
+def _share_bin(detector: PresenceDetector, index: int, low: float, high: float) -> None:
+    for j in range(10):
+        noise = (1 if j % 2 == 0 else -1) * (1 + index % 5) / 1024
+        detector.process(index * 500_000 + j * 40_000, 0.5 + low + noise, 0.25 + high - noise)
+    detector.advance((index + 1) * 500_000)
+
+
 def _tone_bin(detector: PresenceDetector, index: int, first: int, second: int,
               *, broadband: bool = False, weak: bool = False) -> None:
     """Supply measured means for two independent profiles and alternating packet noise."""
@@ -714,10 +786,7 @@ def _tone_bin(detector: PresenceDetector, index: int, first: int, second: int,
         a = math.sin(first * phase)
         b = 0.8 * math.sin(second * phase)
     scale = 0.001 if weak else 0.0625
-    for j in range(10):
-        noise = (1 if j % 2 == 0 else -1) * (1 + index % 5) / 1024
-        detector.process(index * 500_000 + j * 40_000, 0.5 + scale * a + noise, 0.25 + scale * b - noise)
-    detector.advance((index + 1) * 500_000)
+    _share_bin(detector, index, scale * a, scale * b)
 
 
 @pytest.mark.parametrize(("first", "second", "rates"), [
@@ -737,12 +806,14 @@ def test_presence_anonymous_spectral_peaks(first: int, second: int, rates: tuple
         assert detector.sequence == i + 1
         if i < 59:
             assert not detector.wave_valid and detector.wave == 0.0
+            assert detector.wave_filtered == 0.0
             assert detector.rate(0) == detector.rate(1) == 0.0
     assert detector.presence and detector.wave_valid
     assert (detector.rate(0), detector.rate(1)) == rates
     assert detector.rate(2) == 0.0
     detector.reset()
     assert detector.sequence == 0 and not detector.wave_valid and detector.rate(0) == 0.0
+    assert detector.wave_filtered == 0.0
 
 
 @pytest.mark.parametrize(("secondary", "limit", "neighbor"), [
@@ -775,13 +846,44 @@ def test_presence_wave_is_measured_each_bin_and_clears_on_missing_input() -> Non
     for i in range(60):
         _tone_bin(detector, i, 12, 18)
     assert detector.wave == pytest.approx(-0.20737602, abs=1e-5)
+    assert detector.wave_filtered == pytest.approx(0.05455466, abs=1e-5)
     score = detector.score
     _tone_bin(detector, 60, 12, 18)
     assert detector.wave == pytest.approx(0.07192262, abs=1e-5)
+    assert detector.wave_filtered == pytest.approx(0.31354044, abs=1e-5)
     assert detector.score == score
     detector.advance(31_000_000)
     assert not detector.wave_valid and detector.wave == 0.0
+    assert detector.wave_filtered == 0.0
     assert detector.rate(0) == detector.rate(1) == 0.0
+
+
+def test_presence_wave_aligns_opposing_shares_only_during_continuous_input() -> None:
+    reference, mirrored = PresenceDetector(), PresenceDetector()
+    # Alternate the dominant share. Only the second detector sees it in antiphase.
+    for i in range(240):
+        tone = math.sin(math.tau * i / 10) / 16
+        low, high = (tone, 0.75 * tone) if i // 60 % 2 == 0 else (0.875 * tone, tone)
+        _share_bin(reference, i, low, high)
+        _share_bin(mirrored, i, low, -high)
+        if i < 59:
+            continue
+        assert reference.wave_valid and mirrored.wave_valid
+        assert mirrored.wave == pytest.approx(reference.wave, abs=1e-5)
+        assert mirrored.wave_filtered == pytest.approx(reference.wave_filtered, abs=1e-5)
+        assert (mirrored.rate(0), mirrored.rate(1)) == (12, 0)
+        if (i + 1) % 60 == 0:
+            assert reference.wave == pytest.approx(-0.20737602, abs=1e-5)
+            assert reference.wave_filtered == pytest.approx(0.05455466, abs=1e-5)
+
+    # After an OFF verdict the high share starts a new trace in its own orientation.
+    for i in range(240, 300):
+        _share_bin(mirrored, i, 0.0, 0.0)
+    assert mirrored.presence is False
+    for i in range(300, 360):
+        _share_bin(mirrored, i, 0.0, -math.sin(math.tau * i / 10) / 16)
+    assert mirrored.wave == pytest.approx(0.20737602, abs=1e-5)
+    assert mirrored.wave_filtered == pytest.approx(-0.05455466, abs=1e-5)
 
 
 @pytest.mark.parametrize("weak", [True, False])
@@ -791,4 +893,34 @@ def test_presence_rejects_rates_for_background_and_broadband_motion(weak: bool) 
         _tone_bin(detector, i, 12, 18, broadband=not weak, weak=weak)
     assert detector.known and detector.presence != weak
     assert detector.wave_valid != weak and -1 <= detector.wave <= 1
+    assert -1 <= detector.wave_filtered <= 1
+    assert detector.rate(0) == detector.rate(1) == 0.0
+
+
+@pytest.mark.parametrize(("direct", "aggregated"), [(12, 0), (0, 18), (2, 0), (0, 52)])
+def test_presence_filters_the_selected_profile_before_display_scaling(direct: int, aggregated: int) -> None:
+    detector = PresenceDetector()
+    raw = filtered = 0.0
+    for i in range(120):
+        _tone_bin(detector, i, direct, aggregated)
+        if i >= 60:
+            assert detector.wave_valid
+            raw += detector.wave**2
+            filtered += detector.wave_filtered**2
+    ratio = math.sqrt(filtered / raw)
+    if max(direct, aggregated) in (12, 18):
+        assert 0.9 < ratio < 1.1
+    else:
+        assert ratio < 0.1
+
+
+def test_presence_filtered_wave_clears_when_the_score_falls_below_threshold() -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        _tone_bin(detector, i, 12, 18)
+    assert detector.presence and detector.wave_filtered != 0.0
+    for i in range(60, 120):
+        _tone_bin(detector, i, 0, 0, weak=True)
+    assert detector.presence is False
+    assert not detector.wave_valid and detector.wave_filtered == 0.0
     assert detector.rate(0) == detector.rate(1) == 0.0
