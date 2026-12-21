@@ -17,7 +17,7 @@ After flashing an official image, configure Wi-Fi with one of these provisioning
 
 The examples used to build the official images keep the SSID, password, and BSSID out of YAML. When Improv Serial returns the device address, the web flasher links to Device settings.
 
-On ESP32-S2, Improv Serial uses the ESPHome logger's USB CDC console by default. For a board connected through a USB-to-UART bridge, set `logger.hardware_uart` to `UART0`.
+On ESP32-S2, Improv Serial uses the ESPHome logger's USB CDC console by default. The Direct add-on in the examples includes the [USB descriptor fix](../../../../docs/RELEASING.md#review-workarounds-when-dependencies-change) for macOS. For a board connected through a USB-to-UART bridge, set `logger.hardware_uart` to `UART0` instead.
 
 If a previous build still lists `espressif/esp_tinyusb` in its generated dependency lockfile, run `./espectre esphome build --chip s2 --clean` once from the repository root.
 

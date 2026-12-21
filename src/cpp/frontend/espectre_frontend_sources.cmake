@@ -54,7 +54,10 @@ set(ESPECTRE_FRONTEND_COMMON_SOURCES
 
 function(espectre_link_primary_console component_lib)
     if(CONFIG_IDF_TARGET_ESP32S2 AND CONFIG_ESP_CONSOLE_USB_CDC)
-        target_link_options(${component_lib} INTERFACE "LINKER:--wrap=cdc_acm_init")
+        target_link_options(${component_lib} INTERFACE
+            "LINKER:--wrap=cdc_acm_init"
+            "LINKER:--wrap=cdc_acm_irq_callback_set"
+        )
     endif()
 endfunction()
 

@@ -1718,6 +1718,29 @@ def test_esphome_s2_usb_logger_without_console_improv(tmp_path: Path, dedicated_
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(("variant", "uart", "uses_fix"), [
+    ("ESP32S2", None, True),
+    ("ESP32S2", "USB_CDC", True),
+    ("ESP32S2", "UART0", False),
+    ("ESP32S3", "USB_CDC", False),
+])
+def test_esphome_direct_usb_console_dependency(
+    tmp_path: Path, variant: str, uart: str | None, uses_fix: bool,
+) -> None:
+    config = _esphome_direct_config({})
+    config["esp32"]["variant"] = variant
+    if uart:
+        config["logger"]["hardware_uart"] = uart
+    result = _generate_esphome(tmp_path, config)
+    assert result.returncode == 0, result.stdout + result.stderr
+    manifest = yaml.safe_load((tmp_path / "build/src/idf_component.yml").read_text(encoding="utf-8"))
+    console = manifest["dependencies"].get("espectre_s2_cdc")
+    if uses_fix:
+        assert Path(console["path"]) == ESPHOME_COMPONENTS.parent / "espectre_s2_cdc"
+    else:
+        assert console is None
+
+
 def test_release_sdk_rejects_a_version_tag_mismatch(tmp_path: Path) -> None:
     builder = load_script("build_sdk_package")
     args = argparse.Namespace(

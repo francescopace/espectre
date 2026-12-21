@@ -15,6 +15,23 @@ namespace espectre {
 // around unrelated log writes. USB output is still bounded and non-blocking.
 constexpr size_t PRIMARY_CONSOLE_TX_BUFFER_SIZE = 1024U;
 
+// ESP-IDF interprets a falling RTS edge as a restart. macOS drops both
+// lines together when the last process closes the port, even without HUPCL.
+struct UsbCdcLineState {
+  bool rts{false};
+  bool dtr{false};
+
+  [[gnu::always_inline]] bool forward_change(bool next_rts, bool next_dtr) {
+    const bool hangup = rts && dtr && !next_rts && !next_dtr;
+    // After a suppressed edge, IDF still remembers RTS high. Wait for a
+    // real rising edge before forwarding another low level.
+    const bool forward = next_rts || (rts && !hangup);
+    rts = next_rts;
+    dtr = next_dtr;
+    return forward;
+  }
+};
+
 // Route ESP-IDF logs straight to the installed USB Serial/JTAG driver. Full
 // buffers drop whole lines instead of waiting for a reader, and lines longer
 // than about 500 bytes are truncated. Call it only where the application owns the
