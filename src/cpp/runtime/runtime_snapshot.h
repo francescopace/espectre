@@ -266,7 +266,7 @@ struct RuntimeSnapshot {
   bool presence_known{false};
   /** Experimental stationary presence, meaningful only when presence_known. */
   bool presence{false};
-  /** Change energy divided by local noise energy, valid when presence_known. */
+  /** Raw energy ratio while presence_known. Use presence for the spectrally checked decision. */
   float presence_score{0.0f};
   /** Sequence of half-second bins, used to sample the live trace once per bin. */
   uint32_t presence_sequence{0U};
@@ -278,6 +278,10 @@ struct RuntimeSnapshot {
   float presence_rates[2]{};
   /** Whole seconds needed to complete the initial presence window. Zero outside warmup. */
   uint8_t presence_warmup_s{0U};
+  /** The backend supplied the filtered counterpart of the current wave sample. */
+  bool presence_wave_filtered_valid{false};
+  /** Signed band-pass sample in [-1, 1], meaningful only when presence_wave_filtered_valid. */
+  float presence_wave_filtered{0.0f};
 };
 
 }  // namespace espectre

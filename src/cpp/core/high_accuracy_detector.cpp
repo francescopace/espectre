@@ -264,9 +264,10 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
             packet_values, packet_value_count);
     }
 
+    const bool need_averages = uses_aggregated_turbulence_ || presence_shares_requested();
     detail::required_energies_to_amplitudes<TURB_IQR_AGGREGATION_WIDTH>(
         packet_values, packet_value_count, resolved_subcarriers, resolved_count,
-        uses_aggregated_turbulence_);
+        need_averages);
 
     float amplitudes[HT20_SELECTED_BAND_SIZE]{};
     const uint8_t amplitude_count = select_subcarrier_amplitudes(
@@ -278,7 +279,7 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
         std::sqrt(amplitude_stats.variance), amplitude_stats.mean);
     add_turbulence_to_buffer(direct);
 
-    if (uses_aggregated_turbulence_) {
+    if (need_averages) {
         float aggregated_amplitudes[HT20_SELECTED_BAND_SIZE]{};
         const uint8_t aggregated_count =
             select_adjacent_aggregated_subcarrier_amplitudes(
@@ -286,10 +287,11 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
                 resolved_subcarriers, resolved_count,
                 TURB_IQR_AGGREGATION_WIDTH, aggregated_amplitudes,
                 HT20_SELECTED_BAND_SIZE);
-        const float aggregated = calculate_spatial_turbulence_from_amplitudes(
-            aggregated_amplitudes, aggregated_count);
-        record_raw_turbulence_pair(direct, aggregated);
-        add_aggregated_turbulence_(aggregated);
+        record_presence_shares(aggregated_amplitudes, aggregated_count);
+        if (uses_aggregated_turbulence_) {
+            add_aggregated_turbulence_(calculate_spatial_turbulence_from_amplitudes(
+                aggregated_amplitudes, aggregated_count));
+        }
     }
 
     if (!uses_l1_tracker_) {

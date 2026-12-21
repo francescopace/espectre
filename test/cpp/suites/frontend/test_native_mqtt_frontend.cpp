@@ -670,8 +670,10 @@ static void check_direct_presence_isolation(bool enabled) {
   backend.snapshot.presence_score = 3.25f;
   backend.snapshot.presence_wave_valid = true;
   backend.snapshot.presence_wave = -0.5f;
+  backend.snapshot.presence_wave_filtered_valid = true;
+  backend.snapshot.presence_wave_filtered = -0.25f;
   backend.snapshot.presence_rates[0] = 15.0f;
-  for (bool known : {true, false}) {
+  for (bool known : {true, true, false}) {
     events.clear();
     publishes.clear();
     backend.snapshot.presence_known = known;
@@ -689,6 +691,15 @@ static void check_direct_presence_isolation(bool enabled) {
     const char *fields = known ? R"("state":"ON","score":3.25,"wave":-0.5,"rates":[15])"
                                : R"("state":null,"score":null,"wave":null,"rates":[])";
     TEST_ASSERT_TRUE(live->data_json.find(fields) != std::string::npos);
+    if (known) {
+      const auto sample = backend.snapshot.presence_wave_filtered < 0.0f
+                              ? R"("wave_filtered":-0.25)" : R"("wave_filtered":0.25)";
+      TEST_ASSERT_TRUE(live->data_json.find(sample) != std::string::npos);
+      // A fresh sample can arrive between two decisions.
+      backend.snapshot.presence_wave_filtered = -backend.snapshot.presence_wave_filtered;
+    } else {
+      TEST_ASSERT_TRUE(live->data_json.find("\"wave_filtered\"") == std::string::npos);
+    }
     events.clear();
     publishes.clear();
     frontend.loop();
