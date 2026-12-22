@@ -10569,7 +10569,7 @@ describe('USB firmware installer', () => {
             await runtime.flashDetect();
             await flash.channelVersionsPromise;
         };
-        return { runtime, flash, document, window, $, $$, port, serial, reader, board, events, calls,
+        return { runtime, flash, document, window, $, $$, port, api, serial, reader, board, events, calls,
             downloads, warnings, notices, catalogs, menu, choice, connect };
     }
 
@@ -11410,6 +11410,36 @@ describe('USB firmware installer', () => {
             assert.equal($('.js-flash-wifi-password').value, '');
             assert.equal(events.at(-1).result, 'skipped');
             assert.equal(flash.state, 'complete');
+        });
+    }
+
+    for (const [chip, vendorId, answered, expected] of [
+        ['ESP32-S3', 0x1a86, false, 'ImprovWrongPortError'],
+        ['ESP32-S3', 0x303a, false, 'ImprovUnavailableError'],
+        ['ESP32-S3', 0x1a86, true, 'ImprovIncompleteError'],
+        ['ESP32', 0x1a86, false, 'ImprovUnavailableError'],
+    ]) {
+        it(`explains why ${chip} on USB vendor ${vendorId.toString(16)} is not ready for Wi-Fi setup, answered ${answered}`, async () => {
+            const { runtime, flash, api, $, port, board, events, connect } = installer();
+            port.getInfo = () => ({ usbVendorId: vendorId, usbProductId: 1 });
+            await connect();
+            flash.detectedChip = chip;
+            await runtime.flashCloseMode();
+            board.info = null;
+            if (answered) {
+                api.ImprovSerial.prototype.initialize = async function () {
+                    await this.requestCurrentState();
+                    throw 'TIMEOUT';
+                };
+            }
+            await runtime.flashConfigureWifi(true);
+            assert.equal(flash.step, 'error');
+            assert.ok($('.js-flash-error-detail').textContent);
+            assert.equal(events.at(-1).error_type, expected);
+            assert.equal(events.at(-1).frontend, 'native');
+            await runtime.flashPostInstall('native');
+            assert.equal(events.at(-1).result, 'unavailable');
+            assert.equal(events.at(-1).error_type, expected);
         });
     }
 

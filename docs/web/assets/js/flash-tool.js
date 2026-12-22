@@ -15,6 +15,7 @@
     const FLASH_SERIAL_BAUD = 115200;
     const FLASH_IMPROV_PROBE_TIMEOUT_MS = 1500;
     const FLASH_IMPROV_BOOT_TIMEOUT_MS = 10000;
+    const FLASH_ESPRESSIF_USB_VENDOR_ID = 0x303a;
     const FLASH_FIRMWARE_PROBE_TIMEOUT_MS = 10000;
     const FLASH_METADATA_READ_TIMEOUT_MS = 10000;
     const FLASH_METADATA_BLOCK_SIZE = 1024;
@@ -56,7 +57,7 @@
         selectedUpdateArtifact: null, frontends: {},
         detectedChip: '', usbDialog: null, usbPortInfo: null,
         port: null, transport: null, loader: null, improv: null,
-        reader: null, mode: null, state: 'loading', step: 'select',
+        improvAnswered: false, reader: null, mode: null, state: 'loading', step: 'select',
         currentInfo: null, detectedFrontend: '', installChoice: 'change', nextUrl: '',
         sameFirmware: false, requiresErase: true,
         resultReported: false, dependency: null, initialized: false,
@@ -179,7 +180,8 @@
     function flashBeginWifiTracking(stage) {
         flash.wifiAttempt = {
             startedAt: Date.now(), stage,
-            params: { frontend: flash.detectedFrontend || flashParams().frontend,
+            // The selector holds the firmware to install, not what this device runs.
+            params: { frontend: flash.detectedFrontend || (flash.flow === 'wifi' ? 'unknown' : flashParams().frontend),
                 chip: flash.detectedChip, flow: flash.flow }
         };
     }
@@ -674,12 +676,28 @@
             flash.nextUrl = improv.nextUrl || '';
             flash.mode = 'improv';
             return improv;
-        } catch (error) {
+        } catch (_error) {
+            // Tell a silent device apart from one that failed after answering.
+            flash.improvAnswered = improv.state !== undefined || Boolean(improv.error);
             flash.currentInfo = null;
             flash.nextUrl = '';
             await flashCloseMode({ keepPort: true });
             return null;
         }
+    }
+
+    function flashImprovFailure() {
+        // Except on the classic ESP32, the firmware console is the native USB
+        // port. A USB-to-serial adapter still flashes and identifies the board.
+        const vendorId = flash.usbPortInfo?.usbVendorId;
+        const adapter = vendorId && vendorId !== FLASH_ESPRESSIF_USB_VENDOR_ID
+            && flash.detectedChip && flash.detectedChip !== 'ESP32';
+        const [name, message] = flash.improvAnswered
+            ? ['ImprovIncompleteError', 'The device started Wi-Fi setup but did not complete it. Reset the board, then try again.']
+            : adapter
+                ? ['ImprovWrongPortError', 'This connection uses a USB-to-serial adapter, but the firmware normally accepts Wi-Fi settings only through the chip’s native USB port. Connect the board through its other USB port, then try again.']
+                : ['ImprovUnavailableError', 'The device did not answer over USB. Close other programs that use this port, reset the board, then try again. Wi-Fi setup over USB requires the Native or ESPHome firmware.'];
+        return Object.assign(new Error(message), { name });
     }
 
     function flashFirmwareMatches(frontend, info, targetVersion = flash.targetVersion) {
@@ -1077,11 +1095,7 @@
                 if (operation !== flash.operation) return;
             }
             if (!improv) {
-                const error = new Error(
-                    'This device did not respond to Improv Serial. Check that Native or ESPHome is running, then try again.'
-                );
-                error.name = 'ImprovUnavailableError';
-                throw error;
+                throw flashImprovFailure();
             }
             if (improv.state === api.ImprovSerialCurrentState.STOPPED) {
                 const error = new Error('Wi-Fi is disabled on this device and cannot be configured right now.');
@@ -1677,9 +1691,10 @@
         await flashDelay(500);
         const improv = await flashProbeImprov(api, FLASH_IMPROV_BOOT_TIMEOUT_MS);
         if (!improv) {
-            flashReportWifiResult('unavailable');
+            const error = flashImprovFailure();
+            flashReportWifiResult('unavailable', error);
             flashRecordInstalledFirmware(frontend);
-            flashComplete('Firmware installed. Configure Wi-Fi later from a supported Improv Serial client.');
+            flashComplete('Firmware installed. Wi-Fi is not set up yet. ' + error.message);
             return;
         }
         flashRecordInstalledFirmware(frontend, improv.info);
