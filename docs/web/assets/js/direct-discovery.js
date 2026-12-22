@@ -437,7 +437,18 @@
         return sitePolicy.directOriginKind(location);
     }
 
+    // These browsers block an HTTPS page from calling a device over HTTP. A
+    // local HTTP portal is not affected.
+    function directBrowserBlocked() {
+        return browserSupport.hostedDirect === 'unsupported' && location.protocol === 'https:';
+    }
+
     function directBrowserGuidance() {
+        if (directBrowserBlocked()) {
+            return browserSupport.mobile
+                ? 'This browser cannot connect to devices on your local network. Open this page on a computer, in Chrome 151 or later.'
+                : 'This browser cannot connect to devices on your local network. Open this page in Chrome 151 or later on macOS, Windows, or native Linux.';
+        }
         if (location.protocol !== 'https:') {
             return 'Local development mode: the firmware must explicitly allow HTTP loopback Origins. Development builds accept localhost on any port.';
         }
@@ -455,6 +466,15 @@
             const message = directBrowserGuidance();
             note.textContent = message;
             note.hidden = !message;
+        });
+        syncDirectDiscoveryButtons();
+    }
+
+    function syncDirectDiscoveryButtons() {
+        $$('.js-direct-discover').forEach((button) => {
+            const blocked = directBrowserBlocked();
+            button.disabled = blocked;
+            button.setAttribute('aria-disabled', String(blocked));
         });
     }
 
@@ -484,7 +504,7 @@
                 return 'A local HTTP portal does not require a Local network access prompt. Confirm that this is a development firmware with loopback Origins enabled, reflash if it predates any-port localhost support, close other ESPectre tabs, and retry.';
             }
             if (hostedCleartext && browserSupport.hostedDirect === 'unsupported') {
-                return 'This browser cannot connect to ESPectre on your local network. Open this page in supported desktop Chrome.';
+                return directBrowserGuidance();
             }
             if (hostedCleartext && permissionState === 'prompt') {
                 return 'Chrome is waiting for local network permission. Try again, allow access for this site, and keep the device on the same Wi-Fi network.';
@@ -547,10 +567,7 @@
         directDiscoveryClient = null;
         client?.close();
         setDirectConnectionStatus();
-        $$('.js-direct-discover').forEach((button) => {
-            button.disabled = false;
-            button.setAttribute('aria-disabled', 'false');
-        });
+        syncDirectDiscoveryButtons();
         if (clear) {
             $$('.js-direct-discovery').forEach((panel) => {
                 panel.hidden = true;
@@ -707,6 +724,7 @@
 
     async function discoverLocalPeers(button) {
         cancelDirectDiscovery({ clear: true });
+        if (directBrowserBlocked()) return;
         const panel = directDiscoveryPanel(button);
         if (!panel) return;
         const generation = directDiscoveryGeneration;
@@ -901,6 +919,7 @@
         const description = target.deviceId
             ? `device ID ${target.deviceId}`
             : target.shortId ? `device ID …${target.shortId}` : `device name “${target.search}”`;
+        if (directBrowserBlocked()) throw new Error(directBrowserGuidance());
         setDirectConnectionHelp();
         setDirectConnectionStatus(`Looking for ${description} on this Wi-Fi network.`);
         const attempt = beginLocalDiscovery('target');

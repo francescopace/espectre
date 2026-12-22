@@ -71,6 +71,8 @@ When you select a discovered device, the browser checks its ID and frontend befo
 
 After a connection loss, the browser retries for about a minute, which covers a reboot or a short Wi-Fi outage. It retries at once when the network returns or the page becomes visible again. Select **Stop** in the header to end the retries.
 
+Safari, Firefox, and every iOS browser block requests from the hosted HTTPS site to devices on the local network. In those browsers, device search is disabled and the connection panel explains which browser to use. A local HTTP portal is not affected.
+
 On Native 3.2.3 or later, leave an MQTT credential blank in Device settings to keep it for the same broker. Changing the scheme, host, or port clears any credential you leave blank. Flespi uses the token as the username and always clears the saved password, including when you enter its host manually.
 
 If Device settings detects an older firmware version or cannot verify the version, it asks before clearing blank credentials. Select **Cancel** to enter the credentials you want to keep, or **Clear and save** to clear the blank fields.

@@ -154,7 +154,7 @@ describe('tool reliability analytics', () => {
             const events = [];
             let finish;
             const context = vm.createContext({
-                Date, errorType, $$: () => [], activeToolName: () => 'game',
+                Date, errorType, $$: () => [], activeToolName: () => 'game', browserSupport: {},
                 track: (name, params) => events.push({ name, params })
             });
             runSiteScript('docs/web/assets/js/direct-discovery.js', context);
@@ -1826,6 +1826,35 @@ describe('Direct connection lifecycle', () => {
         assert.equal(f.run('directClient'), null);
         assert.equal(f.events.at(-1).reason, 'user');
         assert.equal(f.timers.size, 0);
+    });
+
+    it('stops a search that the browser would block, and keeps local HTTP and direct addresses available', async () => {
+        const f = discovery();
+        const { context, button, input, help, events } = f;
+        context.console = { warn() {} };
+        context.browserSupport.hostedDirect = 'unsupported';
+        context.renderDirectBrowserGuidance();
+        assert.equal(button.disabled, true);
+        await context.discoverLocalPeers(button);
+        context.cancelDirectDiscovery({ clear: true });
+        assert.equal(button.disabled, true);
+        input.value = 'office';
+        await context.connectDirect();
+        assert.equal(help.hidden, false);
+        assert.deepEqual(events, []);
+        assert.deepEqual(f.requests, []);
+        // An override in the browser settings can still allow a direct address.
+        await f.connect();
+        assert.equal(f.conn.status, 'connected');
+        context.disconnect();
+        for (const [protocol, hostedDirect] of [['http:', 'unsupported'], ['https:', 'unclaimed'], ['https:', 'targeted']]) {
+            context.location.protocol = protocol;
+            context.browserSupport.hostedDirect = hostedDirect;
+            context.renderDirectBrowserGuidance();
+            assert.equal(button.disabled, false);
+            await context.discoverLocalPeers(button);
+            assert.equal(events.at(-1).result, 'success');
+        }
     });
 
     it('abandons a connection when the initial resource refresh fails and lets the user retry', async () => {
@@ -12042,7 +12071,7 @@ describe('website tool contracts', () => {
                 console, URL, HTMLElement: class {},
                 customElements: { get: () => true },
                 document: { querySelector: () => input },
-                $$: () => [], monitor: {},
+                $$: () => [], monitor: {}, browserSupport: {},
                 setTimeout: (callback) => { timers.push(callback); return timers.length; },
                 setInterval: () => 1,
                 DirectProtocolClient: {

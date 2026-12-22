@@ -114,6 +114,16 @@ describe('website accessibility and UX contracts', () => {
         assert.equal(detect({ userAgent: 'Chrome', platform: 'Linux x86_64', serial }).flash, true);
         assert.equal(detect({ userAgent: 'Chrome Android Mobile', platform: 'Linux armv8', serial }).flash, false);
         assert.equal(detect({ userAgent: 'CriOS iPhone Mobile', platform: 'iPhone', serial }).flash, false);
+        // iOS browsers share WebKit, including an iPad that requests desktop pages.
+        for (const [userAgent, platform, maxTouchPoints] of [
+            ['Mozilla/5.0 (iPhone) CriOS/151.0 Mobile Safari/604.1', 'iPhone', 5],
+            ['Mozilla/5.0 (iPhone) EdgiOS/151.0 Version/18.0 Mobile Safari/604.1', 'iPhone', 5],
+            ['Mozilla/5.0 (Macintosh) CriOS/151.0 Safari/604.1', 'MacIntel', 5],
+        ]) assert.equal(detect({ userAgent, platform, maxTouchPoints }).hostedDirect, 'unsupported');
+        for (const userAgent of ['Mozilla/5.0 (Linux; Android 16) Chrome/151.0 Mobile Safari/537.36',
+            'Mozilla/5.0 (Windows) Chrome/151.0 Safari/537.36 Edg/151.0']) {
+            assert.equal(detect({ userAgent, platform: 'Win32' }).hostedDirect, 'unclaimed');
+        }
         assert.equal(detect({
             userAgent: 'Mozilla/5.0 Chrome/147.0.0.0 Safari/537.36',
             platform: 'Linux x86_64',

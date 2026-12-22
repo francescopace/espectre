@@ -37,7 +37,8 @@
         const hostedDirect = !mobile && browser === 'chrome' && browserMajor >= 151
             && ['macos', 'windows', 'linux'].includes(operatingSystem)
             ? 'targeted'
-            : ['firefox', 'safari'].includes(browser) ? 'unsupported' : 'unclaimed';
+            // Every iOS browser uses WebKit, whatever name it reports.
+            : ios || ['firefox', 'safari'].includes(browser) ? 'unsupported' : 'unclaimed';
 
         return Object.freeze({
             ios,
