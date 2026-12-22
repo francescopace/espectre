@@ -314,12 +314,12 @@ void connect_c5(EspIdfRuntime &runtime, uint8_t channel = 48U) {
 
 // The same direct Null Data frame is foreign to managed IP traffic and
 // valid for external capture, even when the UDP listener is silent.
-void deliver_vht_peer(unsigned count, uint32_t packet = 0U, bool zero_power = false) {
+enum class PeerSignal { PRIMARY, CONTRAST, ZERO };
+void deliver_vht_peer(unsigned count, uint32_t packet = 0U, PeerSignal signal = PeerSignal::PRIMARY) {
   uint8_t header[24] = {0x48U};
   int8_t payload[HT20_CSI_LEN_SHORT]{};
   wifi_csi_info_t info{};
   info.hdr = header;
-  info.buf = payload;
   info.len = sizeof(payload);
   info.rx_ctrl.sig_len = sizeof(header) + 4U;
   info.rx_ctrl.cur_bb_format = RX_BB_FORMAT_VHT;
@@ -330,14 +330,24 @@ void deliver_vht_peer(unsigned count, uint32_t packet = 0U, bool zero_power = fa
   std::memcpy(header + 4, info.dmac, 6);
   std::memcpy(header + 10, info.mac, 6);
   if (packet != 0U) info.rx_ctrl.timestamp = 3000000000U + packet * 10000U;
-  if (packet != 0U && !zero_power) {
+  if (packet != 0U && signal != PeerSignal::ZERO) {
     // MAC and callback clocks have different origins. One direct tone
     // carries a slow oscillation and a smaller alternating noise term.
     for (size_t j = 0U; j < sizeof(payload); j += 2U) payload[j] = 32;
     const float phase = static_cast<float>(packet) * 0.01256637061f;
     const int noise = (packet & 1U) ? 1 : -1;
-    payload[8] = static_cast<int8_t>(60 + std::lround(14.0f * std::sin(phase)) + noise);
+    if (signal == PeerSignal::CONTRAST) {
+      // Exchange energy inside one third, across the first quarter boundary.
+      // The primary pair stays constant even though the full profile changes.
+      const int amplitude = 5 * (static_cast<int>(std::lround(3.0f * std::sin(phase))) +
+                                 noise * (1 + static_cast<int>((packet - 1) / 50 % 3)));
+      payload[2 * DEFAULT_SUBCARRIERS[2] - HT20_CSI_LEN_SHORT_LEFT_PAD] = static_cast<int8_t>(32 + amplitude);
+      payload[2 * DEFAULT_SUBCARRIERS[3] - HT20_CSI_LEN_SHORT_LEFT_PAD] = static_cast<int8_t>(32 - amplitude);
+    } else {
+      payload[8] = static_cast<int8_t>(60 + std::lround(14.0f * std::sin(phase)) + noise);
+    }
   }
+  info.buf = payload;
   for (unsigned i = 0; i < count; ++i) {
     g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
   }
@@ -363,6 +373,33 @@ void deliver_lltf_ack(uint32_t packet) {
   g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
 }
 }  // namespace
+
+void test_c5_presence_receives_full_profile_from_both_motion_detectors(void) {
+  for (auto profile : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
+    esp_timer_mock::reset(10000000, 0);
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.experimental_presence = true;
+    config.detection_algorithm = profile;
+    config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    TEST_ASSERT_TRUE(runtime.setup());
+    connect_c5(runtime);
+    for (uint32_t slot = 1; slot <= 3010; ++slot) {
+      esp_timer_mock::advance(10000);
+      deliver_vht_peer(1U, slot, PeerSignal::CONTRAST);
+      runtime.loop();
+    }
+    const auto result = runtime.get_snapshot();
+    TEST_ASSERT_TRUE(result.presence_known && result.presence);
+    TEST_ASSERT_TRUE(result.presence_score > 2.0f);
+    TEST_ASSERT_TRUE(result.presence_wave_valid && result.presence_wave_filtered_valid);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, result.presence_rates[0]);
+    runtime.shutdown();
+  }
+}
 
 void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(void) {
   for (auto profile : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
@@ -414,7 +451,7 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     // Packets keep arriving but no usable amplitude profile reaches presence.
     for (uint32_t i = 1U; i <= 110U; ++i) {
       esp_timer_mock::advance(10000);
-      deliver_vht_peer(1U, 9130U + i, true);
+      deliver_vht_peer(1U, 9130U + i, PeerSignal::ZERO);
       runtime.loop();
     }
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
@@ -3945,6 +3982,7 @@ int main(int argc, char **argv) {
 #if CONFIG_IDF_TARGET_ESP32C5
   RUN_TEST(test_c5_presence_at_50_pps_without_live_telemetry_rejects_sparse_input);
   RUN_TEST(test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss);
+  RUN_TEST(test_c5_presence_receives_full_profile_from_both_motion_detectors);
   RUN_TEST(test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples);
   RUN_TEST(test_c5_external_requires_markers_and_rearms_after_mode_change);
   RUN_TEST(test_c5_one_accepted_vht_sample_does_not_hide_a_stalled_receiver);

@@ -9,7 +9,6 @@
  */
 #include "base_detector.h"
 #include "csi_format.h"
-#include "presence_detector.h"
 #include "utils.h"
 #include <cstring>
 #include <cmath>
@@ -119,7 +118,7 @@ BaseDetector& BaseDetector::operator=(BaseDetector&& other) noexcept {
         total_packets_ = other.total_packets_;
         packet_timestamp_us_ = other.packet_timestamp_us_;
         has_packet_timestamp_ = other.has_packet_timestamp_;
-        low_share_ = high_share_ = 0.0f;
+        presence_profile_ = {};
         shares_state_ = SharesState::NONE;
         lowpass_state_ = other.lowpass_state_;
         hampel_state_ = other.hampel_state_;
@@ -191,7 +190,7 @@ void BaseDetector::process_amplitudes(const float* amplitudes, uint8_t count) {
 
 void BaseDetector::record_presence_shares(const float *amplitudes, uint8_t count) {
     if (shares_state_ != SharesState::REQUESTED) return;
-    shares_state_ = PresenceDetector::amplitude_shares(amplitudes, count, low_share_, high_share_)
+    shares_state_ = PresenceDetector::amplitude_profile(amplitudes, count, presence_profile_)
         ? SharesState::READY : SharesState::NONE;
 }
 

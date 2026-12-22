@@ -118,7 +118,7 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Motion features for stationary presence](#motion-features-for-stationary-presence) | Research | Slow variation in phase–amplitude correlation warrants a controlled repeat. Spatial coherence changed direction across devices. |
 | [Empty-room calibration for stationary presence](#empty-room-calibration-for-stationary-presence) | Research | Profile distance complements micro-motion energy, but a second empty session can trigger continuous false presence. |
 | [Updating the empty reference and detecting exit](#updating-the-empty-reference-and-detecting-exit) | Research | Keep a fixed reference for now. Rechecking presence after motion reduced post-exit errors on average but hurt the worst three-link configuration. |
-| [Stationary presence without an empty-room reference](#stationary-presence-without-an-empty-room-reference) | Research | Trial two amplitude shares with spectral confirmation on Native C5. Independent empty-room and exit recordings are still needed. |
+| [Stationary presence without an empty-room reference](#stationary-presence-without-an-empty-room-reference) | Research | Trial two amplitude shares and an adaptive combination of three contrasts on Native C5. Independent empty-room and exit recordings are still needed. |
 | [Delay/Doppler or CIR dynamics](#delaydoppler-or-cir-dynamics) | Deferred | Revisit only when the sensing contract can support and validate the map. |
 
 ### `chan_coh_lag_ratio`
@@ -827,25 +827,35 @@ Historical replays use all available packets. Only three occupied recordings fol
 
 #### Stationary presence without an empty-room reference
 
-The [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) tracks the fractions of total amplitude carried by the first and last four of the 12 five-bin neighborhood averages. Both motion profiles already compute those averages. Packet gain cancels in the fractions, and the middle fraction follows from the other two. Unlike the coefficient of variation (CV), the pair preserves shifts between opposite ends of the channel. The detector compares slow variation with alternating-packet noise. Its 60 bins still use 960 bytes of history. It needs no reference session, startup learning, or trained weights.
+The [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) tracks the fractions of total amplitude carried by the first and last four of the 12 five-bin neighborhood averages. Both motion profiles already compute those averages. Packet gain cancels in the fractions, and the middle fraction follows from the other two. The pair preserves shifts between opposite ends of the channel that the coefficient of variation (CV) can miss. Three additional contrasts can reveal changes that cancel within a share. The detector compares slow variation with alternating-packet noise. It needs no reference session, startup learning, or trained weights.
 
-**Amplitude shares and spectral confirmation.** The 2026-12-21 C5 replay alternated between channel 40 (5 GHz, VHT20) and channel 3 (2.4 GHz, HT20) in an occupied bedroom. The External receiver used a Wi-Fi Raw peer at 100 pps with half-slot admission. Compare the original direct and neighborhood CVs, the two shares alone, and the shares with the spectral check. Counts are positive decisions on complete 30-second windows every five seconds. Preserve continuity across files and restart on gaps or band changes.
+**Amplitude shares and spectral confirmation.** The 2026-12-21 C5 replay alternated between channel 40 (5 GHz, VHT20) and channel 3 (2.4 GHz, HT20) in an occupied bedroom. The External receiver used a Wi-Fi Raw peer at 100 pps with half-slot admission. The last column adds the adaptive check to the spectrally confirmed shares. Counts are positive decisions on complete 30-second windows every five seconds. Preserve continuity across files and restart on gaps or band changes.
 
-| Recording | CV pair | Shares | Shares with spectral check |
-| --- | ---: | ---: | ---: |
-| Occupied, channel 40 | 1,479/1,912 | 1,912/1,912 | 1,908/1,912 |
-| Occupied, channel 3 | 1,071/1,653 | 1,213/1,653 | 1,094/1,653 |
-| Previous occupied night, channel 48 | 4,038/4,038 | 4,038/4,038 | 4,030/4,038 |
-| Seated and supine trials A and D–I, channels 3 and 48 | 54/54 | 54/54 | 54/54 |
-| Empty B1–B4, channel 48 | 0/72 | 0/72 | 0/72 |
-| Empty C2–C4, channel 3 | 6/18 | 13/18 | 0/18 |
-| Two October empty controls, channel 4 | 58/132 | 53/132 | 0/132 |
+| Recording | CV pair | Shares | Shares with spectral check | With `now_power` |
+| --- | ---: | ---: | ---: | ---: |
+| Occupied, channel 40 | 1,479/1,912 | 1,912/1,912 | 1,908/1,912 | 1,911/1,912 |
+| Occupied, channel 3 | 1,071/1,653 | 1,213/1,653 | 1,094/1,653 | 1,222/1,653 |
+| Previous occupied night, channel 48 | 4,038/4,038 | 4,038/4,038 | 4,030/4,038 | 4,031/4,038 |
+| Seated and supine trials A and D–I, channels 3 and 48 | 54/54 | 54/54 | 54/54 | 54/54 |
+| Empty B1–B4, channel 48 | 0/72 | 0/72 | 0/72 | 0/72 |
+| Empty C2–C4, channel 3 | 6/18 | 13/18 | 0/18 | 0/18 |
+| Two October empty controls, channel 4 | 58/132 | 53/132 | 0/132 | 0/132 |
 
 On channel 40 the CV pair fell from 710/711 positive decisions in the second block to 287/711 in the third. The shares with spectral confirmation recovered 707/711 in the third block, reducing the longest run of misses from 415 to 10 seconds. On channel 3, the worst block reached only 259/711 (36.4%), with 725 seconds of consecutive misses. In the final short block the count fell from 150/231 with the CV pair to 138/231 with spectral confirmation.
 
-**Host parity.** Lightweight and High Accuracy supplied identical shares for all 3,906,833 admitted packets across 25 continuous segments. The C++ and Python detectors agreed on all 7,879 verdicts and both peak readings. Across 70,823 valid half-second samples, the original and filtered waveforms agreed within 0.000008 on the ±1 scale. The independent NumPy replay also matched every verdict and primary peak.
+**Adaptive contrasts.** The Python replay of `now_power` used 12,515 decisions across 53 segments, including the C5 recordings above and historical controls. It fitted a direction from three gain-invariant contrasts on each completed window. On channel 3, it kept every primary detection and recovered 128 more. The three blocks rose to 346/711, 699/711, and 177/231. The longest run of misses fell from 725 to 215 seconds. Excluding isolated positive updates retrospectively changed those gaps to 825 and 595 seconds. Among 1,291 updates with no motion alarm in the preceding 120 seconds, detections rose from 817 to 919. The High Accuracy replay used the same CSI, so this subset cannot establish stillness.
 
-**Waveform continuity.** Across 967 switches between consecutive valid samples, count a jump when the displayed value changes by more than 0.5 on the ±1 scale and continuing the previous share would have changed it by less than 0.12. This measures a display artifact using the same recording. No independent breathing reference was available.
+Starting fresh on 67 disjoint two-minute excerpts of channel 3, the adaptive check raised detections at 30 seconds from 43 to 47. At least one detection occurred by 60 seconds in 53 excerpts, up from 47, and by 120 seconds in 61, up from 53. These simulated starts exclude radio setup.
+
+**Cost and alternatives.** The three contrasts add 1,440 bytes of float32 signal and noise history to the primary pair's 960 bytes. Two contrasts recovered 124 decisions on channel 3 but left an 825-second gap after removing isolated positives. A four-group spectral eigensolver fitted five seconds earlier recovered 146, including 124 of the 128 recovered by `now_power`. Adding 60- and 120-second windows to that solver recovered only 16 more. The matching empty recordings in this replay provided 59.5 seconds of usable CSI each, too little to evaluate longer windows.
+
+An eight-feature logistic regression trained with each room held out in turn reached 1,242/1,653 on channel 3. Requiring two consecutive model positives in addition to retaining the primary detections still produced 76/638 positive updates on empty C5 and S3 controls, versus 14/638 with either the primary or adaptive rule. A four-unit neural network under the same test produced 238–263/638 across seeds 42–46. The bedroom fold had only five occupied and three empty training recordings from other rooms.
+
+**Limits.** Both the primary and adaptive rules missed five of ten historical C5 static recordings entirely. The simultaneous S3 recording used a different link to the access point. Its detections rose from 183 to only 225 of 3,610. Across three packet offsets (0, 173, and 387 ms), replaying full input, 10% and 30% random loss, and a 100 ms gap each second yielded 9/2,664 empty C5 positives with either rule. These repeats are correlated. The longest occupied gap reached 1,610 seconds with either rule. Random loss used seed 20261221 plus the offset index and the sum of character codes in the recording key.
+
+**Host parity.** Lightweight and High Accuracy supplied identical full profiles for 6,148,071 admitted CSI packets across 53 segments. The SDK, Python reference, and independent FFT replay agreed on all 12,515 verdicts and both peak readings. Across 77,046 valid half-second samples, the original and filtered C++ waveforms matched Python within 0.000012 and 0.000007 respectively on the ±1 scale. The pair-only API reproduced all 12,515 primary decisions. The host build used 2,536 bytes for `PresenceDetector`, up from 1,040 bytes. Device memory and timing still need measurement.
+
+**Waveform continuity with the primary pair.** Across 967 switches between consecutive valid samples, count a jump when the displayed value changes by more than 0.5 on the ±1 scale and continuing the previous share would have changed it by less than 0.12. This measures a display artifact using the same recording. No independent breathing reference was available.
 
 | Polarity rule at a switch | Original trace jumps | Filtered trace jumps |
 | --- | ---: | ---: |
@@ -855,7 +865,7 @@ On channel 40 the CV pair fell from 710/711 positive decisions in the second blo
 
 The [five-second rule](ALGORITHMS.md#experimental-stationary-presence) reversed polarity at 873 switches. In the third channel 40 block, filtered jumps fell from 28 to zero across 133 switches. The worst remaining segment was the first stretch of the previous night on channel 48, with 9 filtered jumps across 194 switches, down from 25. The correction preserves both sample magnitudes, all scores, verdicts, and both rate estimates. The comparison used the same recordings to choose and evaluate the window.
 
-**Decision.** Keep spectral confirmation in the trial because it reduced false positives on the 2.4 GHz controls. The deterministic comparison used no random seed or held-out split. The thresholds were explored on the same recordings. B1–B4 and C2–C4 provide only 12 and three disjoint windows, respectively. Channel 40 lacks a matching empty control. These results neither isolate the effect of frequency nor validate the detector on independent links.
+**Decision.** Keep spectral confirmation and use `now_power` as a fallback in the Native C5 trial. It recovers weak signals with the same 30-second history and can contribute at the first decision. Fitting and scoring on the same window can also select noise. The nominal rule comparisons used no random seed or held-out split. The thresholds and methods were explored on the same recordings. B1–B4 and C2–C4 provide only 12 and three disjoint windows, respectively. This replay predates the 2026-12-22 empty-room controls on channels 3 and 40 and included no empty recording on channel 40. These results neither isolate the effect of frequency nor validate the detector on independent links.
 
 **Earlier CV baseline and display tests.** The original replay used the 79 local C5 `breathing` recordings at 5 GHz on channel 48, with VHT20, 100 pps, and half-slot admission. It advanced the replay clock to each daytime recording's nominal end, adding one final decision per file compared with stopping at the last packet above. The Python and C++ implementations agreed on 4,168 decisions and on the reported spectral peaks.
 

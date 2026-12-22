@@ -17,6 +17,7 @@
 #include "detector_types.h"
 #include "detector_limits.h"
 #include "filters.h"
+#include "presence_detector.h"
 #include "utils.h"
 
 namespace espectre {
@@ -81,19 +82,27 @@ public:
                                 int8_t rssi_dbm = INT8_MIN);
 
     /**
-     * Request the two gain-invariant amplitude shares for one packet. Call
+     * Request the gain-invariant presence profile for one packet. Call
      * after set_packet_timestamp_us() and before process_packet() with the
      * default frequency-ordered subcarriers. Motion-only callers skip this work.
      */
     void request_presence_shares() { shares_state_ = SharesState::REQUESTED; }
 
-    /** Consume the requested pair once. Returns false if no usable profile was produced. */
-    bool take_presence_shares(float &low, float &high) {
+    /** Consume the requested profile once. Returns false if no usable profile was produced. */
+    bool take_presence_profile(PresenceDetector::Profile &profile) {
         const bool ready = shares_state_ == SharesState::READY;
         shares_state_ = SharesState::NONE;
         if (!ready) return false;
-        low = low_share_;
-        high = high_share_;
+        profile = presence_profile_;
+        return true;
+    }
+
+    /** Consume only the primary pair instead of the full profile. */
+    bool take_presence_shares(float &low, float &high) {
+        PresenceDetector::Profile profile;
+        if (!take_presence_profile(profile)) return false;
+        low = profile.low;
+        high = profile.high;
         return true;
     }
 
@@ -406,8 +415,7 @@ protected:
 
 private:
     enum class SharesState : uint8_t { NONE, REQUESTED, READY };
-    float low_share_{0.0f};
-    float high_share_{0.0f};
+    PresenceDetector::Profile presence_profile_{};
     SharesState shares_state_{SharesState::NONE};
     
 };

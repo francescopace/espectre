@@ -363,9 +363,9 @@ void CsiPipeline::process_admitted_candidate_() {
   }
   if (presence_ != nullptr) {
     const auto arrival_us = static_cast<uint32_t>(last_detector_input_us_);
-    float low, high;
-    if (detector_->take_presence_shares(low, high)) {
-      presence_->process(arrival_us, low, high);
+    PresenceDetector::Profile profile;
+    if (detector_->take_presence_profile(profile)) {
+      presence_->process_profile(arrival_us, profile);
     } else {
       // Invalid profiles still advance time. Traffic alone cannot keep a verdict fresh.
       presence_->advance(arrival_us);

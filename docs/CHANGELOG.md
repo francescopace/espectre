@@ -7,9 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Experimental stationary presence on ESP32-C5
 
 - Native enables [stationary presence](../src/cpp/frontend/native/README.md#experimental-stationary-presence) automatically at any supported CSI target rate. The detector can start in an occupied room and runs even with the monitor closed. Low packet rates can leave the verdict unknown. Motion and Home Assistant entities are unchanged.
-- The [detector](ALGORITHMS.md#experimental-stationary-presence) tracks how amplitude shifts across the Wi-Fi channel and checks the frequency content of weaker signals. Direct clients should use `state` for the verdict. The optional `wave_filtered` field adds the filtered sample to the [presence event](API.md#events).
+- The [detector](ALGORITHMS.md#experimental-stationary-presence) tracks how amplitude shifts across the Wi-Fi channel. An adaptive check can recover weak periodic signals in the same 30-second window. Direct clients should use `state` for the verdict. The optional `wave_filtered` field adds the filtered sample to the [presence event](API.md#events).
 - The web monitor counts down the first 30 seconds of usable CSI. In Direct and Demo, the chart shows the blue presence score above a single green waveform filtered to the breathing band. The SDK aligns waveform polarity when the signal source changes, with no extra delay. The monitor shows up to two candidate breathing rates and keeps isolated samples visible across gaps in the stream.
-- **Core SDK preview migration.** If you used `take_raw_turbulence_pair()` in an earlier 3.3 preview, [request and read the amplitude shares](SDK.md#experimental-stationary-presence) instead. The two floats passed to `PresenceDetector::process()` now represent the lower and upper shares of the channel. The runtime supplies them automatically.
+- **Core SDK preview migration.** Replace `take_raw_turbulence_pair()` from earlier 3.3 previews with the [full amplitude profile](SDK.md#experimental-stationary-presence) using `take_presence_profile()` and `process_profile()`. The runtime supplies this profile automatically. Passing the lower and upper amplitude shares to `PresenceDetector::process()` still runs the primary check alone.
 
 ### Wi-Fi band on ESP32-C5
 

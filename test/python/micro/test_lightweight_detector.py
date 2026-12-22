@@ -696,6 +696,137 @@ def test_presence_amplitude_shares_preserve_frequency_order_under_gain_changes()
 ])
 def test_presence_amplitude_shares_reject_unusable_profiles(profile: list[float]) -> None:
     assert PresenceDetector.amplitude_shares(profile) is None
+    assert PresenceDetector.amplitude_profile(profile) is None
+
+
+def test_presence_current_window_projection_parity() -> None:
+    """Three independent variations inside the thirds are invisible to the original pair."""
+    detector, pair = PresenceDetector(), PresenceDetector()
+    # Independent two-step projection, FFT, and Butterworth reference.
+    expected = {
+        59: (10.99936681, -0.21722564, 0.08468910),
+        60: (10.99936681, 0.08008702, 0.28372526),
+        69: (12.80975884, -0.13621505, 0.06452056),
+    }
+    for i in range(70):
+        tone = math.sin(math.pi * i / 5)
+        for j in range(10):
+            sign = 1 if j % 2 == 0 else -1
+            amplitudes = [32.0] * 12
+            for left, right, delta in (
+                (2, 3, 4 * tone + i % 5 + sign * (1 + i % 3)),
+                (5, 6, 6 * tone - i % 3 + sign * (3 - i % 5)),
+                (8, 9, -3 * tone + i % 2 + sign * (1 + 3 * i % 7)),
+                (1, 4, sign * (i % 4)),
+            ):
+                amplitudes[left] += delta
+                amplitudes[right] -= delta
+            profile = detector.amplitude_profile([x * 2 ** (j % 3) for x in amplitudes])
+            assert profile is not None
+            timestamp = i * 500_000 + j * 40_000
+            detector.process_profile(timestamp, profile)
+            pair.process(timestamp, *profile[:2])
+        detector.advance((i + 1) * 500_000)
+        pair.advance((i + 1) * 500_000)
+        if i < 59:
+            assert detector.presence is None
+        if i in expected:
+            assert pair.presence is False
+            assert detector.presence and detector.wave_valid
+            assert (detector.rate(0), detector.rate(1)) == (12, 0)
+            assert (detector.score, detector.wave, detector.wave_filtered) == pytest.approx(expected[i], abs=1e-5)
+
+
+def _contrast_bin(detector: PresenceDetector, index: int, signal: float, *,
+                  low: float = 0.0, flip: bool = False, legacy: bool = False) -> None:
+    """Supply one signed contrast, independent of signal changes in the outer thirds."""
+    for j in range(10):
+        timestamp = index * 500_000 + j * 40_000
+        noise = (1 if j % 2 == 0 else -1) * (1 + index % 5) / 1024
+        shares = (0.25 + low + noise, 0.25 - noise)
+        if legacy and j == 0:
+            detector.process(timestamp, *shares)
+        else:
+            contrast = (signal + noise) * (-1 if flip else 1)
+            detector.process_profile(timestamp, (*shares, contrast, 0.0, 0.0))
+    detector.advance((index + 1) * 500_000)
+
+
+@pytest.mark.parametrize("rates", [(6,), (8, 12, 16, 20, 24, 28, 32, 36)])
+def test_presence_adaptive_requires_a_concentrated_peak_even_for_strong_changes(rates: tuple[int, ...]) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        signal = sum(math.sin(math.tau * i * rate / 120) for rate in rates) / 32
+        _contrast_bin(detector, i, signal)
+    assert detector.presence is False
+    assert detector.score == pytest.approx(0.0)
+    assert not detector.wave_valid and detector.rate(0) == 0.0
+
+
+@pytest.mark.parametrize("noise_bins", [0, 24, 28, 32])
+def test_presence_projected_score_requires_nonzero_noise_and_strict_threshold(noise_bins: int) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        # Complete four-bin blocks have no trend. The projected score is 56 / noise_bins.
+        tone = (1 if i % 4 in (0, 3) else -1) / 32
+        for j in range(10):
+            sign = 1 if j % 2 == 0 else -1
+            noise = sign * (1 + i % 5) / 1024
+            first = (tone if i < 56 else 0.0) + (sign * tone if i < noise_bins else 0.0)
+            # Keep noise in an orthogonal direction when the projection is noiseless.
+            second = noise if not noise_bins else 0.0
+            detector.process_profile(i * 500_000 + j * 40_000, (0.25 + noise, 0.25, first, second, 0.0))
+    detector.advance(30_000_000)
+    assert detector.presence is (noise_bins == 24)
+    assert detector.score == pytest.approx(56 / 24 if noise_bins == 24 else 0.0)
+
+
+def test_presence_legacy_packet_interrupts_only_the_adaptive_history() -> None:
+    detector = PresenceDetector()
+    for i in range(130):
+        _contrast_bin(detector, i, math.sin(math.pi * i / 5) / 16, legacy=i == 60)
+        if i == 59:
+            assert detector.presence and detector.wave_valid
+        if i == 60:
+            assert detector.presence is None and not detector.wave_valid
+            assert detector.warmup_s == 0 and detector.rate(0) == 0.0
+        if 69 <= i < 129:
+            assert detector.presence is False
+    assert detector.presence and detector.rate(0) == 12
+
+
+def test_presence_primary_precedence_and_polarity_on_adaptive_switches() -> None:
+    reference, mirrored = PresenceDetector(), PresenceDetector()
+    for i in range(180):
+        tone = math.sin(math.pi * i / 5) / 16
+        # Preserve a weak phase reference below threshold for the adaptive interval.
+        low = tone / 32 if 60 <= i < 120 else tone
+        _contrast_bin(reference, i, tone, low=low)
+        _contrast_bin(mirrored, i, tone, low=low, flip=True)
+        if i >= 59:
+            assert reference.wave_valid and mirrored.wave_valid
+            assert mirrored.wave == pytest.approx(reference.wave, abs=1e-6)
+            assert mirrored.wave_filtered == pytest.approx(reference.wave_filtered, abs=1e-6)
+        if i == 59:
+            primary = reference.score
+        if i == 119:
+            # The primary spectrum uses the noise of two shares, the projection uses one.
+            assert reference.score == pytest.approx(2 * primary)
+    assert reference.score == pytest.approx(primary)
+
+
+@pytest.mark.parametrize("invalid", [math.nan, math.inf, -0.51, 0.51])
+def test_presence_adaptive_has_its_own_noise_estimate_and_resets_on_invalid_input(invalid: float) -> None:
+    detector = PresenceDetector()
+    for i in range(60):
+        for j in range(10):
+            contrast = math.sin(math.pi * i / 5) / 16 + (1 if j % 2 else -1) * (1 + i % 5) / 1024
+            detector.process_profile(i * 500_000 + j * 40_000, (0.25, 0.25, contrast, 0.0, 0.0))
+    detector.advance(30_000_000)
+    assert detector.presence and detector.wave_valid and detector.rate(0) == 12
+    detector.process_profile(30_000_000, (0.25, 0.25, 0.0, invalid, 0.0))
+    assert detector.presence is None and not detector.wave_valid
+    assert detector.sequence == 0 and detector.rate(0) == 0
 
 
 def test_presence_accepts_lightweight_shares_from_compact_lltf_acks() -> None:

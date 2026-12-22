@@ -474,9 +474,17 @@ void test_presence_shares_are_requested_and_consumed_per_packet(void) {
   float low, high;
   detector.process_packet(csi, sizeof(csi));
   TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
+  PresenceDetector::Profile profile{};
+  detector.request_presence_shares();
+  detector.process_packet(csi, sizeof(csi));
+  TEST_ASSERT_TRUE(detector.take_presence_profile(profile));
+  TEST_ASSERT_EQUAL_FLOAT(1.0f / 3.0f, profile.low);
+  for (float contrast : profile.contrast) TEST_ASSERT_EQUAL_FLOAT(0.0f, contrast);
+  TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
   detector.request_presence_shares();
   detector.process_packet(csi, sizeof(csi));
   TEST_ASSERT_TRUE(detector.take_presence_shares(low, high));
+  TEST_ASSERT_FALSE(detector.take_presence_profile(profile));
   TEST_ASSERT_EQUAL_FLOAT(1.0f / 3.0f, low);
   TEST_ASSERT_EQUAL_FLOAT(1.0f / 3.0f, high);
   TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
@@ -488,6 +496,137 @@ void test_presence_shares_are_requested_and_consumed_per_packet(void) {
   std::fill_n(csi, sizeof(csi), 0);
   detector.process_packet(csi, sizeof(csi));
   TEST_ASSERT_FALSE(detector.take_presence_shares(low, high));
+}
+
+void test_presence_current_window_projection_parity(void) {
+  // Shared with the Python test. Only noise crosses the primary third
+  // boundaries. The three quarter contrasts contain a 12 cycles/min tone.
+  PresenceDetector detector, pair;
+  for (int i = 0; i < 70; ++i) {
+    const double tone = std::sin(3.141592653589793 * i / 5);
+    for (int j = 0; j < 10; ++j) {
+      const int sign = (j & 1) ? -1 : 1;
+      float raw[12];
+      std::fill_n(raw, 12, 32.0f);
+      const auto transfer = [&](int left, int right, double delta) {
+        raw[left] += static_cast<float>(delta);
+        raw[right] -= static_cast<float>(delta);
+      };
+      transfer(2, 3, 4 * tone + i % 5 + sign * (1 + i % 3));
+      transfer(5, 6, 6 * tone - i % 3 + sign * (3 - i % 5));
+      transfer(8, 9, -3 * tone + i % 2 + sign * (1 + 3 * i % 7));
+      transfer(1, 4, sign * (i % 4));
+      for (float &value : raw) value *= static_cast<float>(1 << (j % 3));
+      PresenceDetector::Profile profile;
+      TEST_ASSERT_TRUE(PresenceDetector::amplitude_profile(raw, 12, profile));
+      const uint32_t timestamp = i * 500000U + j * 40000U;
+      detector.process_profile(timestamp, profile);
+      pair.process(timestamp, profile.low, profile.high);
+    }
+    detector.advance((i + 1) * 500000U);
+    pair.advance((i + 1) * 500000U);
+    if (i < 59) TEST_ASSERT_FALSE(detector.known());
+    if (i != 59 && i != 60 && i != 69) continue;
+    TEST_ASSERT_TRUE(pair.known() && !pair.presence());
+    TEST_ASSERT_TRUE(detector.known() && detector.presence() && detector.wave_valid());
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, detector.rate(0));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(1));
+    // Independent two-step projection, FFT, and second-order sections.
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, i == 69 ? 12.80975884f : 10.99936681f, detector.score());
+    const float wave = i == 59 ? -0.21722564f : i == 60 ? 0.08008702f : -0.13621505f;
+    const float filtered = i == 59 ? 0.08468910f : i == 60 ? 0.28372526f : 0.06452056f;
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, wave, detector.wave());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, filtered, detector.wave_filtered());
+  }
+}
+
+static void contrast_bin(PresenceDetector &detector, unsigned i, float tone, float low = 0.0f,
+                         bool flip = false, bool legacy = false) {
+  for (unsigned j = 0; j < 10; ++j) {
+    const float noise = ((j & 1U) ? -1.0f : 1.0f) * (1 + i % 5) / 1024;
+    const uint32_t time = i * 500000U + j * 40000U;
+    const PresenceDetector::Profile profile{0.25f + low + noise, 0.25f - noise,
+                                           {(flip ? -1 : 1) * (tone + noise), 0.0f, 0.0f}};
+    if (legacy && j == 0) detector.process(time, profile.low, profile.high);
+    else detector.process_profile(time, profile);
+  }
+  detector.advance((i + 1) * 500000U);
+}
+
+void test_presence_projection_requires_a_concentrated_in_band_peak(void) {
+  PresenceDetector slow, broadband;
+  for (unsigned i = 0; i < 60; ++i) {
+    const double angle = 3.141592653589793 * i / 60;
+    double spread = 0;
+    for (int rate = 8; rate <= 36; rate += 4) spread += std::sin(angle * rate);
+    contrast_bin(slow, i, static_cast<float>(std::sin(angle * 6) / 32));
+    contrast_bin(broadband, i, static_cast<float>(spread / 32));
+  }
+  for (const auto *detector : {&slow, &broadband}) {
+    TEST_ASSERT_TRUE(detector->known() && !detector->presence());
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, detector->score());
+    TEST_ASSERT_FALSE(detector->wave_valid());
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, detector->rate(0));
+  }
+}
+
+void test_presence_projection_requires_nonzero_noise_and_strict_threshold(void) {
+  for (unsigned noise_bins : {0U, 24U, 28U, 32U}) {
+    PresenceDetector detector;
+    for (unsigned i = 0; i < 60; ++i) {
+      // Complete four-bin blocks have no linear trend. The projected
+      // ratio is exactly 56 / noise_bins, including the boundary at 2.
+      const float tone = (i % 4 == 0 || i % 4 == 3) ? 1.0f / 32 : -1.0f / 32;
+      for (unsigned j = 0; j < 10; ++j) {
+        const float sign = (j & 1U) ? -1.0f : 1.0f;
+        const float noise = sign * (1 + i % 5) / 1024;
+        const float first = (i < 56 ? tone : 0.0f) + (i < noise_bins ? sign * tone : 0.0f);
+        const float second = noise_bins == 0 ? noise : 0.0f;
+        detector.process_profile(i * 500000U + j * 40000U, {0.25f + noise, 0.25f, {first, second, 0.0f}});
+      }
+    }
+    detector.advance(30000000U);
+    TEST_ASSERT_EQUAL(noise_bins == 24U, detector.presence());
+    TEST_ASSERT_EQUAL_FLOAT(noise_bins == 24U ? 56.0f / 24 : 0.0f, detector.score());
+  }
+}
+
+void test_presence_projection_requires_complete_history(void) {
+  PresenceDetector detector;
+  for (unsigned i = 0; i < 130; ++i) {
+    const float tone = static_cast<float>(std::sin(3.141592653589793 * i / 5) / 16);
+    contrast_bin(detector, i, tone, 0.0f, false, i == 60);
+    if (i == 59) TEST_ASSERT_TRUE(detector.presence() && detector.wave_valid());
+    if (i == 60) {
+      TEST_ASSERT_FALSE(detector.known());
+      TEST_ASSERT_FALSE(detector.wave_valid());
+      TEST_ASSERT_EQUAL_UINT8(0U, detector.warmup_s());
+      TEST_ASSERT_EQUAL_FLOAT(0.0f, detector.rate(0));
+    }
+    if (i >= 69 && i < 129) TEST_ASSERT_TRUE(detector.known() && !detector.presence());
+  }
+  TEST_ASSERT_TRUE(detector.presence());
+  detector.process_profile(65000000U, {0.25f, 0.25f, {0.0f, NAN, 0.0f}});
+  TEST_ASSERT_FALSE(detector.known() || detector.wave_valid());
+  TEST_ASSERT_EQUAL(0U, detector.sequence());
+}
+
+void test_presence_primary_precedence_and_polarity_on_projection_switches(void) {
+  PresenceDetector reference, mirrored;
+  float primary = 0.0f;
+  for (unsigned i = 0; i < 180; ++i) {
+    const float tone = static_cast<float>(std::sin(3.141592653589793 * i / 5) / 16);
+    const float low = (i >= 60 && i < 120) ? tone / 32 : tone;
+    contrast_bin(reference, i, tone, low);
+    contrast_bin(mirrored, i, tone, low, true);
+    if (i < 59) continue;
+    TEST_ASSERT_TRUE(reference.wave_valid() && mirrored.wave_valid());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, reference.wave(), mirrored.wave());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, reference.wave_filtered(), mirrored.wave_filtered());
+    if (i == 59) primary = reference.score();
+    if (i == 119) TEST_ASSERT_FLOAT_WITHIN(0.001f, 2 * primary, reference.score());
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, primary, reference.score());
 }
 
 void test_presence_spectral_gate_has_strict_boundaries(void) {
@@ -836,6 +975,11 @@ int process(void) {
   RUN_TEST(test_presence_resolves_adjacent_scores);
   RUN_TEST(test_presence_shares_preserve_frequency_order_and_cancel_packet_gain);
   RUN_TEST(test_presence_shares_are_requested_and_consumed_per_packet);
+  RUN_TEST(test_presence_current_window_projection_parity);
+  RUN_TEST(test_presence_projection_requires_a_concentrated_in_band_peak);
+  RUN_TEST(test_presence_projection_requires_nonzero_noise_and_strict_threshold);
+  RUN_TEST(test_presence_projection_requires_complete_history);
+  RUN_TEST(test_presence_primary_precedence_and_polarity_on_projection_switches);
   RUN_TEST(test_presence_spectral_gate_has_strict_boundaries);
   RUN_TEST(test_presence_spectral_gate_clears_peak_and_wave_but_preserves_score);
   RUN_TEST(test_presence_bin_admission_and_clock_reset_boundaries);
