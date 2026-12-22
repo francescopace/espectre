@@ -363,7 +363,7 @@ Native runs experimental stationary presence detection on ESP32-C5 at any suppor
 | --- | --- |
 | `timestamp_ms` | Device monotonic clock in milliseconds, wrapping at 32 bits |
 | `state` | `"ON"` or `"OFF"` for a valid verdict, or JSON `null` while unknown |
-| `score` | Ratio of measured variation to estimated noise energy before the spectral check. Unknown verdicts carry JSON `null`. |
+| `score` | Ratio of measured variation to estimated noise energy for the primary amplitude shares, or for the adaptive projection when it supplies the positive verdict. Unknown verdicts carry JSON `null`. |
 | `warmup_s` | Optional integer from 1 to 30 while `state` is `null`. Seconds remaining in the initial window, rounded up from completed half-second bins. Omitted while waiting for input and after the window fills. |
 | `wave` | Signed oscillation sample normalized to the range −1 to 1, or JSON `null` when unavailable |
 | `wave_filtered` | Optional signed sample from the same profile, band-pass filtered at 8–36 cycles/min before scaling and clipping to −1 to 1. Only available with a valid `wave`. |
@@ -373,7 +373,9 @@ The first verdict requires at least ten admitted packets in each half-second ove
 
 The detector updates the verdict every five seconds. Each new half-second bin can produce a wave sample between decisions. Unknown verdicts repeat every five seconds until the signal recovers. Both `"OFF"` and unknown verdicts clear the estimates with `"wave":null` and `"rates":[]`. Clear stale readings on disconnect, a null state, or raw CSI collection. Presence has its own readiness, independent of the motion verdict. Missing events do not establish that the room is empty.
 
-Use the reported `state` for the verdict. A score above 2 can still accompany `"OFF"` when the [spectral check](ALGORITHMS.md#experimental-stationary-presence) fails. Plot `score` on both positive and negative verdicts. The detector holds this value between decisions. The signed waveform has a separate scale. The detector aligns the polarity of both traces when switching shares. The sign is relative to each uninterrupted trace and has no fixed breathing direction. Use `rates` for the estimated frequencies. Display samples as received and leave gaps when values are missing. Earlier firmware can omit `wave_filtered`.
+Use the reported `state` for the verdict. A score above 2 can still accompany `"OFF"` when the [spectral check](ALGORITHMS.md#experimental-stationary-presence) fails. Plot `score` on both positive and negative verdicts. The detector holds this value between decisions. When the adaptive check supplies the detection, the score, waveforms, and candidate rates all use the same projection. Clients need no additional fields to handle this change.
+
+The signed waveform has a separate scale. The detector aligns the polarity of both traces when the signal source changes. The sign is relative to each uninterrupted trace and has no fixed breathing direction. Use `rates` for the estimated frequencies. Display samples as received and leave gaps when values are missing. Earlier firmware can omit `wave_filtered`.
 
 The signal reflects changes in the radio path. The peaks can come from the same source or from unrelated changes. Never use them to count or identify people or as vital signs.
 

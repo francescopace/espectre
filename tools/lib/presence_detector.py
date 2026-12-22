@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Host reference for the experimental two-stream stationary presence detector."""
+"""Host reference for the experimental stationary presence detector."""
 
 import math
 from collections import deque
 from collections.abc import Sequence
 
+import numpy as np
+
+_Direction = tuple[float, float, float]
+
 
 class PresenceDetector:
-    """Compare slow changes in two amplitude shares to interleaved packet noise.
+    """Compare slow changes in the amplitude profile to interleaved packet noise.
 
-    Feed admitted packets in order using one wrapping microsecond clock and
-    the shares from amplitude_shares(). A verdict requires 30 seconds of
-    usable history and refreshes every five seconds.
+    Feed admitted packets in order using one wrapping microsecond clock.
+    Use amplitude_profile() and process_profile() for the adaptive check.
+    A verdict requires 30 seconds of usable history and refreshes every five seconds.
     """
 
     BIN_US = 500_000
@@ -34,6 +38,12 @@ class PresenceDetector:
     @staticmethod
     def amplitude_shares(aggregated_amplitudes: Sequence[float]) -> tuple[float, float] | None:
         """Return the low and high thirds' shares of the 12 ordered five-bin amplitudes."""
+        profile = PresenceDetector.amplitude_profile(aggregated_amplitudes)
+        return profile[:2] if profile is not None else None
+
+    @staticmethod
+    def amplitude_profile(aggregated_amplitudes: Sequence[float]) -> tuple[float, ...] | None:
+        """Return the outer thirds and three signed contrasts of four amplitude quarters."""
         if len(aggregated_amplitudes) != 12 or any(
             not math.isfinite(v) or v < 0 for v in aggregated_amplitudes
         ):
@@ -44,7 +54,11 @@ class PresenceDetector:
         total = low + middle + high
         if not math.isfinite(total) or total <= 0:
             return None
-        return low / total, high / total
+        # Compare halves, outer versus inner quarters, and alternating quarters.
+        a, b, c, d = (sum(aggregated_amplitudes[i:i + 3]) for i in range(0, 12, 3))
+        contrasts = (max(-0.5, min(0.5, 0.5 * (left - right) / total))
+                     for left, right in ((a + b, c + d), (a + d, b + c), (a + c, b + d)))
+        return low / total, high / total, *contrasts
 
     def reset(self) -> None:
         """Invalidate the verdict and start a new clock epoch at the next packet."""
@@ -79,10 +93,15 @@ class PresenceDetector:
     def _clear_history(self) -> None:
         self._bins.clear()
         self._remaining = self.WINDOW_BINS
+        self._profile_bins = 0
+        self._clear_verdict()
+
+    def _clear_verdict(self) -> None:
         self.score = None
         self._present = False
+        self._axis: _Direction | None = None
         self.wave_valid = False
-        self._wave_low = False
+        self._wave_source: int | _Direction = 0
         self._wave_inverted = False
         self.wave = 0.0
         self.wave_filtered = 0.0
@@ -90,24 +109,32 @@ class PresenceDetector:
 
     def _clear_bin(self) -> None:
         self._count = 0
-        self._low = [0.0, 0.0]
-        self._high = [0.0, 0.0]
+        self._complete_profile = True
+        self._sums = [[0.0] * 5 for _ in range(2)]
 
     def process(self, timestamp_us: int, low_share: float, high_share: float) -> None:
-        """Advance the clock, then include this packet in the current half-open bin."""
+        """Supply the two shares alone. This skips the adaptive check for affected windows."""
+        self._process(timestamp_us, (low_share, high_share), False)
+
+    def process_profile(self, timestamp_us: int, profile: Sequence[float]) -> None:
+        """Add one full packet profile from amplitude_profile() to the current half-open bin."""
+        self._process(timestamp_us, profile, True)
+
+    def _process(self, timestamp_us: int, profile: Sequence[float], full: bool) -> None:
         now = int(timestamp_us) & self._MASK
         if now == self._last_packet_us or not self._advance(now):
             return
-        if not (math.isfinite(low_share) and math.isfinite(high_share)
-                and low_share >= 0 and high_share >= 0):
+        if (len(profile) != (5 if full else 2) or not all(map(math.isfinite, profile))
+                or profile[0] < 0 or profile[1] < 0 or any(abs(v) > 0.5 for v in profile[2:])):
             self.reset()
             return
         if self._start_us is None:
             self._start_us = now
         self._last_packet_us = now
-        group = self._count & 1
-        self._low[group] += low_share
-        self._high[group] += high_share
+        group = self._sums[self._count & 1]
+        for i, value in enumerate(profile):
+            group[i] += value
+        self._complete_profile &= full
         self._count += 1
 
     def advance(self, timestamp_us: int) -> None:
@@ -136,13 +163,15 @@ class PresenceDetector:
             # The scaled difference and the full mean have equal variance for
             # independent noise, including bins with an odd number of packets.
             scale = math.sqrt(a * b) / n
-            low, high = self._low, self._high
-            self._bins.append((
-                (low[0] + low[1]) / n,
-                (high[0] + high[1]) / n,
-                (low[0] / a - low[1] / b) * scale,
-                (high[0] / a - high[1] / b) * scale,
-            ))
+            mean = tuple((x + y) / n for x, y in zip(*self._sums, strict=True))
+            noise = tuple((x / a - y / b) * scale for x, y in zip(*self._sums, strict=True))
+            self._bins.append((mean, noise))
+            if self._complete_profile:
+                self._profile_bins = min(self._profile_bins + 1, self.WINDOW_BINS)
+            else:
+                self._profile_bins = 0
+                if self._axis is not None:
+                    self._clear_verdict()
             self.sequence = (self.sequence + 1) & self._MASK
             self._remaining -= 1
             if self._remaining == 0 or self._present:
@@ -176,17 +205,57 @@ class PresenceDetector:
             c, d = -2 * u + 1.426628594749 * y + d, u - 0.597384284307 * y
         return y
 
+    @staticmethod
+    def _ratio(signal: float, noise: float) -> float | None:
+        if not math.isfinite(noise) or noise <= 1e-15:
+            return None
+        ratio = signal / noise
+        return ratio if math.isfinite(ratio) else None
+
+    def _try_adaptive(self, signal: np.ndarray, noise: np.ndarray) -> None:
+        """Fit and test the three-contrast direction on the same completed window."""
+        cov = signal @ signal.T
+        reg = noise @ noise.T
+        trace = reg.trace()
+        if not math.isfinite(trace) or trace <= 1e-15:
+            return
+        reg += np.eye(3) * (trace / 4)
+        axis = np.eye(3)[np.argmax(cov.diagonal() / reg.diagonal())]
+        for _ in range(2):
+            step = np.linalg.solve(reg, cov @ axis)
+            norm = np.max(np.abs(step))
+            if norm == 0:
+                return
+            axis = step / norm
+
+        # The ridge stabilizes the fit only. Test the actual projected noise.
+        projected = (axis @ signal).tolist()
+        score = self._ratio(self._energy(projected), self._energy((axis @ noise).tolist()))
+        if score is None or score <= self.THRESHOLD:
+            return
+        power, total = self._spectrum(projected)
+        peak = max(range(4, 19), key=power.__getitem__)
+        if self._in_band(power, total) and self._concentrated(power, peak, total):
+            self._axis = tuple(axis.tolist())
+            self.score = score
+            self._present = True
+            self._rates = self._select_peaks(power, total)
+
+    @staticmethod
+    def _trace(signal: list[list[float]], source: int | _Direction) -> list[float]:
+        if isinstance(source, int):
+            return signal[source]
+        return (np.asarray(source) @ signal[2:]).tolist()
+
     def _update(self, evaluate: bool) -> None:
-        low, high, noise_low, noise_high = zip(*self._bins, strict=True)
-        a, b = self._detrend(low), self._detrend(high)
+        means, differences = zip(*self._bins, strict=True)
+        signal = [self._detrend(row) for row in zip(*means, strict=True)]
+        a, b = signal[:2]
         energy_a, energy_b = self._energy(a), self._energy(b)
         if evaluate:
-            noise = self._energy(self._detrend(noise_low)) + self._energy(self._detrend(noise_high))
-            self.score = None
-            if math.isfinite(noise) and noise > 1e-15:
-                ratio = (energy_a + energy_b) / noise
-                if math.isfinite(ratio):
-                    self.score = ratio
+            noise = [self._detrend(row) for row in zip(*differences, strict=True)]
+            self.score = self._ratio(energy_a + energy_b, self._energy(noise[0]) + self._energy(noise[1]))
+            self._axis = None
             self._present = False
             self._rates = (0.0, 0.0)
             if self.known and self.score > self.THRESHOLD:
@@ -194,25 +263,28 @@ class PresenceDetector:
                 self._present = self.score > self.STRONG_THRESHOLD or self._in_band(power, total)
                 if self._present:
                     self._rates = self._select_peaks(power, total)
+            if not self._present and self._profile_bins == self.WINDOW_BINS:
+                self._try_adaptive(np.asarray(signal[2:]), np.asarray(noise[2:]))
 
-        # A signed sample of the more energetic profile, scaled by three RMS.
-        # The waveform is independent of whether the spectrum has a peak.
-        use_low = energy_a >= energy_b
-        trace, energy = (a, energy_a) if use_low else (b, energy_b)
+        # Hold the adaptive axis between verdicts, while the primary shares
+        # can switch every bin as their relative energy changes.
+        source = self._axis if self._axis is not None else int(energy_b > energy_a)
+        trace = self._trace(signal, source)
+        energy = self._energy(trace)
         continuing = self.wave_valid
         self.wave_valid = bool(self.presence) and math.isfinite(energy) and energy > 1e-15
         self.wave = 0.0
         self.wave_filtered = 0.0
         if self.wave_valid:
-            # Align the incoming share to the previous one, keeping that orientation
-            # until the next switch. A gap starts a new trace in its natural sign.
+            # Compare both sources on the same trailing window after a switch.
             if not continuing:
                 self._wave_inverted = False
-            elif use_low != self._wave_low:
-                dot = sum(a[i] * b[i] for i in range(-self._POLARITY_BINS, 0))
+            elif source != self._wave_source:
+                old = self._trace(signal, self._wave_source)
+                dot = sum(old[i] * trace[i] for i in range(-self._POLARITY_BINS, 0))
                 if dot < 0:
                     self._wave_inverted = not self._wave_inverted
-            self._wave_low = use_low
+            self._wave_source = source
             filtered = self._bandpass(trace)
             scale = 3.0 * math.sqrt(energy / self.WINDOW_BINS)
             if self._wave_inverted:
@@ -220,12 +292,12 @@ class PresenceDetector:
             self.wave = max(-1.0, min(1.0, trace[-1] / scale))
             self.wave_filtered = max(-1.0, min(1.0, filtered / scale))
 
-    def _spectrum(self, a: list[float], b: list[float]) -> tuple[list[float], float]:
-        """Combine Hann power from both profiles on a 2 cycles/minute grid."""
+    def _spectrum(self, *traces: list[float]) -> tuple[list[float], float]:
+        """Combine Hann power on a 2 cycles/minute grid."""
         n = self.WINDOW_BINS
         power = [0.0] * 20
         total = 0.0
-        for trace in (a, b):
+        for trace in traces:
             x = [v * (0.5 - 0.5 * math.cos(math.tau * i / (n - 1))) for i, v in enumerate(trace)]
             # Positive-frequency power by Parseval, excluding DC and halving Nyquist.
             total += 0.5 * (n * self._energy(x) - sum(x) ** 2)
@@ -243,13 +315,16 @@ class PresenceDetector:
         return math.isfinite(total) and total > 1e-15 and 3.0 * sum(power[4:19]) > 2.0 * total
 
     @staticmethod
-    def _select_peaks(power: list[float], total: float) -> tuple[float, float]:
+    def _concentrated(power: list[float], k: int, total: float) -> bool:
+        return power[k] >= 0.22 * total and sum(power[k - 1:k + 2]) >= 0.35 * total
+
+    @classmethod
+    def _select_peaks(cls, power: list[float], total: float) -> tuple[float, float]:
         """Select up to two independent peaks from the combined spectrum."""
         if not math.isfinite(total) or total <= 1e-15:
             return 0.0, 0.0
         peaks = [k for k in range(4, 19) if power[k - 1] < power[k] >= power[k + 1]]
-        primary = [k for k in peaks if power[k] >= 0.22 * total
-                   and sum(power[k - 1:k + 2]) >= 0.35 * total]
+        primary = [k for k in peaks if cls._concentrated(power, k, total)]
         if not primary:
             return 0.0, 0.0
         first = max(primary, key=power.__getitem__)
