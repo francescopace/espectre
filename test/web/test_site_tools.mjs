@@ -10049,7 +10049,7 @@ describe('USB firmware installer', () => {
 
     function installer() {
         const { document, $, $$ } = controls();
-        const events = [], calls = [], downloads = [], warnings = [];
+        const events = [], calls = [], downloads = [], warnings = [], notices = [], catalogs = {};
         const location = new URL('http://localhost/tools/flash/');
         const window = Object.assign(new EventTarget(), {
             location,
@@ -10137,13 +10137,13 @@ describe('USB firmware installer', () => {
             browserSupport: { flash: true }, dropdownOpen: false, route: 'tool-flash',
             renderConnection() {}, syncFirmwareUpdateNotice() {}, syncModalOpenState() {},
             setInterval: callback => callback, clearInterval() {},
-            flashUnsupportedMessage: () => 'unsupported', toast() {},
+            flashUnsupportedMessage: () => 'unsupported', toast: message => notices.push(message),
             loadScriptOnce: async () => {}, errorType: error => error.name,
             track(name, fields) { events.push({ name, ...fields }); return true; },
             console: { warn(...args) { warnings.push(args); } },
             async fetch(url) {
                 const channel = url.match(/firmware-manifest-(\w+)\.json$/)?.[1];
-                if (channel) return { ok: true, json: () => catalog(channel) };
+                if (channel) return { ok: true, json: () => structuredClone(catalogs[channel] || catalog(channel)) };
                 downloads.push(url);
                 const image = board.factory || flashFactoryImage();
                 return { ok: true, arrayBuffer: () => url.endsWith('-ota.bin')
@@ -10165,7 +10165,7 @@ describe('USB firmware installer', () => {
             await flash.channelVersionsPromise;
         };
         return { runtime, flash, document, window, $, $$, port, serial, reader, board, events, calls,
-            downloads, warnings, menu, choice, connect };
+            downloads, warnings, notices, catalogs, menu, choice, connect };
     }
 
     it('binds the catalog once and enables only matching boards and available channels', async () => {
@@ -10416,6 +10416,7 @@ describe('USB firmware installer', () => {
             await connect();
             $('.js-flash-force-erase').checked = erase;
             const cancelled = runtime.flashInstallCurrent('release');
+            await settle();
             assert.equal($('.js-flash-erase-modal').hidden, false);
             assert.equal($('.js-flash-ha-warning').hidden, false);
             assert.equal($('.js-flash-erase-warning').hidden, !erase);
@@ -10429,6 +10430,7 @@ describe('USB firmware installer', () => {
             assert.equal(board.writes.length, 0);
 
             const accepted = runtime.flashInstallCurrent('release');
+            await settle();
             assert.equal($('.js-flash-erase-modal').hidden, false);
             $('.js-flash-erase-confirm').click();
             await accepted;
@@ -10453,6 +10455,7 @@ describe('USB firmware installer', () => {
         await connect();
         assert.equal(flash.mode, 'improv');
         const installation = runtime.flashInstallCurrent('release');
+        await settle();
         assert.equal($('.js-flash-ha-warning').hidden, false);
         $('.js-flash-erase-confirm').click();
         await installation;
@@ -10509,6 +10512,7 @@ describe('USB firmware installer', () => {
             () => $('#flash-erase-cancel').click(),
         ]) {
             install.click();
+            await settle();
             assert.equal(modal.hidden, false);
             dismiss();
             await settle();
@@ -10521,16 +10525,18 @@ describe('USB firmware installer', () => {
     });
 
     it('does not install a target absent from the newly selected catalog', async () => {
-        const { runtime, flash, choice, calls, connect } = installer();
+        const { runtime, flash, choice, calls, catalogs, connect } = installer();
         await connect();
         choice('matter').click();
         await settle();
-        delete flash.manifests.preview.frontends.matter;
+        catalogs.preview = catalog('preview');
+        delete catalogs.preview.frontends.matter;
         await runtime.flashInstallChange('preview');
         assert.equal(flash.loadedChannel, 'preview');
         assert.equal(flash.attempt, null);
         assert.equal(calls.includes('bootloader'), false);
-        delete flash.manifests.develop.frontends.native;
+        catalogs.develop = catalog('develop');
+        delete catalogs.develop.frontends.native;
         await runtime.flashInstallCurrent('develop');
         assert.equal(flash.loadedChannel, 'develop');
         assert.equal(flash.installChoice, 'change');
@@ -10539,6 +10545,288 @@ describe('USB firmware installer', () => {
         await settle();
         assert.equal(flash.selectedArtifact.chip_family, flash.detectedChip);
         assert.equal(calls.includes('bootloader'), false);
+    });
+
+    // What a page opened before a release sees afterwards: new image names, and no old ones.
+    function nextRelease() {
+        const next = catalog('release');
+        next.version = '3.2.4';
+        for (const { artifacts } of Object.values(next.frontends)) {
+            for (const artifact of artifacts) artifact.url = '/3.2.4' + artifact.url;
+        }
+        return next;
+    }
+
+    it('shows a release published after the page was opened before installing it', async () => {
+        const { runtime, flash, board, menu, downloads, events, notices, catalogs, connect } = installer();
+        board.info.version = '3.2.3';
+        await connect();
+        assert.equal(flash.sameFirmware, true);
+        catalogs.release = nextRelease();
+        await runtime.flashInstallCurrent('release');
+        assert.equal(flash.attempt, null);
+        assert.equal(runtime.flashIsBusy(), false);
+        assert.equal(flash.sameFirmware, false);
+        assert.equal(downloads.length, 0);
+        assert.equal(menu('current', 'release').disabled, false);
+        assert.equal(menu('current', 'release').querySelector('.sdk-download-version').textContent, 'Version 3.2.4');
+        assert.ok(notices.at(-1).includes('3.2.4'));
+        await runtime.flashInstallCurrent('release');
+        assert.deepEqual(downloads, ['/3.2.4/esp32s3-factory.bin', '/3.2.4/esp32s3-ota.bin']);
+        assert.equal(board.writes.length, 1);
+        assert.deepEqual(events.filter(e => e.name === 'firmware_catalog').map(e => [e.result, e.firmware_version]),
+            [['success', '3.2.3'], ['success', '3.2.4']]);
+        assert.deepEqual(events.filter(e => /^firmware_(install_start|install_result|selection)$/.test(e.name))
+            .map(e => [e.name, e.firmware_version, e.result]),
+        [['firmware_install_start', '3.2.4', undefined], ['firmware_install_result', '3.2.4', 'success']]);
+    });
+
+    it('shows a new version of another channel before installing it', async () => {
+        const { runtime, flash, board, downloads, events, notices, catalogs, connect } = installer();
+        await connect();
+        catalogs.preview = { ...catalog('preview'), version: '3.3.0-rc.2' };
+        await runtime.flashInstallCurrent('preview');
+        assert.equal(flash.loadedChannel, 'preview');
+        assert.equal(flash.targetVersion, '3.3.0-rc.2');
+        assert.ok(notices.at(-1).includes('3.3.0-rc.2'));
+        assert.equal(downloads.length, 0);
+        assert.equal(events.some(e => e.name === 'firmware_install_start'), false);
+        await runtime.flashInstallCurrent('preview');
+        assert.equal(board.writes.length, 1);
+        assert.equal(events.find(e => e.name === 'firmware_install_start').firmware_version, '3.3.0-rc.2');
+    });
+
+    it('keeps the chosen firmware type and confirms the erase only after checking the catalog', async () => {
+        const { runtime, flash, $, choice, downloads, events, catalogs, connect } = installer();
+        await connect();
+        choice('matter').click();
+        await settle();
+        catalogs.release = nextRelease();
+        const fetch = runtime.fetch;
+        const pending = Promise.withResolvers();
+        runtime.fetch = async url => { await pending.promise; return fetch(url); };
+        const check = runtime.flashInstallChange('release');
+        await settle();
+        assert.equal($('.js-flash-erase-modal').hidden, true);
+        pending.resolve();
+        await check;
+        assert.equal($('.js-flash-erase-modal').hidden, true);
+        assert.equal(flash.targetVersion, '3.2.4');
+        const installation = runtime.flashInstallChange('release');
+        await settle();
+        assert.equal($('.js-flash-erase-modal').hidden, false);
+        assert.equal(flash.installChoice, 'change');
+        assert.equal($('#flash-frontend').value, 'matter');
+        $('.js-flash-erase-confirm').click();
+        await installation;
+        assert.deepEqual(downloads, ['/3.2.4/esp32s3-factory.bin']);
+        const start = events.find(e => e.name === 'firmware_install_start');
+        assert.deepEqual([start.frontend, start.firmware_version], ['matter', '3.2.4']);
+    });
+
+    it('installs once and reports no version change when the catalog is current', async () => {
+        const { runtime, board, menu, events, notices, connect } = installer();
+        await connect();
+        const fetch = runtime.fetch;
+        const requests = [];
+        runtime.fetch = (url, options) => { requests.push([url, options?.cache]); return fetch(url); };
+        const installation = runtime.flashInstallCurrent('release');
+        assert.equal(menu('current', 'release').disabled, true);
+        await Promise.all([installation, runtime.flashInstallCurrent('release'), runtime.flashInstallCurrent('preview')]);
+        assert.deepEqual(requests.filter(([url]) => url.endsWith('.json')),
+            [['/artifacts/firmware/release/firmware-manifest-release.json', 'no-store']]);
+        assert.equal(board.writes.length, 1);
+        assert.equal(events.filter(e => e.name === 'firmware_install_start').length, 1);
+        assert.equal(notices.some(message => message.includes('3.2.3')), false);
+    });
+
+    for (const failure of ['offline', 'http', 'invalid', 'timeout']) {
+        it('keeps the review and allows a retry when the catalog check fails (' + failure + ')', async () => {
+            const { runtime, flash, $, board, choice, menu, calls, downloads, events, connect } = installer();
+            await connect();
+            choice('matter').click();
+            await settle();
+            const before = calls.length;
+            const label = flash.installMenus.change.label.textContent;
+            const { fetch, setTimeout } = runtime;
+            runtime.fetch = async () => {
+                if (failure === 'offline') throw new TypeError('Failed to fetch');
+                if (failure === 'timeout') return new Promise(() => {});
+                return failure === 'http' ? { ok: false, status: 503 } : { ok: true, json: () => ({ frontends: [] }) };
+            };
+            if (failure === 'timeout') runtime.setTimeout = callback => setTimeout(callback, 0);
+            await runtime.flashInstallChange('preview');
+            assert.equal(flash.step, 'review');
+            assert.equal(flash.state, 'review');
+            assert.equal(flash.loadedChannel, 'release');
+            assert.equal(flash.targetVersion, catalog('release').version);
+            assert.equal($('#flash-frontend').value, 'matter');
+            assert.equal($('.js-flash-erase-modal').hidden, true);
+            assert.equal(menu('change', 'preview').disabled, false);
+            assert.equal(flash.installMenus.change.label.textContent, label);
+            assert.equal(calls.length, before);
+            assert.equal(downloads.length, 0);
+            assert.equal(events.some(e => e.name === 'firmware_install_start'), false);
+            assert.deepEqual(events.filter(e => e.name === 'firmware_catalog' && e.result === 'failure')
+                .map(e => e.channel), ['preview']);
+            Object.assign(runtime, { fetch, setTimeout });
+            const retry = runtime.flashInstallChange('preview');
+            await settle();
+            $('.js-flash-erase-confirm').click();
+            await retry;
+            assert.equal(board.writes.length, 1);
+        });
+    }
+
+    for (const ending of ['disconnect', 'start over', 'route change']) {
+        it('abandons the installation when the session ends during the catalog check (' + ending + ')', async () => {
+            const { runtime, flash, serial, port, board, window, events, connect } = installer();
+            await connect();
+            const fetch = runtime.fetch;
+            const pending = Promise.withResolvers();
+            runtime.fetch = () => pending.promise;
+            const installation = runtime.flashInstallCurrent('release');
+            runtime.fetch = fetch;
+            if (ending === 'disconnect') serial.disconnect({ target: port });
+            if (ending === 'start over') await runtime.flashStartOver();
+            if (ending === 'route change') assert.equal(window.flashRouteLeave(), true);
+            await settle();
+            const { state } = flash;
+            pending.resolve({ ok: true, json: nextRelease });
+            await installation;
+            assert.equal(flash.step, 'select');
+            assert.equal(flash.state, state);
+            assert.equal(flash.targetVersion, catalog('release').version);
+            assert.equal(board.writes.length, 0);
+            assert.equal(events.some(e => e.name === 'firmware_install_start'), false);
+        });
+    }
+
+    function assertReviewUsable({ flash, $, runtime, menu, choice }, choices) {
+        assert.equal(runtime.flashIsBusy(), false);
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.attempt, null);
+        assert.equal($('#flash-channel').disabled, false);
+        assert.equal($('.js-flash-force-erase').disabled, false);
+        assert.equal(menu('current', 'release').disabled, false);
+        assert.equal(menu('current', 'preview').disabled, false);
+        for (const [frontend, enabled] of Object.entries(choices)) {
+            assert.equal(choice(frontend).disabled, !enabled);
+        }
+    }
+
+    for (const kind of ['current', 'change']) {
+        it('restores the review after cancelling the confirmation (' + kind + ')', async () => {
+            const f = installer();
+            const { runtime, flash, $, choice, menu, calls, notices } = f;
+            await f.connect();
+            if (kind === 'change') {
+                choice('matter').click();
+                await settle();
+            } else {
+                $('.js-flash-force-erase').checked = true;
+            }
+            const label = flash.installMenus[kind].label.textContent;
+            const before = notices.length;
+            const installation = runtime[kind === 'change' ? 'flashInstallChange' : 'flashInstallCurrent']('release');
+            assert.equal(runtime.flashIsBusy(), true);
+            assert.notEqual(flash.installMenus[kind].label.textContent, label);
+            await settle();
+            assert.equal($('.js-flash-erase-modal').hidden, false);
+            assert.equal(runtime.flashIsBusy(), false);
+            $('#flash-erase-cancel').click();
+            await installation;
+            assertReviewUsable(f, { matter: true });
+            assert.equal(menu('change', 'release').disabled, kind !== 'change');
+            assert.equal(flash.installMenus[kind].label.textContent, label);
+            // A toast would outlast the check and still cover the dialog.
+            assert.equal(notices.length, before);
+            assert.equal(calls.includes('bootloader'), false);
+        });
+    }
+
+    // The catalog published after detection can drop the firmware under review.
+    for (const [removed, kind, choices] of [
+        [['native'], 'current', { matter: true }],
+        [['matter'], 'change', {}],
+        [['native', 'matter'], 'current', {}],
+        [['native', 'matter'], 'change', {}],
+    ]) {
+        for (const drop of ['board', 'frontend']) {
+            it(`explains a ${kind} install dropped from the catalog and stays usable (${removed} ${drop})`, async () => {
+                const f = installer();
+                const { runtime, flash, $, choice, calls, notices, catalogs, connect } = f;
+                await connect();
+                if (kind === 'change') {
+                    choice('matter').click();
+                    await settle();
+                }
+                catalogs.release = nextRelease();
+                for (const name of removed) {
+                    if (drop === 'frontend') delete catalogs.release.frontends[name];
+                    else catalogs.release.frontends[name].artifacts = catalogs.release.frontends[name].artifacts
+                        .filter(artifact => artifact.chip !== 'esp32s3');
+                }
+                const install = kind === 'change' ? 'flashInstallChange' : 'flashInstallCurrent';
+                await runtime[install]('release');
+                assertReviewUsable(f, choices);
+                assert.equal($('.js-flash-erase-modal').hidden, true);
+                assert.equal(calls.includes('bootloader'), false);
+                assert.match(notices.at(-1), /board/);
+                // Another channel can still update the installed firmware.
+                await runtime.flashInstallCurrent('preview');
+                assert.equal(f.board.writes.length, 1);
+                assert.equal(flash.loadedChannel, 'preview');
+            });
+        }
+    }
+
+    for (const ok of [true, false]) {
+        it('keeps a loaded catalog when an older request for it ' + (ok ? 'finishes' : 'fails') + ' late', async () => {
+            const { runtime, flash, $, board, menu, catalogs } = installer();
+            const fetch = runtime.fetch;
+            const late = Promise.withResolvers();
+            runtime.fetch = async url => url.includes('/preview/') ? late.promise : fetch(url);
+            await runtime.flashRefresh();
+            await runtime.flashDetect();
+            assert.equal(menu('current', 'preview').disabled, true);
+            runtime.fetch = fetch;
+            catalogs.preview = { ...catalog('preview'), version: '3.3.0-rc.2' };
+            await runtime.flashStartOver();
+            $('#flash-channel').value = 'preview';
+            await runtime.flashRefresh();
+            await runtime.flashDetect();
+            if (ok) late.resolve({ ok: true, json: () => catalog('preview') });
+            else late.reject(new TypeError('Failed to fetch'));
+            await flash.channelVersionsPromise;
+            const button = menu('current', 'preview');
+            assert.equal(button.disabled, false);
+            assert.equal(button.querySelector('.sdk-download-version').textContent, 'Version 3.3.0-rc.2');
+            await runtime.flashInstallCurrent('preview');
+            assert.equal(board.writes.length, 1);
+        });
+    }
+
+    it('identifies the board again right after starting over, without waiting for the network', async () => {
+        const { runtime, flash, $, board, menu, connect } = installer();
+        board.info.version = '3.2.3';
+        await connect();
+        const label = flash.installMenus.current.label.textContent;
+        const fetch = runtime.fetch;
+        runtime.fetch = () => new Promise(() => {});
+        void runtime.flashStartOver();
+        await settle();
+        assert.equal(flash.state, 'ready');
+        $('.js-flash-connect').click();
+        assert.equal($('.js-flash-connect').disabled, true);
+        await settle();
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.sameFirmware, true);
+        assert.equal(flash.installMenus.current.label.textContent, label);
+        for (const channel of ['release', 'preview', 'develop']) assert.equal(menu('current', channel).disabled, false);
+        runtime.fetch = fetch;
+        await runtime.flashInstallCurrent('release');
+        assert.equal(board.writes.length, 1);
     });
 
     it('stops before download when the bootloader reports a different board', async () => {
@@ -10554,11 +10842,15 @@ describe('USB firmware installer', () => {
 
     for (const failure of ['http', 'empty', 'wrong-channel', 'verification', 'lost-session']) {
         it('blocks a firmware write on ' + failure + ' failure', async () => {
-            const { runtime, board, window, flash, calls, events, connect } = installer();
+            const { runtime, board, window, flash, calls, events, catalogs, connect } = installer();
             await connect();
-            if (failure === 'http') runtime.fetch = async () => ({ ok: false, status: 404 });
-            if (failure === 'empty') runtime.fetch = async () => ({ ok: true, arrayBuffer: () => new ArrayBuffer(0) });
-            if (failure === 'wrong-channel') flash.manifests.release.channel = 'develop';
+            const fetch = runtime.fetch;
+            const serveImage = response => {
+                runtime.fetch = async url => url.endsWith('.bin') ? response : fetch(url);
+            };
+            if (failure === 'http') serveImage({ ok: false, status: 404 });
+            if (failure === 'empty') serveImage({ ok: true, arrayBuffer: () => new ArrayBuffer(0) });
+            if (failure === 'wrong-channel') catalogs.release = { ...catalog('release'), channel: 'develop' };
             if (failure === 'verification') window.confirm = () => false;
             if (failure === 'lost-session') window.confirm = () => { flash.loader = null; return true; };
             await runtime.flashInstallCurrent('release');

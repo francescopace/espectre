@@ -111,6 +111,8 @@ Changing only the sample spacing preserves the Lightweight threshold. If another
 
 ### Firmware signature verification
 
+Each installation starts by reloading the selected channel’s catalog, because a deployment removes the images listed by an older one. If the version changed, the installer shows the new one and waits for the user to start again. If the reload fails, nothing is written and the user can try again.
+
 Before erasing or writing flash, the installer authenticates the catalog and checks each downloaded image. [firmware-auth.mjs](assets/js/firmware-auth.mjs) owns the browser verification:
 
 - `verifyCatalog()` verifies the original signed payload bytes with Web Crypto before parsing the payload as JSON. It uses RSA-3072/PSS with SHA-256 and trusted public keys from [firmware-signing-keys.json](assets/firmware-signing-keys.json).

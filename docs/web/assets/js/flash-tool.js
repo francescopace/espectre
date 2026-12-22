@@ -20,6 +20,7 @@
     const FLASH_METADATA_BLOCK_SIZE = 1024;
     const FLASH_SERIAL_BUFFER_SIZE = 64 * 1024;
     const FLASH_CLOSE_TIMEOUT_MS = 3000;
+    const FLASH_CATALOG_TIMEOUT_MS = 10000;
     const FLASH_SERIAL_SETTLE_MS = 250;
     const FLASH_SERIAL_REOPEN_DELAY_MS = 500;
     const FLASH_PROVISION_TIMEOUT_MS = 45000;
@@ -325,8 +326,7 @@
         return left - right;
     }
 
-    async function flashLoadManifest(channel) {
-        if (flash.manifests[channel]) return flash.manifests[channel];
+    async function flashFetchManifest(channel) {
         const response = await fetch(
             '/artifacts/firmware/' + channel + '/firmware-manifest-' + channel + '.json',
             { cache: 'no-store' }
@@ -336,9 +336,24 @@
             error.status = response.status;
             throw error;
         }
-        const manifest = await response.json();
-        flash.manifests[channel] = manifest;
-        return manifest;
+        return response.json();
+    }
+
+    async function flashLoadManifest(channel) {
+        if (!flash.manifests[channel]) {
+            const manifest = await flashFetchManifest(channel);
+            // A concurrent request may have stored a newer catalog.
+            flash.manifests[channel] ??= manifest;
+        }
+        return flash.manifests[channel];
+    }
+
+    function flashReportCatalogFailure(channel, error) {
+        const key = channel + ':failure';
+        if (flash.catalogReports.has(key)) return;
+        if (track('firmware_catalog', {
+            channel, result: 'failure', error_type: errorType(error)
+        })) flash.catalogReports.add(key);
     }
 
     function flashCreateChannelMenu(mountSelector, initialLabel, onSelect) {
@@ -412,7 +427,7 @@
                 await flashLoadManifest(channel);
                 flash.channelVersionFailures.delete(channel);
             } catch (_error) {
-                flash.channelVersionFailures.add(channel);
+                if (!flash.manifests[channel]) flash.channelVersionFailures.add(channel);
             } finally {
                 flashRenderChannelVersions();
                 if (flash.initialized) flashSyncInstallActions();
@@ -489,7 +504,7 @@
             if (frontends.some(([key]) => key === previous)) frontendSelect.value = previous;
             flash.targetVersion = manifest.version || '';
             const artifacts = flashApplyFrontendSelection();
-            const key = selectedChannel + ':success';
+            const key = selectedChannel + ':success:' + flash.targetVersion;
             if (!flash.catalogReports.has(key)) {
                 if (track('firmware_catalog', {
                     channel: selectedChannel,
@@ -516,12 +531,7 @@
             flash.channelVersionFailures.add(selectedChannel);
             flashRenderChannelVersions();
             flashSetState('error', 'Check your connection, then try again.');
-            const key = selectedChannel + ':failure';
-            if (!flash.catalogReports.has(key)) {
-                if (track('firmware_catalog', {
-                    channel: selectedChannel, result: 'failure', error_type: errorType(error)
-                })) flash.catalogReports.add(key);
-            }
+            flashReportCatalogFailure(selectedChannel, error);
             flashSyncControls();
             return false;
         }
@@ -813,6 +823,7 @@
         if (!flash.selectedArtifact) {
             if (!canUpdate && !flashAlternativeFrontend()) {
                 flashSetState('error', flashUnsupportedBoardMessage(flash.detectedChip));
+                flashSyncControls();
                 return false;
             }
         }
@@ -2218,6 +2229,10 @@
             frontend: document.getElementById('flash-frontend').value,
             channel: document.getElementById('flash-channel').value
         });
+        return flashApplySelection(id);
+    }
+
+    async function flashApplySelection(id) {
         const reviewing = Boolean(flash.detectedChip && flash.port);
         const refreshed = await flashRefresh({ reviewing });
         if (!refreshed || !reviewing) return refreshed;
@@ -2234,39 +2249,84 @@
         });
     }
 
+    // A deployment removes the images of the previous build. A page opened before it
+    // still holds the old catalog, so read the channel again before every installation.
+    // Resolves to null when the installation cannot continue.
+    async function flashPrepareInstall(kind, channel) {
+        const operation = flash.operation;
+        const shownVersion = flash.manifests[channel].version;
+        flashSetState('detecting');
+        flashSyncControls();
+        // A toast would stay on screen after the check. Restoring the review resets this label.
+        flash.installMenus[kind].label.textContent = 'Checking version…';
+        let manifest;
+        try {
+            manifest = await flashWithTimeout(flashFetchManifest(channel), FLASH_CATALOG_TIMEOUT_MS, () =>
+                new DOMException('The firmware catalog did not respond.', 'TimeoutError'));
+            flashManifestFrontends(manifest);
+        } catch (error) {
+            if (operation !== flash.operation) return null;
+            // Images come from the same server, and the cached catalog may list
+            // missing files. Keep the review so the user can try again.
+            console.warn('Firmware catalog could not be checked:', error);
+            flashReportCatalogFailure(channel, error);
+            flashSyncInstallChoice();
+            toast('Could not check the latest firmware version. Nothing was installed. Try again.');
+            return null;
+        }
+        if (operation !== flash.operation) return null;
+        flash.manifests[channel] = manifest;
+        const channelChanged = flash.loadedChannel !== channel;
+        document.getElementById('flash-channel').value = channel;
+        const ready = channelChanged
+            ? await flashHandleFirmwareSelection('flash-channel', 'channel')
+            : await flashApplySelection('flash-channel');
+        return ready ? { versionChanged: manifest.version !== shownVersion } : null;
+    }
+
+    async function flashInstallReviewed({ versionChanged }) {
+        // Never install a version the user has not seen.
+        if (versionChanged) {
+            toast('Version ' + flash.targetVersion + ' is now available. Nothing was installed. Start again to install it.');
+            return;
+        }
+        await flashInstall();
+    }
+
+    function flashNotifyFirmwareUnavailable() {
+        toast('This firmware is no longer available for your board. Choose another firmware type or channel.');
+    }
+
     async function flashInstallCurrent(channel) {
         if (flash.attempt || flashIsBusy() || !flashChannelAvailable(channel)) return;
-        const channelSelect = document.getElementById('flash-channel');
         flash.installMenus.current.root.open = false;
-        if (flash.loadedChannel !== channel) {
-            channelSelect.value = channel;
-            flashNotifyTransition('detecting', 'Loading the selected firmware channel…');
-            const ready = await flashHandleFirmwareSelection('flash-channel', 'channel');
-            if (!ready) return;
-        }
+        const review = await flashPrepareInstall('current', channel);
+        if (!review) return;
         flash.installChoice = 'update';
         document.getElementById('flash-frontend').value = flash.detectedFrontend;
-        if (!flashSyncInstallChoice() || flash.installChoice !== 'update') return;
-        await flashInstall();
+        if (!flashSyncInstallChoice()) return;
+        if (flash.installChoice !== 'update') {
+            flashNotifyFirmwareUnavailable();
+            return;
+        }
+        await flashInstallReviewed(review);
     }
 
     async function flashInstallChange(channel) {
         if (flash.attempt || flashIsBusy() || !flashChannelAvailable(channel)) return;
-        const channelSelect = document.getElementById('flash-channel');
         const frontendSelect = document.getElementById('flash-frontend');
         const target = frontendSelect.value;
         flash.installMenus.change.root.open = false;
-        if (flash.loadedChannel !== channel) {
-            channelSelect.value = channel;
-            flashNotifyTransition('detecting', 'Loading the selected firmware channel…');
-            const ready = await flashHandleFirmwareSelection('flash-channel', 'channel');
-            if (!ready) return;
+        const review = await flashPrepareInstall('change', channel);
+        if (!review) return;
+        if (!flashFrontendSupportsChip(target, flash.detectedChip)) {
+            flashNotifyFirmwareUnavailable();
+            return;
         }
-        if (![...frontendSelect.options].some((option) => option.value === target)) return;
         frontendSelect.value = target;
         flash.installChoice = 'change';
-        if (!flashSyncInstallChoice() || !flash.selectedArtifact) return;
-        await flashInstall();
+        if (!flashSyncInstallChoice()) return;
+        await flashInstallReviewed(review);
     }
 
     function flashCloseFlowDialog() {
