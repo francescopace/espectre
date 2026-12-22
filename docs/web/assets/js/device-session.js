@@ -23,7 +23,10 @@
     const CONFIG_VERIFICATION_MAX_ATTEMPTS = 4;
     const WIFI_BSSID_VERIFICATION_TIMEOUT_MS = 75 * 1000;
     const OTA_TRACKING_TIMEOUT_MS = 120000;
-    const DIRECT_RECONNECT_DELAYS_MS = Object.freeze([500, 1500, 3000]);
+    // About a minute of retries, enough for a reboot or a short Wi-Fi outage.
+    const DIRECT_RECONNECT_DELAYS_MS = Object.freeze([
+        500, 1500, 3000, 5000, 5000, 5000, 5000, 5000, 5000, 5000
+    ]);
     const DIRECT_FULL_DEVICE_ID = /^[0-9a-f]{16}$/;
     const DIRECT_SHORT_DEVICE_ID = /^[0-9a-f]{6}$/;
     const DIRECT_CANONICAL_HOSTNAME = /^espectre-([0-9a-f]{16})\.local$/;
@@ -1641,6 +1644,12 @@
 
         $('.js-conn-disconnected').hidden = displayedConnected || displayedConnecting;
         $('.js-conn-connecting').hidden = !displayedConnecting;
+        // Only an established Direct session reconnects by itself.
+        const reconnecting = displayedConnecting && conn.mode === 'direct';
+        const connectingLabel = $('.js-conn-connecting-label');
+        if (connectingLabel) connectingLabel.textContent = reconnecting ? 'Reconnecting…' : 'Connecting…';
+        const stopReconnect = $('.js-stop-reconnect');
+        if (stopReconnect) stopReconnect.hidden = !reconnecting;
         $('.js-conn-connected').hidden = !displayedConnected;
         $('.js-dropdown').hidden = !(displayedConnected && dropdownOpen);
         $('.js-dropdown-toggle').setAttribute('aria-expanded', String(displayedConnected && dropdownOpen));

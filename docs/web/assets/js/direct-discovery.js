@@ -753,6 +753,17 @@
         directReconnectAttempt = 0;
     }
 
+    // The network or the page came back. Retry now, with a full set of attempts.
+    function retryDirectReconnect() {
+        if (!directClient || conn.mode !== 'direct' || conn.status !== 'connecting') return;
+        directReconnectAttempt = 0;
+        // Without a timer, an attempt is already in flight and must stay the only one.
+        if (!directReconnectTimer) return;
+        clearTimeout(directReconnectTimer);
+        directReconnectTimer = 0;
+        void reconnectDirect(directClient);
+    }
+
     function scheduleDirectReconnect(client) {
         if (directClient !== client || conn.mode !== 'direct' || directReconnectTimer) return;
         if (pendingConfigVerification?.waitForReconnect) {
@@ -774,47 +785,51 @@
             Math.min(directReconnectAttempt++, DIRECT_RECONNECT_DELAYS_MS.length - 1)
         ];
         setStatus('connecting');
-        directReconnectTimer = setTimeout(async () => {
+        directReconnectTimer = setTimeout(() => {
             directReconnectTimer = 0;
-            if (directClient !== client || conn.mode !== 'direct') return;
-            let session;
-            try {
-                await client.connect({ timeoutMs: 5000 });
-                session = directResourceSession(client);
-                await client.handshake({ timeoutMs: 5000 });
-                if (directResourceSessions.get(client) !== session) return;
-                if (directClient !== client || conn.mode !== 'direct') {
-                    client.close();
-                    return;
-                }
-                if (!await refreshDirectDevice({ client })) return;
-                if (directClient !== client || !client.connected) return;
-                directReconnectAttempt = 0;
-                setStatus('connected');
-                toast('Device reconnected.');
-                if (pendingConfigVerification) requestConfigVerification();
-            } catch (error) {
-                if (directClient !== client
-                        || (session && directResourceSessions.get(client) !== session)) return;
-                if (error?.code === 'device_mismatch') {
-                    disconnectMismatchedDevice();
-                    return;
-                }
-                client.close();
-                if (monitor.calibrating) setCalibrationBusy(false);
-                const permissionState = await localNetworkAccessState();
-                if (directClient !== client) return;
-                if (error?.code === 'local_network_denied' || permissionState === 'denied') {
-                    directClient = null;
-                    teardownConnection('local_network_denied');
-                    const message = directConnectionErrorMessage(error, client.endpoint, permissionState);
-                    setDirectConnectionHelp(message);
-                    toast(message);
-                    return;
-                }
-                scheduleDirectReconnect(client);
-            }
+            void reconnectDirect(client);
         }, delay);
+    }
+
+    async function reconnectDirect(client) {
+        if (directClient !== client || conn.mode !== 'direct') return;
+        let session;
+        try {
+            await client.connect({ timeoutMs: 5000 });
+            session = directResourceSession(client);
+            await client.handshake({ timeoutMs: 5000 });
+            if (directResourceSessions.get(client) !== session) return;
+            if (directClient !== client || conn.mode !== 'direct') {
+                client.close();
+                return;
+            }
+            if (!await refreshDirectDevice({ client })) return;
+            if (directClient !== client || !client.connected) return;
+            directReconnectAttempt = 0;
+            setStatus('connected');
+            toast('Device reconnected.');
+            if (pendingConfigVerification) requestConfigVerification();
+        } catch (error) {
+            if (directClient !== client
+                    || (session && directResourceSessions.get(client) !== session)) return;
+            if (error?.code === 'device_mismatch') {
+                disconnectMismatchedDevice();
+                return;
+            }
+            client.close();
+            if (monitor.calibrating) setCalibrationBusy(false);
+            const permissionState = await localNetworkAccessState();
+            if (directClient !== client) return;
+            if (error?.code === 'local_network_denied' || permissionState === 'denied') {
+                directClient = null;
+                teardownConnection('local_network_denied');
+                const message = directConnectionErrorMessage(error, client.endpoint, permissionState);
+                setDirectConnectionHelp(message);
+                toast(message);
+                return;
+            }
+            scheduleDirectReconnect(client);
+        }
     }
 
     async function refreshDirectDevice({ client = directClient } = {}) {

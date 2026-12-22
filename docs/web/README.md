@@ -69,6 +69,8 @@ In the Monitor and Device settings, select the device name to edit it. Press Ent
 
 When you select a discovered device, the browser checks its ID and frontend before enabling controls or displaying live events. It checks the same identity after a connection loss, including when you first connected by IP address. If another device answers at that address, search again and select the intended device. Disconnecting discards unsaved MQTT settings, including credentials.
 
+After a connection loss, the browser retries for about a minute, which covers a reboot or a short Wi-Fi outage. It retries at once when the network returns or the page becomes visible again. Select **Stop** in the header to end the retries.
+
 On Native 3.2.3 or later, leave an MQTT credential blank in Device settings to keep it for the same broker. Changing the scheme, host, or port clears any credential you leave blank. Flespi uses the token as the username and always clears the saved password, including when you enter its host manually.
 
 If Device settings detects an older firmware version or cannot verify the version, it asks before clearing blank credentials. Select **Cancel** to enter the credentials you want to keep, or **Clear and save** to clear the blank fields.

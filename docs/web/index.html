@@ -24,7 +24,7 @@
 <link rel="icon" type="image/svg+xml" href="/assets/images/brand/espectre-logo.svg?v=5c234009f6c5">
 <link rel="alternate icon" type="image/png" href="/assets/images/brand/favicon.png">
 <style>html[data-frame-guard] { visibility: hidden; }</style>
-<link rel="stylesheet" href="/assets/css/styles.css?v=931f98aa45a6">
+<link rel="stylesheet" href="/assets/css/styles.css?v=5918c674e0f1">
 <noscript><style>html[data-frame-guard] { visibility: visible; }</style></noscript>
 <script src="/assets/js/route-bootstrap.js?v=58f6de142a63"></script>
 <script src="/assets/js/espectre-direct.js?v=90e9ff22d612" defer></script>
@@ -32,9 +32,9 @@
 <script src="/assets/js/route-registry.js?v=9031c8877a5c" defer></script>
 <script src="/assets/js/navigation.js?v=299dac82069a" defer></script>
 <script src="/assets/js/analytics.js?v=45a18c042fb5" defer></script>
-<script src="/assets/js/device-session.js?v=c3097179b531" defer></script>
-<script src="/assets/js/direct-discovery.js?v=2fcd96ab227c" defer></script>
-<script src="/assets/js/app.js?v=54ec2d3d242f" defer></script>
+<script src="/assets/js/device-session.js?v=6a0b34cb5495" defer></script>
+<script src="/assets/js/direct-discovery.js?v=e4aea9027e44" defer></script>
+<script src="/assets/js/app.js?v=00888bd4466e" defer></script>
 </head>
 <body>
 
@@ -70,7 +70,8 @@
       </span>
       <div class="conn-pill conn-connecting js-conn-connecting" hidden>
         <span class="spinner"></span>
-        Connecting…
+        <span class="js-conn-connecting-label" role="status">Connecting…</span>
+        <button type="button" class="conn-stop js-stop-reconnect" aria-label="Stop reconnecting" hidden>Stop</button>
       </div>
       <button class="conn-pill conn-connected js-conn-connected js-dropdown-toggle" aria-expanded="false" hidden>
         <span class="dot dot-ok pulse"></span>

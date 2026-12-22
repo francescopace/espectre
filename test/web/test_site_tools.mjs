@@ -1747,6 +1747,87 @@ describe('Direct connection lifecycle', () => {
         });
     }
 
+    it('reconnects to a device that needs most of a minute to come back', async () => {
+        const f = discovery();
+        await f.connect();
+        const start = f.context.Date.now();
+        f.state.offline = true;
+        f.state.stream.close();
+        while (f.context.Date.now() - start < 30000) await f.nextTimer();
+        assert.equal(f.conn.status, 'connecting');
+        f.state.offline = false;
+        await f.nextTimer();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.conn.status, 'connected');
+        assert.equal(f.run('directReconnectAttempt'), 0);
+        assert.equal(f.events.some(event => event.name === 'tool_disconnect'), false);
+    });
+
+    it('retries at once when the network or page returns, with one attempt in flight', async () => {
+        const f = discovery();
+        await f.connect();
+        const settle = () => new Promise(resolve => setImmediate(resolve));
+        const fetchDevice = f.context.fetch;
+        let answer, attempts = 0;
+        f.context.fetch = (url, options) => {
+            if (!url.endsWith('/events')) return fetchDevice(url, options);
+            attempts++;
+            return new Promise((resolve, reject) => {
+                answer = online => online ? resolve(fetchDevice(url, options)) : reject(new Error('Offline'));
+            });
+        };
+        f.context.retryDirectReconnect();
+        assert.equal(attempts, 0);
+        f.state.stream.close();
+        await settle();
+        assert.equal(f.conn.status, 'connecting');
+        const now = f.context.Date.now();
+        for (let i = 0; i < 3; i++) {
+            f.context.retryDirectReconnect();
+            await settle();
+        }
+        assert.equal(attempts, 1);
+        answer(false);
+        await settle();
+        // The failed attempt schedules one retry, starting from the shortest delay.
+        assert.deepEqual([...f.timers.values()].map(timer => timer.at - now), [f.run('DIRECT_RECONNECT_DELAYS_MS[0]')]);
+        f.context.retryDirectReconnect();
+        await settle();
+        assert.equal(attempts, 2);
+        answer(true);
+        await settle();
+        await settle();
+        assert.equal(f.conn.status, 'connected');
+        assert.equal(f.context.Date.now(), now);
+        f.context.retryDirectReconnect();
+        f.state.stream.close();
+        await settle();
+        f.context.disconnect();
+        f.context.retryDirectReconnect();
+        await settle();
+        assert.equal(attempts, 2);
+        assert.equal(f.timers.size, 0);
+        assert.equal(f.conn.status, 'disconnected');
+    });
+
+    it('does not resurrect a session stopped during a reconnect attempt', async () => {
+        const f = discovery();
+        await f.connect();
+        const fetchDevice = f.context.fetch;
+        const pending = Promise.withResolvers();
+        f.context.fetch = (url, options) => url.endsWith('/events')
+            ? pending.promise.then(() => fetchDevice(url, options)) : fetchDevice(url, options);
+        f.state.stream.close();
+        await f.nextTimer();
+        f.context.disconnect();
+        pending.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.conn.status, 'disconnected');
+        assert.equal(f.run('directClient'), null);
+        assert.equal(f.events.at(-1).reason, 'user');
+        assert.equal(f.timers.size, 0);
+    });
+
     it('abandons a connection when the initial resource refresh fails and lets the user retry', async () => {
         const f = discovery();
         const fetchDevice = f.context.fetch;
@@ -1783,7 +1864,7 @@ describe('Direct connection lifecycle', () => {
         for (const name of [
             'conn-disconnected', 'conn-connecting', 'conn-connected', 'dropdown', 'dropdown-toggle', 'demo-tag',
             'transport-tag', 'needs-conn', 'has-conn', 'needs-live', 'has-live', 'live-energy', 'configure-onboarding',
-            'configure-workspace', 'monitor-onboarding', 'monitor-workspace', 'connectivity-setup', 'device-edit-connectivity',
+            'configure-workspace', 'stop-reconnect', 'monitor-onboarding', 'monitor-workspace', 'connectivity-setup', 'device-edit-connectivity',
             'device-name', 'connection-device-name', 'device-banner-sub', 'configure-device-banner-sub', 'menu-frontend',
             'menu-chip', 'menu-device-id', 'menu-firmware', 'menu-frontend-row', 'menu-device-id-label', 'menu-firmware-label',
             'usb-port-note', 'disconnect', 'direct-chip', 'flash-chip', 'flash-requirement', 'configure-name-unavailable',
@@ -1830,6 +1911,12 @@ describe('Direct connection lifecycle', () => {
         setClient(client);
         context.setStatus('connecting');
         assert.equal(element('conn-connecting').hidden, false);
+        // An automatic reconnection can be stopped. A first connection has no session to keep.
+        assert.equal(element('stop-reconnect').hidden, false);
+        conn.mode = null;
+        context.renderConnection();
+        assert.equal(element('stop-reconnect').hidden, true);
+        conn.mode = 'direct';
         assert.equal(element('connect-direct').attributes.get('aria-disabled'), 'true');
         client.connected = true;
         run('dropdownOpen = true');

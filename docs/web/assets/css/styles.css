@@ -359,6 +359,15 @@ button:disabled { cursor: not-allowed; }
 button.conn-pill { cursor: pointer; }
 button.conn-pill:hover { border-color: var(--accent-line); }
 .conn-connecting { border-color: var(--accent-line); background: var(--accent-soft); }
+.conn-stop {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .conn-connected { gap: 9px; padding: 7px 12px 7px 14px; }
 .mini-meter {
   width: 44px; height: 4px;

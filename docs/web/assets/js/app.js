@@ -845,6 +845,10 @@
                 void runConnectionAction(() => discoverLocalPeers(discoveryButton));
                 return;
             }
+            if (event.target.closest('.js-stop-reconnect')) {
+                void runConnectionAction(() => disconnect());
+                return;
+            }
             const discoveredDevice = event.target.closest('.direct-discovery-device');
             if (discoveredDevice?.dataset.endpoint) {
                 const input = discoveredDevice.closest('.device-connect-card')
@@ -946,8 +950,12 @@
             });
         }
     });
+    window.addEventListener('online', () => {
+        if (deviceToolsReady) retryDirectReconnect();
+    });
     document.addEventListener('visibilitychange', () => {
         if (!deviceToolsReady) return;
+        if (!document.hidden) retryDirectReconnect();
         syncDiagnosticsPolling();
         if (document.hidden) {
             cancelWifiScan();

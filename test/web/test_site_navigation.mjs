@@ -1679,6 +1679,7 @@ describe('website application lifecycle', () => {
         const record = key => arg => actions.push([key, arg]);
         Object.assign(context, {
             deviceToolsReady: false, syncDiagnosticsPolling: record('poll'), cancelWifiScan: record('wifi'),
+            retryDirectReconnect: record('retry'),
             cancelRawTrafficDiscovery: ({ keepManual }) => actions.push(['raw', keepManual]),
             teardownConnection: record('disconnect'),
         });
@@ -1688,15 +1689,19 @@ describe('website application lifecycle', () => {
         });
         const exit = persisted => window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
         const visibility = () => document.dispatchEvent(new Event('visibilitychange'));
+        const online = () => window.dispatchEvent(new Event('online'));
         visibility();
+        online();
         exit(false);
         context.deviceToolsReady = true;
         exit(true);
         assert.deepEqual(actions, []);
+        online();
         visibility();
         document.hidden = true;
         visibility();
-        assert.deepEqual(actions, [['poll', undefined], ['poll', undefined], ['wifi', undefined], ['raw', true]]);
+        assert.deepEqual(actions, [['retry', undefined], ['retry', undefined], ['poll', undefined],
+            ['poll', undefined], ['wifi', undefined], ['raw', true]]);
         for (const mode of [null, 'direct']) {
             context.conn.mode = mode;
             actions.length = 0;
