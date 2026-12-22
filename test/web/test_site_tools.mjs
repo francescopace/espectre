@@ -1857,6 +1857,81 @@ describe('Direct connection lifecycle', () => {
         }
     });
 
+    it('resumes Auto-tune through the real reconnection after a device reboot', async () => {
+        const f = discovery();
+        const nodes = new Map();
+        const storage = new Map();
+        const original = { detector: 'lightweight', threshold: 0.62,
+            traffic_generator_mode: 'ping', csi_sample_spacing: 'half_slot' };
+        const sensing = { enabled: true, mode: 'sensing', calibrating: false, ready: true, csi_target_pps: 100,
+            calibration_id: 6, calibration_reason: 'manual', calibration_result: 'success', ...original };
+        let bootedAt = -3600000, samples = 0, backAt = 0;
+        const fetchDevice = f.context.fetch;
+        const { now } = f.context.Date;
+        const reply = data => ({ ok: true, text: async () => JSON.stringify(data) });
+        f.state.sensing = sensing;
+        Object.assign(f.context, {
+            $: selector => {
+                if (!nodes.has(selector)) nodes.set(selector, control({ dataset: {}, removeAttribute() {} }));
+                return nodes.get(selector);
+            },
+            syncCalibrationDialog() {}, stopDiagnosticsPolling() {}, syncDiagnosticsPolling() {},
+            localStorage: { getItem: k => storage.get(k) || null, setItem: (k, v) => storage.set(k, v),
+                removeItem: k => storage.delete(k) },
+            async fetch(url, options) {
+                f.state.offline = now() < backAt;
+                if (f.state.offline) throw new Error('Offline');
+                const resource = new URL(url).pathname.split('/').at(-1);
+                if (resource === 'capabilities') {
+                    return reply({ protocol_version: '1.0', events: [], resources: ['diagnostics'],
+                        features: { csi_sample_spacing: true }, operations: [{ name: 'update_sensing' }] });
+                }
+                if (resource === 'health') return reply({ uptime_s: Math.floor((now() - bootedAt) / 1000) });
+                if (resource === 'diagnostics') {
+                    if (!new URL(url).search) return reply({ fields: [{ name: 'csi_occupancy' }] });
+                    if (++samples === 40) {
+                        // The device keeps its settings, but the cycle counter restarts.
+                        bootedAt = now();
+                        backAt = now() + 20000;
+                        sensing.calibration_id = 0;
+                        f.state.stream.close();
+                    }
+                    return reply({ timestamp_ms: now(), csi_occupancy: sensing.traffic_generator_mode === 'dns' ? 0.95 : 0.7 });
+                }
+                if (resource === 'sensing' && options.method === 'PATCH') {
+                    const data = JSON.parse(options.body);
+                    if (data.detector === 'high_accuracy') sensing.threshold = 0.5;
+                    if (data.detector === 'lightweight') {
+                        Object.assign(sensing, { calibration_id: sensing.calibration_id + 1,
+                            calibration_reason: 'settings_change' });
+                    }
+                    Object.assign(sensing, data);
+                }
+                return fetchDevice(url, options);
+            },
+        });
+        await f.connect();
+        let run;
+        const finished = f.run('occupancyComparison').start('compare').then(result => { run = result; });
+        for (let i = 0; !run && i < 3000; i++) {
+            // Without heartbeats the client would treat the stream as stalled.
+            if (f.run('directClient').connected && now() >= backAt) {
+                f.state.stream.enqueue(new TextEncoder().encode(': heartbeat\n\n'));
+            }
+            await f.nextTimer();
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        await finished;
+        assert.equal(run.resumes, 1);
+        assert.equal(run.complete, true);
+        assert.equal(run.winner.traffic_generator_mode, 'dns');
+        assert.equal(run.steps.recover, 'done');
+        assert.ok(run.rows.every(row => row.samples >= 29));
+        for (const [field, value] of Object.entries(original)) assert.equal(sensing[field], value);
+        assert.equal(storage.size, 0);
+        assert.equal(f.conn.status, 'connected');
+    });
+
     it('abandons a connection when the initial resource refresh fails and lets the user retry', async () => {
         const f = discovery();
         const fetchDevice = f.context.fetch;
@@ -7441,6 +7516,7 @@ describe('High Accuracy occupancy comparison', () => {
         const state = { enabled: true, mode: 'sensing', calibrating: false, ready: true, detector: 'lightweight',
             threshold: 0.62, traffic_generator_mode: 'ping', csi_sample_spacing: 'half_slot', csi_target_pps: 100, ...initial };
         const before = { ...state };
+        const device = { bootedAt: -3600000 };
         const client = {
             connected: true, compatible: true,
             capabilities: { features: { csi_sample_spacing: true }, operations: [{ name: 'update_sensing' }],
@@ -7453,6 +7529,7 @@ describe('High Accuracy occupancy comparison', () => {
                     return { accepted: true };
                 }
                 if (resource === 'sensing') return { ...state };
+                if (resource === 'health') return { uptime_s: Math.floor((now - device.bootedAt) / 1000) };
                 if (!data.fields) return { fields: [{ name: 'csi_occupancy' }] };
                 assert.equal(state.detector, 'high_accuracy');
                 const occupancy = onSample ? onSample(state, context) :
@@ -7462,7 +7539,7 @@ describe('High Accuracy occupancy comparison', () => {
         };
         const session = { sensing: {} };
         const context = vm.createContext({
-            directClient: client, conn: { deviceId: 'device-A', chip, mode: 'direct' },
+            directClient: client, conn: { deviceId: 'device-A', chip, mode: 'direct', status: 'connected' },
             track: (name, params) => events.push([name, { ...params }]),
             errorType: error => error.code || error.name,
             calibrationActive: () => false,
@@ -7494,8 +7571,220 @@ describe('High Accuracy occupancy comparison', () => {
         runSiteScript('docs/web/assets/js/occupancy-comparison.js', context);
         const api = vm.runInContext('occupancyComparison', context);
         api.init();
-        return { client, api, writes, storage, before, state, elements, context, events };
+        return { client, api, writes, storage, before, state, elements, context, events, device };
     }
+
+    // Lose the connection for a while, then come back as a new session of the same client.
+    function outage(f, { seconds = 10, back = () => {}, during = () => {} } = {}) {
+        const { context, client } = f;
+        const start = context.Date.now();
+        const schedule = context.setTimeout;
+        Object.assign(client, { connected: false, compatible: false });
+        context.conn.status = 'connecting';
+        context.setTimeout = (fn, ms) => schedule(() => {
+            if (!client.connected) {
+                during();
+                if (context.Date.now() - start >= seconds * 1000 && context.directClient) {
+                    const session = { sensing: {} };
+                    context.directResourceSession = () => session;
+                    context.setTimeout = schedule;
+                    Object.assign(client, { connected: true, compatible: true });
+                    context.conn.status = 'connected';
+                    back();
+                    f.api.sync();
+                }
+            }
+            fn();
+        }, ms);
+        f.api.sync();
+    }
+
+    const isTrial = state => state.traffic_generator_mode === 'dns' && state.csi_sample_spacing === 'distinct';
+
+    for (const [scenario, back] of [
+        ['a short network loss', () => {}],
+        ['a reboot that keeps the trial settings', f => {
+            f.device.bootedAt = f.context.Date.now() - 5000;
+            f.state.calibration_id = 0;
+        }],
+        ['a reboot that loses the trial settings', f => {
+            f.device.bootedAt = f.context.Date.now() - 5000;
+            Object.assign(f.state, f.before, { calibration_id: 1, calibration_reason: 'boot',
+                calibration_result: 'running', calibrating: true, threshold: 0.31 });
+        }],
+    ]) {
+        it('repeats only the interrupted measurement after ' + scenario, async () => {
+            let trial = 0;
+            const f = fixture({ initial: { calibration_id: 6, calibration_reason: 'manual', calibration_result: 'success' },
+                onSample(state) {
+                    if (!isTrial(state)) return 0.72;
+                    if (++trial === 10) outage(f, { back: () => back(f) });
+                    // The partial sample must not reach the score.
+                    return trial <= 10 ? 0.1 : 0.95;
+                } });
+            const request = f.client.request;
+            f.client.request = async (method, resource, data, options) => {
+                const result = await request(method, resource, data, options);
+                if (method === 'patch' && data.detector) {
+                    Object.assign(f.state, { calibrating: false, calibration_result: 'cancelled' });
+                    if (data.detector === 'lightweight') Object.assign(f.state, { calibration_id: f.state.calibration_id + 1,
+                        calibration_reason: 'settings_change', calibration_result: 'success' });
+                }
+                return result;
+            };
+            const run = await f.api.start('compare');
+            assert.equal(run.resumes, 1);
+            assert.equal(run.complete, true);
+            assert.ok(isTrial(run.winner));
+            assert.equal(run.rows.filter(row => isTrial(row) && !row.repeat).length, 1);
+            assert.equal(run.rows.find(row => isTrial(row)).median, 0.95);
+            assert.equal(run.steps.recover, 'done');
+            for (const field of ['detector', 'threshold', 'traffic_generator_mode', 'csi_sample_spacing']) {
+                assert.equal(f.state[field], f.before[field]);
+            }
+            assert.equal(f.storage.size, 0);
+            assert.equal(f.events.at(-1)[1].result, 'success');
+        });
+    }
+
+    for (const [scenario, back] of [
+        ['a new threshold', f => { f.state.threshold = 0.8; }],
+        ['another source', f => { f.state.traffic_generator_mode = 'dns_tcp'; }],
+        ['the original settings without a reboot', f => { Object.assign(f.state, f.before); }],
+        ['a boot calibration but no reboot', f => {
+            Object.assign(f.state, f.before, { calibration_id: 0, calibration_reason: 'boot' });
+        }],
+        ['a detector change that already reverted', f => { f.state.calibration_id = 7; }],
+        ['a new threshold after a reboot', f => {
+            Object.assign(f.state, { threshold: 0.8, calibration_id: 0 });
+            f.device.bootedAt = f.context.Date.now() - 5000;
+        }],
+        ['a manual calibration after a reboot', f => {
+            Object.assign(f.state, f.before, { calibration_id: 2, calibration_reason: 'manual' });
+            f.device.bootedAt = f.context.Date.now() - 5000;
+        }],
+    ]) {
+        it('stops without writing when the device comes back with ' + scenario, async () => {
+            let count, lost = false;
+            const f = fixture({ initial: { calibration_id: 6, calibration_reason: 'manual', calibration_result: 'success' },
+                onSample(state) {
+                    if (isTrial(state) && !lost) {
+                        lost = true;
+                        outage(f, { back() { back(f); count = f.writes.length; } });
+                    }
+                    return 0.72;
+                } });
+            const run = await f.api.start('compare');
+            assert.equal(f.writes.length, count);
+            assert.equal(run.steps.recover, 'pending');
+            assert.equal(f.storage.size, 1);
+            assert.deepEqual(f.events.at(-1), ['autotune_end', { result: 'failure', stage: 'test', error_type: 'settings_changed' }]);
+        });
+    }
+
+    for (const outcome of ['another device', 'a stopped connection', 'no answer']) {
+        it('ends the wait and keeps the checkpoint after ' + outcome, async () => {
+            let count, lostAt;
+            const f = fixture({ onSample() {
+                count = f.writes.length;
+                lostAt = f.context.Date.now();
+                outage(f, { seconds: outcome === 'no answer' ? Infinity : 10, during() {
+                    if (outcome === 'another device') f.context.conn.deviceId = 'device-B';
+                    if (outcome === 'a stopped connection') f.context.directClient = null;
+                } });
+            } });
+            const run = await f.api.start('compare');
+            assert.equal(f.api.busy(), false);
+            assert.equal(f.writes.length, count);
+            assert.equal(run.steps.recover, 'pending');
+            assert.ok(f.storage.has('espectre.occupancy.restore.device-A'));
+            const waited = f.context.Date.now() - lostAt;
+            assert.ok(outcome === 'no answer' ? waited > 60000 && waited < 180000 : waited < 5000);
+        });
+    }
+
+    it('cancels while waiting and restores the original settings once the device returns', async () => {
+        const cancel = () => f.context.$('.js-occ-cancel');
+        const element = name => f.context.$('.js-occ-' + name);
+        let cancelled = 0;
+        const f = fixture({ onSample() {
+            outage(f, { during() {
+                // The run notices the loss at its next sample.
+                if (cancelled || !element('status').textContent.startsWith('Connection lost')) return;
+                cancelled++;
+                assert.equal(element('panel').hidden, false);
+                assert.equal(element('start').disabled, false);
+                assert.equal(cancel().hidden, false);
+                assert.equal(f.context.$('.live-sensing-controls').inert, true);
+                cancel().click();
+            } });
+        } });
+        const run = await f.api.start('compare');
+        assert.equal(cancelled, 1);
+        assert.equal(run.rows.length, 0);
+        assert.equal(run.steps.recover, 'done');
+        assert.deepEqual(f.state, f.before);
+        assert.equal(f.storage.size, 0);
+        assert.deepEqual(f.events.at(-1), ['autotune_end', { result: 'cancelled' }]);
+    });
+
+    it('keeps the dialog and its progress when the device returns before the run notices', async () => {
+        let lost = false;
+        const f = fixture({ onSample(state) {
+            if (!lost && isTrial(state)) {
+                lost = true;
+                outage(f, { seconds: 0 });
+            }
+            assert.equal(f.context.$('.js-occ-dialog').open, true);
+            return isTrial(state) ? 0.95 : 0.72;
+        } });
+        f.context.$('.js-occ-dialog').showModal();
+        const run = await f.api.start('compare');
+        assert.equal(run.resumes, 1);
+        assert.equal(run.complete, true);
+        assert.equal(f.context.$('.js-occ-dialog').open, true);
+        assert.equal(f.context.$('.js-occ-status').textContent, run.status);
+        assert.equal(f.context.$('.js-occ-apply').hidden, false);
+    });
+
+    it('gives up after repeated connection losses', async () => {
+        let losses = 0;
+        const f = fixture({ onSample() { losses++; outage(f); } });
+        const run = await f.api.start('compare');
+        assert.equal(losses, run.resumes + 1);
+        assert.equal(run.rows.length, 0);
+        assert.equal(run.steps.recover, 'pending');
+        assert.equal(f.storage.size, 1);
+    });
+
+    it('does not resume a measurement that saw a conflict before the connection dropped', async () => {
+        const f = fixture({ onSample() {
+            f.context.directResourceSession().sensing.onSnapshot({ ...f.state, threshold: 0.8 }, { event: true });
+            outage(f);
+        } });
+        const run = await f.api.start('compare');
+        assert.equal(run.resumes, 0);
+        assert.equal(run.steps.recover, 'pending');
+        assert.equal(f.storage.size, 1);
+    });
+
+    it('asks before closing the page only while a run is active', async () => {
+        const listeners = new Set();
+        const f = fixture({ onSample() {
+            assert.equal(listeners.size, 1);
+            const event = new Event('beforeunload', { cancelable: true });
+            for (const listener of listeners) listener(event);
+            assert.equal(event.defaultPrevented, true);
+            return 0.72;
+        } });
+        f.context.addEventListener = (type, listener) => { if (type === 'beforeunload') listeners.add(listener); };
+        f.context.removeEventListener = (type, listener) => { if (type === 'beforeunload') listeners.delete(listener); };
+        await f.api.start('compare');
+        assert.equal(listeners.size, 0);
+        f.context.calibrationActive = () => true;
+        await f.api.start('compare');
+        assert.equal(listeners.size, 0);
+    });
 
     function connectSensingReader(f) {
         const runtime = loadDeviceHttpRuntime();

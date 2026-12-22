@@ -7,6 +7,9 @@ const occupancyComparison = (() => {
     const spacings = ['half_slot', 'distinct'];
     const sampleMs = 30000;
     const settleMs = 3000;
+    // The connection gives up on its own before this limit.
+    const reconnectWaitMs = 120000;
+    const maxResumes = 3;
     const stepLabels = { waiting: 'Waiting', active: 'In progress', done: 'Done', skipped: 'Skipped', stopped: 'Stopped', pending: 'Needs recovery' };
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const key = id => 'espectre.occupancy.restore.' + id;
@@ -48,6 +51,13 @@ const occupancyComparison = (() => {
         // Reconnecting reuses the client, but opens a new stream and verifies the peer again.
         return verifiedConnection() && directClient === run.client && conn.deviceId === run.id
             && directResourceSession(run.client) === run.session;
+    }
+
+    // A run keeps the dialog, the controls lock, and Cancel while it waits for its
+    // device, and if the new session starts before the run notices the loss.
+    function owns(run) {
+        return same(run) || ((run.waiting || (run === active && verifiedConnection()))
+            && directClient === run.client && conn.deviceId === run.id);
     }
 
     function check(run) {
@@ -330,9 +340,10 @@ const occupancyComparison = (() => {
         const live = connected && !!conn.deviceId;
         const demo = conn.mode === 'demo';
         const pending = live && saved(conn.deviceId);
-        panel.hidden = !demo && (!live || (!pending && !supported(directClient)));
+        const waiting = !!active?.waiting && owns(active);
+        panel.hidden = !demo && !waiting && (!live || (!pending && !supported(directClient)));
         const controls = $('.live-sensing-controls');
-        if (controls) controls.inert = busy && same(active);
+        if (controls) controls.inert = busy && owns(active);
         const dialog = $('.js-occ-dialog');
         const opener = $('.js-occ-start');
         const actions = opener.dataset;
@@ -343,7 +354,7 @@ const occupancyComparison = (() => {
             opener.disabled = true;
             return;
         }
-        if (live && view && !same(view)) {
+        if (live && view && !owns(view)) {
             if (dialog?.open && (!pending || conn.deviceId !== view.id)) dialog.close();
             view = null;
         }
@@ -353,11 +364,11 @@ const occupancyComparison = (() => {
         const calibrating = live && calibrationActive();
         const blocked = !!monitorReportSampling || calibrating;
         const hasResults = current && !current.deferred;
-        opener.textContent = busy && same(active) ? actions.progress : pending ? actions.recovery : hasResults ? actions.results : actions.start;
-        opener.disabled = (busy && !same(active)) || (blocked && !hasResults && !pending);
+        opener.textContent = busy && owns(active) ? actions.progress : pending ? actions.recovery : hasResults ? actions.results : actions.start;
+        opener.disabled = (busy && !owns(active)) || (blocked && !hasResults && !pending);
         $('.js-occ-again').hidden = !live || busy || !!pending || !current;
         $('.js-occ-again').disabled = blocked;
-        $('.js-occ-cancel').hidden = !busy || !same(active) || active.restoring || active.action !== 'compare';
+        $('.js-occ-cancel').hidden = !busy || !owns(active) || active.restoring || active.action !== 'compare';
         $('.js-occ-cancel').disabled = !!active?.cancelled;
         $('.js-occ-restore').hidden = !pending || busy;
         $('.js-occ-apply').hidden = !live || !current?.winner || !!pending || busy;
@@ -366,7 +377,7 @@ const occupancyComparison = (() => {
         let message = current?.status || (pending ? 'A previous comparison needs restoration.' : '');
         if (calibrating) message = pending && !busy ? message + ' ' + calibrationHint : calibrationHint;
         const notice = $('.js-occ-status');
-        if (!live) message = current && saved(current.id) ? notice.dataset.reconnect : notice.dataset.disconnected;
+        if (!live && !current?.waiting) message = current && saved(current.id) ? notice.dataset.reconnect : notice.dataset.disconnected;
         if (notice.textContent !== message) notice.textContent = message;
         $('.js-occ-steps').hidden = !current?.steps;
         for (const [step, state] of Object.entries(current?.steps || {})) {
@@ -488,6 +499,81 @@ const occupancyComparison = (() => {
         return values.length >= 20 ? { ...settings, ...score(values), ready: final.ready } : { ...settings, reason: 'Insufficient fresh samples' };
     }
 
+    function follow(run) {
+        run.session = directResourceSession(run.client);
+        run.sessionStartedAt = Date.now();
+        run.session.sensing.onSnapshot = (state, options) => observeSensing(run, state, options);
+    }
+
+    // Only a lost connection can be resumed. A conflict seen before the loss
+    // still ends the run, even if its error arrived second.
+    async function reconnected(run, error) {
+        if (same(run) || run.cancelled || error.code === 'settings_changed' || run.destinationChanged
+                || run.measurement?.interrupted || run.resumes >= maxResumes) return false;
+        run.resumes += 1;
+        run.measurement = null;
+        run.waiting = true;
+        status(run, 'Connection lost. Waiting for the device to reconnect…');
+        // Closing or replacing the connection clears directClient and ends the wait.
+        const deadline = Date.now() + reconnectWaitMs;
+        while (Date.now() < deadline && directClient === run.client && conn.deviceId === run.id) {
+            if (verifiedConnection() && conn.status === 'connected') {
+                follow(run);
+                run.waiting = false;
+                sync();
+                return true;
+            }
+            await pause(250);
+        }
+        run.waiting = false;
+        return false;
+    }
+
+    async function readHealth(run) {
+        for (let attempt = 0; ; attempt++) {
+            try { return await request(run, 'get', 'health'); }
+            catch (error) { if (!transient(error) || attempt >= 3) throw error; }
+            await pause(1000);
+        }
+    }
+
+    // Accept the settings Auto-tune left, or the original ones if the device
+    // lost them in a reboot. Anything else belongs to another controller.
+    async function resume(run) {
+        const elapsed = Date.now() - run.lostSessionStartedAt;
+        const health = await readHealth(run);
+        // Whole seconds, plus the time to answer, can understate a recent boot.
+        const rebooted = Number.isFinite(health.uptime_s) && health.uptime_s * 1000 + 2000 < elapsed;
+        const state = await confirmedRead(run);
+        const original = { ...run.original };
+        delete original.threshold;
+        const kept = (matches(state, run.verified) || (run.pending && matches(state, run.pending)))
+            && (rebooted || state.calibration_id === run.samplingCycle);
+        const reset = rebooted && state.enabled && state.mode === 'sensing' && matches(state, original)
+            // A boot recalibrates Lightweight. Any other cycle has another cause.
+            && (state.detector === 'lightweight' ? [undefined, 'none', 'boot'].includes(state.calibration_reason)
+                : state.threshold === 0.5);
+        if (!kept && !reset) throw failure('settings_changed', 'Sensing settings changed while the device was offline.');
+        run.pending = null;
+        run.verified = stableSettings(state);
+        // Cycle IDs restart after a boot.
+        run.samplingCycle = state.calibration_id;
+        if (reset) await change(run, { detector: 'high_accuracy' }, state);
+    }
+
+    async function measureThroughReconnects(run, ...measurement) {
+        for (let lost = false; ; lost = true) {
+            try {
+                if (lost) await resume(run);
+                return await measure(run, ...measurement);
+            } catch (error) {
+                const startedAt = run.sessionStartedAt;
+                if (!await reconnected(run, error)) throw error;
+                run.lostSessionStartedAt = startedAt;
+            }
+        }
+    }
+
     async function prepare(run) {
         // Calibration can start while the browser grants the comparison lock.
         if (calibrationActive()) return;
@@ -530,7 +616,7 @@ const occupancyComparison = (() => {
         for (const [index, settings] of pairs.entries()) {
             const phase = index === 0 ? messages.original + ' (1 of ' + pairs.length + ')'
                 : messages.trial + ' ' + (index + 1) + ' of ' + pairs.length;
-            run.rows.push(await measure(run, settings, phase, pairs.length - index - 1));
+            run.rows.push(await measureThroughReconnects(run, settings, phase, pairs.length - index - 1));
             sync();
         }
         run.steps.test = 'done';
@@ -538,8 +624,8 @@ const occupancyComparison = (() => {
         const best = chooseCandidate(run.rows);
         run.steps.confirm = best ? 'active' : 'skipped';
         if (!best) return baseline.samples ? messages.keep : messages.unavailable;
-        const repeatBase = await measure(run, initial, 'Rechecking original settings (1 of 2)', 1);
-        const repeatBest = await measure(run, pair(best), 'Confirming candidate (2 of 2)', 0);
+        const repeatBase = await measureThroughReconnects(run, initial, 'Rechecking original settings (1 of 2)', 1);
+        const repeatBest = await measureThroughReconnects(run, pair(best), 'Confirming candidate (2 of 2)', 0);
         run.steps.confirm = 'done';
         const confirmation = [repeatBase, repeatBest];
         if (best.traffic_generator_mode === 'wifi_raw') {
@@ -579,7 +665,7 @@ const occupancyComparison = (() => {
     async function start(action) {
         if (!verifiedConnection() || !conn.deviceId) return;
         const run = { client: directClient, id: conn.deviceId, session: directResourceSession(directClient),
-            action, rows: [], status: '' };
+            action, rows: [], status: '', resumes: 0 };
         if (globalThis.navigator?.locks) {
             return navigator.locks.request(key(run.id), { ifAvailable: true }, lock => {
                 if (!same(run)) return;
@@ -589,6 +675,12 @@ const occupancyComparison = (() => {
             });
         }
         return execute(run);
+    }
+
+    // Closing the page now could leave trial settings on the device.
+    function warnBeforeClosing(event) {
+        event.preventDefault();
+        event.returnValue = true;
     }
 
     async function execute(run) {
@@ -607,7 +699,8 @@ const occupancyComparison = (() => {
             run.status = action === 'apply' ? messages.applying : messages.restoring;
         }
         active = view = run;
-        run.session.sensing.onSnapshot = (state, options) => observeSensing(run, state, options);
+        follow(run);
+        globalThis.addEventListener?.('beforeunload', warnBeforeClosing);
         stopDiagnosticsPolling();
         sync();
         let state;
@@ -705,6 +798,7 @@ const occupancyComparison = (() => {
                 }
             }
             run.session.sensing.onSnapshot = null;
+            globalThis.removeEventListener?.('beforeunload', warnBeforeClosing);
             active = null;
             sync();
             syncDiagnosticsPolling();
@@ -737,7 +831,9 @@ const occupancyComparison = (() => {
         $('.js-occ-cancel')?.addEventListener('click', () => {
             if (active && !active.restoring) {
                 active.cancelled = true;
-                status(active, 'Cancelling the current measurement…');
+                status(active, active.waiting
+                    ? 'Cancelling. Your original settings will be restored when the device reconnects.'
+                    : 'Cancelling the current measurement…');
             }
         });
         sync();
