@@ -1312,6 +1312,45 @@ describe('Direct connection lifecycle', () => {
         assert.equal(f.requests.at(-1).resource, 'device');
     });
 
+    // The device, sensing, and capabilities resources each own one of the reported values.
+    for (const [name, sensing, detector] of [
+        ['reports', { enabled: true, detector: 'high_accuracy' }, 'high_accuracy'],
+        ['reports without a detector', { enabled: true }, 'unknown'],
+    ]) {
+        it(`${name} one device profile after reading every resource`, async () => {
+            const f = connection();
+            const profiles = [];
+            f.context.track = (event, params) => {
+                if (event === 'device_profile') profiles.push(params);
+                return true;
+            };
+            f.state.device = { ...peer(), firmware: '3.2.3' };
+            delete f.state.device.firmware_version;
+            f.state.sensing = sensing;
+            const fetch = f.context.fetch;
+            f.context.fetch = async (url, options) => {
+                if (options.method === 'GET' && url.endsWith('/sensing')) {
+                    f.sendEvent('device', f.state.device);
+                    await new Promise(resolve => setImmediate(resolve));
+                    assert.ok(f.applied.length > 0);
+                    assert.deepEqual(profiles, []);
+                }
+                return fetch(url, options);
+            };
+            await f.connect();
+            assert.equal(f.conn.status, 'connected');
+            f.sendEvent('device', f.state.device);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.ok(await f.context.refreshDirectDevice());
+            assert.equal(profiles.length, 1);
+            const { firmware_version, protocol_version, chip, frontend } = profiles[0];
+            assert.deepEqual({ firmware_version, protocol_version, detector: profiles[0].detector, chip, frontend }, {
+                firmware_version: '3.2.3', protocol_version: '1.0', detector,
+                chip: peer().chip.toLowerCase(), frontend: peer().frontend
+            });
+        });
+    }
+
     it('allows another connection after the event stream ends during the first handshake', async () => {
         const f = connection();
         f.state.dropHandshake = true;
@@ -1839,7 +1878,7 @@ describe('Direct connection lifecycle', () => {
     });
 
     it('applies capability, Wi-Fi, and MQTT updates without erasing unrelated settings', () => {
-        const { context, add, fields, element, setClient, events } = session();
+        const { context, add, fields, element, setClient } = session();
         setClient({ connected: true });
         const wifi = add('[data-capability]', control({ dataset: { capability: 'supports_wifi_status' } }));
         const unavailable = add('[data-capability-unavailable]', control({ dataset: { capabilityUnavailable: 'supports_wifi_status' } }));
@@ -1860,7 +1899,6 @@ describe('Direct connection lifecycle', () => {
         assert.equal(unavailable.hidden, true);
         assert.equal(any.hidden, false);
         assert.equal(element('mqtt-status').dataset.state, 'disconnected');
-        assert.equal(events.filter(event => event.name === 'device_profile').length, 1);
         context.ingestDirectEvent('wifi', { connected: true, ssid: 'Lab', band: '2g', channel: 6,
             bssid: '11:22:33:44:55:66', pinned_bssid: 'aa:bb:cc:dd:ee:ff' });
         context.ingestDirectEvent('health', { mqtt_connected: true });

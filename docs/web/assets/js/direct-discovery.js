@@ -875,6 +875,7 @@
             ...(diagnostics || {})
         });
         applyDirectConfig({ device: info, runtime: sensing, wifi, mqtt });
+        trackDeviceProfile({ device: info, sensing, capabilities: client.capabilities });
         // The OTA dialog lives in the shared shell. Seed it once, then let live events drive it.
         if (otaStatus && !session.ota) applyOtaStatus(otaStatus);
         return true;

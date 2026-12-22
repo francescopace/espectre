@@ -1175,7 +1175,6 @@
         applyConfigureCapabilities(snapshot);
         const frontend = snapshot.frontend || conn.frontend;
         const chip = snapshot.chip ? String(snapshot.chip).toUpperCase() : conn.chip;
-        const proto = snapshot.proto_version || snapshot.espectre_protocol_version || '';
         const firmware = snapshot.firmware_version || snapshot.firmware || snapshot.version || conn.firmwareVersion;
         const deviceIdentity = formatDeviceIdentityLine(
             frontend,
@@ -1255,23 +1254,24 @@
         evaluateConfigVerification(snapshot);
         setConfigurationStatus('wifi', snapshot.wifi_connected, snapshot.wifi_configured);
         setConfigurationStatus('mqtt', snapshot.mqtt_connected, snapshot.mqtt_configured);
-
-        // Real hardware only: demo values would pollute the adoption report.
-        if (conn.mode === 'direct' && snapshot.frontend && snapshot.chip) {
-            const profile = snapshot.frontend + ':' + snapshot.chip;
-            if (profile !== lastTrackedProfile) {
-                const reported = track('device_profile', {
-                    ...connectionParams(),
-                    frontend: snapshot.frontend.toLowerCase(),
-                    chip: snapshot.chip.toLowerCase(),
-                    detector: String(snapshot.detector || 'unknown').toLowerCase(),
-                    protocol_version: String(proto || 'unknown'),
-                    firmware_version: String(snapshot.firmware_version || snapshot.version || 'unknown')
-                });
-                if (reported) lastTrackedProfile = profile;
-            }
-        }
         renderConnection();
+    }
+
+    // The values come from three resources, so report only after all of them were read.
+    function trackDeviceProfile({ device, sensing, capabilities }) {
+        // Real hardware only: demo values would pollute the adoption report.
+        if (conn.mode !== 'direct' || !device?.frontend || !device.chip) return;
+        const profile = device.frontend + ':' + device.chip;
+        if (profile === lastTrackedProfile) return;
+        const reported = track('device_profile', {
+            ...connectionParams(),
+            frontend: String(device.frontend).toLowerCase(),
+            chip: String(device.chip).toLowerCase(),
+            detector: String(sensing?.detector || 'unknown').toLowerCase(),
+            protocol_version: String(capabilities?.protocol_version || 'unknown'),
+            firmware_version: String(device.firmware || device.firmware_version || device.version || 'unknown')
+        });
+        if (reported) lastTrackedProfile = profile;
     }
 
     /* ----------------------------------------------------------- demo mode */
