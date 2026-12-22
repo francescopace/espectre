@@ -9,7 +9,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { read, routeManifest, runSiteScript } from './fixtures/site_test_helpers.mjs';
+import { read, routeManifest, runAppShell, runSiteScript } from './fixtures/site_test_helpers.mjs';
 
 const testExports = `
 globalThis.__analyticsTest = {
@@ -265,6 +265,30 @@ describe('analytics privacy boundary', () => {
             assert.equal(api.sanitizeAnalyticsEvent('tool_connection', { transport }).transport, transport);
         }
         assert.equal(api.sanitizeAnalyticsEvent('tool_connection', { transport: '192.168.1.1' }).transport, 'unknown');
+    });
+
+    it('names browser, Improv, and device errors without sending free text', () => {
+        const { api } = analyticsContext();
+        const errorType = vm.runInContext('errorType', runAppShell());
+        const reported = error => api.sanitizeAnalyticsEvent('tool_load_error', { error_type: errorType(error) }).error_type;
+        // These exceptions carry a numeric legacy code, or zero.
+        for (const name of ['NetworkError', 'InvalidStateError', 'NotFoundError', 'SecurityError',
+            'AbortError', 'DataError', 'OperationError', 'NotReadableError', 'UnknownError']) {
+            assert.equal(reported(new DOMException('private', name)), name);
+        }
+        for (const [rejection, expected] of [
+            ['INVALID_RPC_PACKET', 'improv_invalid_rpc_packet'], ['UNKNOWN_RPC_COMMAND', 'improv_unknown_rpc_command'],
+            ['UNABLE_TO_CONNECT', 'improv_unable_to_connect'], ['BAD_HOSTNAME', 'improv_bad_hostname'],
+            ['TIMEOUT', 'improv_timeout'], ['UNKNOWN_ERROR', 'improv_unknown_error'],
+            ['UNKNOWN_ERROR (9)', 'improv_unknown_error'], ['private network', 'Error'], ['toString', 'Error'],
+        ]) assert.equal(reported(rejection), expected);
+        for (const [error, expected] of [
+            [Object.assign(new Error('private'), { code: 'timeout' }), 'timeout'],
+            [Object.assign(new Error('private'), { code: 'timeout', status: 503 }), 'http_503'],
+            [Object.assign(new Error('private'), { name: 'MatterCodeTimeoutError' }), 'MatterCodeTimeoutError'],
+            [Object.assign(new Error('private'), { code: 'private network' }), 'unknown'],
+            [new TypeError('private'), 'TypeError'], [undefined, 'Error'], [null, 'Error'],
+        ]) assert.equal(reported(error), expected);
     });
 
     it('requires a valid Lightweight threshold and keeps it out of settings events', () => {

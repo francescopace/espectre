@@ -24,8 +24,27 @@
 
     // analytics.js is optional: the app must work with it blocked or absent.
     const track = (name, params) => window.trackEvent ? window.trackEvent(name, params) : false;
-    const errorType = (error) => Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599
-        ? `http_${error.status}` : (error && (error.code || error.name)) || 'Error';
+    // Improv rejects with bare protocol strings instead of Error objects.
+    const IMPROV_ERROR_TYPES = Object.freeze({
+        INVALID_RPC_PACKET: 'improv_invalid_rpc_packet',
+        UNKNOWN_RPC_COMMAND: 'improv_unknown_rpc_command',
+        UNABLE_TO_CONNECT: 'improv_unable_to_connect',
+        BAD_HOSTNAME: 'improv_bad_hostname',
+        TIMEOUT: 'improv_timeout',
+        UNKNOWN_ERROR: 'improv_unknown_error'
+    });
+    const errorType = (error) => {
+        if (Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599) {
+            return `http_${error.status}`;
+        }
+        if (typeof error === 'string') {
+            const name = error.replace(/ \(\d+\)$/, '');
+            return Object.hasOwn(IMPROV_ERROR_TYPES, name) ? IMPROV_ERROR_TYPES[name] : 'Error';
+        }
+        // DOMException.code is a legacy number. Only its name identifies the cause.
+        const code = typeof error?.code === 'string' ? error.code : '';
+        return code || error?.name || 'Error';
+    };
     const toolNameForRoute = (routeName) => routeRegistry.groupOf(routeName) === 'tools'
         ? (routeRegistry.get(routeName)?.analyticsName || routeName)
         : 'monitor';
