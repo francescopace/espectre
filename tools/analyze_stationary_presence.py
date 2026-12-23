@@ -35,6 +35,7 @@ it is context for the paired result, never a gate.
 
 Usage:
     python tools/analyze_stationary_presence.py
+    python tools/analyze_stationary_presence.py --daytime-c5
     python tools/analyze_stationary_presence.py --include-excluded
     python tools/analyze_stationary_presence.py --catalog --json out.json
 
@@ -94,8 +95,38 @@ class CaptureWindows:
     breaths_per_min: np.ndarray
 
 
+def study_catalog(daytime_c5: bool):
+    """Keep the original motion pairs separate from the independent C5 trials."""
+    if not daytime_c5:
+        return load_dataset_info()
+    from tools.lib.presence_dataset import PresenceDataset
+
+    files = {"empty": [], "static_presence": []}
+    for entry in PresenceDataset().recordings({"session-01"}, "C5"):
+        files[entry["label"]].append(entry)
+    return {"files": files, "daytime_c5": True}
+
+
+def capture_path(label, entry):
+    if "path" in entry and entry["filename"].endswith(".parquet"):
+        return entry["path"]
+    return resolve_entry_path(label, entry)
+
+
 def load_presence_arrays(path: Path, entry: Dict[str, Any]):
     """Allow homogeneous VHT20 only for excluded offline presence experiments."""
+    if path.suffix == ".parquet":
+        from tools.lib.presence_dataset import read_packets
+
+        arrays = read_packets(path)
+        phy = {"ht20": "ht", "vht20": "vht"}[entry["capture_profile"]]
+        if not (
+            np.all(arrays["phy_mode"] == phy)
+            and np.all(arrays["ltf_type"] == f"{phy}-ltf")
+            and np.all(arrays["channel_width"] == "20")
+        ):
+            raise ValueError(f"{path.name} does not match its capture profile")
+        return arrays
     if not excluded_vht20_capture(entry):
         return load_npz_sensing_arrays(path)
     arrays = load_npz_arrays(path)
@@ -192,7 +223,7 @@ def capture_windows(
     hop_s: float,
 ) -> CaptureWindows:
     """Measure every sufficiently occupied window of one capture."""
-    profiles, occupied = binned_amplitude_profiles(resolve_entry_path(label, entry), entry=entry)
+    profiles, occupied = binned_amplitude_profiles(capture_path(label, entry), entry=entry)
     width = int(round(window_s / BIN_S))
     hop = int(round(hop_s / BIN_S))
     starts: List[float] = []
@@ -271,9 +302,18 @@ def same_session_pairs(
     info: Dict[str, Any],
     max_gap_min: float,
     include_excluded: bool,
-) -> List[Tuple[Dict[str, Any], Dict[str, Any], float]]:
-    """Pair each empty capture with its nearest same-device, same-room presence."""
+) -> List[Tuple[Dict[str, Any], Dict[str, Any], Optional[float]]]:
+    """Pair by time when available, or compare all matched daytime C5 trials."""
     files = info.get("files", {})
+    if info.get("daytime_c5"):
+        # The public daytime trials have no host timestamps. Each chip in a
+        # session identifies a single receiver. Never infer gaps from trial IDs.
+        return [
+            (empty, presence, None)
+            for empty in files["empty"]
+            for presence in files["static_presence"]
+            if all(empty[k] == presence[k] for k in ("session_id", "chip", "band", "channel", "capture_profile"))
+        ]
     pairs = []
     for empty in files.get("empty", []):
         candidates = []
@@ -306,8 +346,8 @@ def run_paired(args: argparse.Namespace, info: Dict[str, Any]) -> Dict[str, Any]
         rows.append(
             {
                 "chip": empty.chip,
-                "environment": empty_entry.get("environment"),
-                "gap_min": round(gap, 1),
+                "environment": empty_entry.get("environment", empty_entry.get("session_id")),
+                "gap_min": round(gap, 1) if gap is not None else None,
                 "roles": [empty.role, presence.role],
                 "empty": empty.filename,
                 "presence": presence.filename,
@@ -329,11 +369,14 @@ def run_paired(args: argparse.Namespace, info: Dict[str, Any]) -> Dict[str, Any]
         scored = [row for row in rows if row["features"][name]["auc"] is not None]
         if scored:
             row = min(scored, key=lambda item: item["features"][name]["auc"])
+            identity = f"{row['chip']} {row['environment']}"
+            if info.get("daytime_c5"):
+                identity += f" {Path(row['empty']).stem} vs {Path(row['presence']).stem}"
             worst[name] = {
-                "pair": f"{row['chip']} {row['environment']}",
+                "pair": identity,
                 **row["features"][name],
             }
-    return {"mode": "paired", "pairs": rows, "worst_pair": worst}
+    return {"mode": "daytime_c5" if info.get("daytime_c5") else "paired", "pairs": rows, "worst_pair": worst}
 
 
 def run_catalog(args: argparse.Namespace, info: Dict[str, Any]) -> Dict[str, Any]:
@@ -378,8 +421,12 @@ def _fmt(value: Optional[float], digits: int = 2) -> str:
 def print_paired(result: Dict[str, Any]) -> None:
     for row in result["pairs"]:
         flag = "" if "exclude" not in row["roles"] else "  [excluded]"
+        pairing = (
+            f"gap {row['gap_min']} min" if row["gap_min"] is not None
+            else f"{Path(row['empty']).stem} vs {Path(row['presence']).stem}"
+        )
         print(
-            f"\n{row['chip']} {row['environment']}: gap {row['gap_min']} min, "
+            f"\n{row['chip']} {row['environment']}: {pairing}, "
             f"windows {row['windows'][0]}/{row['windows'][1]} "
             f"(independent {row['independent_windows'][0]}/{row['independent_windows'][1]}), "
             f"presence rate {_fmt(row['presence_breaths_per_min_median'], 1)} /min{flag}"
@@ -414,12 +461,17 @@ def main() -> int:
     parser.add_argument("--catalog", action="store_true", help="run the unpaired per-chip context probe")
     parser.add_argument("--window-s", type=float, default=60.0, help="window length in seconds")
     parser.add_argument("--hop-s", type=float, default=10.0, help="window hop in seconds")
-    parser.add_argument("--max-gap-min", type=float, default=60.0, help="largest empty-to-presence gap")
+    parser.add_argument("--max-gap-min", type=float, help="largest empty-to-presence gap (default 60)")
     parser.add_argument("--include-excluded", action="store_true", help="also use excluded dataset roles")
     parser.add_argument("--json", type=Path, help="write the full result as JSON")
+    parser.add_argument("--daytime-c5", action="store_true", help="compare all same-channel daytime C5 trials from Hugging Face")
     args = parser.parse_args()
+    if args.daytime_c5 and (args.catalog or args.include_excluded or args.max_gap_min is not None):
+        parser.error("--daytime-c5 is a separate study without collected-at times or motion roles")
+    if args.max_gap_min is None:
+        args.max_gap_min = 60.0
 
-    info = load_dataset_info()
+    info = study_catalog(args.daytime_c5)
     result = run_catalog(args, info) if args.catalog else run_paired(args, info)
     result["parameters"] = {
         "window_s": args.window_s,
@@ -427,7 +479,7 @@ def main() -> int:
         "bin_s": BIN_S,
         "breath_band_hz": list(BREATH_BAND_HZ),
         "top_components": TOP_COMPONENTS,
-        "include_excluded": args.include_excluded,
+        "include_excluded": args.include_excluded or args.daytime_c5,
     }
     if args.catalog:
         print_catalog(result)

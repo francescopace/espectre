@@ -1,0 +1,83 @@
+name: Presence replay
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/presence.yml'
+      - 'requirements-presence.txt'
+      - 'tools/analyze_presence_motion.py'
+      - 'tools/analyze_presence_phase.py'
+      - 'tools/analyze_stationary_presence.py'
+      - 'tools/lib/**'
+      - 'src/python/micro_espectre/**'
+  push:
+    branches: [main, develop, 'release/**']
+    paths:
+      - '.github/workflows/presence.yml'
+      - 'requirements-presence.txt'
+      - 'tools/analyze_presence_motion.py'
+      - 'tools/analyze_presence_phase.py'
+      - 'tools/analyze_stationary_presence.py'
+      - 'tools/lib/**'
+      - 'src/python/micro_espectre/**'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Replay both receivers and check both frozen C5 cohorts
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: presence-${{ github.ref }}-${{ inputs.full && 'full' || 'smoke' }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HF_HUB_CACHE: ${{ github.workspace }}/.cache/presence
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements-presence.txt
+      - name: Install replay dependencies
+        run: python -m pip install -r requirements-presence.txt
+      - name: Read dataset revision
+        id: dataset
+        run: python -c "from tools.lib.presence_dataset import REVISION; print('revision=' + REVISION)" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned recordings
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/presence
+          key: presence-v1-${{ steps.dataset.outputs.revision }}-${{ inputs.full && 'full' || 'smoke' }}
+      - name: Check C5 daytime and guided walk decisions
+        env:
+          HF_HUB_OFFLINE: ${{ steps.cache.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: python tools/analyze_presence_motion.py --smoke-c5 --output-dir .tmp/presence/smoke
+      - name: Compare daytime C5 amplitudes and phase
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: |
+          python tools/analyze_stationary_presence.py --daytime-c5 --json .tmp/presence/daytime.json
+          python tools/analyze_presence_phase.py --daytime-c5 --output-dir .tmp/presence/phase
+      - name: Replay all sessions and check frozen C5 decisions
+        if: inputs.full
+        env:
+          HF_HUB_OFFLINE: ${{ steps.cache.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: |
+          python tools/analyze_presence_motion.py --offsets --output-dir .tmp/presence/diagnostics
+          python tools/analyze_presence_motion.py --frozen-c5 --output-dir .tmp/presence/reference
+          python tools/analyze_presence_motion.py --frozen-c5 --session-id session-08 --output-dir .tmp/presence/validation
