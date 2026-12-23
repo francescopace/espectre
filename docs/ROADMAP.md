@@ -34,6 +34,7 @@ The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-st
 ### Completed for v3.3.0
 
 - [x] Publish the [C5 and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
+- [x] Preserve [B/BOTH with Clocked](../tools/README.md#clocked-c5-replay) as a Python research comparator. Check the original empty-room decisions in CI and the occupied night in the full replay.
 - [x] Run the [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) alongside both motion profiles at any supported CSI target rate, even without connected clients. Show presence separately in the web monitor over Direct.
 - [x] Replay the amplitude shares and spectral check on the [C5 recordings](FEATURES.md#stationary-presence-without-an-empty-room-reference). Verify that the two motion profiles supply identical shares and that C++ and Python agree on presence decisions and both spectral peaks.
 - [x] Add an [adaptive check for weak signals](ALGORITHMS.md#experimental-stationary-presence) to the SDK and Native C5 trial. Reuse the initial 30-second window and preserve positive decisions from the primary check.
@@ -62,6 +63,7 @@ ESPectre will estimate whether a room is occupied as someone enters, sits still,
 
 ### Room occupancy and sensor fusion
 
+- [ ] Test [room specificity](review/2026-12-22-presence-cross-review.md#next-study-and-decision-rules) in 18 prospective RSP1 trials. Resolve the 115 s false occupancy during activity downstairs and measure release after a confirmed exit before considering a firmware port.
 - [ ] Combine motion and stationary presence over time to estimate room occupancy. Expose `occupancy` alongside `motion` and `presence` without changing the meaning of either signal.
 - [ ] Accept optional motion, stationary presence, and occupancy observations in the shared SDK. Account for source availability, age, and sensor delays. Treat multiple outputs from one radar as related observations.
 - [ ] Let the existing ESPHome `espectre` component reference binary sensor IDs from configured radar and PIR components in YAML. Keep hardware drivers in ESPHome and fusion logic in the SDK.

@@ -48,7 +48,7 @@ For the [Hugging Face replay](#frozen-c5-replay), install `requirements-presence
 | `benchmark_lightweight_candidate_pairs.py` | screen Lightweight features and combinations without threshold coupling |
 | `analyze_stationary_presence.py` | measure threshold-free false and missed presence on same-session empty and still-presence pairs (R0) |
 | `analyze_presence_phase.py` | test relative phase, complex ratios, and adaptive fusion against amplitude controls on HT20 recordings |
-| `analyze_presence_motion.py` | compare periodicity and weak motion, reproduce the [frozen C5 candidate](#frozen-c5-replay), or validate a new session |
+| `analyze_presence_motion.py` | compare periodicity and weak motion, replay the [frozen C5 candidate](#frozen-c5-replay), or check [B/BOTH with Clocked](#clocked-c5-replay) |
 | `test/cpp/support/benchmark_lightweight_iqr_resources.cpp` | compare host C++ RAM and hot-path cost for the normal- and aggregated-IQR Lightweight finalists |
 | `test/cpp/support/benchmark_detector_resources.cpp` | measure current production Lightweight and High Accuracy host memory, packet cost, inference latency, and nominal CPU load |
 | `replay_lightweight_candidates.py` | fit and replay research-only Lightweight candidates end to end |
@@ -335,11 +335,26 @@ Each mode checks the input files, grouping, and pairs of pre-entry and final vot
 
 Set `HF_HUB_CACHE` to choose a cache directory. With a warm cache, set `HF_HUB_OFFLINE=1` to replay without network access. Alternatively, pass `--dataset-dir PATH` to `analyze_presence_motion.py` for an offline copy of the exact published revision. The directory must contain `SHA256SUMS`, `recordings.parquet`, `annotations.parquet`, and the selected files under `captures/`. Missing or changed inputs fail verification. A private NPZ catalog or a different release cannot substitute for these files.
 
-The [Presence replay workflow](../.github/workflows/presence.yml) checks 15 C5 recordings (about 10.6 MB) on relevant changes. It also runs the two daytime analyses from that cache. Run the workflow manually with `full` enabled to replay all 453 captures (about 1.07 GB), then check both frozen C5 cohorts. The Actions cache key includes the dataset revision and replay scope. An exact cache hit runs offline. A miss fetches the required files from the Hub. Downloading an Actions cache still transfers data to the runner.
-
 - `manifest.json` records the successful run's parameters, dataset revision, input identities, and decision digest.
 - `windows.csv` includes the reference verdict, motion support, spatial evidence when needed, the vote before entry checks (`prior`), the final vote (`candidate`), and the reason for a veto.
 - `summary.csv` groups decisions by block and continuous run. Each positive update represents 5 s. Review the weakest block for each band. Interpret positive counts against the recorded occupancy notes, especially for `mixed` sessions.
+
+### Clocked C5 replay
+
+Use the [same replay requirements and cache](#frozen-c5-replay) for the [B/BOTH comparator](lib/clocked_presence.py). It runs only in Python. It takes no empty-room calibration, training data, or ground-truth labels as inputs to a decision. The [experiments](../docs/FEATURES.md#clocked-occupancy-comparison) include a known false alarm from activity outside the room.
+
+```bash
+python tools/analyze_presence_motion.py --clocked-c5 --output-dir .tmp/experiments/clocked-controls
+python tools/analyze_presence_motion.py --clocked-c5 --session-id session-08 --output-dir .tmp/experiments/clocked-night
+```
+
+The first command checks the two empty-room controls (`session-04` and `session-05`). The second checks the later occupied night. Use a fresh directory for each run. Select another public C5 session with `--session-id` for a descriptive replay. Only the three sessions above have historical decision hashes. The tool rejects `--offsets` because changing the clock origin changes the experiment.
+
+- `ticks.csv` includes one row per completed 5 s group from the first admitted packet. Read `state` as `on`, `off`, or `unknown`. The separate `baseline` is the stationary detector on the same bin grid and stays blank when unavailable. `valid_bins` counts consecutive half-second bins of history, capped at 110.
+- `summary.csv` counts states and motion by block. A missing group breaks an episode. Partial final groups have no decision. The longest ON run measures reported time, not measured exit latency.
+- `manifest.json` identifies the public revision, input files, and per-session checks. The SHA-256 covers ordered rows of block, tick number, state (1, 0, or −1), motion, and valid bins. A mismatch fails the run before the manifest is written. For sessions without a reference the manifest records `checked: false`.
+
+The [Presence replay workflow](../.github/workflows/presence.yml) checks 19 C5 recordings (about 19 MB) on relevant changes. The daytime tools and the two comparators share the cache. Run the workflow manually with `full` enabled to replay all 453 captures (about 1.07 GB), both frozen C5 cohorts, and the Clocked night. An exact cache hit for the dataset revision and scope runs offline. Restoring an Actions cache still transfers data to the runner.
 
 ## Visual analysis
 
