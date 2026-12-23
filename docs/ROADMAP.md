@@ -40,6 +40,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 ### Completed for v3.3.0
 
+- [x] Publish the [C5 and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
 - [x] Run the [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) alongside both motion profiles at any supported CSI target rate, even without connected clients. Show presence separately in the web monitor over Direct.
 - [x] Replay the amplitude shares and spectral check on the [C5 recordings](FEATURES.md#stationary-presence-without-an-empty-room-reference). Verify that the two motion profiles supply identical shares and that C++ and Python agree on presence decisions and both spectral peaks.
 - [x] Add an [adaptive check for weak signals](ALGORITHMS.md#experimental-stationary-presence) to the SDK and Native C5 trial. Reuse the initial 30-second window and preserve positive decisions from the primary check.

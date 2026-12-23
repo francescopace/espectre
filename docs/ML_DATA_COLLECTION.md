@@ -83,7 +83,7 @@ A good session:
 
 ## Add the catalog fields
 
-Each recording has an entry in `data/dataset_info.json`. The collector fills in the technical details but cannot know the room or how the recording should be used, so add two fields by hand:
+Each motion dataset recording has an entry in `data/dataset_info.json`. See [presence experiments](#presence-experiments) for the separate research dataset. The collector fills in the technical details but cannot know the room or how the recording should be used, so add two fields by hand:
 
 ```json
 {
@@ -100,11 +100,19 @@ Do not add pair fields yourself: the validator creates them.
 
 ### Presence experiments
 
-Save recordings directly under `data/empty/`, `data/static_presence/`, or `data/mixed/` through the collector. Keep a single copy of each recording. Select the files for replay from `data/dataset_info.json` by `session_id` and, for concurrent streams, by `block`. Use `experiment: breathing` and `dataset_role: exclude` for these exploratory breathing sessions.
+Use [espectre-dev/presence](https://huggingface.co/datasets/espectre-dev/presence) for the published C5 and S3 sessions. The [presence tools](../tools/README.md#frozen-c5-replay) fetch Parquet files from a fixed revision. The motion catalog and its training, selection, and holdout sets stay in Git. Its `static_presence` samples are quiet controls for motion detection.
+
+The collector writes NPZ files and local catalog entries. For a new presence study, a separate local checkout can help keep these files apart from the motion corpus. Record one entry per file with `experiment: breathing`, `dataset_role: exclude`, a session ID, and a trial ID. Use `block` for consecutive files on the same link. Start a new block after a band or path change. Preserve the private catalog and captures together under an ignored directory such as `data/untracked/presence-sources/`. Keep the raw files and their entries out of Git. The replay reads the published snapshot independently of the collector.
+
+Before publishing another revision, confirm redistribution rights and participant consent. Replace personal identifiers, source names, free text, and wall-clock timestamps in both tables and embedded metadata. Preserve packet order, both device clocks, and the original signed I/Q bytes. Express host times in microseconds from the first host receipt across all receivers in a session. Leave unavailable times null. Compare packet arrays and detector decisions against the originals before updating the [revision and manifest digest](../tools/lib/presence_dataset.py).
 
 Record confirmed room occupancy, sensor placement, and relevant environmental observations in `description`. Identify uncertain observations explicitly. If someone left during the session but the time is unknown, describe the change at session level and omit counts for segments whose occupancy is uncertain. Keep possible interference sources separate from measured CSI events. A detector alarm alone cannot establish when an appliance was running.
 
+Keep the label tied to the monitored room. If the room is empty while someone walks elsewhere, use `empty` and describe the external motion and its location. For a guided walk followed by a stop, add `external_motion` to each simultaneous recording, for example `{"location": "kitchen", "start_s": 0, "end_s": 120, "timing": "guided"}`. The times are seconds from the common start cue. Keep activity with unknown timing in the session description. Do not assign it to individual windows.
+
 ## Check the dataset
+
+These checks cover the local NPZ catalog. The [presence replay](../tools/README.md#frozen-c5-replay) verifies the released Parquet files separately.
 
 ```bash
 ./espectre collect --info
@@ -148,6 +156,8 @@ You keep ownership of your data and are credited in the dataset documentation. S
 ## Reference
 
 ### Dataset layout
+
+The local collector supports the following layout. The `mixed/` directory is created when needed for research captures.
 
 ```text
 data/

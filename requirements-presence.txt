@@ -1,0 +1,4 @@
+# Standalone host replay on Python 3.14. Keep NumPy aligned with requirements.txt.
+numpy==2.5.5
+pyarrow==27.0.0
+huggingface_hub==2.8.0

@@ -80,7 +80,8 @@ ESPectre publishes the research assets and validation evidence behind its detect
 
 | Asset | What it gives you | Start here |
 |---|---|---|
-| **CSI dataset** | Real recordings for empty rooms, static presence, and motion, with catalog and provenance in [dataset_info.json](data/dataset_info.json) | [Data collection guide](docs/ML_DATA_COLLECTION.md), [Data/](data/) |
+| **Motion dataset** | Real recordings for empty rooms, static presence, and motion, with catalog and provenance in [dataset_info.json](data/dataset_info.json) | [Data collection guide](docs/ML_DATA_COLLECTION.md), [Data/](data/) |
+| **Presence dataset** | 453 ESP32-C5 and ESP32-S3 recordings with occupancy, breathing, and external activity annotations in Parquet | [Hugging Face](https://huggingface.co/datasets/espectre-dev/presence), [local and CI replay](tools/README.md#frozen-c5-replay) |
 | **Model weights** | Trained weights in [C++](src/cpp/core/ml_weights.h) and [Python](tools/lib/ml_weights.py), plus the training, export, and validation workflow | [ML training guide](docs/ML_TRAINING.md) |
 | **Feature analysis** | Features that were tested, promoted, or rejected, including unsuccessful experiments | [Feature analysis](docs/FEATURES.md) |
 | **Reports** | Generated detector metrics and dataset quality checks | [Performance report](docs/performance/README.md), [Dataset quality report](data/auto_generated/DATASET_QUALITY_CHECK.md) |

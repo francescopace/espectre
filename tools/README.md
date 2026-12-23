@@ -24,6 +24,8 @@ Use Python `3.14`. For training and ML analysis, also run `python -m pip install
 
 The tools work with every supported chip. If a chip has no dataset or hardware report yet, that does not mean it is unsupported.
 
+For the [Hugging Face replay](#frozen-c5-replay), install `requirements-presence.txt`.
+
 ## Tool index
 
 | Tool | Use it when you need to |
@@ -46,6 +48,7 @@ The tools work with every supported chip. If a chip has no dataset or hardware r
 | `benchmark_lightweight_candidate_pairs.py` | screen Lightweight features and combinations without threshold coupling |
 | `analyze_stationary_presence.py` | measure threshold-free false and missed presence on same-session empty and still-presence pairs (R0) |
 | `analyze_presence_phase.py` | test relative phase, complex ratios, and adaptive fusion against amplitude controls on HT20 recordings |
+| `analyze_presence_motion.py` | compare periodicity and weak motion, reproduce the [frozen C5 candidate](#frozen-c5-replay), or validate a new session |
 | `test/cpp/support/benchmark_lightweight_iqr_resources.cpp` | compare host C++ RAM and hot-path cost for the normal- and aggregated-IQR Lightweight finalists |
 | `test/cpp/support/benchmark_detector_resources.cpp` | measure current production Lightweight and High Accuracy host memory, packet cost, inference latency, and nominal CPU load |
 | `replay_lightweight_candidates.py` | fit and replay research-only Lightweight candidates end to end |
@@ -277,6 +280,8 @@ The candidate tools answer different questions:
 
 These tools never change production files. Record their conclusions in the [feature analysis](../docs/FEATURES.md), formulas in the [algorithms reference](../docs/ALGORITHMS.md), and use an ADR only for a lasting project decision.
 
+Run `python tools/analyze_presence_motion.py --offsets --output-dir .tmp/experiments/weak-motion` from the repository root for the [external motion experiment](../docs/FEATURES.md#weak-motion-and-breathing-like-periodicity). The tool reads both receivers from the [pinned presence dataset](#frozen-c5-replay). Add `--session-id session-04` to fetch only the guided walk and stop. It writes one row per decision to `windows.csv` and counts per continuous run and phase to `summary.csv`. Use `offset_s == 0` for totals. The optional offsets repeat the guided walk with different start times. Compare those rows separately. A `transition` window includes the stop cue or overlaps both phases.
+
 Run `python tools/analyze_presence_phase.py --output-dir /tmp/espectre-phase` for the HT20 presence experiment. Add `--chip C5` for a single chip. The tool writes per-recording phase quality and input hashes to `captures.csv`, all selections and scores to `windows.csv`, and comparisons to `contrasts.csv`. The output directory should be dedicated to this run. Compare methods on rows where `shared` is true. Each adaptive method chooses frequencies and streams in the preceding block of equal length. Consecutive scores share one block. The `paired` scope uses same-device, same-room captures up to an hour apart. Keep `c5_context` (different sessions), `catalog` (recording medians), and `excluded` (stress checks) separate. See the [phase experiment](../docs/FEATURES.md#relative-phase-for-stationary-presence) for the controls and limitations.
 
 Add `--motion-features` to compare [motion features for stationary presence](../docs/FEATURES.md#motion-features-for-stationary-presence) on the same blocks. A feature's name alone denotes its median across disjoint one-second windows. The `_peak` suffix denotes the power fraction at the frequency selected in the preceding block. For these rows, `band_mean` in `windows.csv` is the current block's mean fraction across all eligible frequencies. The corresponding `_band` rows in `contrasts.csv` show how well that average separates empty and still recordings without selecting a peak. The `r0_energy` control measures amplitude micro-motion. This offline analysis includes previously inspected presence recordings across dataset roles. It does not fit a model.
@@ -296,6 +301,46 @@ python tools/replay_lightweight_candidates.py \
 
 `fit_lightweight_detector.py --apply` and ML export change production. Run the real-data, long-recording, packet-rate, and C++/Python parity gates first.
 
+### Daytime C5 trials
+
+After installing the [replay requirements](#frozen-c5-replay), use the same public daytime recordings for the amplitude and phase studies.
+
+```bash
+python tools/analyze_stationary_presence.py --daytime-c5
+python tools/analyze_presence_phase.py --daytime-c5 --output-dir .tmp/daytime-phase
+```
+
+The 14 independent trials in `session-01` lack absolute timestamps. Compare all empty and occupied trials on the same channel and capture profile. This gives 27 comparisons with shared inputs, so report the weakest pairs and avoid treating the comparisons as independent sessions. The gap is unknown. The phase shuffle uses the Parquet file digest as its seed. Without `--daytime-c5`, both tools retain the local NPZ catalog and the original time-based pairing.
+
+### Frozen C5 replay
+
+The [presence dataset](https://huggingface.co/datasets/espectre-dev/presence) contains 268 C5 and 185 S3 recordings. The [reader](lib/presence_dataset.py) pins the Hub revision, verifies the SHA-256 manifest, and checks both tables and every selected recording. No Hugging Face login is required. The motion training and validation workflows use the separate NPZ catalog in Git.
+
+From the repository root, use Python 3.14 and a fresh output directory for each run. A standalone environment needs only the replay requirements.
+
+```bash
+python -m pip install -r requirements-presence.txt
+python tools/analyze_presence_motion.py --smoke-c5 --output-dir .tmp/experiments/c5-smoke
+python tools/analyze_presence_motion.py --frozen-c5 --output-dir .tmp/experiments/c5-reference
+python tools/analyze_presence_motion.py --frozen-c5 --session-id session-08 --output-dir .tmp/experiments/c5-validation
+```
+
+| Mode | Sessions | C5 files | Expected updates |
+| --- | --- | ---: | ---: |
+| Smoke | Daytime trials and guided walk in `session-01` and `session-04` | 15 | 186 |
+| Reference | `session-01` through `session-07` | 162 | 8,729 |
+| Validation | Later occupied night in `session-08` | 106 | 6,242 |
+
+Each mode checks the input files, grouping, and pairs of pre-entry and final votes for the [frozen occupancy candidate](../docs/FEATURES.md#frozen-c5-occupancy-candidate). The expected decisions come from the original NPZ traces with the public session IDs. The validation command rejects development sessions. It never fits a model or updates the reference.
+
+Set `HF_HUB_CACHE` to choose a cache directory. With a warm cache, set `HF_HUB_OFFLINE=1` to replay without network access. Alternatively, pass `--dataset-dir PATH` to `analyze_presence_motion.py` for an offline copy of the exact published revision. The directory must contain `SHA256SUMS`, `recordings.parquet`, `annotations.parquet`, and the selected files under `captures/`. Missing or changed inputs fail verification. A private NPZ catalog or a different release cannot substitute for these files.
+
+The [Presence replay workflow](../.github/workflows/presence.yml) checks 15 C5 recordings (about 10.6 MB) on relevant changes. It also runs the two daytime analyses from that cache. Run the workflow manually with `full` enabled to replay all 453 captures (about 1.07 GB), then check both frozen C5 cohorts. The Actions cache key includes the dataset revision and replay scope. An exact cache hit runs offline. A miss fetches the required files from the Hub. Downloading an Actions cache still transfers data to the runner.
+
+- `manifest.json` records the successful run's parameters, dataset revision, input identities, and decision digest.
+- `windows.csv` includes the reference verdict, motion support, spatial evidence when needed, the vote before entry checks (`prior`), the final vote (`candidate`), and the reason for a veto.
+- `summary.csv` groups decisions by block and continuous run. Each positive update represents 5 s. Review the weakest block for each band. Interpret positive counts against the recorded occupancy notes, especially for `mixed` sessions.
+
 ## Visual analysis
 
 ```bash
@@ -308,7 +353,7 @@ Plots help understand the signal, but do not prove detector quality; use replay 
 
 ## Cache maintenance
 
-Training and replay tools share a cache under `.cache/npz/` and check automatically that it is still valid.
+Training and NPZ replay tools share a cache under `.cache/npz/` and check automatically that it is still valid. The [Parquet replay](#frozen-c5-replay) uses the Hugging Face cache separately.
 
 - Production features are cached as complete matrices. Research features are cached one column per feature, so a new variant computes only its own column, and reordering or picking a subset rebuilds nothing.
 - Parallel runs wait for each other instead of computing the same entry twice.

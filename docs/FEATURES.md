@@ -119,6 +119,8 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Empty-room calibration for stationary presence](#empty-room-calibration-for-stationary-presence) | Research | Profile distance complements micro-motion energy, but a second empty session can trigger continuous false presence. |
 | [Updating the empty reference and detecting exit](#updating-the-empty-reference-and-detecting-exit) | Research | Keep a fixed reference for now. Rechecking presence after motion reduced post-exit errors on average but hurt the worst three-link configuration. |
 | [Stationary presence without an empty-room reference](#stationary-presence-without-an-empty-room-reference) | Research | Trial two amplitude shares and an adaptive combination of three contrasts on Native C5. Independent empty-room and exit recordings are still needed. |
+| [Weak motion and breathing-like periodicity](#weak-motion-and-breathing-like-periodicity) | Research | A spectral peak or a repeating waveform rejects the guided walk, but requiring periodicity for all occupancy misses too many occupied windows. |
+| [Frozen C5 occupancy candidate](#frozen-c5-occupancy-candidate) | Research | The Python replay retains 7,189 occupied night updates and reduces empty positives from 41 to 18. The next evaluation requires a new session. |
 | [Delay/Doppler or CIR dynamics](#delaydoppler-or-cir-dynamics) | Deferred | Revisit only when the sensing contract can support and validate the map. |
 
 ### `chan_coh_lag_ratio`
@@ -780,7 +782,7 @@ The host replay reused the augmented BUET classifiers, seed, gain normalization,
 
 #### Dual-band C5 presence and bounded reference updates
 
-**Scope.** Two ESP32-C5 boards yielded 14 Wi-Fi Raw captures at 100 packets/s in one session with spontaneous and paced breathing. Host analyses L2-normalized each packet’s amplitudes to cancel common gain. The 38 disjoint 30 s windows include just two from the single occupied 2.4 GHz capture. No post-exit control was available.
+**Scope.** Two ESP32-C5 boards yielded 14 Wi-Fi Raw captures at 100 packets/s in `session-01` of the [ESPectre presence dataset](https://huggingface.co/datasets/espectre-dev/presence/tree/7fe4b5cbd73f8e5cdb7508586bbe76ec3328b0c7). The trials include spontaneous and paced breathing. Each trial starts independently. Host analyses L2-normalized each packet’s amplitudes to cancel common gain. The 38 disjoint 30 s windows include just two from the single occupied 2.4 GHz capture. No post-exit control was available.
 
 **Spectral concentration.** Pool detrended, Hann-windowed power from eight evenly spaced tones at 2 Hz. The largest share of 8–36 cycles/min power in three adjacent bins measures periodicity. At a threshold of 0.5, all seven tone offsets detected 16/16 occupied windows with 0/22 false alarms. Across 65 historical captures, median scores detected only 2–3 of 47 occupied files. The first offset gave 7/216 false windows and worst-pair AUC 0.00.
 
@@ -885,6 +887,58 @@ The same replay produced 40,852 positive half-second samples. The C++ and Python
 We kept the latest waveform and removed the delayed projection and spectrum export. Replaying all 42,453 updates preserved the verdicts, candidate rates, and both waveform samples exactly within each implementation. The median positive Direct payload fell from 533 to 113 bytes. The detector occupied 1,040 bytes in the host build, down from 1,152.
 
 The guided rates are cues without an independent respiration measurement. Two peaks were uncommon with two occupants and also occurred with one occupant. The room was occupied throughout the night. Neither the number of people nor the delay after the last person leaves can be inferred from these data. Test occupied cold starts, long empty controls, interference, room changes, and actual exits on independent hardware before promotion.
+
+#### Weak motion and breathing-like periodicity
+
+The [Python replay](../tools/analyze_presence_motion.py) separates evidence of periodicity from evidence of activity. This comparison used the 241 excluded `breathing` recordings available on 2026-12-22, now `session-01` through `session-07` on Hugging Face. They comprise 162 C5 and 79 S3 recordings. The two occupied nights are `session-06` and `session-07`. The 13,325 nominal decisions use the same 30 seconds of trailing history, five-second stride, and per-packet amplitude ratios as the reference detector. No empty-room reference or fitting is required. The rules are exploratory and were chosen after inspecting the same recordings. There is no independent test room or respiratory trace.
+
+- **Periodicity.** For a reference detection, require over two thirds of the spectral power in 8–36 cycles/minute and either a concentrated peak or repetition. A concentrated peak carries at least 22% of total power and at least 35% together with its two neighbors. Repetition means a normalized inner product of at least 0.30 between the overlapping detrended signals one dominant period apart, rounded to the nearest 0.5 s. Use the same amplitude pair or adaptive projection that produced the decision. On channel 3, peak concentration alone retained 958 occupied night updates and repetition alone retained 911. Their union retained 971.
+- **Keep strong.** Accept periodicity or a score above 8. This preserves strong activity as evidence of occupancy without calling it breathing.
+- **Weak motion candidate.** For a nonperiodic score above 4 and at most 8, compare the energy of successive 0.5 s differences with that of the corresponding alternating-packet noise differences. Require a ratio above 2. The lower score limit is the geometric mean of the detector thresholds. This flag is separate from the reference verdict. A window can also remain unclassified.
+
+| C5 recording | Updates | Reference | Periodic | Keep strong | Weak motion candidate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Walking downstairs, microwave off | 18 | 3 | 0 | 0 | 15 |
+| Standing still downstairs | 18 | 0 | 0 | 0 | 0 |
+| Seated and supine, channels 3 and 48 | 54 | 54 | 49 | 54 | 0 |
+| Empty bedroom at lunch, channel 3 | 409 | 89 | 5 | 76 | 119 |
+| Empty bedroom during appliance trial, channel 3 | 234 | 7 | 0 | 6 | 3 |
+| Occupied night, channel 3 | 1,653 | 1,222 | 971 | 1,183 | 21 |
+| Occupied night, channel 40 | 1,912 | 1,911 | 1,188 | 1,907 | 3 |
+| Occupied night, channel 48 | 4,038 | 4,031 | 2,641 | 4,029 | 9 |
+
+**Controls and limits.** In `session-04`, the bedroom was empty while the operator walked in the kitchen below for 120 s and then stood still for 120 s. The first packet approximates the shared Play cue. Six updates from the stop cue to the first complete still window were scored separately. Across 20 starts spaced 250 ms apart, the weak motion rule flagged 14–18 walking updates and zero still updates. These are overlapping replays of one walk. The simultaneous S3 link to the access point flagged no walking updates. The C5 peer link and S3 link differ in both geometry and radio format.
+
+The score interval alone flagged 17 walking updates and 5/18 earlier empty channel 3 controls. The difference check reduced these to 15 and 2, respectively. Both remaining control flags came from C2. At lunch the operator reported moving, but individual movements and microwave use have no verified timestamps. Counts in empty bedrooms measure the response of the detector to that environment. They cannot establish where motion occurred.
+
+**Decision.** Keep the rules in Python. In the weakest occupied channel 3 block, requiring periodicity reduced 346/711 detections to 288/711 and lengthened the longest miss from 215 to 280 s. Keeping strong activity recovered 332/711 but retained 76 of the 89 lunchtime positives. The paced breathing trial E retained only 3/6 periodic updates. These trade-offs do not support replacing the detector or reporting a respiratory rate for every active window. Multiplying each packet by an independent log-uniform gain from 0.25 to 4 before feature extraction left all candidate decisions unchanged on the seven still trials and two guided kitchen links (seed `20261222`, float64, no clipping).
+
+#### Frozen C5 occupancy candidate
+
+The [frozen Python prototype](../tools/lib/frozen_presence.py) `c5-presence-20261222` estimates occupancy without an empty-room reference. It runs only in the [offline replay](../tools/README.md#frozen-c5-replay). The first decision requires 30 s of usable CSI. Updates follow every 5 s. Preserve continuity between consecutive files on the same link. Restart at device clock discontinuities, gaps of at least one second, and block changes.
+
+**Reproduction.** The development results below use `session-01` through `session-07`. Run the [frozen C5 replay](../tools/README.md#frozen-c5-replay) separately with `--frozen-c5 --session-id session-08` for the later occupied night (106 C5 recordings, 6,242 updates). That night provides no empty-room control. The Parquet export preserves packet values and order. File paths and input hashes changed with the export. The replay checks all 8,729 development and 6,242 validation updates against decision hashes derived from the original NPZ traces with the public session IDs.
+
+The candidate builds on the periodicity and weak motion definitions above. It accepts weak motion with support from at least three periodic decisions in the preceding 24 updates or a High Accuracy movement state overlapping the last 120 s. A score above 16 can support an energy decision above 8 for 60 s. During the first minute the original energy threshold applies. Support histories use the original observations, so accepted weak votes cannot extend themselves.
+
+For spatial evidence, normalize the 56 active amplitudes by the packet L2 norm, average in 500 ms bins, and subtract each tone's mean over the 60 bins. This cancels common packet gain. For unsupported, nonperiodic scores above 16 on 2.4 GHz after the first minute, require either adjacent-tone agreement of at least 0.85 or a maximum bin L2 displacement of at least 0.05. Agreement is the sum of products of adjacent centered amplitudes divided by total centered energy, excluding the gap across DC. A rejected peak cannot refresh the 60 s history. Applying the same spatial test on 5 GHz lost occupied votes.
+
+After the first minute, a new unsupported activation must also pass the entry checks. They use the spatial RMS displacement and the current and preceding 11 decisions' mean peak fraction, recurrence, and step ratio. The spectral checks require sufficient change relative to the alternating-packet noise estimate. A separate check addresses unreliable peaks at the lower band edge. The [parameter values and comparisons](../tools/lib/frozen_presence.py) are fixed. The checks use no future window and cannot interrupt an accepted run of positive votes.
+
+**Development evidence.** The seven sessions contain 162 excluded C5 recordings from one bedroom at 100 target packets/s and 20 MHz. The replay uses the nominal time origin once per continuous run. The two nights were occupied throughout, with unlabelled movements. The controls include movement in the kitchen while the bedroom was empty. These figures measure presence in the bedroom. There was no independent respiratory trace. The rules are deterministic and were selected on this corpus. There was no model fit, augmentation, or random seed for the nominal replay.
+
+| Recording group | Updates | Reference detector | Before entry checks | Frozen candidate |
+| --- | ---: | ---: | ---: | ---: |
+| First night, channel 48 | 4,038 | 4,031 | 4,038 | 4,038 |
+| Second night, channel 40 | 1,912 | 1,911 | 1,911 | 1,911 |
+| Second night, channel 3 | 1,653 | 1,222 | 1,240 | 1,240 |
+| Seated and supine | 54 | 54 | 54 | 54 |
+| Empty bedroom, 2.4 GHz | 703 | 99 | 35 | 18 |
+| Empty bedroom, 5 GHz | 369 | 10 | 6 | 0 |
+
+Empty-room positives fell from 41/1,072 to 18/1,072. Episodes fell from 23 to six, with a longest duration of 35 s. All 13 isolated positive updates disappeared while all 15 isolated night positives remained. The remaining positives comprised 16/409 at lunch on channel 3 and 2/42 during the guided kitchen trial. The weakest occupied block, `c5022g`, retained only 355/711 updates with a longest miss of 215 s. The entry checks did not recover this blind spot.
+
+**Limits and decision.** A first version lost a night update at a 1.375 s start offset. The final change protects weak signals near the noise floor. Three further 2.4 GHz starts at 0.41, 2.71, and 4.76 s lost no previous night positives but left five, seven, and two isolated false positives respectively. These starts reuse the same recordings. Raising the peak-fraction cutoff from 0.10 to 0.11 lost five occupied updates across the sensitivity checks. There were no eligible weak 5 GHz night onsets to validate that branch. Keep this as an experimental candidate. Evaluate subsequent sessions separately with unchanged parameters, including an independently confirmed empty control before drawing conclusions about false alarms.
 
 ### Delay/Doppler or CIR dynamics
 

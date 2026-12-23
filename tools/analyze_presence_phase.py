@@ -29,10 +29,10 @@ from tools.analyze_stationary_presence import (
     MIN_WINDOW_OCCUPANCY,
     admitted_dataset_role,
     dataset_role,
-    load_dataset_info,
+    capture_path,
     load_presence_arrays,
-    resolve_entry_path,
     same_session_pairs,
+    study_catalog,
     window_auc,
     window_features,
 )
@@ -295,7 +295,7 @@ def evaluate_block(block, past, rng, *, motion_features=False):
 
 
 def analyze_capture(label, entry, *, motion_features=False):
-    path = resolve_entry_path(label, entry)
+    path = capture_path(label, entry)
     arrays = load_presence_arrays(path, entry)
     ticks = arrays["device_ticks_us"].astype(np.int64)
     iq = arrays["csi_data"].reshape(len(ticks), 64, 2)[:, HT20_LIVE_BINS].astype(np.float32)
@@ -303,13 +303,13 @@ def analyze_capture(label, entry, *, motion_features=False):
     signals_by_arm, quality = bin_signals(channel, ticks, np.max(np.abs(iq), axis=2) < 127)
     if motion_features:
         traces, occupied = motion_traces(arrays["csi_data"], ticks)
-    identity = dict(filename=path.name, chip=entry["chip"], label=label, role=dataset_role(entry))
+    identity = dict(filename=entry["filename"], chip=entry["chip"], label=label, role=dataset_role(entry))
     quality.update(
         identity,
         channel=int(np.median(arrays["channel"])),
         rssi_dbm=float(np.median(arrays["rssi_dbm"])),
-        environment=entry["environment"],
-        collected_at=entry["collected_at"],
+        environment=entry.get("environment"),
+        collected_at=entry.get("collected_at"),
         sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
     )
     rows = []
@@ -389,6 +389,8 @@ def comparisons(info, records):
 
     for x, y, gap in same_session_pairs(info, 60, include_excluded=True):
         scope = "paired" if admitted_dataset_role(x) and admitted_dataset_role(y) else "excluded"
+        if info.get("daytime_c5"):
+            scope = "daytime_c5"
         yield from contrast(scope, x["chip"], [x], [y], gap)
     for chip in sorted({row["chip"] for row in records}):
         empty, presence = (
@@ -421,9 +423,12 @@ def main():
     parser.add_argument("--chip", help="limit the experiment to one chip, e.g. C5")
     parser.add_argument("--motion-features", action="store_true",
                         help="also measure one-second phase features and their spectral persistence")
+    parser.add_argument("--daytime-c5", action="store_true", help="compare all same-channel daytime C5 trials from Hugging Face")
     args = parser.parse_args()
+    if args.daytime_c5 and args.chip and args.chip.upper() != "C5":
+        parser.error("--daytime-c5 requires C5")
     args.output_dir.mkdir(exist_ok=True, parents=True)
-    info = load_dataset_info()
+    info = study_catalog(args.daytime_c5)
     captures, scores = [], []
     for label in ("empty", "static_presence"):
         if args.chip:
