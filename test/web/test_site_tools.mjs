@@ -10617,6 +10617,44 @@ describe('USB firmware installer', () => {
         assert.equal(flash.attempt, null);
     });
 
+    it('blames the connection only when the catalog request fails on the network', async () => {
+        const network = async () => { throw new TypeError('Failed to fetch'); };
+        const answers = {
+            network,
+            interrupted: async () => ({ ok: true, json: async () => { throw new TypeError('network error'); } }),
+            missing: async () => ({ ok: false, status: 404 }),
+            server: async () => ({ ok: false, status: 503 }),
+            malformed: async () => ({ ok: true, json: async () => JSON.parse('<!doctype html>') }),
+            empty: async () => ({ ok: true, json: async () => null }),
+            invalid: async () => ({ ok: true, json: async () => ({ frontends: [] }) }),
+        };
+        const shown = {}, reported = {};
+        for (const [name, answer] of Object.entries(answers)) {
+            const { runtime, $, flash, notices, events } = installer();
+            runtime.fetch = answer;
+            assert.equal(await runtime.flashRefresh(), false);
+            const [first] = notices.splice(0);
+            $('#flash-channel').value = 'preview';
+            $('#flash-channel').dispatchEvent(new Event('change'));
+            await settle();
+            // Startup and channel changes explain the same failure in the same way.
+            assert.deepEqual(notices, [first]);
+            assert.equal(flash.state, 'error');
+            shown[name] = first;
+            reported[name] = events[0].error_type;
+        }
+        assert.equal(shown.interrupted, shown.network);
+        const unavailable = ['missing', 'server', 'malformed', 'empty', 'invalid'];
+        for (const name of unavailable) {
+            assert.equal(shown[name], shown.missing);
+            assert.notEqual(shown[name], shown.network);
+            assert.doesNotMatch(shown[name], /404|503|connection|network/i);
+        }
+        assert.deepEqual(reported, { network: 'TypeError', interrupted: 'TypeError', missing: 'Error',
+            server: 'Error', malformed: 'SyntaxError', empty: 'FirmwareCatalogFormatError',
+            invalid: 'FirmwareCatalogFormatError' });
+    });
+
     it('rejects invalid and empty catalogs and isolates failed channel changes', async () => {
         const { runtime, $, flash, events } = installer();
         const select = $('#flash-channel');

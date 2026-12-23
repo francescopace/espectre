@@ -328,17 +328,24 @@
         return left - right;
     }
 
+    const flashNetworkErrors = new WeakSet();
+
     async function flashFetchManifest(channel) {
-        const response = await fetch(
-            '/artifacts/firmware/' + channel + '/firmware-manifest-' + channel + '.json',
-            { cache: 'no-store' }
-        );
-        if (!response.ok) {
-            const error = new Error('Unable to load the ' + channel + ' firmware catalog.');
-            error.status = response.status;
+        let response;
+        try {
+            response = await fetch(
+                '/artifacts/firmware/' + channel + '/firmware-manifest-' + channel + '.json',
+                { cache: 'no-store' }
+            );
+            if (response.ok) return await response.json();
+        } catch (error) {
+            // A syntax error means that the server answered with an invalid catalog.
+            if (error?.name !== 'SyntaxError') flashNetworkErrors.add(error);
             throw error;
         }
-        return response.json();
+        const error = new Error('Unable to load the ' + channel + ' firmware catalog.');
+        error.status = response.status;
+        throw error;
     }
 
     async function flashLoadManifest(channel) {
@@ -532,7 +539,9 @@
             console.warn('Firmware catalog could not be loaded:', error);
             flash.channelVersionFailures.add(selectedChannel);
             flashRenderChannelVersions();
-            flashSetState('error', 'Check your connection, then try again.');
+            flashSetState('error', flashNetworkErrors.has(error)
+                ? 'Check your connection, then try again.'
+                : 'The firmware catalog is not available right now. Try again later.');
             flashReportCatalogFailure(selectedChannel, error);
             flashSyncControls();
             return false;
