@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: Replay both receivers and check both frozen C5 cohorts
+        description: Replay both receivers, both frozen C5 cohorts, and the Clocked night
         required: false
         type: boolean
         default: false
@@ -62,11 +62,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .cache/presence
-          key: presence-v1-${{ steps.dataset.outputs.revision }}-${{ inputs.full && 'full' || 'smoke' }}
+          key: presence-v2-${{ steps.dataset.outputs.revision }}-${{ inputs.full && 'full' || 'smoke' }}
       - name: Check C5 daytime and guided walk decisions
         env:
           HF_HUB_OFFLINE: ${{ steps.cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: python tools/analyze_presence_motion.py --smoke-c5 --output-dir .tmp/presence/smoke
+      - name: Check both Clocked empty-room traces including the known false alarm
+        env:
+          HF_HUB_OFFLINE: ${{ steps.cache.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: python tools/analyze_presence_motion.py --clocked-c5 --output-dir .tmp/presence/clocked-controls
       - name: Compare daytime C5 amplitudes and phase
         env:
           HF_HUB_OFFLINE: '1'
@@ -81,3 +85,8 @@ jobs:
           python tools/analyze_presence_motion.py --offsets --output-dir .tmp/presence/diagnostics
           python tools/analyze_presence_motion.py --frozen-c5 --output-dir .tmp/presence/reference
           python tools/analyze_presence_motion.py --frozen-c5 --session-id session-08 --output-dir .tmp/presence/validation
+      - name: Check the Clocked night on both C5 bands
+        if: inputs.full
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: python tools/analyze_presence_motion.py --clocked-c5 --session-id session-08 --output-dir .tmp/presence/clocked-night

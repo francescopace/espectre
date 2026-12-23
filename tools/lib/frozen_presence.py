@@ -70,6 +70,53 @@ def spatial_features(iq, times):
     return agreement, np.sqrt(power.max()), np.sqrt(power.mean())
 
 
+def motion_admissions(rx, iq):
+    """Yield selection, release index, readiness, and motion at evaluation times.
+
+    Both frozen C5 experiments use the same sampler and High Accuracy policy.
+    A final selection without a release can close a CSI bin but cannot emit motion.
+    """
+    sampler = TemporalReplayController(100, 1000)
+    sampler.sampler.set_spacing(SPACING_HALF_SLOT)
+    motion = HighAccuracyDetector(
+        window_size=100,
+        threshold=FROZEN.motion_threshold,
+        enable_lowpass=False,
+        enable_hampel=True,
+        hampel_window=FROZEN.hampel_window,
+        hampel_threshold=FROZEN.hampel_threshold,
+    )
+    motion.set_minimum_valid_samples(minimum_valid_slots(100))
+    policy = RuntimeMotionPolicy(
+        evaluation_interval_ms=FROZEN.motion_interval_ms,
+        motion_on_hits=FROZEN.motion_on_hits,
+        motion_off_hits=FROZEN.motion_off_hits,
+        segmentation_window_size_ms=1000,
+    )
+    for release, stamp in enumerate(rx):
+        item = sampler.admit({"wifi_rx_ts_us": int(stamp)})
+        if item is None:
+            continue
+        if item.reset_required:
+            policy.reset()
+        apply_temporal_admission(motion, item)
+        motion.process_packet(
+            iq[item.packet_index].tobytes(),
+            DEFAULT_SUBCARRIERS,
+            timestamp_us=item.timestamp_us,
+        )
+        ready, moving = False, None
+        if policy.note_evaluation_tick(elapsed_us=item.coverage_us):
+            output = motion.update_state()
+            ready = motion.is_ready()
+            state, _ = policy.apply_state(output["state"], ready=ready)
+            moving = state == MotionState.MOTION
+        yield item, release, ready, moving
+    item = sampler.finish()
+    if item is not None:
+        yield item, None, False, None
+
+
 class PresenceCandidate:
     """Causal decisions from one uninterrupted C5 stream, independent of labels."""
 
@@ -90,52 +137,16 @@ class PresenceCandidate:
 
     def admissions(self, rx):
         """Share packet selection. Time motion by release, CSI by selected packet."""
-        sampler = TemporalReplayController(100, 1000)
-        sampler.sampler.set_spacing(SPACING_HALF_SLOT)
-        motion = HighAccuracyDetector(
-            window_size=100,
-            threshold=FROZEN.motion_threshold,
-            enable_lowpass=False,
-            enable_hampel=True,
-            hampel_window=FROZEN.hampel_window,
-            hampel_threshold=FROZEN.hampel_threshold,
-        )
-        motion.set_minimum_valid_samples(minimum_valid_slots(100))
-        policy = RuntimeMotionPolicy(
-            evaluation_interval_ms=FROZEN.motion_interval_ms,
-            motion_on_hits=FROZEN.motion_on_hits,
-            motion_off_hits=FROZEN.motion_off_hits,
-            segmentation_window_size_ms=1000,
-        )
         active = False
-        for i, stamp in enumerate(rx):
-            item = sampler.admit({"wifi_rx_ts_us": int(stamp)})
-            if item is None:
-                continue
+        for item, release, _, moving in motion_admissions(rx, self.iq[self.first :]):
             index = self.first + item.packet_index
-            if item.reset_required:
-                policy.reset()
+            if release is not None and item.reset_required:
                 self.transitions.append((int(self.times[index]), None))
                 active = False
             self.samples.append(index)
-            apply_temporal_admission(motion, item)
-            motion.process_packet(
-                self.iq[index].tobytes(),
-                DEFAULT_SUBCARRIERS,
-                timestamp_us=item.timestamp_us,
-            )
-            if policy.note_evaluation_tick(elapsed_us=item.coverage_us):
-                state, _ = policy.apply_state(
-                    motion.update_state()["state"], ready=motion.is_ready()
-                )
-                if (state == MotionState.MOTION) != active:
-                    active = not active
-                    self.transitions.append((int(self.times[self.first + i]), active))
-            yield item
-        # The final selected packet can close a CSI window but has no later motion release.
-        item = sampler.finish()
-        if item is not None:
-            self.samples.append(self.first + item.packet_index)
+            if moving is not None and moving != active:
+                active = moving
+                self.transitions.append((int(self.times[self.first + release]), active))
             yield item
 
     def _motion_at(self, end):

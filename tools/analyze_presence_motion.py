@@ -27,7 +27,7 @@ setup_paths()
 
 from micro_espectre.device_utils import prepare_ht20_detector_input
 from tools.lib.presence_dataset import REPO_ID, REVISION, PresenceDataset, read_packets
-from tools.lib.lightweight_detector import LightweightDetector
+from tools.lib.presence_replay import neighborhood_amplitudes, replay_clocked
 from tools.lib.presence_detector import PresenceDetector
 from tools.lib.temporal_replay import iter_temporal_admissions
 
@@ -44,6 +44,13 @@ METHODS = (
 WINDOW_S = PresenceDetector.WINDOW_BINS * PresenceDetector.BIN_US / 1e6
 DEVELOPMENT_SESSIONS = frozenset(f"session-{n:02}" for n in range(1, 8))
 SMOKE_SESSIONS = frozenset({"session-01", "session-04"})
+# Round 5 controls and the later occupied night, from the original C5 traces.
+# Hash ordered [block, tick, state, motion, valid_bins], including startup.
+CLOCKED_TRACES = {
+    "session-04": "ba531898efa74a851854f17704b4a47d65124fa6ab6da9abd8d0b9cc6c0e8171",
+    "session-05": "efe9eee6a413e2d9ce2b25d7969a02ca6c47a2777ee1562fb896b354a4c943ab",
+    "session-08": "fce73c6e4669e0d9b921227421fa088aa798515f16d74975728f19061fb4cfbc",
+}
 # Input identities bind each ordered replay group to the public file and digest.
 # Decision digests come from the original NPZ traces with public session IDs.
 EXPECTED = {
@@ -118,19 +125,7 @@ def packets(entries):
 
 def profiles(iq):
     """Use the same neighborhood plan as Lightweight, then cancel gain per packet."""
-    plan = LightweightDetector()._amplitude_plan
-    z = iq.reshape(-1, 64, 2).astype(float)
-    amp = np.hypot(z[:, :, 0], z[:, :, 1])
-    wide = np.column_stack(
-        [
-            (
-                amp[:, [j // 2 for j in neighbors]].sum(1)
-                + (amp[:, c // 2] if include else 0)
-            )
-            / count
-            for c, neighbors, count, include in plan
-        ]
-    )
+    wide = neighborhood_amplitudes(iq.reshape(-1, 64, 2).astype(float))
     for row in wide.tolist():
         profile = PresenceDetector.amplitude_profile(row)
         if profile is None:
@@ -275,11 +270,7 @@ def _digest(values):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def frozen_inputs(dataset, cohort):
-    """Keep the original cohort fixed even as the catalog grows."""
-    sessions = {"reference": DEVELOPMENT_SESSIONS, "smoke": SMOKE_SESSIONS}.get(
-        cohort, {cohort}
-    )
+def c5_inputs(dataset, sessions):
     groups = list(captures(dataset, sessions, "C5"))
     if not groups:
         raise ValueError("No matching excluded C5 breathing recordings")
@@ -288,8 +279,6 @@ def frozen_inputs(dataset, cohort):
         for key, entries in groups
         for row in entries
     }
-    if cohort in EXPECTED and _digest(files) != EXPECTED[cohort][0]:
-        raise ValueError(f"Frozen {cohort} recordings or grouping changed")
     return groups, files
 
 
@@ -313,7 +302,12 @@ def frozen_report(dataset, directory, cohort):
 
     if directory.exists() and any(directory.iterdir()):
         raise ValueError("Use a new output directory for each frozen replay")
-    groups, files = frozen_inputs(dataset, cohort)
+    sessions = {"reference": DEVELOPMENT_SESSIONS, "smoke": SMOKE_SESSIONS}.get(
+        cohort, {cohort}
+    )
+    groups, files = c5_inputs(dataset, sessions)
+    if cohort in EXPECTED and _digest(files) != EXPECTED[cohort][0]:
+        raise ValueError(f"Frozen {cohort} recordings or grouping changed")
     directory.mkdir(exist_ok=True, parents=True)
     votes = []
     with (
@@ -394,6 +388,103 @@ def frozen_report(dataset, directory, cohort):
     )
 
 
+def clocked_report(dataset, directory, sessions):
+    """Keep empty controls separate from the occupied night and other replays."""
+    if directory.exists() and any(directory.iterdir()):
+        raise ValueError("Use a new output directory for each Clocked replay")
+    groups, files = c5_inputs(dataset, sessions)
+    directory.mkdir(exist_ok=True, parents=True)
+    traces = {session: [] for session in sessions}
+    states = {"on": 1, "off": 0, "unknown": -1}
+    with (
+        (directory / "ticks.csv").open("w", newline="") as out,
+        (directory / "summary.csv").open("w", newline="") as summary,
+    ):
+        writer = None
+        totals = csv.writer(summary)
+        totals.writerow(
+            (
+                "session_id",
+                "block",
+                "channel",
+                "label",
+                "ticks",
+                *states,
+                "motion",
+                "episodes",
+                "longest_on_s",
+            )
+        )
+        for key, entries in groups:
+            session, block, _, channel, label, _, profile = key
+            band = "2g" if channel <= 14 else "5g"
+            if profile != ("ht20" if band == "2g" else "vht20") or any(
+                row["band"] != band for row in entries
+            ):
+                raise ValueError(f"Unexpected C5 radio path for {session} {block}")
+            rows = list(replay_clocked(*packets(entries), band))
+            for row in rows:
+                record = dict(session_id=session, block=block, channel=channel, **row)
+                if writer is None:
+                    writer = csv.DictWriter(out, fieldnames=list(record))
+                    writer.writeheader()
+                writer.writerow(record)
+                traces[session].append(
+                    [
+                        block,
+                        row["tick"],
+                        states[row["state"]],
+                        row["motion"],
+                        row["valid_bins"],
+                    ]
+                )
+            episodes = [
+                sum(1 for _ in run) * 5
+                for state, run in groupby(rows, key=lambda r: r["state"])
+                if state == "on"
+            ]
+            totals.writerow(
+                (
+                    session,
+                    block,
+                    channel,
+                    label,
+                    len(rows),
+                    *(sum(r["state"] == state for r in rows) for state in states),
+                    sum(r["motion"] for r in rows),
+                    len(episodes),
+                    max(episodes, default=0),
+                )
+            )
+            print(key[:2], len(entries), "files", len(rows), "ticks", flush=True)
+
+    checks = {}
+    for session, votes in sorted(traces.items()):
+        if not votes:
+            raise ValueError(f"No complete Clocked ticks in {session}")
+        digest = _digest(votes)
+        expected = CLOCKED_TRACES.get(session)
+        if expected and digest != expected:
+            raise ValueError(
+                f"Decisions differ from the historical Clocked {session} trace"
+            )
+        checks[session] = dict(
+            ticks=len(votes), votes_sha256=digest, checked=bool(expected)
+        )
+        print(
+            session, "historical match" if expected else "no historical check", digest
+        )
+    manifest = dict(
+        comparator="B/BOTH with Clocked",
+        dataset=REPO_ID,
+        revision=REVISION,
+        sessions=checks,
+        inputs_sha256=_digest(files),
+        files=files,
+    )
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -413,6 +504,11 @@ def main():
         action="store_true",
         help="Replay the frozen C5 occupancy candidate.",
     )
+    mode.add_argument(
+        "--clocked-c5",
+        action="store_true",
+        help="Replay B/BOTH with Clocked on the C5 empty controls or a selected session.",
+    )
     parser.add_argument(
         "--session-id",
         help="Select one session. With --frozen-c5, validate outside the reference set.",
@@ -430,6 +526,14 @@ def main():
             parser.error("Use a public session ID such as session-08")
         if args.frozen_c5 and args.session_id in DEVELOPMENT_SESSIONS:
             parser.error("A development session cannot be used for validation")
+    if args.clocked_c5:
+        if args.offsets:
+            parser.error("Use nominal starts for Clocked replay")
+        sessions = (
+            {args.session_id} if args.session_id else {"session-04", "session-05"}
+        )
+        clocked_report(PresenceDataset(args.dataset_dir), args.output_dir, sessions)
+        return
     if args.frozen_c5 or args.smoke_c5:
         if args.offsets:
             parser.error("Use nominal starts for the frozen reference and validation")
