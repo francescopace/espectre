@@ -10,6 +10,7 @@ const occupancyComparison = (() => {
     // The connection gives up on its own before this limit.
     const reconnectWaitMs = 120000;
     const maxResumes = 3;
+    const reconnectMessage = 'Connection lost. Waiting for the device to reconnect…';
     const stepLabels = { waiting: 'Waiting', active: 'In progress', done: 'Done', skipped: 'Skipped', stopped: 'Stopped', pending: 'Needs recovery' };
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const key = id => 'espectre.occupancy.restore.' + id;
@@ -53,10 +54,22 @@ const occupancyComparison = (() => {
             && directResourceSession(run.client) === run.session;
     }
 
-    // A run keeps the dialog, the controls lock, and Cancel while it waits for its
-    // device, and if the new session starts before the run notices the loss.
+    // A measurement can be repeated after a connection loss, unless a conflict
+    // or a cancellation already ended it.
+    function canResume(run) {
+        return !!run.resumable && !run.cancelled && !run.destinationChanged
+            && !run.measurement?.interrupted && run.resumes < maxResumes;
+    }
+
+    // The page sees a connection loss before the run does.
+    function reconnecting(run) {
+        return !!run.waiting || (run === active && conn.status === 'connecting' && canResume(run));
+    }
+
+    // A run keeps the dialog, the controls lock, and Cancel while its device
+    // reconnects, and if the new session starts before the run notices the loss.
     function owns(run) {
-        return same(run) || ((run.waiting || (run === active && verifiedConnection()))
+        return same(run) || ((reconnecting(run) || (run === active && verifiedConnection()))
             && directClient === run.client && conn.deviceId === run.id);
     }
 
@@ -340,7 +353,7 @@ const occupancyComparison = (() => {
         const live = connected && !!conn.deviceId;
         const demo = conn.mode === 'demo';
         const pending = live && saved(conn.deviceId);
-        const waiting = !!active?.waiting && owns(active);
+        const waiting = busy && reconnecting(active) && owns(active);
         panel.hidden = !demo && !waiting && (!live || (!pending && !supported(directClient)));
         const controls = $('.live-sensing-controls');
         if (controls) controls.inert = busy && owns(active);
@@ -377,7 +390,8 @@ const occupancyComparison = (() => {
         let message = current?.status || (pending ? 'A previous comparison needs restoration.' : '');
         if (calibrating) message = pending && !busy ? message + ' ' + calibrationHint : calibrationHint;
         const notice = $('.js-occ-status');
-        if (!live && !current?.waiting) message = current && saved(current.id) ? notice.dataset.reconnect : notice.dataset.disconnected;
+        if (waiting && !active.waiting) message = reconnectMessage;
+        else if (!live && !waiting) message = current && saved(current.id) ? notice.dataset.reconnect : notice.dataset.disconnected;
         if (notice.textContent !== message) notice.textContent = message;
         $('.js-occ-steps').hidden = !current?.steps;
         for (const [step, state] of Object.entries(current?.steps || {})) {
@@ -508,12 +522,11 @@ const occupancyComparison = (() => {
     // Only a lost connection can be resumed. A conflict seen before the loss
     // still ends the run, even if its error arrived second.
     async function reconnected(run, error) {
-        if (same(run) || run.cancelled || error.code === 'settings_changed' || run.destinationChanged
-                || run.measurement?.interrupted || run.resumes >= maxResumes) return false;
+        if (same(run) || error.code === 'settings_changed' || !canResume(run)) return false;
         run.resumes += 1;
         run.measurement = null;
         run.waiting = true;
-        status(run, 'Connection lost. Waiting for the device to reconnect…');
+        status(run, reconnectMessage);
         // Closing or replacing the connection clears directClient and ends the wait.
         const deadline = Date.now() + reconnectWaitMs;
         while (Date.now() < deadline && directClient === run.client && conn.deviceId === run.id) {
@@ -562,15 +575,20 @@ const occupancyComparison = (() => {
     }
 
     async function measureThroughReconnects(run, ...measurement) {
-        for (let lost = false; ; lost = true) {
-            try {
-                if (lost) await resume(run);
-                return await measure(run, ...measurement);
-            } catch (error) {
-                const startedAt = run.sessionStartedAt;
-                if (!await reconnected(run, error)) throw error;
-                run.lostSessionStartedAt = startedAt;
+        run.resumable = true;
+        try {
+            for (let lost = false; ; lost = true) {
+                try {
+                    if (lost) await resume(run);
+                    return await measure(run, ...measurement);
+                } catch (error) {
+                    const startedAt = run.sessionStartedAt;
+                    if (!await reconnected(run, error)) throw error;
+                    run.lostSessionStartedAt = startedAt;
+                }
             }
+        } finally {
+            run.resumable = false;
         }
     }
 

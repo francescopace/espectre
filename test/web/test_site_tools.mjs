@@ -7747,6 +7747,63 @@ describe('High Accuracy occupancy comparison', () => {
         assert.equal(f.context.$('.js-occ-apply').hidden, false);
     });
 
+    // Read the interface as soon as the connection drops, before the next sample fails.
+    function dropped(f) {
+        outage(f);
+        const element = name => f.context.$('.js-occ-' + name);
+        return { status: element('status').textContent, opener: element('start').textContent,
+            cancelHidden: element('cancel').hidden, inert: f.context.$('.live-sensing-controls').inert };
+    }
+
+    it('announces the reconnection as soon as the connection drops', async () => {
+        let first, waiting;
+        const f = fixture({ onSample() {
+            if (first) return 0.72;
+            first = dropped(f);
+            const { setTimeout } = f.context;
+            f.context.setTimeout = (fn, ms) => {
+                if (f.context.conn.status === 'connecting') waiting = f.context.$('.js-occ-status').textContent;
+                return setTimeout(fn, ms);
+            };
+        } });
+        f.context.$('.js-occ-dialog').showModal();
+        const run = await f.api.start('compare');
+        assert.equal(run.resumes, 1);
+        assert.equal(run.complete, true);
+        // The message does not change when the run notices the loss.
+        assert.deepEqual(first, { status: waiting, opener: '<progress>', cancelHidden: false, inert: true });
+        assert.notEqual(f.context.$('.js-occ-status').textContent, waiting);
+    });
+
+    for (const reason of ['cancelled', 'conflict', 'resumes exhausted', 'connection stopped', 'recovery']) {
+        it('asks for a manual recovery when a dropped run cannot resume (' + reason + ')', async () => {
+            let shown;
+            const f = fixture({ onSample() {
+                if (reason === 'recovery') return 0.72;
+                if (reason === 'cancelled') f.context.$('.js-occ-cancel').click();
+                if (reason === 'conflict') {
+                    f.context.directResourceSession().sensing.onSnapshot({ ...f.state, threshold: 0.8 }, { event: true });
+                }
+                if (reason === 'connection stopped') f.context.directClient = null;
+                shown = dropped(f);
+            } });
+            if (reason === 'recovery') {
+                const { request } = f.client;
+                f.client.request = async (method, resource, data, options) => {
+                    // The last write restores the detector.
+                    if (method === 'patch' && data.detector === 'lightweight') shown = dropped(f);
+                    return request(method, resource, data, options);
+                };
+            }
+            f.context.$('.js-occ-dialog').showModal();
+            const run = await f.api.start('compare');
+            assert.equal(shown.status, '<reconnect>');
+            assert.notEqual(shown.opener, '<progress>');
+            assert.equal(shown.inert, false);
+            assert.equal(run.steps.recover, 'pending');
+        });
+    }
+
     it('gives up after repeated connection losses', async () => {
         let losses = 0;
         const f = fixture({ onSample() { losses++; outage(f); } });
