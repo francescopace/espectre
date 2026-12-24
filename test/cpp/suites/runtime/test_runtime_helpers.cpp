@@ -26,9 +26,12 @@
 #include "wifi_csi_interface.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "espectre_log.h"
@@ -775,6 +778,62 @@ void test_runtime_config_motion_hits_limit_defaults_to_twenty_and_can_be_overrid
     TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::MOTION_HITS);
 }
 
+void test_runtime_config_checks_each_numeric_boundary(void) {
+    RuntimeConfig base;
+    base.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+    base.lowpass_enabled = true;
+    base.hampel_enabled = true;
+
+    const auto check = [&](auto field, auto minimum, auto maximum, RuntimeConfigError error) {
+        using Value = decltype(minimum);
+        const auto expect = [&](Value value, RuntimeConfigError expected) {
+            RuntimeConfig config = base;
+            config.*field = value;
+            TEST_ASSERT_TRUE_MESSAGE(validate_runtime_config(config) == expected, runtime_config_error_message(error));
+        };
+        expect(minimum, RuntimeConfigError::NONE);
+        expect(maximum, RuntimeConfigError::NONE);
+        if constexpr (std::is_floating_point_v<Value>) {
+            constexpr auto infinity = std::numeric_limits<Value>::infinity();
+            expect(std::nextafter(minimum, -infinity), error);
+            expect(std::nextafter(minimum, infinity), RuntimeConfigError::NONE);
+            expect(std::nextafter(maximum, -infinity), RuntimeConfigError::NONE);
+            expect(std::nextafter(maximum, infinity), error);
+        } else {
+            expect(minimum - 1U, error);
+            expect(minimum + 1U, RuntimeConfigError::NONE);
+            expect(maximum - 1U, RuntimeConfigError::NONE);
+            // Wider values such as 256 hits can only reach the wire parsers.
+            if (maximum < std::numeric_limits<Value>::max()) expect(maximum + 1U, error);
+        }
+    };
+
+    check(&RuntimeConfig::window_size_ms, RUNTIME_WINDOW_SIZE_MS_MIN, RUNTIME_WINDOW_SIZE_MS_MAX,
+          RuntimeConfigError::SEGMENTATION_WINDOW_SIZE_MS);
+    check(&RuntimeConfig::csi_target_pps, RUNTIME_CSI_TARGET_PPS_MIN, RUNTIME_CSI_TARGET_PPS_MAX,
+          RuntimeConfigError::CSI_TARGET_PPS);
+    check(&RuntimeConfig::evaluation_interval_ms, RUNTIME_EVALUATION_INTERVAL_MS_MIN,
+          RUNTIME_EVALUATION_INTERVAL_MS_MAX, RuntimeConfigError::EVALUATION_INTERVAL_MS);
+    check(&RuntimeConfig::csi_traffic_udp_port, RUNTIME_NETWORK_PORT_MIN, RUNTIME_NETWORK_PORT_MAX,
+          RuntimeConfigError::CSI_TRAFFIC_UDP_PORT);
+    check(&RuntimeConfig::lowpass_cutoff, RUNTIME_LOWPASS_CUTOFF_MIN, RUNTIME_LOWPASS_CUTOFF_MAX,
+          RuntimeConfigError::LOWPASS_CUTOFF);
+    check(&RuntimeConfig::hampel_window, RUNTIME_HAMPEL_WINDOW_MIN, RUNTIME_HAMPEL_WINDOW_MAX,
+          RuntimeConfigError::HAMPEL_WINDOW);
+    check(&RuntimeConfig::hampel_threshold, RUNTIME_HAMPEL_THRESHOLD_MIN, RUNTIME_HAMPEL_THRESHOLD_MAX,
+          RuntimeConfigError::HAMPEL_THRESHOLD);
+    for (auto limit : {RUNTIME_MOTION_HITS_MAX, RUNTIME_MOTION_HITS_EXTENDED_MAX}) {
+        base.motion_hits_max = limit;
+        check(&RuntimeConfig::motion_on_hits, RUNTIME_MOTION_HITS_MIN, limit, RuntimeConfigError::MOTION_HITS);
+        check(&RuntimeConfig::motion_off_hits, RUNTIME_MOTION_HITS_MIN, limit, RuntimeConfigError::MOTION_HITS);
+    }
+    for (auto algorithm : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
+        base.detection_algorithm = algorithm;
+        check(&RuntimeConfig::threshold, RUNTIME_THRESHOLD_MIN, runtime_threshold_max(algorithm),
+              RuntimeConfigError::SEGMENTATION_THRESHOLD);
+    }
+}
+
 void test_runtime_config_validator_covers_the_public_schema(void) {
     RuntimeConfig config;
     TEST_ASSERT_TRUE(validate_runtime_config(config) == RuntimeConfigError::NONE);
@@ -1286,6 +1345,28 @@ void test_sensing_readiness_gate_holds_only_brief_coverage_dips(void) {
     }
 }
 
+void test_evaluation_cadence_checks_elapsed_time_and_window_gaps(void) {
+    for (uint32_t interval_ms : {RUNTIME_EVALUATION_INTERVAL_MS_MIN, RUNTIME_EVALUATION_INTERVAL_MS_MAX}) {
+        EvaluationCadence cadence;
+        cadence.set_interval_ms(interval_ms);
+        const uint32_t due = interval_ms * 1000U;
+        // Keep individual gaps below the window even for a long evaluation interval.
+        for (uint32_t t = 0U; t < due; t += 500000U) TEST_ASSERT_FALSE(cadence.observe(t));
+        TEST_ASSERT_FALSE(cadence.observe(due - 1U));
+        TEST_ASSERT_TRUE(cadence.observe(due));
+        TEST_ASSERT_TRUE(cadence.observe(due + 1U));
+    }
+    for (uint32_t window_ms : {RUNTIME_WINDOW_SIZE_MS_MIN, RUNTIME_WINDOW_SIZE_MS_MAX}) {
+        const uint32_t window = window_ms * 1000U;
+        for (uint32_t gap : {window - 1U, window, window + 1U}) {
+            EvaluationCadence cadence;
+            cadence.set_window_size_ms(window_ms);
+            TEST_ASSERT_FALSE(cadence.observe(0U));
+            TEST_ASSERT_EQUAL(gap < window, cadence.observe(gap));
+        }
+    }
+}
+
 void test_replay_cadence_matches_runtime_rx_timestamps() {
     EvaluationCadence live;
     csi_replay_timing::TimeAwareCadence replay(DETECTOR_DEFAULT_WINDOW_SIZE, 250U, 10000U);
@@ -1319,6 +1400,7 @@ void test_replay_cadence_matches_runtime_rx_timestamps() {
 
 int process(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_evaluation_cadence_checks_elapsed_time_and_window_gaps);
     RUN_TEST(test_replay_cadence_matches_runtime_rx_timestamps);
     RUN_TEST(test_csi_quality_rejects_hardware_errors_and_preserves_valid_tones);
     RUN_TEST(test_sensing_readiness_gate_holds_only_brief_coverage_dips);
@@ -1337,6 +1419,7 @@ int process(void) {
     RUN_TEST(test_runtime_config_utils_validate_and_name_values);
     RUN_TEST(test_runtime_control_update_applies_fields_as_the_setters_do);
     RUN_TEST(test_runtime_config_motion_hits_limit_defaults_to_twenty_and_can_be_overridden);
+    RUN_TEST(test_runtime_config_checks_each_numeric_boundary);
     RUN_TEST(test_runtime_config_validator_covers_the_public_schema);
     RUN_TEST(test_capture_profile_selection_and_source_constraints);
     RUN_TEST(test_runtime_traffic_target_resolves_unicast_ipv4_and_rejects_invalid_addresses);

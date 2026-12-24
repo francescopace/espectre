@@ -14,9 +14,12 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 
 #include "csi_types.h"
+#include "detector_limits.h"
 #include "test_harness.h"
 
 namespace espectre {
@@ -79,7 +82,7 @@ inline void assert_not_ready_evaluation_stays_idle(Detector &detector) {
 }
 
 template <typename Detector>
-inline void assert_threshold_equality_is_idle(Detector &detector) {
+inline void assert_probability_boundaries(Detector &detector) {
     std::array<int8_t, HT20_CSI_LEN> packet;
     packet.fill(20);
     for (uint16_t i = 0; i < detector.get_window_size(); ++i) {
@@ -88,15 +91,37 @@ inline void assert_threshold_equality_is_idle(Detector &detector) {
     TEST_ASSERT_TRUE(detector.is_ready());
     detector.update_state();
 
-    // Re-evaluate the same window at its exact score, including a saturated 0 or 1.
-    TEST_ASSERT_TRUE(detector.set_threshold(detector.get_motion_metric()));
-    detector.update_state();
-    TEST_ASSERT_TRUE(detector.get_motion_metric() == detector.get_threshold());
-    TEST_ASSERT_TRUE(detector.get_state() == MotionState::IDLE);
+    // Re-evaluate the same window. A saturated score has just one in-range neighbour.
+    const float score = detector.get_motion_metric();
+    TEST_ASSERT_TRUE(score >= 0.0f && score <= 1.0f);
+    for (float threshold : {0.0f, std::nextafter(0.0f, 1.0f),
+                            std::nextafter(score, 0.0f), score, std::nextafter(score, 1.0f),
+                            std::nextafter(1.0f, 0.0f), 1.0f}) {
+        TEST_ASSERT_TRUE(detector.set_threshold(threshold));
+        detector.update_state();
+        TEST_ASSERT_TRUE(detector.get_threshold() == threshold);
+        TEST_ASSERT_TRUE(detector.get_motion_metric() == score);
+        TEST_ASSERT_TRUE(detector.get_state() ==
+                         (score > threshold ? MotionState::MOTION : MotionState::IDLE));
+    }
+    for (float invalid : {std::nextafter(0.0f, -1.0f), std::nextafter(1.0f, 2.0f)}) {
+        TEST_ASSERT_FALSE(detector.set_threshold(invalid));
+        TEST_ASSERT_TRUE(detector.get_threshold() == 1.0f);
+    }
 }
 
 template <typename Detector>
 inline void assert_window_readiness(Detector &detector) {
+    constexpr uint16_t low = DETECTOR_MIN_WINDOW_SIZE;
+    constexpr uint16_t high = DETECTOR_MAX_WINDOW_SIZE;
+    for (uint16_t limit : {low, high}) {
+        for (int delta : {-1, 0, 1}) {
+            const auto requested = static_cast<uint16_t>(limit + delta);
+            Detector bounded(requested);
+            TEST_ASSERT_EQUAL(std::clamp(requested, low, high), bounded.get_window_size());
+        }
+    }
+
     detector.clear_buffer();
     const uint16_t floor = detector.get_window_size() - 1U;
     detector.set_minimum_valid_samples(floor);
@@ -112,6 +137,11 @@ inline void assert_window_readiness(Detector &detector) {
     detector.advance_missing_slots(1U);
     TEST_ASSERT_EQUAL(floor, detector.get_valid_buffer_count());
     TEST_ASSERT_TRUE(detector.is_ready());
+    detector.set_minimum_valid_samples(floor + 1U);
+    TEST_ASSERT_FALSE(detector.is_ready());
+    detector.set_minimum_valid_samples(floor - 1U);
+    TEST_ASSERT_TRUE(detector.is_ready());
+    detector.set_minimum_valid_samples(floor);
 
     // Isolate a missing aggregate sample while the base stream remains usable.
     detector.aggregated_turbulence_.advance_missing_slots(1U);

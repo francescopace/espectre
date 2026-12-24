@@ -151,6 +151,7 @@ void test_high_accuracy_detector_hampel_master_switch_controls_both_streams(void
 }
 
 void test_high_accuracy_readiness_requires_a_delta_only_when_one_fits(void) {
+    HighAccuracyDetector shorter(L1_DELTA_LAG - 1U);
     HighAccuracyDetector no_delta(L1_DELTA_LAG);
     HighAccuracyDetector one_delta(L1_DELTA_LAG + 1U);
     one_delta.set_minimum_valid_samples(L1_DELTA_LAG);
@@ -158,9 +159,11 @@ void test_high_accuracy_readiness_requires_a_delta_only_when_one_fits(void) {
     std::array<int8_t, HT20_CSI_LEN> packet;
     packet.fill(20);
     for (uint16_t i = 0; i < L1_DELTA_LAG; ++i) {
+        if (i < L1_DELTA_LAG - 1U) shorter.process_packet(packet.data(), packet.size());
         no_delta.process_packet(packet.data(), packet.size());
         one_delta.process_packet(packet.data(), packet.size());
     }
+    TEST_ASSERT_TRUE(shorter.is_ready());
     TEST_ASSERT_TRUE(no_delta.is_ready());
     // The occupancy floor is met, but the missing slot was the lagged reference.
     TEST_ASSERT_TRUE(one_delta.BaseDetector::is_ready());
@@ -487,7 +490,7 @@ void test_high_accuracy_detector_honours_shared_state_contract(void) {
 
     HighAccuracyDetector idle_target;
     test_support::assert_not_ready_evaluation_stays_idle(idle_target);
-    test_support::assert_threshold_equality_is_idle(idle_target);
+    test_support::assert_probability_boundaries(idle_target);
     test_support::assert_window_readiness(idle_target);
 }
 

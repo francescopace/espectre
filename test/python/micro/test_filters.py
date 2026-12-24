@@ -92,6 +92,25 @@ class TestHampelFilterBasic:
 
 class TestHampelFilterEdgeCases:
     """Test edge cases and numerical stability"""
+
+    def test_requires_mad_above_noise_floor(self):
+        floor = 1e-6
+        for mad in (math.nextafter(floor, 0.0), floor, math.nextafter(floor, math.inf)):
+            # The middle value is both the median and the MAD.
+            hf = HampelFilter(window_size=3, threshold=3.0)
+            hf.filter(0.0)
+            hf.filter(mad)
+            assert hf.filter(1.0) == (mad if mad > floor else 1.0)
+
+    def test_requires_deviation_above_scaled_threshold(self):
+        hf = HampelFilter(window_size=3, threshold=3.0)
+        limit = hf.scaled_threshold
+        for value in (math.nextafter(limit, 0.0), limit, math.nextafter(limit, math.inf)):
+            # The median stays at zero and the MAD stays at one.
+            hf.reset()
+            hf.filter(-1.0)
+            hf.filter(0.0)
+            assert hf.filter(value) == (0.0 if value > limit else value)
     
     def test_constant_values(self):
         """Test with constant input (MAD = 0)"""

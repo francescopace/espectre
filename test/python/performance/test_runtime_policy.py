@@ -114,6 +114,29 @@ class TestTemporalCsiSampler:
         assert minimum_valid_slots(141) == 99
         assert minimum_sample_spacing_us(100) == 5_000
 
+    @pytest.mark.parametrize("value", [0, 1, 2])
+    def test_rate_and_duration_must_be_positive(self, value):
+        for rate, duration in [(value, 1000), (100, value)]:
+            if value == 0:
+                with pytest.raises(ValueError):
+                    TemporalCsiSampler(rate, duration)
+                with pytest.raises(ValueError):
+                    micro_sampler.temporal_window_slots(rate, duration)
+            else:
+                sampler = TemporalCsiSampler(rate, duration)
+                assert sampler.window_slots == micro_sampler.temporal_window_slots(rate, duration)
+                assert sampler.window_slots > 0
+
+    @pytest.mark.parametrize("duration, slots", [(999, 100), (1000, 100), (1001, 101)])
+    def test_window_rounds_up_at_the_slot_boundary(self, duration, slots):
+        assert temporal_window_slots(100, duration) == slots
+        assert micro_sampler.temporal_window_slots(100, duration) == slots
+
+    @pytest.mark.parametrize("slots, required", [(99, 70), (100, 70), (101, 71)])
+    def test_coverage_rounds_up_at_the_seven_tenths_boundary(self, slots, required):
+        assert minimum_valid_slots(slots) == required
+        assert micro_sampler.minimum_valid_slots(slots) == required
+
     def test_admits_one_packet_per_slot_and_counts_burst_excess(self):
         sampler = TemporalCsiSampler(100, 1000)
 
@@ -176,11 +199,23 @@ class TestTemporalCsiSampler:
         assert sampler.excess_packets == 2
 
     @pytest.mark.parametrize("timestamps, spacing, expected", [
+        pytest.param((0, 4_999), SPACING_HALF_SLOT, [0], id="before-half-slot"),
         pytest.param((0, 5_000), SPACING_HALF_SLOT, [0, 5_000], id="half-slot-apart"),
+        pytest.param((0, 5_001), SPACING_HALF_SLOT, [0, 5_001], id="after-half-slot"),
+        pytest.param((0, 9_000, 10_999), SPACING_HALF_SLOT, [0, 10_999], id="later-closer"),
         pytest.param((0, 9_000, 11_000), SPACING_HALF_SLOT, [0, 9_000], id="earlier-wins-tie"),
+        pytest.param((0, 9_000, 11_001), SPACING_HALF_SLOT, [0, 9_000], id="earlier-closer"),
         pytest.param((0, 14_000, 16_000), SPACING_HALF_SLOT, [0, 14_000], id="too-close-across-slots"),
+        pytest.param((0, 12_000, 16_999), SPACING_HALF_SLOT, [0, 12_000], id="below-spacing"),
+        pytest.param((0, 12_000, 17_000), SPACING_HALF_SLOT, [0, 12_000, 17_000], id="at-spacing"),
+        pytest.param((0, 12_000, 17_001), SPACING_HALF_SLOT, [0, 12_000, 17_001], id="above-spacing"),
         pytest.param((0, 8_000, 13_000), SPACING_HALF_SLOT, [0, 8_000, 13_000], id="spill-forward"),
+        pytest.param((0, 17_499, 20_000), SPACING_DISTINCT, [0, 17_499, 20_000], id="backfill-inside"),
         pytest.param((0, 17_500, 20_000), SPACING_DISTINCT, [0, 17_500, 20_000], id="three-quarter-limit"),
+        pytest.param((0, 17_501, 20_000), SPACING_DISTINCT, [0, 20_000], id="backfill-outside"),
+        pytest.param((0, 10_000, 12_499), SPACING_DISTINCT, [0, 10_000], id="spill-outside"),
+        pytest.param((0, 10_000, 12_500), SPACING_DISTINCT, [0, 10_000, 12_500], id="spill-limit"),
+        pytest.param((0, 10_000, 12_501), SPACING_DISTINCT, [0, 10_000, 12_501], id="spill-inside"),
         pytest.param((0, 10_000, 15_000, 20_000), SPACING_HALF_SLOT, [0, 10_000, 20_000], id="occupied-neighbour"),
     ])
     def test_slot_competition_at_exact_boundaries(self, timestamps, spacing, expected):
@@ -260,6 +295,19 @@ class TestTemporalCsiSampler:
         assert sampler.flush()
         assert (sampler.accepted_packets, sampler.excess_packets) == (3, 2)
 
+    @pytest.mark.parametrize("span", [999_999, 1_000_000, 1_000_001])
+    def test_backward_timestamps_must_advance_a_full_window_to_resync(self, span):
+        sampler = TemporalCsiSampler(100, 1000)
+        late = 2**31 + 10
+        sampler.admit(0)
+        assert not sampler.admit(late)
+        resync = span >= 1_000_000
+        assert sampler.admit(late + span) == resync
+        assert sampler.gap_reset_required == resync
+        assert sampler.out_of_order_packets == (1 if resync else 2)
+        assert sampler.flush()
+        assert sampler.reset_required == resync
+
     def test_recovers_after_a_wrap_length_silence(self):
         # Mirrors test_temporal_csi_sampler_recovers_after_a_wrap_length_silence in C++.
         sampler = TemporalCsiSampler(100, 1000)
@@ -304,6 +352,21 @@ class TestTemporalCsiSampler:
         assert sampler.missing_slots == 3
         assert sampler.minimum_valid_slots == 7
         assert sampler.is_ready
+
+    @pytest.mark.parametrize("occupied", [6, 7, 8])
+    def test_coverage_controls_readiness_over_a_complete_window(self, occupied):
+        sampler = TemporalCsiSampler(10, 1000)
+        slots = [*range(occupied - 1), 9]
+        self.replay(sampler, [slot * 100_000 for slot in slots])
+        assert sampler.occupancy_slots == occupied
+        assert sampler.is_ready == (occupied >= 7)
+
+    def test_coverage_alone_cannot_shorten_the_window(self):
+        sampler = TemporalCsiSampler(10, 1000)
+        for slot in range(11):
+            sampler.admit(slot * 100_000)
+            assert sampler.flush()
+            assert sampler.is_ready == (slot >= 9)
 
     def test_skipped_slots_expire_across_ring_wrap_and_a_full_window_advance(self):
         sampler = TemporalCsiSampler(4, 1000)
@@ -392,14 +455,23 @@ class TestTemporalCsiSampler:
         assert sampler.excess_packets == 1
 
     @pytest.mark.parametrize("age, stale", [
-        (999_999, False), (1_000_000, True), (2**31 - 1, True), (2**31, False),
+        (999_999, False), (1_000_000, True), (1_000_001, True),
+        (2**31 - 1, True), (2**31, False), (2**31 + 1, False),
     ])
-    def test_only_unambiguous_forward_ages_can_be_stale_across_wrap(self, age, stale):
+    def test_age_and_gap_require_forward_time_across_wrap(self, age, stale):
         sampler = TemporalCsiSampler(100, 1000)
         timestamp = 2**32 - 100
         sampler.admit(timestamp, now_us=(timestamp + age) % 2**32)
         assert sampler.stale_packets == int(stale)
         assert sampler.flush() == (not stale)
+
+        sampler.reset()
+        sampler.admit(timestamp)
+        assert sampler.admit((timestamp + age) % 2**32) == (age < 2**31)
+        assert sampler.gap_reset_required == stale
+        assert sampler.out_of_order_packets == int(age >= 2**31)
+        assert sampler.flush()
+        assert sampler.reset_required == stale
 
     def test_accepts_uint32_wrap_without_resetting(self):
         sampler = TemporalCsiSampler(100, 1000)
@@ -647,12 +719,43 @@ class TestTemporalReplayCadence:
 
 
 class TestRuntimeMotionPolicy:
-    def test_motion_hits_use_sdk_bounds(self):
-        for on, off in [(MOTION_HITS_MIN, MOTION_HITS_MAX), (MOTION_HITS_MAX, MOTION_HITS_MIN)]:
-            policy = RuntimeMotionPolicy(motion_on_hits=on, motion_off_hits=off)
-            assert (policy.motion_on_hits, policy.motion_off_hits) == (on, off)
-        policy = RuntimeMotionPolicy(motion_on_hits=MOTION_HITS_MAX + 1, motion_off_hits=MOTION_HITS_MIN - 1)
-        assert (policy.motion_on_hits, policy.motion_off_hits) == (MOTION_HITS_MAX, MOTION_HITS_MIN)
+    @pytest.mark.parametrize("offset", [-1, 0, 1])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_motion_hits_use_sdk_bounds(self, offset, reverse):
+        on, off = MOTION_HITS_MIN + offset, MOTION_HITS_MAX - offset
+        expected_on, expected_off = (MOTION_HITS_MIN, MOTION_HITS_MAX) if offset < 0 else (on, off)
+        if reverse:
+            on, off = off, on
+            expected_on, expected_off = expected_off, expected_on
+        policy = RuntimeMotionPolicy(motion_on_hits=on, motion_off_hits=off)
+        assert (policy.motion_on_hits, policy.motion_off_hits) == (expected_on, expected_off)
+        for state, previous, hits in [
+            (MotionState.MOTION, MotionState.IDLE, expected_on),
+            (MotionState.IDLE, MotionState.MOTION, expected_off),
+        ]:
+            for _ in range(hits - 1):
+                assert policy.apply_state(state) == (previous, False)
+            assert policy.apply_state(state) == (state, True)
+            assert policy.apply_state(state) == (state, False)
+
+    @pytest.mark.parametrize("interval_ms", [10, 10_000])
+    def test_evaluation_at_sdk_interval_limits(self, interval_ms):
+        policy = RuntimeMotionPolicy(evaluation_interval_ms=interval_ms)
+        due = interval_ms * 1000
+        for timestamp in range(0, due, 500_000):
+            policy.note_arrival(timestamp)
+            assert not policy.should_evaluate()
+        for timestamp in (due - 1, due, due + 1):
+            policy.note_arrival(timestamp)
+            assert policy.should_evaluate() == (timestamp >= due)
+
+    @pytest.mark.parametrize("window_ms", [1000, 2000])
+    @pytest.mark.parametrize("offset_us", [-1, 0, 1])
+    def test_window_sized_gaps_discard_evaluation_time(self, window_ms, offset_us):
+        policy = RuntimeMotionPolicy(segmentation_window_size_ms=window_ms)
+        policy.note_arrival(0)
+        policy.note_arrival(window_ms * 1000 + offset_us)
+        assert policy.should_evaluate() == (offset_us < 0)
 
     def test_detector_window_covers_the_configured_duration(self):
         timing = derive_detector_timing(10_723, 1_000)
@@ -660,6 +763,18 @@ class TestRuntimeMotionPolicy:
         assert timing["window_packets"] == 94
         assert timing["window_packets"] * timing["interval_us"] >= 1_000_000
         assert (timing["window_packets"] - 1) * timing["interval_us"] < 1_000_000
+
+    @pytest.mark.parametrize("requested, expected", [
+        (config.SEG_WINDOW_MIN - 1, config.SEG_WINDOW_MIN),
+        (config.SEG_WINDOW_MIN, config.SEG_WINDOW_MIN),
+        (config.SEG_WINDOW_MIN + 1, config.SEG_WINDOW_MIN + 1),
+        (config.SEG_WINDOW_MAX - 1, config.SEG_WINDOW_MAX - 1),
+        (config.SEG_WINDOW_MAX, config.SEG_WINDOW_MAX),
+        (config.SEG_WINDOW_MAX + 1, config.SEG_WINDOW_MAX),
+    ])
+    def test_detector_window_clamps_to_storage_limits(self, requested, expected):
+        # A one-millisecond cadence makes one requested millisecond one slot.
+        assert derive_detector_timing(1_000, requested)["window_packets"] == expected
 
     def test_packets_without_elapsed_time_do_not_trigger_evaluation(self):
         policy = RuntimeMotionPolicy(evaluation_interval_ms=250, motion_on_hits=3, motion_off_hits=3)

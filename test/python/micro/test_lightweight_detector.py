@@ -309,6 +309,8 @@ def test_startup_evidence_is_bounded() -> None:
     assert _adapted_from_constant_evidence(
         detector.STARTUP_MIN_SAMPLES - 1, 10.0
     ) == pytest.approx(detector.BASE_THRESHOLD)
+    for samples in (detector.STARTUP_MIN_SAMPLES, detector.STARTUP_MIN_SAMPLES + 1):
+        assert _adapted_from_constant_evidence(samples, 10.0) == pytest.approx(motion)
     # A very quiet session never adapts below the training idle q95.
     assert _logit(_adapted_from_constant_evidence(40, -20.0)) == pytest.approx(
         detector.TRAIN_IDLE_Q95_LOGIT
@@ -322,8 +324,9 @@ def test_startup_evidence_stops_at_capacity_and_reopens_for_recalibration() -> N
         detector.process_packet(packet)
     assert detector.is_ready()
 
-    for _ in range(detector.STARTUP_SAMPLE_LIMIT + 1):
+    for count in range(1, detector.STARTUP_SAMPLE_LIMIT + 2):
         detector.update_state()
+        assert len(detector._startup_logits) == min(count, detector.STARTUP_SAMPLE_LIMIT)
     assert len(detector._startup_logits) == detector.STARTUP_SAMPLE_LIMIT
 
     detector.set_adaptive_threshold(0.5)
@@ -344,8 +347,12 @@ def test_uncalibrated_abandon_lets_the_default_settle() -> None:
     detector.on_startup_calibration_begin()
     detector.on_startup_calibration_abandoned()
     assert detector.get_threshold() == pytest.approx(detector.BASE_THRESHOLD)
-    for _ in range(evaluations):
+    for _ in range(evaluations - 1):
         detector._observe_settled_level()
+    assert detector.get_threshold() == pytest.approx(detector.BASE_THRESHOLD)
+    detector._observe_settled_level()
+    assert detector.get_threshold() < detector.BASE_THRESHOLD
+    detector._observe_settled_level()
     assert _logit(detector.get_threshold()) == pytest.approx(
         detector.TRAIN_IDLE_Q95_LOGIT
     )
@@ -358,6 +365,17 @@ def _evidence(count, burst_start=0, burst=0, burst_logit=0.0):
     ]
 
 
+def test_burst_requires_a_strict_q95_drop() -> None:
+    detector = LightweightDetector()
+    limit = detector.STARTUP_BURST_LOGITS
+    # Two constant levels put the original q95 on the peak and the trimmed q95 at zero.
+    count = detector.STARTUP_BASE_SAMPLES + 1
+    burst = detector.STARTUP_BURST_SAMPLES
+    for peak in (math.nextafter(limit, 0.0), limit, math.nextafter(limit, math.inf)):
+        detector._startup_logits = [peak] * burst + [0.0] * (count - burst)
+        assert detector.startup_calibration_conclusive() is (peak <= limit)
+
+
 def test_calibration_steps_past_a_burst() -> None:
     """Mirror of the C++ stepped calibration test."""
     detector = LightweightDetector()
@@ -366,14 +384,19 @@ def test_calibration_steps_past_a_burst() -> None:
     assert detector.startup_calibration_conclusive()
     detector._startup_logits = _evidence(base, 15, 12, 3.0)
     assert not detector.startup_calibration_conclusive()
-    detector._startup_logits = _evidence(base + 20, 15, 12, 3.0)
+    required = base + detector.STARTUP_BURST_SAMPLES
+    detector._startup_logits = _evidence(required - 1, 15, 12, 3.0)
+    assert not detector.startup_calibration_conclusive()
+    detector._startup_logits = _evidence(required, 15, 12, 3.0)
     assert detector.startup_calibration_conclusive()
     detector.set_adaptive_threshold(0.0)
     with_burst = detector.get_threshold()
     clean = LightweightDetector()
-    clean._startup_logits = _evidence(base + 20)
+    clean._startup_logits = _evidence(required)
     clean.set_adaptive_threshold(0.0)
     assert with_burst == pytest.approx(clean.get_threshold(), abs=1e-3)
+    detector._startup_logits = _evidence(required + 1, 15, 12, 3.0)
+    assert detector.startup_calibration_conclusive()
 
 
 def test_recurring_noise_stays_in_the_threshold() -> None:

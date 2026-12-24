@@ -10,6 +10,7 @@
 #include "test_harness.h"
 
 #include <cmath>
+#include <initializer_list>
 #include <utility>
 #include <vector>
 
@@ -282,6 +283,42 @@ void test_temporal_csi_sampler_matches_fixed_slot_contract(void) {
     TEST_ASSERT_TRUE(single.is_ready());
 }
 
+void test_temporal_csi_sampler_window_limits_and_rounding(void) {
+    TemporalCsiSampler sampler;
+    for (uint32_t value : {0U, 1U, 2U}) {
+        TEST_ASSERT_EQUAL(value > 0U, sampler.configure(value, 1000U));
+        TEST_ASSERT_EQUAL(value > 0U, sampler.configure(100U, value));
+    }
+    constexpr uint32_t max_window_ms = UINT32_MAX / 1000U;
+    TEST_ASSERT_TRUE(sampler.configure(1U, max_window_ms - 1U));
+    TEST_ASSERT_TRUE(sampler.configure(1U, max_window_ms));
+    TEST_ASSERT_FALSE(sampler.configure(1U, max_window_ms + 1U));
+    TEST_ASSERT_EQUAL(100U, temporal_window_slots(100U, 999U));
+    TEST_ASSERT_EQUAL(100U, temporal_window_slots(100U, 1000U));
+    TEST_ASSERT_EQUAL(101U, temporal_window_slots(100U, 1001U));
+    TEST_ASSERT_EQUAL(70U, temporal_minimum_valid_slots(99U));
+    TEST_ASSERT_EQUAL(70U, temporal_minimum_valid_slots(100U));
+    TEST_ASSERT_EQUAL(71U, temporal_minimum_valid_slots(101U));
+}
+
+void test_temporal_csi_sampler_requires_both_window_span_and_coverage(void) {
+    // At 10 pps the tenth slot completes the span, even with missing packets.
+    for (uint32_t occupied : {6U, 7U, 8U}) {
+        TemporalCsiSampler sampler(10U, 1000U);
+        for (uint32_t slot = 0U; slot < occupied - 1U; ++slot) sampler.admit(slot * 100000U);
+        sampler.admit(900000U);
+        TEST_ASSERT_TRUE(sampler.flush());
+        TEST_ASSERT_EQUAL(occupied, sampler.occupancy_slots());
+        TEST_ASSERT_EQUAL(occupied >= 7U, sampler.is_ready());
+    }
+    TemporalCsiSampler full(10U, 1000U);
+    for (uint32_t slot = 0U; slot <= 10U; ++slot) {
+        full.admit(slot * 100000U);
+        TEST_ASSERT_TRUE(full.flush());
+        TEST_ASSERT_EQUAL(slot >= 9U, full.is_ready());
+    }
+}
+
 void test_temporal_csi_sampler_rejects_bursts_bad_order_and_stale_packets(void) {
     TemporalCsiSampler sampler(100U, 1000U);
     TEST_ASSERT_FALSE(sampler.admit(1000000U));
@@ -304,15 +341,26 @@ void test_temporal_csi_sampler_rejects_bursts_bad_order_and_stale_packets(void) 
     TEST_ASSERT_EQUAL(1U, sampler.stale_packets());
 }
 
-void test_temporal_csi_sampler_checks_packet_age_across_wrap(void) {
+void test_temporal_csi_sampler_checks_age_and_gap_across_wrap(void) {
     constexpr uint32_t timestamp = UINT32_MAX - 99U;
-    for (uint32_t age : {999999U, 1000000U, WRAPPING_TIMESTAMP_HALF_RANGE - 1U,
-                         WRAPPING_TIMESTAMP_HALF_RANGE}) {
+    for (uint32_t age : {999999U, 1000000U, 1000001U, WRAPPING_TIMESTAMP_HALF_RANGE - 1U,
+                         WRAPPING_TIMESTAMP_HALF_RANGE, WRAPPING_TIMESTAMP_HALF_RANGE + 1U}) {
         TemporalCsiSampler sampler(100U, 1000U);
-        const bool stale = age == 1000000U || age == WRAPPING_TIMESTAMP_HALF_RANGE - 1U;
+        const bool forward = age < WRAPPING_TIMESTAMP_HALF_RANGE;
+        const bool stale = forward && age >= 1000000U;
         sampler.admit(timestamp, true, timestamp + age, true);
         TEST_ASSERT_EQUAL(stale ? 1U : 0U, sampler.stale_packets());
         TEST_ASSERT_EQUAL(!stale, sampler.flush());
+
+        // The same interval between consecutive arrivals starts a new epoch
+        // only if it represents a forward gap of at least one full window.
+        sampler.reset();
+        sampler.admit(timestamp);
+        TEST_ASSERT_EQUAL(forward, sampler.admit(timestamp + age));
+        TEST_ASSERT_EQUAL(stale, sampler.gap_reset_required());
+        TEST_ASSERT_EQUAL(forward ? 0U : 1U, sampler.out_of_order_packets());
+        TEST_ASSERT_TRUE(sampler.flush());
+        TEST_ASSERT_EQUAL(stale, sampler.reset_required());
     }
 }
 
@@ -385,13 +433,27 @@ void test_temporal_csi_sampler_resolves_exact_slot_boundaries(void) {
         for (size_t i = 0; i < expected.size(); ++i) TEST_ASSERT_EQUAL(expected[i], admitted[i]);
         TEST_ASSERT_EQUAL(arrivals.size() - expected.size(), sampler.excess_packets());
     };
+    check({0U, 4999U}, {0U});
     check({0U, 5000U}, {0U, 5000U});
+    check({0U, 5001U}, {0U, 5001U});
+    check({0U, 9000U, 10999U}, {0U, 10999U});
     check({0U, 9000U, 11000U}, {0U, 9000U});
+    check({0U, 9000U, 11001U}, {0U, 9000U});
     check({0U, 14000U, 16000U}, {0U, 14000U});
+    // Isolate half-slot spacing from rounding at the slot boundary.
+    check({0U, 12000U, 16999U}, {0U, 12000U});
+    check({0U, 12000U, 17000U}, {0U, 12000U, 17000U});
+    check({0U, 12000U, 17001U}, {0U, 12000U, 17001U});
     check({0U, 8000U, 13000U}, {0U, 8000U, 13000U});
     // 13 ms spills into slot 2. A later packet in slot 1 cannot close it early.
     check({0U, 8000U, 13000U, 14000U, 20000U}, {0U, 8000U, 20000U});
+    // Three-quarter-slot tolerance in both directions, without half-slot spacing.
+    check({0U, 17499U, 20000U}, {0U, 17499U, 20000U}, TemporalCsiSpacing::DISTINCT);
     check({0U, 17500U, 20000U}, {0U, 17500U, 20000U}, TemporalCsiSpacing::DISTINCT);
+    check({0U, 17501U, 20000U}, {0U, 20000U}, TemporalCsiSpacing::DISTINCT);
+    check({0U, 10000U, 12499U}, {0U, 10000U}, TemporalCsiSpacing::DISTINCT);
+    check({0U, 10000U, 12500U}, {0U, 10000U, 12500U}, TemporalCsiSpacing::DISTINCT);
+    check({0U, 10000U, 12501U}, {0U, 10000U, 12501U}, TemporalCsiSpacing::DISTINCT);
     check({0U, 10000U, 15000U, 20000U}, {0U, 10000U, 20000U});
 }
 
@@ -496,6 +558,19 @@ void test_wrapping_timestamp_order_resyncs_only_after_an_advancing_run(void) {
 
 void test_temporal_csi_sampler_recovers_after_a_wrap_length_silence(void) {
     // Mirrors the Python silence trace in test_runtime_policy.py.
+    constexpr uint32_t late = WRAPPING_TIMESTAMP_HALF_RANGE + 10U;
+    for (uint32_t span : {999999U, 1000000U, 1000001U}) {
+        TemporalCsiSampler clock(100U, 1000U);
+        clock.admit(0U);
+        TEST_ASSERT_FALSE(clock.admit(late));
+        const bool resync = span >= 1000000U;
+        TEST_ASSERT_EQUAL(resync, clock.admit(late + span));
+        TEST_ASSERT_EQUAL(resync, clock.gap_reset_required());
+        TEST_ASSERT_EQUAL(resync ? 1U : 2U, clock.out_of_order_packets());
+        TEST_ASSERT_TRUE(clock.flush());
+        TEST_ASSERT_EQUAL(resync, clock.reset_required());
+    }
+
     TemporalCsiSampler sampler(100U, 1000U);
     for (uint32_t frame = 0U; frame < 100U; ++frame) sampler.admit(frame * 10000U);
     const uint64_t accepted_before = sampler.accepted_packets();
@@ -850,6 +925,65 @@ void test_startup_threshold_calibrator_gate_accepts_clean_startup(void) {
     TEST_ASSERT_EQUAL_STRING("gated max", calibrator.statistic_name());
 }
 
+void test_startup_gate_includes_exact_spread_and_anchor_limits(void) {
+    constexpr float quiet = 0.25f;
+    for (float ratio : {STARTUP_GATE_SPREAD_RATIO, STARTUP_GATE_ANCHOR_RATIO}) {
+        const float limit = quiet * ratio;
+        for (float level : {std::nextafter(limit, 0.0f), limit, std::nextafter(limit, 1.0f)}) {
+            StartupThresholdCalibrator calibrator;
+            calibrator.begin(STARTUP_GATE_CHUNKS, true);
+            // One raised chunk tests the maximum. All but one test the median.
+            const bool single_peak = ratio == STARTUP_GATE_SPREAD_RATIO;
+            calibrator.observe(true, quiet, single_peak ? STARTUP_GATE_CHUNKS - 1U : 1U);
+            calibrator.observe(true, level, single_peak ? 1U : STARTUP_GATE_CHUNKS - 1U);
+            TEST_ASSERT_EQUAL(level <= limit, calibrator.gate_accepted());
+        }
+    }
+    // A discarded peak can still set the threshold if it agrees with the quiet anchor.
+    constexpr float limit = quiet * STARTUP_GATE_ANCHOR_RATIO;
+    for (float peak : {std::nextafter(limit, 0.0f), limit, std::nextafter(limit, 1.0f)}) {
+        StartupThresholdCalibrator calibrator;
+        calibrator.begin(STARTUP_GATE_CHUNKS + 1U, true);
+        calibrator.observe(true, peak);
+        calibrator.observe(true, quiet, STARTUP_GATE_CHUNKS);
+        TEST_ASSERT_TRUE(calibrator.gate_accepted());
+        TEST_ASSERT_TRUE(calibrator.threshold_metric() == (peak <= limit ? peak : quiet));
+    }
+}
+
+void test_motion_first_calibration_ratio_boundaries(void) {
+    auto completes_early = [](std::initializer_list<float> levels) {
+        StartupThresholdCalibrator calibrator;
+        calibrator.begin(static_cast<uint16_t>(levels.size() * STARTUP_MOTION_CHUNK_SIZE + 1U), true);
+        for (float level : levels) {
+            calibrator.observe(true, level, STARTUP_MOTION_CHUNK_SIZE);
+        }
+        return calibrator.is_complete();
+    };
+    constexpr float quiet = 0.25f;
+    constexpr float motion = 0.75f;
+    for (int side : {-1, 0, 1}) {
+        auto probe = [side](float ratio) {
+            const float edge = quiet * ratio;
+            return side == 0 ? edge : std::nextafter(edge, side < 0 ? 0.0f : 1.0f);
+        };
+        const float anchor = probe(STARTUP_QUIET_STABILITY_RATIO);
+        TEST_ASSERT_EQUAL(side <= 0, completes_early({quiet, anchor, motion, motion, quiet, quiet}));
+        const float trigger = probe(STARTUP_MOTION_TRIGGER_RATIO);
+        TEST_ASSERT_EQUAL(side >= 0, completes_early({quiet, quiet, trigger, trigger, quiet, quiet}));
+        const float back = probe(STARTUP_QUIET_RETURN_RATIO);
+        TEST_ASSERT_EQUAL(side <= 0, completes_early({quiet, quiet, motion, motion, back, back}));
+
+        // An isolated peak precedes a rising quiet baseline. It sets the motion floor,
+        // while the last two quiet chunks set the ceiling used by the strict gap test.
+        const float peak = probe(STARTUP_MOTION_GAP_RATIO);
+        const float low = quiet * 0.70f;
+        const float middle = quiet * 0.85f;
+        TEST_ASSERT_EQUAL(side > 0, completes_early({low, low, peak, middle, middle, middle,
+                                                   motion, motion, quiet, quiet}));
+    }
+}
+
 void test_startup_gate_counts_only_nonempty_chunks_at_the_budget_boundary(void) {
     constexpr uint16_t budget = 2U * STARTUP_GATE_CHUNKS;
     StartupThresholdCalibrator calibrator;
@@ -904,6 +1038,15 @@ void test_calibration_motion_guard_restarts_then_rejects_within_budget(void) {
     // An exact fit leaves enough budget to restart the complete window.
     guard.begin(0.3f, 100U, 200U);
     TEST_ASSERT_TRUE(guard.observe(0.9f, 100U) == Verdict::RESTART);
+
+    for (uint32_t remaining : {99U, 100U, 101U}) {
+        constexpr float reference = 0.3f;
+        guard.begin(reference, 100U, remaining + 3U);
+        TEST_ASSERT_TRUE(guard.observe(std::nextafter(reference, 0.0f), 1U) == Verdict::CONTINUE);
+        TEST_ASSERT_TRUE(guard.observe(reference, 1U) == Verdict::CONTINUE);
+        const auto verdict = guard.observe(std::nextafter(reference, 1.0f), 1U);
+        TEST_ASSERT_TRUE(verdict == (remaining < 100U ? Verdict::REJECT : Verdict::RESTART));
+    }
 
     guard.begin(0.3f, 100U, 300U);
     // Only an evaluation above the reference counts as motion.
@@ -1250,7 +1393,9 @@ int process(void) {
     RUN_TEST(test_utils_statistical_helpers_cover_edge_cases);
     RUN_TEST(test_temporal_csi_sampler_matches_fixed_slot_contract);
     RUN_TEST(test_temporal_csi_sampler_rejects_bursts_bad_order_and_stale_packets);
-    RUN_TEST(test_temporal_csi_sampler_checks_packet_age_across_wrap);
+    RUN_TEST(test_temporal_csi_sampler_window_limits_and_rounding);
+    RUN_TEST(test_temporal_csi_sampler_requires_both_window_span_and_coverage);
+    RUN_TEST(test_temporal_csi_sampler_checks_age_and_gap_across_wrap);
     RUN_TEST(test_temporal_csi_sampler_tolerates_alternating_scheduler_jitter);
     RUN_TEST(test_temporal_csi_sampler_fills_free_neighbour_slots);
     RUN_TEST(test_temporal_csi_sampler_resolves_exact_slot_boundaries);
@@ -1272,6 +1417,8 @@ int process(void) {
     RUN_TEST(test_threshold_helpers_cover_ranges);
     RUN_TEST(test_startup_threshold_calibrator_gate_disabled_matches_max);
     RUN_TEST(test_startup_threshold_calibrator_gate_accepts_clean_startup);
+    RUN_TEST(test_startup_gate_includes_exact_spread_and_anchor_limits);
+    RUN_TEST(test_motion_first_calibration_ratio_boundaries);
     RUN_TEST(test_startup_gate_counts_only_nonempty_chunks_at_the_budget_boundary);
     RUN_TEST(test_startup_threshold_calibrator_weighted_observation_matches_repeated);
     RUN_TEST(test_motion_first_calibrator_accepts_quiet_motion_quiet_before_budget);

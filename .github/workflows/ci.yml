@@ -187,6 +187,29 @@ jobs:
           cmake --build test/cpp/build-coverage --target sdk_compatibility --parallel 2
           ctest --test-dir test/cpp/build-coverage -L '^sdk-compatibility$' --no-tests=error --output-on-failure
 
+      - name: Check C++ and Python parity on the primary CSI corpus
+        if: ${{ !github.event.deleted }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref_type == 'branch' && !github.event.created && !github.event.forced && github.event.before) || '' }}
+        run: |
+          # Run the full replay whenever there is no reliable comparison base.
+          if [[ -n "$BASE" ]] && git diff --quiet "$BASE" HEAD -- \
+              src/cpp/core/ src/cpp/runtime/ src/cpp/espectre_sources.cmake \
+              src/python/micro_espectre/ test/cpp/ data/ tools/lib/ \
+              tools/generate_performance_report.py tools/train_ml_model.py \
+              requirements.txt .github/workflows/ci.yml; then
+            echo "Sensing and replay inputs are unchanged."
+            exit 0
+          fi
+          # Compare all report metrics shared by the two implementations.
+          # The resource benchmark and augmented replays are report-only diagnostics.
+          python -u - <<'PY'
+          from tools.lib.cpp_parity import verify_cpp_report_parity
+          from tools.lib.performance_report import compute_performance_report_data
+
+          verify_cpp_report_parity(compute_performance_report_data(progress=print), progress=print)
+          PY
+
       - name: Build C++ coverage badge
         if: always() && hashFiles('.cache/reports/coverage/cpp/coverage-summary.json') != ''
         run: |
