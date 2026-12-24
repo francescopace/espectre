@@ -18,7 +18,9 @@
     const FLASH_ESPRESSIF_USB_VENDOR_ID = 0x303a;
     const FLASH_FIRMWARE_PROBE_TIMEOUT_MS = 10000;
     const FLASH_METADATA_READ_TIMEOUT_MS = 10000;
-    const FLASH_METADATA_BLOCK_SIZE = 1024;
+    // Larger blocks of erased flash (0xFF) can lose bytes over native USB in Chrome
+    // on macOS, which stops the read.
+    const FLASH_METADATA_BLOCK_SIZE = 128;
     const FLASH_SERIAL_BUFFER_SIZE = 64 * 1024;
     const FLASH_CLOSE_TIMEOUT_MS = 3000;
     const FLASH_CATALOG_TIMEOUT_MS = 10000;

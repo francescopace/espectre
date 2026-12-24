@@ -13216,7 +13216,7 @@ describe('website tool contracts', () => {
     it('reads metadata in bounded blocks with cumulative ACKs and rejects truncated frames before ACK', async () => {
         const context = loadFlashRuntime({ console: { info() {}, warn() {} } });
         const blockSize = vm.runInContext('FLASH_METADATA_BLOCK_SIZE', context);
-        const size = blockSize * 2 + 256;
+        const size = blockSize * 2 + blockSize / 4;
         const fixture = flashReadFixture((_address, length) => new Uint8Array(length));
         await context.flashReadFirmwareBytes(fixture.loader, 0x8000, size, 'test');
         assert.deepEqual(fixture.writes.slice(1).map((packet) =>
