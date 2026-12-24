@@ -126,6 +126,7 @@ def _replay_input_paths() -> tuple[Path, ...]:
     paths.add(REPO_ROOT / "tools" / "lib" / "performance_report_audit.py")
     paths.add(REPO_ROOT / "tools" / "lib" / "performance_report.py")
     paths.add(REPO_ROOT / "tools" / "lib" / "dataset_metadata.py")
+    paths.add(REPO_ROOT / "tools" / "lib" / "csi_io.py")
     paths.add(REPO_ROOT / "tools" / "lib" / "npz_cache.py")
     return tuple(sorted(paths))
 

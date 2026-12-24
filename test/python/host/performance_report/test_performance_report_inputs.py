@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from tools import generate_performance_report
-from tools.lib import performance_report, performance_report_inputs
+from tools.lib import csi_io, performance_report, performance_report_inputs
 from tools.lib import performance_report_audit as audit
 
 
@@ -488,10 +488,8 @@ def test_resource_benchmark_cache_tracks_core_headers():
 
 
 def test_report_cache_tracks_replay_implementation():
-    assert (
-        performance_report.__file__
-        in {str(path) for path in generate_performance_report._replay_input_paths()}
-    )
+    inputs = {str(path) for path in generate_performance_report._replay_input_paths()}
+    assert {performance_report.__file__, csi_io.__file__} <= inputs
 
 
 def test_report_pair_filter_keeps_only_selection_and_holdout():
