@@ -683,6 +683,17 @@ describe('Direct HTTP request and SSE lifecycle', () => {
         client.close();
     });
 
+    it('targets loopback for local emulator streams and requests', async () => {
+        for (const host of ['localhost', '[::1]']) {
+            const calls = installHttpFixture();
+            const client = new Client(`http://${host}:18690`);
+            await client.connect();
+            await client.request('get', 'device');
+            assert.deepEqual(calls.map(call => call.options.targetAddressSpace), ['loopback', 'loopback']);
+            client.close();
+        }
+    });
+
     it('parses SSE events split across fetch chunks', async () => {
         const envelope = JSON.stringify({ timestamp_ms: 1000, state: 'motion', score: 0.42 });
         const midpoint = Math.floor(envelope.length / 2);
