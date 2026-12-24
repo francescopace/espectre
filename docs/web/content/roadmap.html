@@ -25,35 +25,34 @@
   </section>
 
   <div class="roadmap-release-horizons">
-    <section class="roadmap-foundation" aria-labelledby="roadmap-foundation-title">
+    <section id="roadmap-v3-3" class="roadmap-foundation" aria-labelledby="roadmap-foundation-title">
       <div class="roadmap-foundation-head">
         <div>
           <a href="/tools/flash/" class="release-badge page-release-badge roadmap-published-version">
             <span class="dot dot-ok" aria-hidden="true"></span>
             <span data-published-release-tag>Release unavailable</span>
           </a>
-          <span class="roadmap-release-version">v3.2</span>
+          <span class="roadmap-release-version">v3.3</span>
         </div>
         <div>
-          <span class="roadmap-eyebrow">A shared foundation for product integration</span>
-          <h2 id="roadmap-foundation-title" data-toc-label="v3.2">Make sensing reliable and easy to build into products.</h2>
-          <p>In v3.2, you can add local motion sensing to an ESP-IDF project or an Arduino sketch using the same sensing core as the ESPectre firmware.</p>
+          <span class="roadmap-eyebrow">Native ESP32-C5 preview</span>
+          <h2 id="roadmap-foundation-title" data-toc-label="v3.3">Detect presence even when motion stops.</h2>
+          <p>The v3.3 preview can detect someone sitting still, even if the room was occupied at startup. See movement and presence separately in <a href="/tools/monitor/">Motion &amp; presence</a>. The experimental <a href="/tools/breathing/">Breathing tool</a> shows the filtered Wi-Fi signal and up to two possible breathing rhythms. Try both in Demo or connect an ESP32-C5 running Native.</p>
         </div>
       </div>
       <dl class="roadmap-foundation-grid">
-        <div><dt>Shared architecture</dt><dd>One sensing core and runtime shared by every firmware type.</dd></div>
-        <div><dt>SDK compatibility</dt><dd>The stable C++ API stays source-compatible across v3 releases.</dd></div>
-        <div><dt>Supported frontends</dt><dd>ESPHome, Native, Matter, and the Arduino sensing library.</dd></div>
-        <div><dt>Release</dt><dd>Firmware images and the SDK, tested together as one platform.</dd></div>
+        <div><dt>ESPHome</dt><dd>The official v3.3 images use the <a href="/guides/esphome/">built-in ESPectre component</a>.</dd></div>
+        <div><dt>Arduino</dt><dd>Add motion detection to an <a href="/guides/arduino/">Arduino sketch</a> and let your code manage Wi-Fi.</dd></div>
+        <div><dt>PlatformIO</dt><dd>Build motion sensing projects with the <a href="/guides/arduino/#arduino-platformio">Arduino library</a> or the <a href="/sdk/#docs-platformio-title">ESP-IDF component</a>.</dd></div>
+        <div><dt>ESP-IDF SDK</dt><dd>The <a href="/sdk/">stable C++ API</a> stays source-compatible across v3 releases.</dd></div>
       </dl>
       <div class="roadmap-v3-line">
         <div class="roadmap-v3-line-copy">
-          <h3>Bring private sensing to real products.</h3>
-          <p>The v3 line brings ESPectre closer to real products, with more integrations, SDK support, and new sensing features.</p>
+          <h3>How well can one sensor cover a room?</h3>
+          <p>We’ll test how often activity outside an empty room triggers presence and how quickly it clears after the last person leaves.</p>
         </div>
-        <ol class="roadmap-release-sequence" aria-label="Version 3 minor release sequence">
-          <li id="roadmap-v3-3"><strong>v3.3</strong><span><strong>In progress</strong> · Test stationary presence on Native ESP32-C5 and move the official ESPHome firmware to the built-in component.</span></li>
-          <li id="roadmap-v3-4"><strong>v3.4</strong><span><strong>Planned</strong> · Estimate room occupancy from Wi-Fi alone. Add optional sensor fusion with mmWave radar and PIR motion sensors on the same device, plus a C API for ESP-IDF applications.</span></li>
+        <ol class="roadmap-release-sequence" aria-label="Next planned release">
+          <li id="roadmap-v3-4"><strong>v3.4</strong><span><strong>Planned</strong> · Test whether optional mmWave radar and PIR inputs improve the Wi-Fi presence estimate. Add a C API for ESP-IDF applications.</span></li>
         </ol>
       </div>
     </section>
@@ -126,11 +125,55 @@
       <article>
         <span>01</span>
         <div>
+          <h3 id="research-presence">Stationary presence
+            <span class="roadmap-implemented">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <g id="roadmap-check">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <path d="m7.5 12 3 3 6-6"></path>
+                </g>
+              </svg>
+              Implemented
+            </span>
+          </h3>
+          <p>Try <a href="/tools/monitor/">Motion &amp; presence</a> in Demo or with the Native 3.3 preview on ESP32-C5. The detector can start in an occupied room and report presence while motion is idle.</p>
+        </div>
+      </article>
+      <article>
+        <span>02</span>
+        <div>
+          <h3 id="research-breathing">Breathing
+            <span class="roadmap-implemented">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <use href="#roadmap-check"></use>
+              </svg>
+              Implemented
+            </span>
+          </h3>
+          <p>The experimental <a href="/tools/breathing/">Breathing tool</a> shows the filtered Wi-Fi signal and up to two candidate rates. We still need independent measurements to verify how closely these rates track breathing.</p>
+        </div>
+      </article>
+      <article>
+        <span>03</span>
+        <div>
+          <h3 id="research-windows">Longer and multi-scale windows
+            <span class="roadmap-implemented">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <use href="#roadmap-check"></use>
+              </svg>
+              Implemented
+            </span>
+          </h3>
+          <p>The Native C5 preview checks short windows for motion while looking for smaller changes over 5 to 55 seconds. We still need to measure the impact on motion response time and CPU use.</p>
+        </div>
+      </article>
+      <article>
+        <span>04</span>
+        <div>
           <h3>High-rate CSI capture
             <span class="roadmap-implemented">
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <path d="m7.5 12 3 3 6-6"></path>
+                <use href="#roadmap-check"></use>
               </svg>
               Implemented
             </span>
@@ -138,13 +181,23 @@
           <p>ESP32 reached 498 CSI records/s over HTTP. Over USB, C3 reached 992, C6 1,242, C5 1,736, and S3 3,219. All five dropped under 1% of records.</p>
         </div>
       </article>
-      <article><span>02</span><div><h3>HE20 and HT40 sensing profiles</h3><p>Adapt both CSI formats to the detectors, compare their benefits and costs, and adopt one if it proves better.</p></div></article>
-      <article><span>03</span><div><h3>Longer and multi-scale windows</h3><p>Look at longer stretches of time to catch very small, slow movements, without slowing down normal detection.</p></div></article>
-      <article><span>04</span><div><h3>Stationary presence</h3><p>Try the <a href="/tools/monitor/">experimental monitor</a> in Demo or with the Native 3.3 preview on ESP32-C5. We’re testing empty rooms, different sensor positions, and how quickly the reading clears after someone leaves.</p></div></article>
-      <article><span>05</span><div><h3>Room occupancy</h3><p>The Native C5 preview combines motion and stationary evidence. Test whether it keeps detecting a seated person and rejects movement outside the room.</p></div></article>
-      <article><span>06</span><div><h3>Sensor fusion</h3><p>Link existing radar or PIR sensors to the ESPectre component in ESPHome YAML. Test whether combining their readings with Wi-Fi reduces errors compared with each sensor alone.</p></div></article>
-      <article><span>07</span><div><h3>Breathing-related motion</h3><p>The monitor shows candidate rates. We’re checking how reliably they track breathing when other movements affect the same Wi-Fi signal.</p></div></article>
-      <article><span>08</span><div><h3>Brief gestures</h3><p>Record gesture data once the higher packet rate captures fast enough movements.</p></div></article>
+      <article>
+        <span>05</span>
+        <div>
+          <h3 id="research-occupancy">Room occupancy
+            <span class="roadmap-implemented">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <use href="#roadmap-check"></use>
+              </svg>
+              Implemented · Experimental
+            </span>
+          </h3>
+          <p>On Native ESP32-C5, Motion reports movement. Presence combines movement, small signal changes, and recent readings to estimate whether the room is occupied. Activity outside the room can also trigger it.</p>
+        </div>
+      </article>
+      <article><span>06</span><div><h3>HE20 and HT40 sensing profiles</h3><p>Adapt both CSI formats to the detectors, compare their benefits and costs, and adopt one if it proves better.</p></div></article>
+      <article><span>07</span><div><h3>Sensor fusion</h3><p>Test whether adding mmWave radar or PIR readings improves the same Presence estimate while keeping Motion separate. Compare the results with each sensor alone.</p></div></article>
+      <article><span>08</span><div><h3 id="research-gestures">Gesture detection</h3><p>Once the capture rate is stable, we plan to record short hand gestures and test whether Wi-Fi can distinguish them from everyday movement.</p></div></article>
     </div>
   </section>
 

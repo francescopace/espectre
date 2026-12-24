@@ -8,13 +8,15 @@ All notable changes to this project will be documented in this file.
 
 - **Breaking change.** The collector, training tools, emulator, and host tests now use Parquet. Run `python -m tools.lib.motion_dataset` after installing the updated requirements to prepare the [motion dataset](https://huggingface.co/datasets/espectre-dev/motion). New captures and the local catalog stay outside Git.
 - C++ tests read Parquet directly with Carquet. Install the [host codec dependencies](../test/cpp/README.md#quick-start) before building the tests.
+- CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
+- Changes to CSI decoding now invalidate cached replays. Performance and dataset quality reports use project defaults, so local device settings and firmware builds no longer make them appear out of date.
 
 ### Experimental stationary presence on ESP32-C5
 
 - Published the [C5, C6, and S3 presence dataset](https://huggingface.co/datasets/espectre-dev/presence) as GPLv3 Parquet files on Hugging Face. The [replay tools](../tools/README.md#frozen-c5-replay) download verified recordings on demand and reuse cached files.
 - Native ESP32-C5 now uses one [B/BOTH detector with Clocked](ALGORITHMS.md#experimental-stationary-presence) and a matching [Python replay](../tools/README.md#clocked-c5-replay). It reuses packet admission, amplitudes, and motion decisions. Detection can start in an occupied room and runs with the monitor closed.
-- The [Direct monitor](../src/cpp/frontend/native/README.md#experimental-stationary-presence) shows a single occupancy verdict. Movement can trigger it during the 30-second signal countdown. Insufficient data can leave the result unknown. Nearby activity outside the room can trigger a response. Home Assistant motion entities are unchanged.
-- The [presence event](API.md#events) can report `ON` with a null score. The monitor shows the amplitude ratio, a filtered waveform, and up to two candidate frequencies when available. No single score threshold determines occupancy.
+- [Motion & presence](https://espectre.dev/tools/monitor/) shows motion and [presence](../src/cpp/frontend/native/README.md#experimental-stationary-presence) as separate states on one chart. A green band below the time axis marks detected presence. Movement can trigger presence during the 30-second countdown. Insufficient data can leave the result unknown. Nearby activity outside the room can trigger a response. Home Assistant motion entities are unchanged.
+- The experimental [Breathing tool](https://espectre.dev/tools/breathing/) shares the monitor’s [Direct event](API.md#events) and Demo session. It displays a filtered waveform and up to two candidate rates, with optional full-screen viewing.
 - **Core SDK preview migration.** Replace the share and profile helpers with [shared packet amplitudes](SDK.md#experimental-stationary-presence), `PresenceDetector::process_packet()`, and `observe_motion()`. The runtime manages this handoff automatically. Direct clients should read `state` and accept missing spectral readings. The experimental comparison fields and the Python Clocked replay’s `baseline` column have been removed.
 
 ### Wi-Fi band on ESP32-C5
@@ -39,19 +41,14 @@ All notable changes to this project will be documented in this file.
 
 ### Browser tools and USB installation
 
-- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart when the firmware reports it. Try the [Breathing preview](https://espectre.dev/tools/breathing/) in Demo mode or with compatible firmware. Devices running 3.2.3 retain their motion controls.
+- Devices running 3.2.3 retain their motion controls.
 - The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
-- Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
+- Auto-tune resumes after a connection loss.
 
 ### ESPectre Manager
 
 - Version 0.5.1 encrypts the saved map and device address cache. [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the files and their key together.
 - Version 0.5.2 refreshes calibration status and warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
-
-### Host tools
-
-- CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
-- Changes to CSI decoding now invalidate cached replays. Performance and dataset quality reports use project defaults, so local device settings and firmware builds no longer make them appear out of date.
 
 ### Upgrading from 3.2.x
 

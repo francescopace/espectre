@@ -377,7 +377,7 @@ Use `state` for the occupancy decision. B/BOTH with Clocked evaluates motion and
 
 The signal window requires at least ten admitted packets in each half-second over 30 consecutive seconds. A new sensing path or a shortfall restarts the countdown. Display the reported `warmup_s` without advancing it locally, even when the state is `"ON"`. The device sends an event when the state or remaining seconds change. Unknown verdicts repeat every five seconds until the signal recovers. Low packet rates can prevent a reliable `"OFF"` verdict. Missing events do not establish that the room is empty.
 
-Plot available `score` samples for both `"ON"` and `"OFF"`. No single score threshold determines occupancy. Each new half-second bin can produce a wave sample between decisions. Negative verdicts, unknown verdicts, and missing amplitude evidence clear the estimates with `"wave":null` and `"rates":[]`. Clear stale readings on disconnect, a null state, or raw CSI collection.
+If you plot `score`, include available samples for both `"ON"` and `"OFF"`. No single score threshold determines occupancy. Each new half-second bin can produce a wave sample between decisions. Negative verdicts, unknown verdicts, and missing amplitude evidence clear the estimates with `"wave":null` and `"rates":[]`. Clear stale readings on disconnect, a null state, or raw CSI collection.
 
 The signed waveform has a separate scale. The detector aligns the polarity of both traces when the signal source changes. The sign is relative to each uninterrupted trace and has no fixed breathing direction. Use `rates` for the estimated frequencies. Display samples as received and leave gaps when values are missing. Earlier firmware can omit `wave_filtered`.
 

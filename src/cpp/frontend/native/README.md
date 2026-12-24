@@ -79,9 +79,10 @@ If the station cannot obtain IPv4 on the selected band within 60 seconds, Native
 Native runs [B/BOTH with Clocked](../../../../docs/ALGORITHMS.md#experimental-stationary-presence) on ESP32-C5 at any supported target rate. It uses the motion detector’s admitted packets, amplitudes, and debounced state. It can start in an occupied room and runs even with MQTT alone or no clients connected. Motion calibration is unchanged. Other chips, ESPHome, and Matter leave presence disabled.
 
 1. Choose a sensing path. **Wi-Fi Raw** uses LLTF from acknowledgments returned by the access point or the selected peer. **External** measures traffic from another device.
-2. Connect **Motion detection** at `/tools/monitor/` to the board over Direct on a trusted network. **Presence** appears below motion when the device advertises the [presence event](../../../../docs/API.md#events). Only Direct clients receive these readings.
+2. Connect [Motion & presence](https://espectre.dev/tools/monitor/) to the board over Direct on a trusted network. When the device advertises the [presence event](../../../../docs/API.md#events), the Monitor shows separate **Motion** and **Presence** states. Only Direct clients receive presence readings.
 3. Check the verdict every five seconds. Motion can trigger **Detected** during the 30-second signal countdown. **Unknown** means there is too little evidence for a verdict. Each half-second needs at least ten admitted packets. A shortfall breaks the window. Low packet rates can prevent a negative verdict. Recording raw CSI pauses detection.
-4. The blue score measures amplitude changes relative to noise. The green trace shows an oscillation filtered to the breathing band, sampled every half second when available. **Breathing** shows up to two candidate rates. Neither the score nor a single peak determines occupancy.
+4. The green band below the motion chart’s time axis marks when **Presence** was **Detected**. Gaps can reflect missing readings. They do not prove the room was empty.
+5. Select **View breathing** to open [Breathing](https://espectre.dev/tools/breathing/) on the same connection. It shows the filtered waveform, sampled every half second when available, and up to two candidate rates.
 
 Movement outside the room can affect the radio path, and the detector can hold a result after motion stops. The estimates cannot locate or count people, assign a rate to a person, or monitor health.
 

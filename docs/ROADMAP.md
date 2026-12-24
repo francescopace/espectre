@@ -4,8 +4,8 @@
 
 | Milestone | Status | Product outcome |
 | --- | --- | --- |
-| [**v3.3.0**](#v330---stationary-presence-detection) | In progress | Add stationary presence as a distinct sensing output, upgrade to Matter 1.7, and move official ESPHome images to the built-in component |
-| [**v3.4.0**](#v340---room-occupancy-sensor-fusion-and-the-c-api) | Planned | Estimate room occupancy from Wi-Fi alone, add optional sensor fusion with mmWave radar and PIR, and expose the SDK to C applications |
+| [**v3.3.0**](#v330---stationary-presence-detection) | In progress | Report presence separately from motion, upgrade to Matter 1.7, and move official ESPHome images to the built-in component |
+| [**v3.4.0**](#v340---room-specificity-sensor-fusion-and-the-c-api) | Planned | Validate room specificity and exit latency, add optional sensor fusion with mmWave radar and PIR, and expose the SDK to C applications |
 | [**v4.0.0**](#v400---local-cooperative-sensing) | Planned | Coordinate sensing nodes on the local network |
 | [**v4.1.0**](#v410---self-hostable-relay) | Planned | Add an optional, self-hostable relay for remote access |
 | [**v4.2.0**](#v420---managed-deployment-operations) | Demand-gated | Add optional fleet, history, update, and alert workflows |
@@ -13,14 +13,16 @@
 
 ## v3.3.0 - Stationary presence detection
 
-The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-stationary-presence) combines motion and stationary evidence in one presence detector. It can start in an occupied room without empty-room calibration. Motion remains a separate output. A single link cannot identify, count, or locate people.
+The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-stationary-presence) reports two sensing outputs. `motion` reports movement. `presence` combines movement, stationary evidence, and recent observations to estimate whether the room is occupied. It can start in an occupied room without empty-room calibration. Activity outside the room can also affect the link.
 
 **Next priority** — Record a continuous transition from an occupied room to an empty room and test the detector on independent links in other rooms. The [overnight C5 replays](FEATURES.md#clocked-occupancy-comparison) cover one bedroom. The separate empty-room controls on channels 3 and 40 support false-alarm checks, but they cannot establish how quickly presence clears after the last person leaves.
 
 ### Remaining work
 
 - [ ] Validate B/BOTH with Clocked on independent C5 links. Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
-- [ ] Complete the [HT20 baseline and capture decisions](#research-pipeline). Ship any capture profile, CSI rate, or window changes the detector needs, with C++/Python parity.
+- [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
+- [ ] Implement and validate [HT40 capture](#r1--csi-capture-options) on C5 (2.4 and 5 GHz) and C6 (2.4 GHz). Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.
+- [ ] Test 12-bit LLTF on C5 and space-time block coding (STBC) on C5 and C6. Record whether each improves stationary presence enough to justify adoption.
 - [ ] Validate the scale-invariant detector on paired, same-session recordings across representative hardware, packet rates, and environments. The detector must meet the limits for both false and missed presence.
 - [ ] Expose the validated result consistently in the shared runtime, protocol, and maintained frontends. Update privacy guidance and preserve the existing motion state, Matter occupancy attribute, and Home Assistant motion entity.
 - [ ] Switch [ESPHome](../requirements.txt) to stable 2027.1.x. Confirm the C5 band selector and restart fix, the Improv Serial fix, the higher motion hit limits, ESPectre SDK 3.2.3 or later, and mDNS compatibility. Build signed images for all six targets.
@@ -37,7 +39,9 @@ The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-st
 - [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
 - [x] Preserve the [Python reference](../tools/README.md#clocked-c5-replay) for B/BOTH with Clocked. Check the original empty-room decisions in CI and both occupied validation nights in the [session replays](../tools/README.md#clocked-c5-replay).
 - [x] Run [one presence detector](ALGORITHMS.md#experimental-stationary-presence) on Native C5 with either motion profile at any supported CSI target rate, even without connected clients. Reuse packet selection, amplitudes, and motion evaluations. Verify [C++ and Python decision parity](FEATURES.md#clocked-occupancy-comparison).
-- [x] Reuse the [amplitude shares and adaptive contrasts](FEATURES.md#stationary-presence-without-an-empty-room-reference) for stationary evidence. Show the presence verdict, available score, and polarity-aligned filtered waveform in the Direct web monitor.
+- [x] Implement the experimental room occupancy estimate in [`presence`](API.md#events). Combine motion and stationary evidence every five seconds and report an unknown state when the evidence is insufficient.
+- [x] Reuse the [amplitude shares and adaptive contrasts](FEATURES.md#stationary-presence-without-an-empty-room-reference) for stationary evidence. Show separate motion and presence states on a shared timeline in [Motion & presence](https://espectre.dev/tools/monitor/).
+- [x] Add an experimental [Breathing view](https://espectre.dev/tools/breathing/) with a signal-driven sphere, the polarity-aligned filtered waveform, and up to two candidate rates. Share the existing Direct session and Demo with the monitor.
 - [x] Verify [early occupancy, the warm-up countdown, and waveform delivery](FEATURES.md#clocked-occupancy-comparison) on Native C5 with External HT20. The earlier Wi-Fi Raw LLTF check used the previous detector.
 - [x] [Migrate all six official configurations](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) to the built-in `espectre` component with `espectre_direct` for Direct. Remove the external sensing component.
 - [x] Verify all eight sensing fields and manual calibration in the Monitor and CLI on an emulated ESP32-S3. The [comparison with the official 3.2.3 image](../tools/README.md#firmware-integration-checks) confirmed the same controls and motion hit range (1–255) on 3.3.0-dev.
@@ -56,17 +60,16 @@ The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-st
 - [x] Test shared detector, calibration, sampler, and configuration limits in C++ and Python at the boundary and immediately on both sides. Cover motion and presence decisions, spectral peaks, startup calibration, packet timing, and motion hit counts.
 - [x] Run the full [C++/Python parity check](../test/cpp/README.md#performance-report-parity-gate) on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
 
-## v3.4.0 - Room occupancy, sensor fusion, and the C API
+## v3.4.0 - Room specificity, sensor fusion, and the C API
 
-ESPectre will estimate whether a room is occupied as someone enters, sits still, and leaves. One ESP32 will work with Wi-Fi alone. On devices with additional sensors, the same SDK will optionally combine Wi-Fi observations with millimeter-wave (mmWave) radar, passive infrared (PIR) motion sensing, or both.
+Validate how reliably `presence` tracks the monitored room as someone enters, sits still, and leaves. Test Wi-Fi alone first. Optional millimeter-wave (mmWave) radar and passive infrared (PIR) inputs will refine the same `presence` estimate. The two sensing outputs remain `motion` and `presence`.
 
-### Room occupancy and sensor fusion
+### Room specificity and sensor fusion
 
-- [ ] Test [room specificity](review/2026-12-22-presence-cross-review.md#next-study-and-decision-rules) in 18 prospective RSP1 trials. Measure how often movement outside the room triggers presence and how long it persists after a confirmed exit.
-- [ ] Validate room occupancy separately from presence on the radio path. Expose `occupancy` alongside `motion` and `presence` without changing the meaning of either signal.
-- [ ] Accept optional motion, stationary presence, and occupancy observations in the shared SDK. Account for source availability, age, and sensor delays. Treat multiple outputs from one radar as related observations.
+- [ ] Test [room specificity](review/2026-12-22-presence-cross-review.md#next-study-and-decision-rules) in 18 prospective RSP1 trials. Measure how often activity outside an empty room triggers `presence` and how quickly it clears after the last person leaves.
+- [ ] Accept optional radar and PIR observations in the shared SDK. Account for source availability, age, and sensor delays. Treat multiple outputs from one radar as related observations.
 - [ ] Let the existing ESPHome `espectre` component reference binary sensor IDs from configured radar and PIR components in YAML. Keep hardware drivers in ESPHome and fusion logic in the SDK.
-- [ ] Keep estimating occupancy from the remaining sensors when a source becomes unavailable. Report unknown when there is too little evidence to tell whether the room is occupied.
+- [ ] Keep estimating `presence` from the remaining sensors when a source becomes unavailable. Report unknown when there is too little evidence to tell whether the room is occupied.
 - [ ] Compare Wi-Fi alone, each external sensor alone, a simple OR rule, and sensor fusion against independently labeled, synchronized recordings across rooms and devices. Measure false occupancy, missed occupancy while seated, entry latency, and time to clear after exit.
 
 **Release criteria** — Set error and latency limits before testing. Wi-Fi alone must meet those limits. Ship fusion only for configurations that meet the limits and measurably improve on the individual sensors and the OR rule. Verify behavior during startup, sensor loss, and recovery, and check C++/Python parity on the same recordings.
@@ -76,7 +79,7 @@ ESPectre will estimate whether a room is occupied as someone enters, sits still,
 The [ESPectre SDK](SDK.md) will support ESP-IDF applications written entirely in C. A thin C wrapper will call the shared sensing engine, which still requires C++17 or later to build.
 
 - [ ] Support both Lightweight and High Accuracy, including detector configuration and recalibration where available.
-- [ ] Expose motion, stationary presence, occupancy, readiness, and fault callbacks. Support optional external sensor inputs, diagnostics, and raw CSI access.
+- [ ] Expose callbacks for `motion`, `presence`, readiness, and faults. Support optional external sensor inputs, diagnostics, and raw CSI access.
 - [ ] Publish a C example that uses the application's existing Wi-Fi connection.
 
 The initial C API excludes MQTT, Direct HTTP, discovery, and provisioning.
@@ -165,7 +168,7 @@ Hardware acceleration is a separate track that starts only with evidence, and do
 
 ## Research pipeline
 
-The HT20 baseline (R0) and stationary presence validation (R4) are required for v3.3.0. Evaluate R1–R3 before promoting a detector. Each of those tracks can stop or wait if the current capture path is sufficient. Record the evidence for adopting, rejecting, or deferring changes in the [feature analysis](FEATURES.md).
+v3.3.0 requires the HT20 baseline (R0), the scheduled capture trials (R1), and stationary presence validation (R4). Review CSI delivery (R2) and processing windows (R3) before promoting a detector. Further work on either can wait if the current capture path is sufficient. Record the evidence for adopting, rejecting, or deferring changes in the [feature analysis](FEATURES.md).
 
 ### R0 — HT20 baseline
 
@@ -174,11 +177,34 @@ The HT20 baseline (R0) and stationary presence validation (R4) are required for 
 
 ### R1–R3 — Capture and processing
 
-- [ ] **R1 — HE20 and HT40.** Map both layouts to common detector inputs. Compare sensing gains and costs on paired captures. Define the subcarrier grid, normalization, resource limits, and C++/Python parity for any profile selected for release.
-- [x] **R2 — CSI delivery.** Measure [throughput and buffer memory](CSI.md#measured-csi-capture-throughput) on five Native receiver chips at 100 and 3,500 requested UDP packets/s.
-- [x] **R2 — Packet loss.** Measure the [rates below and above 1% device drops](CSI.md#capture-rates-around-1-device-drops) on each receiver.
-- [ ] **R2 — Sustained rate.** Select the highest rate that preserves useful micro-motion information within the loss, jitter, compute, memory, and transport limits.
-- [ ] **R3 — Longer windows.** Verify that short motion windows and long presence windows run together within latency and memory limits while preserving motion response time.
+#### R1 — CSI capture options
+
+Compare each candidate with the [current 20 MHz profiles](CSI.md#normalization) using paired recordings on the same link at the same packet rate. Look for shorter gaps in detection during stillness without increasing false occupancy from movement outside the room.
+
+Verify the received CSI format and measure processing, memory, and transport costs. For any profile selected for release, define the subcarrier grid, normalization, and resource limits. Map the profile to common detector inputs and verify C++/Python parity.
+
+**v3.3.0 capture trials**
+
+- [ ] **HT40 at 5 GHz on C5.** Compare with VHT20. Check whether using the full 40 MHz reduces missed presence compared with either half of the same capture.
+- [ ] **HT40 at 2.4 GHz on C5 and C6.** Compare with HT20 on each chip, including on weak links.
+- [ ] **12-bit LLTF on C5.** Verify the packed sample format and compare sensitivity to small movements with the current 8-bit capture.
+- [ ] **Space-time block coding (STBC) on C5 and C6.** With a compatible transmitter, verify which channel estimates the receiver exposes and whether combining them reduces missed presence.
+
+**Optional research**
+
+- [ ] **HE20 on C5 and C6.** Test whether denser frequency sampling improves detection at 2.4 GHz on both chips and at 5 GHz on C5.
+- [ ] **Antenna diversity on C5 and C6 (low priority).** Use an external RF switch to alternate between two antennas. Keep separate signal histories and compare detection against each fixed antenna to check for fewer blind spots.
+
+#### R2 — CSI delivery
+
+- [x] Measure [throughput and buffer memory](CSI.md#measured-csi-capture-throughput) on five Native receiver chips at 100 and 3,500 requested UDP packets/s.
+- [x] Measure the [rates below and above 1% device drops](CSI.md#capture-rates-around-1-device-drops) on each receiver.
+- [ ] Select the highest rate that preserves useful micro-motion information within the loss, jitter, compute, memory, and transport limits.
+
+#### R3 — Processing windows
+
+- [x] Run short motion windows alongside [presence analysis over 5 to 55 seconds](ALGORITHMS.md#clocked-occupancy-comparison) on Native ESP32-C5.
+- [ ] Measure CPU time, memory use, and motion response latency with both detectors active. Compare with motion alone on the same hardware.
 
 ### R4 — Stationary presence
 
@@ -188,7 +214,7 @@ The [Native C5 trial](FEATURES.md#clocked-occupancy-comparison) covers one setup
 
 Neither track has a target release. Prototype on the host first. Shipping requires sensing, resource, privacy, and C++/Python parity checks.
 
-- **R5 — Breathing-related motion.** After R3 and R4, use paired recordings over the required observation period to assess non-medical breathing-related motion. The trial's spectral peaks alone cannot validate breathing.
+- **R5 — Breathing-related motion.** After R3 and R4, evaluate the Breathing view's candidate peaks for the current profiles and promising [R1 capture options](#r1--csi-capture-options). Use synchronized, independent breathing measurements during stillness and other movement. Report rate error, missed peaks, and spurious peaks. A peak alone cannot establish that the signal comes from breathing or identify a person.
 - **R6 — Brief gestures.** Once R2 is stable, test whether the higher rate preserves short gestures well enough to pass validation on a dedicated corpus.
 
 ## Ownership and updates
@@ -202,7 +228,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last updated **December 21, 2026**
+Last updated **December 24, 2026**
 
 For discussion and proposed changes:
 

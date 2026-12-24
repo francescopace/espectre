@@ -3622,6 +3622,7 @@ body.modal-open { overflow: hidden; }
 .roadmap-research-list h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 7px; font-size: 17px; }
 .roadmap-implemented { display: inline-flex; align-items: center; gap: 5px; color: var(--scene-motion); font-size: 12px; font-weight: 600; }
 .roadmap-research-list p { margin: 0; color: color-mix(in srgb, var(--media-text) 58%, transparent); font-size: 12.5px; line-height: 1.55; }
+.roadmap-research-list a { color: var(--scene-presence); }
 .roadmap-changelog { display: flex; align-items: center; justify-content: space-between; gap: 32px; padding: 40px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); }
 .roadmap-changelog .roadmap-section-head { max-width: 700px; margin: 0; }
 .roadmap-changelog-actions { display: flex; flex-direction: column; gap: 10px; flex: none; }
