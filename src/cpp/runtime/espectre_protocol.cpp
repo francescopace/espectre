@@ -1168,10 +1168,17 @@ std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t 
   out.reserve(176U);
   out += "{\"timestamp_ms\":";
   out += std::to_string(timestamp_ms);
-  if (!snapshot.presence_enabled || !snapshot.presence_known ||
-      !std::isfinite(snapshot.presence_score) || snapshot.presence_score < 0.0f) {
-    out += ",\"state\":null,\"score\":null,\"wave\":null,\"rates\":[]";
-    if (snapshot.presence_enabled && !snapshot.presence_known &&
+  const bool known = snapshot.presence_enabled && snapshot.presence_known;
+  const bool measured = known && snapshot.presence_score_valid;
+  const bool invalid_score = measured && (!std::isfinite(snapshot.presence_score) || snapshot.presence_score < 0.0f);
+  if (known && !invalid_score) {
+    append_json_pair(&out, "state", snapshot.presence ? "ON" : "OFF");
+  } else {
+    append_json_null_field(&out, "state");
+  }
+  if (!measured || invalid_score) {
+    out += ",\"score\":null,\"wave\":null,\"rates\":[]";
+    if (snapshot.presence_enabled && !measured &&
         snapshot.presence_warmup_s > 0U && snapshot.presence_warmup_s <= PresenceDetector::WINDOW_SECONDS) {
       append_json_uint_field(&out, "warmup_s", snapshot.presence_warmup_s);
     }
@@ -1179,8 +1186,7 @@ std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t 
     return out;
   }
 
-  append_json_pair(&out, "state", snapshot.presence ? "ON" : "OFF");
-  // Preserve scores just above the threshold and filtered samples on round trip.
+  // Preserve amplitude scores and filtered samples on round trip.
   char number[32];
   const auto append_precise = [&](const char *key, float value) {
     append_json_field_prefix(&out, key);

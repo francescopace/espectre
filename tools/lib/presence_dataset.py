@@ -15,8 +15,8 @@ from huggingface_hub import hf_hub_download
 from .csi_io import normalize_stored_csi_bin_layout
 
 REPO_ID = "espectre-dev/presence"
-REVISION = "7fe4b5cbd73f8e5cdb7508586bbe76ec3328b0c7"
-MANIFEST_SHA256 = "fbe68ea3490516feebfc90a63c33d87f6cd2b911180a95f95549a5467b53f915"
+REVISION = "8aa10c28a60e3724e2ecaae767ea7b76b6d29e83"
+MANIFEST_SHA256 = "694475e7e8500ab795a00f3e58c9acb7dd296be29ff08ea5bf4770210eba759c"
 
 
 class PresenceDataset:

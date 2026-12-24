@@ -86,6 +86,8 @@ class NativeDirectFrontend {
   size_t client_count_{0U};
   bool presence_published_{false};
   bool presence_known_{false};
+  bool presence_occupied_{false};
+  bool presence_score_valid_{false};
   uint8_t presence_warmup_s_{0U};
   uint32_t presence_sequence_{0U};
   uint32_t presence_published_ms_{0U};

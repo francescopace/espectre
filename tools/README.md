@@ -314,7 +314,7 @@ The 14 independent trials in `session-01` lack absolute timestamps. Compare all 
 
 ### Frozen C5 replay
 
-The [presence dataset](https://huggingface.co/datasets/espectre-dev/presence) contains 268 C5 and 185 S3 recordings. The [reader](lib/presence_dataset.py) pins the Hub revision, verifies the SHA-256 manifest, and checks both tables and every selected recording. No Hugging Face login is required. The motion training and validation workflows use the separate NPZ catalog in Git.
+The [presence dataset](https://huggingface.co/datasets/espectre-dev/presence) contains 347 C5, 74 C6, and 185 S3 recordings. The [reader](lib/presence_dataset.py) pins the Hub revision, verifies the SHA-256 manifest, and checks both tables and every selected recording. No Hugging Face login is required. The motion training and validation workflows use the separate NPZ catalog in Git.
 
 From the repository root, use Python 3.14 and a fresh output directory for each run. A standalone environment needs only the replay requirements.
 
@@ -341,20 +341,23 @@ Set `HF_HUB_CACHE` to choose a cache directory. With a warm cache, set `HF_HUB_O
 
 ### Clocked C5 replay
 
-Use the [same replay requirements and cache](#frozen-c5-replay) for the [B/BOTH comparator](lib/clocked_presence.py). It runs only in Python. It takes no empty-room calibration, training data, or ground-truth labels as inputs to a decision. The [experiments](../docs/FEATURES.md#clocked-occupancy-comparison) include a known false alarm from activity outside the room.
+Use the [same replay requirements and cache](#frozen-c5-replay) for the [B/BOTH with Clocked reference](lib/clocked_presence.py). Like the [Native C5 detector](../docs/ALGORITHMS.md#experimental-stationary-presence), it combines motion and CSI evidence in one occupancy decision. It needs no empty-room calibration, training data, or ground-truth labels. For reproducibility, the replay uses the frozen High Accuracy settings and keeps the five-second clock across gaps. Live sensing uses the configured motion profile and restarts the detector on stream loss.
 
 ```bash
 python tools/analyze_presence_motion.py --clocked-c5 --output-dir .tmp/experiments/clocked-controls
 python tools/analyze_presence_motion.py --clocked-c5 --session-id session-08 --output-dir .tmp/experiments/clocked-night
+python tools/analyze_presence_motion.py --clocked-c5 --session-id session-09 --output-dir .tmp/experiments/clocked-paired-night
 ```
 
-The first command checks the two empty-room controls (`session-04` and `session-05`). The second checks the later occupied night. Use a fresh directory for each run. Select another public C5 session with `--session-id` for a descriptive replay. Only the three sessions above have historical decision hashes. The tool rejects `--offsets` because changing the clock origin changes the experiment.
+The first command checks the two empty-room controls (`session-04` and `session-05`). The other two check the C5 traces on separate occupied nights. The 79 C5 recordings in `session-09` produce 4,349 updates across six alternating radio blocks. The 74 concurrent C6 recordings share the same session clock origin and remain outside the C5 replay. Use a fresh directory for each run. Select another public C5 session with `--session-id` for a descriptive replay. These four sessions have historical decision hashes. The tool rejects `--offsets` because changing the clock origin changes the experiment.
 
-- `ticks.csv` includes one row per completed 5 s group from the first admitted packet. Read `state` as `on`, `off`, or `unknown`. The separate `baseline` is the stationary detector on the same bin grid and stays blank when unavailable. `valid_bins` counts consecutive half-second bins of history, capped at 110.
+In `session-04`, someone walked outside the monitored room. The [115-second ON episode](../docs/FEATURES.md#clocked-occupancy-comparison) began during the walk and continued after the stop cue. The movement was real, but the monitored room remained empty. Count the episode as a false positive for room occupancy. The `motion` column records the motion detector output independently of the guided walk.
+
+- `ticks.csv` includes one row per completed 5 s group from the first admitted packet. Motion can yield `on` immediately at a group boundary. A verdict of `off` requires motion readiness, 60 consecutive valid half-second bins, and a usable noise estimate from the primary shares or an accepted adaptive projection. Without enough evidence for either verdict, `state` is `unknown`. The `valid_bins` count is capped at 110.
 - `summary.csv` counts states and motion by block. A missing group breaks an episode. Partial final groups have no decision. The longest ON run measures reported time, not measured exit latency.
 - `manifest.json` identifies the public revision, input files, and per-session checks. The SHA-256 covers ordered rows of block, tick number, state (1, 0, or −1), motion, and valid bins. A mismatch fails the run before the manifest is written. For sessions without a reference the manifest records `checked: false`.
 
-The [Presence replay workflow](../.github/workflows/presence.yml) checks 19 C5 recordings (about 19 MB) on relevant changes. The daytime tools and the two comparators share the cache. Run the workflow manually with `full` enabled to replay all 453 captures (about 1.07 GB), both frozen C5 cohorts, and the Clocked night. An exact cache hit for the dataset revision and scope runs offline. Restoring an Actions cache still transfers data to the runner.
+The [Presence replay workflow](../.github/workflows/presence.yml) checks 19 C5 recordings (about 19 MB) on relevant changes. The daytime tools, historical experiments, and Clocked replay share the cache. Run the workflow manually with `full` enabled to replay all 606 captures (about 1.43 GB), both frozen C5 cohorts, and the Clocked night in `session-08`. Run the `session-09` Clocked command separately for the paired night. An exact cache hit for the dataset revision and scope runs offline. Restoring an Actions cache still transfers data to the runner.
 
 ## Visual analysis
 

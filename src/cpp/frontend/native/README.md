@@ -76,14 +76,14 @@ If the station cannot obtain IPv4 on the selected band within 60 seconds, Native
 
 ## Experimental stationary presence
 
-Native automatically runs stationary presence detection on ESP32-C5 at any supported CSI target rate. The detector runs throughout sensing, even with MQTT alone or no clients connected. It can start in an occupied room without empty-room calibration. Both motion profiles still calibrate independently. Other chips, ESPHome, and Matter leave presence disabled.
+Native runs [B/BOTH with Clocked](../../../../docs/ALGORITHMS.md#experimental-stationary-presence) on ESP32-C5 at any supported target rate. It uses the motion detector’s admitted packets, amplitudes, and debounced state. It can start in an occupied room and runs even with MQTT alone or no clients connected. Motion calibration is unchanged. Other chips, ESPHome, and Matter leave presence disabled.
 
-1. Choose a sensing path. With **Wi-Fi Raw**, a single board can use the default access point target. It measures LLTF from acknowledgments returned by the access point or the selected peer. With **External**, the board measures traffic from another device.
-2. Connect **Motion detection** at `/tools/monitor/` to the board over Direct. The monitor shows **Presence** below the motion chart when the device advertises the [presence event](../../../../docs/API.md#events). Only connected Direct clients receive these readings. Keep the device on a trusted network.
-3. The monitor counts down any time left in the first 30 seconds of usable CSI. Each half-second needs at least ten admitted packets. A shortfall or a path change restarts the window, so low packet rates can leave the result **Unknown** indefinitely. Once the window fills, the verdict updates every five seconds. Recording raw CSI pauses detection, including on Wi-Fi Raw links.
-4. Read the **Presence** state for the result. The upper blue trace shows the score. It can cross the dashed threshold while presence stays off because the detector also [checks the frequency content](../../../../docs/ALGORITHMS.md#experimental-stationary-presence) of weaker signals. The lower green trace shows the CSI waveform filtered to the breathing band. It updates every half second when available. The **Breathing** reading shows up to two candidate rates.
+1. Choose a sensing path. **Wi-Fi Raw** uses LLTF from acknowledgments returned by the access point or the selected peer. **External** measures traffic from another device.
+2. Connect **Motion detection** at `/tools/monitor/` to the board over Direct on a trusted network. **Presence** appears below motion when the device advertises the [presence event](../../../../docs/API.md#events). Only Direct clients receive these readings.
+3. Check the verdict every five seconds. Motion can trigger **Detected** during the 30-second signal countdown. **Unknown** means there is too little evidence for a verdict. Each half-second needs at least ten admitted packets. A shortfall breaks the window. Low packet rates can prevent a negative verdict. Recording raw CSI pauses detection.
+4. The blue score measures amplitude changes relative to noise. The green trace shows an oscillation filtered to the breathing band, sampled every half second when available. **Breathing** shows up to two candidate rates. Neither the score nor a single peak determines occupancy.
 
-If the first check misses a weak signal, the C5 looks for a repeating pattern across different parts of the Wi-Fi channel. This adaptive check uses the same 30 seconds of CSI and needs no extra setup or warm-up. Strong changes can still trigger presence without a distinct periodic signal. Nearby movement or other changes in the radio path can produce similar readings. The estimates cannot count people, assign a rate to a person, or monitor health. Earlier firmware may omit the green trace.
+Movement outside the room can affect the radio path, and the detector can hold a result after motion stops. The estimates cannot locate or count people, assign a rate to a person, or monitor health.
 
 To reproduce the [5 GHz reference link](../../../../docs/FEATURES.md#stationary-presence-without-an-empty-room-reference), connect two ESP32-C5 boards to the same channel at 100 packets/s. Set the sender to **Wi-Fi Raw** with the receiver as its destination. Set the receiver to **External** and check for VHT20. Results varied widely at 2.4 GHz. Accuracy on Wi-Fi Raw LLTF and at other packet rates still needs validation.
 
@@ -91,7 +91,7 @@ For a private [local browser preview](../../../../docs/web/README.md#local-previ
 
 ### Trial feedback
 
-Test only with everyone’s knowledge and consent. Start with someone already seated and still for two minutes. Note the first presence verdict and any dropouts. Record when the last person leaves, then keep the room empty for at least ten minutes. Note the time to clear, any false detections, and periods of unknown status. Repeat with an empty start or a different layout if possible.
+Test only with everyone’s knowledge and consent. Start with someone already seated and still for two minutes. For each detector, note the first verdict, any dropouts, and periods when the two disagree. Record when the last person leaves, then keep the room empty for at least ten minutes. Note the time to clear, any false detections, and periods of unknown status. Repeat with an empty start or a different layout if possible.
 
 Share the build, room layout, approximate distances, traffic mode, capture profile, channel, packet rate, and elapsed times. Mention nearby motion or a running fan. Leave out personal details, network identifiers, and raw recordings.
 

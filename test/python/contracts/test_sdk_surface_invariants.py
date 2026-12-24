@@ -49,6 +49,7 @@ RUNTIME_INTERNAL_HEADERS = {
 }
 CORE_PUBLIC_HEADERS = {
     "espectre_core_sdk.h",
+    "core/presence_detector.h",
     "runtime/espectre_sdk_version.h",
     "core/espectre_log.h",
     "core/base_detector.h",
@@ -62,6 +63,7 @@ CORE_PUBLIC_HEADERS = {
     "core/temporal_csi_sampler.h",
 }
 CORE_IMPLEMENTATION_HEADERS = {
+    "core/clocked_presence_filter.h",
     "core/csi_features.h",
     "core/filtered_turbulence_ring.h",
     "core/filters.h",

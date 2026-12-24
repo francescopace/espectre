@@ -353,7 +353,7 @@ A `motion` event is produced for each detector evaluation:
 
 The motion `state` is `idle` or `motion`, and `score` is the detector output. The threshold is in `sensing`. An idle room may still be occupied. The `direct_http.dropped_motion_events` counter includes any replaceable telemetry dropped when a client queue is full, including motion and presence.
 
-Native runs experimental stationary presence detection on ESP32-C5 at any supported CSI target rate. Detection continues during sensing even when Direct is unavailable or no client is connected, so the first event can already contain a verdict. Only connected Direct clients receive presence events. Check for `presence` in the Direct `capabilities.events` array before displaying it. MQTT does not advertise or carry this event.
+Native runs experimental occupancy detection on ESP32-C5 at any supported CSI target rate. Detection continues during sensing even when Direct is unavailable or no client is connected, so the first event can already contain a verdict. Only connected Direct clients receive presence events. Check for `presence` in the Direct `capabilities.events` array before displaying it. MQTT does not advertise or carry this event.
 
 ```json
 {"timestamp_ms":42000,"state":"ON","score":3.25,"wave":-0.18,"rates":[12,18],"wave_filtered":-0.12}
@@ -362,22 +362,26 @@ Native runs experimental stationary presence detection on ESP32-C5 at any suppor
 | Field | Meaning |
 | --- | --- |
 | `timestamp_ms` | Device monotonic clock in milliseconds, wrapping at 32 bits |
-| `state` | `"ON"` or `"OFF"` for a valid verdict, or JSON `null` while unknown |
-| `score` | Ratio of measured variation to estimated noise energy for the primary amplitude shares, or for the adaptive projection when it supplies the positive verdict. Unknown verdicts carry JSON `null`. |
-| `warmup_s` | Optional integer from 1 to 30 while `state` is `null`. Seconds remaining in the initial window, rounded up from completed half-second bins. Omitted while waiting for input and after the window fills. |
+| `state` | `"ON"` indicates current or retained evidence of presence. `"OFF"` means the detector had enough usable input to evaluate the link and found no evidence meeting its criteria. JSON `null` means unknown. |
+| `score` | Amplitude evidence over 30 s. Ratio of detrended energy to noise energy estimated from alternating packets, using the low and high amplitude shares or an accepted adaptive contrast. JSON `null` when unavailable. |
+| `warmup_s` | Optional integer from 1 to 30. Seconds remaining in the signal window, rounded up from completed half-second bins. Omitted while waiting for input and after the window fills. |
 | `wave` | Signed oscillation sample normalized to the range −1 to 1, or JSON `null` when unavailable |
 | `wave_filtered` | Optional signed sample from the same profile, band-pass filtered at 8–36 cycles/min before scaling and clipping to −1 to 1. Only available with a valid `wave`. |
 | `rates` | Up to two anonymous candidate peaks in cycles per minute, in the range 8–36. An empty array indicates no reliable peak. |
 
-The first verdict requires at least ten admitted packets in each half-second over 30 consecutive seconds. A new sensing path or a shortfall restarts the countdown. Low packet rates can leave the state unknown indefinitely. During collection, the device sends an event when the remaining seconds change. Display the reported value without advancing it locally.
+Use `state` for the occupancy decision. B/BOTH with Clocked evaluates motion and stationary evidence every five seconds. Motion can establish occupancy before the signal window fills. For example, an early event may contain the following fields.
 
-The detector updates the verdict every five seconds. Each new half-second bin can produce a wave sample between decisions. Unknown verdicts repeat every five seconds until the signal recovers. Both `"OFF"` and unknown verdicts clear the estimates with `"wave":null` and `"rates":[]`. Clear stale readings on disconnect, a null state, or raw CSI collection. Presence has its own readiness, independent of the motion verdict. Missing events do not establish that the room is empty.
+```json
+{"timestamp_ms":5000,"state":"ON","score":null,"wave":null,"rates":[],"warmup_s":25}
+```
 
-Use the reported `state` for the verdict. A score above 2 can still accompany `"OFF"` when the [spectral check](ALGORITHMS.md#experimental-stationary-presence) fails. Plot `score` on both positive and negative verdicts. The detector holds this value between decisions. When the adaptive check supplies the detection, the score, waveforms, and candidate rates all use the same projection. Clients need no additional fields to handle this change.
+The signal window requires at least ten admitted packets in each half-second over 30 consecutive seconds. A new sensing path or a shortfall restarts the countdown. Display the reported `warmup_s` without advancing it locally, even when the state is `"ON"`. The device sends an event when the state or remaining seconds change. Unknown verdicts repeat every five seconds until the signal recovers. Low packet rates can prevent a reliable `"OFF"` verdict. Missing events do not establish that the room is empty.
+
+Plot available `score` samples for both `"ON"` and `"OFF"`. No single score threshold determines occupancy. Each new half-second bin can produce a wave sample between decisions. Negative verdicts, unknown verdicts, and missing amplitude evidence clear the estimates with `"wave":null` and `"rates":[]`. Clear stale readings on disconnect, a null state, or raw CSI collection.
 
 The signed waveform has a separate scale. The detector aligns the polarity of both traces when the signal source changes. The sign is relative to each uninterrupted trace and has no fixed breathing direction. Use `rates` for the estimated frequencies. Display samples as received and leave gaps when values are missing. Earlier firmware can omit `wave_filtered`.
 
-The signal reflects changes in the radio path. The peaks can come from the same source or from unrelated changes. Never use them to count or identify people or as vital signs.
+The signal reflects changes in the radio path and cannot locate people. Movement outside the room can trigger `"ON"`, and the detector can hold that verdict after movement stops. `"OFF"` does not prove that the room is empty. The peaks can come from the same source or from unrelated changes. Never use them to count or identify people or as vital signs.
 
 A `fault` event reports a runtime error without changing a resource payload:
 

@@ -3,6 +3,11 @@
   "owners": [
     {
       "kind": "host_test",
+      "owners": ["test_clocked_presence", "test_runtime_detector_switch_c5"],
+      "sources": ["src/cpp/core/presence_detector.cpp", "src/cpp/core/clocked_presence_filter.cpp"]
+    },
+    {
+      "kind": "host_test",
       "owners": ["test_core_helpers", "test_sdk_surface"],
       "sources": [
         "src/cpp/core/espectre_log.cpp",

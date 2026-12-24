@@ -240,8 +240,7 @@ bool EspIdfRuntime::setup() {
   if (config_.experimental_presence) {
     presence_.reset(new (std::nothrow) PresenceDetector());
     if (!presence_) {
-      notify_fault_("Failed to allocate the experimental presence detector");
-      return false;
+      ESPECTRE_LOGW(RUNTIME_TAG, "Insufficient memory for presence, continuing with motion only");
     }
   }
   csi_pipeline_.set_presence_detector(presence_.get());
@@ -363,10 +362,13 @@ void EspIdfRuntime::loop() {
 
 RuntimeSnapshot EspIdfRuntime::get_snapshot() const {
   RuntimeSnapshot result = snapshot_;
+#if CONFIG_IDF_TARGET_ESP32C5
   // Motion calibration and presence use different readiness criteria.
+  result.presence_score_valid = false;
   if (presence_ && !capture_updates_suppressed_ && !deferred_traffic_recalibrate_ &&
       operation_state() == RuntimeOperationState::SENSING && csi_pipeline_.is_enabled() &&
       csi_pipeline_.has_current_detector_input(static_cast<int64_t>(monotonic_now_us()))) {
+    result.presence_score_valid = presence_->score_valid();
     result.presence_known = presence_->known();
     result.presence_warmup_s = presence_->warmup_s();
     result.presence = presence_->presence();
@@ -379,6 +381,7 @@ RuntimeSnapshot EspIdfRuntime::get_snapshot() const {
     result.presence_rates[0] = presence_->rate(0U);
     result.presence_rates[1] = presence_->rate(1U);
   }
+#endif
   // The internal publishing gate also serves calibration and lifecycle work.
   // Public readiness additionally requires a current, valid detector window;
   // loop() folds brief coverage dips into readiness_gate_. The window check

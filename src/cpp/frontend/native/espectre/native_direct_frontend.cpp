@@ -164,12 +164,14 @@ void NativeDirectFrontend::publish_presence_if_due_() {
   if (!snapshot.presence_enabled) return;
   const bool sensing = owner_.runtime_.operation_state() == RuntimeOperationState::SENSING;
   const bool known = sensing && snapshot.presence_known;
-  const uint8_t warmup_s = sensing && !known ? snapshot.presence_warmup_s : 0U;
+  const bool occupied = known && snapshot.presence;
+  const bool measured = known && snapshot.presence_score_valid;
+  const uint8_t warmup_s = sensing && !measured ? snapshot.presence_warmup_s : 0U;
   const uint32_t now = owner_.now_ms_();
-  // Publish completed bins after warmup and each change in remaining seconds
-  // before it. The heartbeat never advances the countdown on its own.
-  if (presence_published_ && known == presence_known_ && warmup_s == presence_warmup_s_ &&
-      (!known || snapshot.presence_sequence == presence_sequence_) &&
+  // Occupancy can change before the first amplitude measurement.
+  if (presence_published_ && known == presence_known_ && occupied == presence_occupied_ &&
+      measured == presence_score_valid_ && warmup_s == presence_warmup_s_ &&
+      (!measured || snapshot.presence_sequence == presence_sequence_) &&
       now - presence_published_ms_ < 5000U) {
     return;
   }
@@ -179,6 +181,8 @@ void NativeDirectFrontend::publish_presence_if_due_() {
   publish_event("presence", espectre_presence_payload(sample, now), true);
   presence_published_ = true;
   presence_known_ = known;
+  presence_occupied_ = occupied;
+  presence_score_valid_ = measured;
   presence_warmup_s_ = warmup_s;
   presence_sequence_ = snapshot.presence_sequence;
   presence_published_ms_ = now;

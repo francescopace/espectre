@@ -4,7 +4,9 @@
 
 import numpy as np
 
-from .clocked_presence import Clocked, project_shares
+from micro_espectre.config import DEFAULT_SUBCARRIERS
+
+from .clocked_presence import Clocked
 from .frozen_presence import motion_admissions
 from .lightweight_detector import LightweightDetector
 from .ml_feature_trackers import HT20_LIVE_BINS
@@ -13,12 +15,15 @@ from .presence_detector import PresenceDetector
 BIN_US = PresenceDetector.BIN_US
 STRIDE = PresenceDetector.STRIDE_BINS
 TICK_US = BIN_US * STRIDE
+_AMPLITUDE_PLAN, _ = LightweightDetector._build_amplitude_plan(DEFAULT_SUBCARRIERS)
 
 
 def neighborhood_amplitudes(z):
     """Apply the Lightweight five-tone plan to packets of 64 signed I/Q pairs."""
-    plan = LightweightDetector()._amplitude_plan
-    amp = np.hypot(z[:, :, 0], z[:, :, 1])
+    return _neighborhood_means(np.hypot(z[:, :, 0], z[:, :, 1]))
+
+
+def _neighborhood_means(amp):
     return np.column_stack(
         [
             (
@@ -26,7 +31,7 @@ def neighborhood_amplitudes(z):
                 + (amp[:, c // 2] if include else 0)
             )
             / count
-            for c, neighbors, count, include in plan
+            for c, neighbors, count, include in _AMPLITUDE_PLAN
         ]
     )
 
@@ -57,11 +62,12 @@ def _features(iq):
         np.pi * (np.arange(56) + 0.5)[:, None] * np.arange(1, 4) / 56
     ) * np.sqrt(2 / 56)
     z = iq.astype(np.float64).reshape(-1, 64, 2)
-    wide = neighborhood_amplitudes(z)
+    amplitudes = np.hypot(z[:, :, 0], z[:, :, 1])
+    wide = _neighborhood_means(amplitudes)
     # Reject clipped and weak tones before removing the adjacent-tone phase slope.
     raw = z[:, tones + 32, :]
     u = raw[:, :, 1] + 1j * raw[:, :, 0]
-    mag = abs(u)
+    mag = amplitudes[:, HT20_LIVE_BINS]
     norm = np.linalg.norm(mag, axis=1, keepdims=True)
     good = (
         (abs(raw).max(2) < 127)
@@ -118,7 +124,6 @@ def replay_clocked(t, rx, iq, band):
     """
     _validate(t, rx, iq)
     detector = Clocked(band)
-    reference = PresenceDetector()
     t = t.astype(np.int64, copy=False)
     indices = []
     for item, release, ready, moving in motion_admissions(rx, iq):
@@ -136,22 +141,13 @@ def replay_clocked(t, rx, iq, band):
         return
 
     groups = _bins(t[indices] - origin, iq, indices, ticks)
-    projections = project_shares(groups[..., :12])
     for i, group in enumerate(groups):
         for signal, noise in group:
             tick = detector.push(signal, noise, motion=motion[i])
-        if not tick.valid_bins:
-            reference.reset()
-        else:
-            # Use exactly the same completed bins for the stationary reference.
-            reference._bins.extend(projections[i].tolist())
-            if tick.valid_bins >= reference.WINDOW_BINS:
-                reference._profile_bins = reference.WINDOW_BINS
-                reference._update(True)
-        # Startup, outage, and undefined reference power are not evidence of
-        # absence. Preserve positive decisions, including early motion holds.
-        known = available[i] and reference.known
-        state = "on" if tick.on else "off" if known else "unknown"
+        # A missing motion evaluation cannot confirm an empty room.
+        state = "on" if tick.on else "unknown"
+        if tick.on is False and available[i]:
+            state = "off"
         yield dict(
             tick=i + 1,
             end_s=(i + 1) * TICK_US // 1_000_000,
@@ -160,5 +156,4 @@ def replay_clocked(t, rx, iq, band):
             motion_ready=int(available[i]),
             valid_bins=tick.valid_bins,
             status=tick.status,
-            baseline=int(reference.presence) if reference.known else None,
         )

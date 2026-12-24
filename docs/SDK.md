@@ -259,16 +259,11 @@ For sketches built with the Arduino IDE, Arduino CLI, or [PlatformIO's Arduino f
 
 ### Experimental stationary presence
 
-[Native on ESP32-C5](../src/cpp/frontend/native/README.md#experimental-stationary-presence) runs stationary presence detection alongside motion, even without a connected client. Only Direct publishes the estimates. In a custom SDK application, set `RuntimeConfig::experimental_presence` before setup. Any supported target rate is accepted. A verdict requires 30 seconds with at least ten admitted packets in each half-second interval. Check `runtime_.snapshot().presence_enabled` and `presence_known` before using `presence`. Motion readiness and callbacks keep their existing meaning.
+[Native on ESP32-C5](../src/cpp/frontend/native/README.md#experimental-stationary-presence) enables [B/BOTH with Clocked](ALGORITHMS.md#experimental-stationary-presence) during sensing. It shares packet admission, amplitudes, and debounced motion with the selected motion profile. A Direct client is optional. Only Direct publishes the estimates.
 
-The runtime supplies the full amplitude profile automatically. Applications that admit their own CSI can use `PresenceDetector` from `espectre_core_sdk.h`. For both the primary and [adaptive checks](ALGORITHMS.md#experimental-stationary-presence), fill a `PresenceDetector::Profile` for each packet using either method.
+Check `presence_enabled` and `presence_known` before using `presence`. Motion can establish occupancy while the signal window is filling. A negative decision needs at least 30 seconds of usable CSI, a defined noise estimate, and a ready motion evaluation. Check `presence_score_valid` separately. The [presence event](API.md#events) describes the waveform, candidate rates, and timing.
 
-- If you run a motion detector with the default subcarriers, call `request_presence_shares()` after setting the packet timestamp and before `process_packet()`. Then call `take_presence_profile(profile)` once to reuse the motion detector's work.
-- If you already have the 12 frequency-ordered five-bin neighborhood amplitudes, call `PresenceDetector::amplitude_profile(amplitudes, 12, profile)`.
-
-On success, call `process_profile(arrival_us, profile)` on the presence detector. Otherwise call `advance(arrival_us)`. During silence, call `advance(now_us)` using the same monotonic microsecond clock to expire stale decisions. Existing callers that pass only the low and high shares to `process()` retain the primary check alone.
-
-Use the device verdict for presence. The raw `presence_score` can exceed the lower threshold while the spectral check keeps presence off. Plot the score whenever the verdict is known. Plot `presence_wave` and `presence_wave_filtered` on a separate scale when their respective validity flags are set. Core-only users can read `wave()` and `wave_filtered()` when `wave_valid()` is true. Both samples describe the latest bin. The [presence event](API.md#events) describes the timing and candidate rates.
+The runtime manages stream changes, calibration, and resets. Core-only applications must keep one `PresenceDetector` per link outside the task stack. Replace the former share or profile handoff with `request_packet_amplitudes()` and `PresenceDetector::process_packet()`. Supply the original normalized CSI packet as well as the shared amplitudes so the detector can use phase. Forward each debounced evaluation to `observe_motion()` using the release time on the same monotonic clock. See the [integration guide](../src/cpp/sdk_integration.dox) for call order and data lifetime.
 
 ### Reference firmware
 
@@ -334,7 +329,7 @@ Set these `RuntimeConfig` fields before setup. The defaults are those of a plain
 | `wifi_band_policy` | `WifiBandPolicy`: `BAND_2G`, `BAND_5G`, or `AUTO` | `AUTO` | `AUTO` uses every band the chip has. `BAND_5G` needs ESP32-C5 and fails setup elsewhere |
 | `detection_algorithm` | `DetectionAlgorithm`: `LIGHTWEIGHT` or `HIGH_ACCURACY` | `LIGHTWEIGHT` | See [choosing a detection profile](#choosing-a-detection-profile) |
 | `threshold` | `float` | `RUNTIME_THRESHOLD_DETECTOR_DEFAULT` | `0-1`. The default follows the detector: Lightweight calibrates it, High Accuracy uses a fixed value |
-| `experimental_presence` | `bool` | `false` | Enables experimental presence on ESP32-C5 with LLTF, HT20, or VHT20 capture. Native sets it automatically |
+| `experimental_presence` | `bool` | `false` | Enables B/BOTH with Clocked on ESP32-C5 with LLTF, HT20, or VHT20 capture. Native sets it automatically |
 | `runtime_detector_selection_enabled` | `bool` | `false` | Allows `set_detection_algorithm()` at runtime; both detectors are then built into flash |
 | `window_size_ms` | `uint32_t` | `1000` | `1000-2000` ms detector window |
 | `csi_target_pps` | `uint32_t` | `100` | `1-500` packets per second the detector and managed traffic aim for |
@@ -420,7 +415,7 @@ ESPectre guarantees source compatibility for the stable C++ API within a major v
 
 Initialize configuration and snapshot structs with their defaults and set fields by name. Compatible releases may append fields. For example, SDK 3.2.3 keeps the limit of 20 motion hits unless the integration opts in to a higher limit.
 
-The core-only detector interface in `espectre_core_sdk.h` may change in a minor release until the stationary presence detector ships. Detector coefficients can change in fixes, so telemetry values are not bit-exact across releases.
+The core-only detector interface in `espectre_core_sdk.h` may change in a minor release while presence detection is experimental. Detector coefficients can change in fixes, so telemetry values are not bit-exact across releases.
 
 Use `ESPECTRE_SDK_VERSION_STRING` to identify the SDK and `ESPECTRE_SDK_VERSION_AT_LEAST(major, minor, patch)` for compile-time checks. Your firmware version (`EspectreDeviceInfo::firmware_version`) and `ESPECTRE_PROTOCOL_VERSION` are separate. To override the packaged version, define all four `ESPECTRE_SDK_VERSION_*` macros.
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Host reference for the experimental stationary presence detector."""
+"""Historical stationary reference for frozen replays. Native uses clocked_presence."""
 
 import math
 from collections import deque

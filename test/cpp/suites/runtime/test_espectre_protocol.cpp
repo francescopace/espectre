@@ -443,7 +443,7 @@ void test_presence_event_clears_unavailable_scores_and_anonymous_peaks(void) {
   snapshot.presence_rates[1] = 36.0f;
   TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":3.25,"wave":1,"rates":[8,36]})",
                            event().c_str());
-  // A weak score can exceed the lower threshold without spectral confirmation.
+  // Amplitude evidence alone does not determine occupancy.
   snapshot.presence = false;
   TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"OFF","score":3.25,"wave":null,"rates":[]})",
                            event().c_str());
@@ -476,6 +476,23 @@ void test_presence_event_clears_unavailable_scores_and_anonymous_peaks(void) {
     snapshot.presence_score = invalid;
     TEST_ASSERT_EQUAL_STRING(unknown, event().c_str());
   }
+}
+
+void test_presence_event_reports_early_occupancy_without_a_signal_measurement(void) {
+  RuntimeSnapshot snapshot;
+  snapshot.presence_enabled = snapshot.presence_known = snapshot.presence = true;
+  snapshot.presence_warmup_s = 25U;
+  snapshot.presence_score_valid = false;
+  snapshot.presence_score = 3.25f;
+  snapshot.presence_wave_valid = snapshot.presence_wave_filtered_valid = true;
+  snapshot.presence_rates[0] = 15.0f;
+  const auto event = [&]() { return espectre_presence_payload(snapshot, 222U); };
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":null,"wave":null,"rates":[],"warmup_s":25})",
+                           event().c_str());
+  snapshot.presence_warmup_s = 0U;
+  snapshot.presence_score = NAN;
+  TEST_ASSERT_EQUAL_STRING(R"({"timestamp_ms":222,"state":"ON","score":null,"wave":null,"rates":[]})",
+                           event().c_str());
 }
 
 void test_presence_event_preserves_score_and_only_includes_valid_filtered_samples(void) {
@@ -1919,6 +1936,7 @@ int process(void) {
   RUN_TEST(test_mqtt_config_validation_rejects_uri_framing_and_preserves_the_previous_config);
   RUN_TEST(test_presence_event_is_opt_in_and_independent_of_motion);
   RUN_TEST(test_presence_event_clears_unavailable_scores_and_anonymous_peaks);
+  RUN_TEST(test_presence_event_reports_early_occupancy_without_a_signal_measurement);
   RUN_TEST(test_presence_event_preserves_score_and_only_includes_valid_filtered_samples);
   RUN_TEST(test_status_telemetry_and_diagnostics_payloads_include_expected_fields);
   RUN_TEST(test_diagnostics_payload_includes_enabled_runtime_sample);

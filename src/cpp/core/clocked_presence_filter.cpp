@@ -1,0 +1,694 @@
+/*
+ * ESPectre - Internal B/BOTH spectral filter and five-second clock
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Commercial licensing available under separate agreement; see LICENSING.md.
+ */
+#include "clocked_presence_filter.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <numeric>
+
+namespace espectre::clocked_detail {
+namespace {
+using std::max;
+using std::min;
+
+static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+
+// Generate the grids from tools/lib/clocked_presence.py::_tables at compile
+// time. A quarter sine wave suffices for both coordinates of every harmonic.
+// The polynomial only sees [0, pi/2]. Keep double precision until storage.
+constexpr double sine(double x) {
+  double term = x, result = x;
+  for (int k = 2; k <= 20; k += 2) {
+    term *= -x * x / (k * (k + 1));
+    result += term;
+  }
+  return result;
+}
+
+constexpr double PI = 3.14159265358979323846;
+
+template <typename T, int Q>
+constexpr auto make_sine_table() {
+  std::array<T, Q + 1> table{};
+  for (int i = 0; i <= Q; ++i) table[i] = static_cast<T>(sine(PI * i / (2 * Q)));
+  return table;
+}
+
+constexpr auto make_hann() {
+  std::array<float, 60> hann{};
+  for (int i = 0; i < 30; ++i) {
+    const double s = sine(PI * i / 59);
+    hann[i] = hann[59 - i] = static_cast<float>(s * s);
+  }
+  return hann;
+}
+constexpr auto HANN = make_hann();
+
+template <typename T>
+struct Harmonic {
+  T c, s;
+};
+
+template <typename T>
+constexpr Harmonic<T> sample(const T *table, int q, int phase) {
+  const bool lower = phase >= 2 * q;
+  if (lower) phase -= 2 * q;
+  const bool left = phase > q;
+  if (left) phase = 2 * q - phase;
+  return {left != lower ? -table[q - phase] : table[q - phase], lower ? -table[phase] : table[phase]};
+}
+
+// First three nonconstant DCT-II modes over the active tones. Store one
+// half of each mode and exploit even/odd symmetry in the packet frontend.
+constexpr CosineBasis make_amplitude_basis() {
+  constexpr auto table = make_sine_table<double, 56>();
+  constexpr double scale = 0.18898223650461361;  // sqrt(2/56)
+  CosineBasis basis{};
+  for (int j = 0; j < 28; ++j) {
+    for (int k = 1; k <= 3; ++k) {
+      const auto h = sample(table.data(), 56, (2 * j + 1) * k);
+      basis[j][k - 1] = static_cast<float>(scale * h.c);
+    }
+  }
+  return basis;
+}
+
+// The search frequencies span 8..36 cycles/min in K equal intervals.
+// For t = i + 1/2, phase / (2*pi) = (8*K + 28*k)*(2*i+1)/(240*K).
+// Reduce the common factor to store just 120, 990, or 1545 steps per quadrant.
+template <int N>
+struct Grid {
+  static constexpr int K = (28 * N * 2 + 59) / 60;
+  static constexpr int FACTOR = std::gcd(8 * K, 28);
+  static constexpr int Q = 60 * K / FACTOR;
+  static constexpr auto TABLE = make_sine_table<float, Q>();
+  static constexpr int start(int k) { return (8 * K + 28 * k) / FACTOR; }
+};
+
+struct Oscillator {
+  const float *table;
+  int q, phase, step;
+
+  Harmonic<float> next() noexcept {
+    const auto h = sample(table, q, phase);
+    phase += step;
+    if (phase >= 4 * q) phase -= 4 * q;
+    return h;
+  }
+};
+
+template <int N>
+Oscillator wave(int k) noexcept {
+  using G = Grid<N>;
+  const int initial = G::start(k);
+  return {G::TABLE.data(), G::Q, initial, initial * 2};
+}
+
+constexpr double time_energy(int n) { return n * (n * n - 1) / 12.; }
+
+// Least-squares normalization after removing the constant and linear trends.
+// Symmetry cancels the cosine slope and sine mean on every even-length grid.
+struct LineFit {
+  float inv_cos, inv_sin, frequency;
+};
+
+template <int N>
+constexpr auto line_fits() {
+  using G = Grid<N>;
+  constexpr auto table = make_sine_table<double, G::Q>();
+  std::array<LineFit, G::K + 1> fits{};
+  for (int k = 0; k <= G::K; ++k) {
+    double cc = 0, ss = 0, c = 0, st = 0;
+    for (int i = 0; i < N / 2; ++i) {
+      const auto h = sample(table.data(), G::Q, (G::start(k) * (2 * i + 1)) % (4 * G::Q));
+      cc += h.c * h.c;
+      ss += h.s * h.s;
+      c += h.c;
+      st += h.s * (i + .5);
+    }
+    fits[k] = {static_cast<float>(1 / (2 * cc - 4 * c * c / N)),
+               static_cast<float>(1 / (2 * ss - 4 * st * st / time_energy(N))),
+               static_cast<float>(8. + 28. * k / G::K)};
+  }
+  return fits;
+}
+constexpr auto SHORT_FITS = line_fits<70>();
+constexpr auto LONG_FITS = line_fits<110>();
+
+// The four probability cuts and projected noise floor are frozen scalars
+// from _tables(), rounded once to binary32. No exp/log in the detector.
+struct Limits {
+  float amplitude, phase, pair, joint;
+};
+constexpr Limits SHORT_LIMITS{.25937203f, .08678119f, .59734225f, .68444073f};
+constexpr Limits LONG_LIMITS{.17736983f, .05495549f, .712933f, .7826861f};
+constexpr float NOISE_FLOOR = 15.440293f;
+
+inline float sq(float x) noexcept { return x * x; }
+
+float dot(const float *x, const float *y, int n) noexcept {
+  float v = 0;
+  for (int i = 0; i < n; ++i) v += x[i] * y[i];
+  return v;
+}
+
+float sum(const float *x, int n) noexcept {
+  float v = 0;
+  for (int i = 0; i < n; ++i) v += x[i];
+  return v;
+}
+
+float norm(const float *x, int n) noexcept { return dot(x, x, n); }
+
+void center(float *x, int n) noexcept {
+  const float origin = x[0];
+  for (int i = 0; i < n; ++i) x[i] -= origin;
+  const float mean = sum(x, n) / n;
+  for (int i = 0; i < n; ++i) x[i] -= mean;
+  if (n == 10) return;
+
+  constexpr float INV_60 = 1 / time_energy(60);
+  constexpr float INV_70 = 1 / time_energy(70);
+  constexpr float INV_110 = 1 / time_energy(110);
+  const float inv = n == 60 ? INV_60 : n == 70 ? INV_70 : INV_110;
+  const float mid = (n - 1) * .5f;
+  float slope = 0;
+  for (int i = 0; i < n; ++i) slope += x[i] * (i - mid);
+  slope *= inv;
+  for (int i = 0; i < n; ++i) x[i] -= (i - mid) * slope;
+}
+
+bool separated(float lo, float hi, float resolution) noexcept {
+  if (hi - lo <= 2 * resolution) return false;
+  for (int m = 2; m <= 4; ++m)
+    if (std::abs(hi - m * lo) <= (1 + m) * resolution * .5f) return false;
+  return true;
+}
+
+// The display uses the same Hann powers as the spatial test, with adjacent
+// bins on both ends to reject peaks that are merely out-of-band tails.
+void select_rates(const float *power, float total, float (&rates)[2]) noexcept {
+  if (!std::isfinite(total) || total <= 1e-15f) return;
+  const auto peak = [&](int k, bool secondary = false) {
+    const float core = secondary ? .14f : .22f;
+    const float near = secondary ? .25f : .35f;
+    return power[k] > power[k - 1] && power[k] >= power[k + 1] && power[k] >= core * total &&
+           power[k - 1] + power[k] + power[k + 1] >= near * total;
+  };
+  int first = 0, second = 0;
+  for (int k = 4; k <= 18; ++k)
+    if ((!first || power[k] > power[first]) && peak(k)) first = k;
+  if (!first) return;
+  for (int k = 4; k <= 18; ++k) {
+    if (std::abs(k - first) < 3 || !peak(k, true)) continue;
+    const int low = min(first, k), high = max(first, k);
+    // Prefer a credible fundamental over its stronger harmonic.
+    if (std::abs(high - 2 * low) <= 1 || std::abs(high - 3 * low) <= 1 ||
+        std::abs(high - 4 * low) <= 1) {
+      if (k < first && peak(k)) {
+        rates[0] = 2.f * k;
+        return;
+      }
+      continue;
+    }
+    if (!second || power[k] > power[second]) second = k;
+  }
+  rates[0] = 2.f * first;
+  rates[1] = 2.f * second;
+}
+
+// Two causal Butterworth sections at 2 Hz. Replay only the current source
+// over the trailing 30 s so a change of direction cannot mix filter states.
+float bandpass(const float *values) noexcept {
+  float a = 0, b = 0, c = 0, d = 0, y = 0;
+  for (int i = 0; i < 60; ++i) {
+    const float x = .262874029586f * values[i];
+    const float u = x + a;
+    a = 2.f * x - .264813817360f * u + b;
+    b = x - .291667102623f * u;
+    y = u + c;
+    c = -2.f * u + 1.426628594749f * y + d;
+    d = u - .597384284307f * y;
+  }
+  return y;
+}
+}  // namespace
+
+constexpr CosineBasis AMPLITUDE_BASIS = make_amplitude_basis();
+
+void State::clear() noexcept {
+  // The write cursors and valid lengths prevent stale reads on the next epoch.
+  aux_pos = short_pos = used = group_bins = hits = 0;
+  memory = Memory{};
+  projection = {};
+  previous = {};
+  inverted = false;
+  m2 = noise = 0;
+  std::fill_n(profile, 12, 0.f);
+}
+
+bool State::ingest(const Bin &bin) noexcept {
+  const auto x = bin.signal, y = bin.noise;
+  if (!bin.valid) return false;
+  for (int i = 0; i < 17; ++i)
+    if (!(x[i] >= (i < 12 ? 0.f : -64.f) && x[i] <= 64.f && y[i] >= -64.f && y[i] <= 64.f)) return false;
+  if (std::abs(sum(x, 12) - 1) > 2e-5f) return false;
+  for (int i = 0; i < 5; ++i) aux[aux_pos][i] = x[i + 12];
+  aux[aux_pos][5] = y[15];
+  aux[aux_pos][6] = y[16];
+  for (int i = 0; i < 3; ++i) short_ring[short_pos][i] = y[12 + i];
+
+  // Low and high thirds, then the three orthogonal quarter contrasts.
+  static constexpr float CONTRAST[4][3] = {
+      {.5f, .5f, .5f}, {.5f, -.5f, -.5f}, {-.5f, -.5f, .5f}, {-.5f, .5f, -.5f}};
+  for (int j = 0; j < 5; ++j) {
+    float px = 0, py = 0;
+    for (int i = 0; i < 12; ++i) {
+      const float c = j == 0 ? float(i < 4) : j == 1 ? float(i >= 8) : CONTRAST[i / 3][j - 2];
+      px += x[i] * c;
+      py += y[i] * c;
+    }
+    short_ring[short_pos][3 + j] = px;
+    short_ring[short_pos][8 + j] = py;
+  }
+  if (++aux_pos == 110) aux_pos = 0;
+  if (++short_pos == 60) short_pos = 0;
+  if (used < 110) ++used;
+
+  // Welford updates for the current five-second group only.
+  ++group_bins;
+  float update = 0;
+  for (int i = 0; i < 12; ++i) {
+    const float d = x[i] - profile[i];
+    profile[i] += d / group_bins;
+    update += d * (x[i] - profile[i]);
+  }
+  m2 += update;
+  noise += norm(y, 12);
+  return true;
+}
+
+// Build the signal views and rotate the closure into its local quadrature.
+// Only the two shorter windows require the three amplitude noise channels.
+void State::views(int n, Scratch &w) const noexcept {
+  int pos = (aux_pos + 110 - n) % 110;
+  for (int i = 0; i < n; ++i) {
+    for (int j = 0; j < 7; ++j) w.col[j][i] = aux[pos][j];
+    if (++pos == 110) pos = 0;
+  }
+  const float re = sum(w.col[3], n) / n, im = sum(w.col[4], n) / n;
+  pos = n <= 60 ? (short_pos + 60 - n) % 60 : 0;
+  for (int i = 0; i < n; ++i) {
+    w.col[7][i] = w.col[6][i] * re - w.col[5][i] * im;
+    w.col[3][i] = w.col[4][i] * re - w.col[3][i] * im;
+    if (n <= 60) {
+      for (int j = 0; j < 3; ++j) w.col[4 + j][i] = short_ring[pos][j];
+      if (++pos == 60) pos = 0;
+    }
+  }
+  for (int j = 0; j < 8; ++j)
+    if (n <= 60 || j < 4 || j == 7) center(w.col[j], n);
+}
+
+// Primary low/high shares and one adaptive spatial contrast. Estimate the
+// latter with two power iterations on the regularized signal/noise pair.
+void State::spatial(Scratch &w, Tick &out) noexcept {
+  auto &x = w.col;
+  // Use two columns for primary noise first, then reuse them for the signal.
+  // The other six hold the three adaptive contrasts and their noise.
+  int pos = short_pos;
+  for (int i = 0; i < 60; ++i) {
+    const auto &row = short_ring[pos];
+    x[0][i] = row[8];
+    x[1][i] = row[9];
+    for (int j = 0; j < 3; ++j) {
+      x[2 + j][i] = row[5 + j];
+      x[5 + j][i] = row[10 + j];
+    }
+    if (++pos == 60) pos = 0;
+  }
+  for (auto &col : x) center(col, 60);
+  const float pn = norm(x[0], 60) + norm(x[1], 60);
+  float s[3][3], n[3][3];
+  std::array<float, 3> axis{};
+  for (int j = 0; j < 3; ++j)
+    for (int k = 0; k < 3; ++k) {
+      s[j][k] = dot(x[j + 2], x[k + 2], 60);
+      n[j][k] = dot(x[j + 5], x[k + 5], 60);
+    }
+  const float ns = n[0][0] + n[1][1] + n[2][2], ss = s[0][0] + s[1][1] + s[2][2];
+  if (ns > 1e-24f && ss > 1e-24f) {
+    int best = 0;
+    for (int j = 0; j < 3; ++j) {
+      for (int k = 0; k < 3; ++k) {
+        n[j][k] /= ns;
+        s[j][k] /= ss;
+      }
+      n[j][j] += .25f;
+      if (s[j][j] / n[j][j] > s[best][best] / n[best][best]) best = j;
+    }
+    axis[best] = 1;
+    const float p = n[0][0], q = n[0][1], r = n[0][2], u = n[1][1], v = n[1][2], z = n[2][2];
+    const float adj[3][3] = {{u * z - v * v, r * v - q * z, q * v - r * u},
+                             {r * v - q * z, p * z - r * r, q * r - p * v},
+                             {q * v - r * u, q * r - p * v, p * u - q * q}};
+    for (int step = 0; step < 2; ++step) {
+      float t[3], vec[3], top = 0;
+      for (int j = 0; j < 3; ++j) t[j] = dot(s[j], axis.data(), 3);
+      for (int j = 0; j < 3; ++j) {
+        vec[j] = dot(adj[j], t, 3);
+        top = max(top, std::abs(vec[j]));
+      }
+      if (top > 0)
+        for (int j = 0; j < 3; ++j) axis[j] = vec[j] / top;
+    }
+  }
+  // The projections overwrite channels whose columns have just been consumed.
+  for (int i = 0; i < 60; ++i) {
+    x[2][i] = x[2][i] * axis[0] + x[3][i] * axis[1] + x[4][i] * axis[2];
+    x[5][i] = x[5][i] * axis[0] + x[6][i] * axis[1] + x[7][i] * axis[2];
+    x[0][i] = short_ring[pos][3];
+    x[1][i] = short_ring[pos][4];
+    if (++pos == 60) pos = 0;
+  }
+  center(x[0], 60);
+  center(x[1], 60);
+  auto &f = out.f;
+  const float an = norm(x[5], 60);
+  f.p_ratio = pn > 1e-24f ? (norm(x[0], 60) + norm(x[1], 60)) / pn : 0;
+  const float a_ratio = an > 1e-24f ? norm(x[2], 60) / an : 0;
+  float total[3], band[3]{};
+  for (int j = 0; j < 3; ++j) {
+    for (int i = 0; i < 60; ++i) x[j][i] *= HANN[i];
+    total[j] = (60 * norm(x[j], 60) - sq(sum(x[j], 60))) * .5f;
+  }
+  // The two flanking DFT bins are only used to measure local peak support.
+  // Center time on -29.5..29.5 bins. Reuse the consumed columns for both
+  // spectra and the sinusoidal basis. Index by DFT bin (2 cycles/min).
+  float *primary = x[3], *adaptive = x[4];
+  using G = Grid<60>;
+  for (int k = 3; k <= 19; ++k) {
+    constexpr int PERIOD = 4 * G::Q;
+    const int step = PERIOD / 60 * k;
+    Oscillator osc{G::TABLE.data(), G::Q, PERIOD - (59 * step / 2) % PERIOD, step};
+    for (int i = 0; i < 60; ++i) {
+      const auto h = osc.next();
+      x[6][i] = h.c;
+      x[7][i] = h.s;
+    }
+    float power[3];
+    for (int j = 0; j < 3; ++j) {
+      power[j] = sq(dot(x[6], x[j], 60)) + sq(dot(x[7], x[j], 60));
+      if (k >= 4 && k <= 18) band[j] += power[j];
+    }
+    primary[k] = power[0] + power[1];
+    adaptive[k] = power[2];
+  }
+  int peak = 4;
+  for (int k = 5; k <= 18; ++k)
+    if (adaptive[k] > adaptive[peak]) peak = k;
+  const float combined = total[0] + total[1];
+  f.p_band = (band[0] + band[1]) / max(combined, 1e-24f);
+  const float d = max(total[2], 1e-24f);
+  const float support = (adaptive[peak - 1] + adaptive[peak] + adaptive[peak + 1]) / d;
+  out.e.adaptive = a_ratio > 2 && band[2] / d > 2.f / 3 && adaptive[peak] / d >= .22f && support >= .35f;
+
+  // The display noise floor is deliberately stricter than the numerical
+  // floor above. It must not change any B/BOTH evidence or confirmation vote.
+  projection = {};
+  out.power_known = pn > 1e-15f && std::isfinite(pn) && std::isfinite(f.p_ratio);
+  out.score = out.power_known ? f.p_ratio : 0;
+  if (out.score > 2 && (out.score > 8 || (combined > 1e-15f && f.p_band > 2.f / 3))) {
+    select_rates(primary, combined, out.rates);
+  } else if (out.e.adaptive && an > 1e-15f && std::isfinite(an) && std::isfinite(a_ratio) &&
+             total[2] > 1e-15f) {
+    projection = axis;
+    out.power_known = true;
+    out.score = a_ratio;
+    select_rates(adaptive, total[2], out.rates);
+  }
+}
+
+// Scan a detrended sinusoidal fit. Retain the winning frequency per
+// amplitude mode and its matched phase fit, never the full frequency bank.
+void State::line(Scratch &w, Tick &out) const noexcept {
+  const bool full = used == 110;
+  const int n = full ? 110 : 70, half = n / 2;
+  const auto *fits = full ? LONG_FITS.data() : SHORT_FITS.data();
+  const int kmax = full ? LONG_FITS.size() : SHORT_FITS.size();
+  const auto &limit = full ? LONG_LIMITS : SHORT_LIMITS;
+  views(n, w);
+  const float noise_phase = norm(w.col[7], n);
+  float total[4];
+  for (int j = 0; j < 4; ++j) {
+    total[j] = norm(w.col[j], n);
+    // Columns 4..7 are now free. Mirror around t=0 to halve the work.
+    for (int i = 0; i < half; ++i) {
+      const float right = w.col[j][half + i], left = w.col[j][half - i - 1];
+      w.col[j + 4][2 * i] = right + left;
+      w.col[j + 4][2 * i + 1] = right - left;
+    }
+  }
+  struct Peak {
+    float fit, frequency;
+    bool phase_match;
+  };
+  Peak peaks[3]{};
+  bool joint = false;
+  for (int k = 0; k < kmax; ++k) {
+    float cosine[4]{}, sine[4]{};
+    auto osc = full ? wave<110>(k) : wave<70>(k);
+    for (int i = 0; i < half; ++i) {
+      const auto h = osc.next();
+      for (int j = 0; j < 4; ++j) {
+        cosine[j] += h.c * w.col[j + 4][2 * i];
+        sine[j] += h.s * w.col[j + 4][2 * i + 1];
+      }
+    }
+    float score[4];
+    bool phase_match = false;
+    for (int j = 0; j < 4; ++j) {
+      const float raw = sq(cosine[j]) * fits[k].inv_cos + sq(sine[j]) * fits[k].inv_sin;
+      score[j] = total[j] < 1e-25f ? 0 : std::clamp(raw / total[j], 0.f, 1.f);
+      if (j == 3) phase_match = score[j] > limit.phase && raw * (n - 2) > 8 * noise_phase;
+    }
+    const float amp = max(score[0], max(score[1], score[2]));
+    if (amp > limit.phase && phase_match && (1 - amp) * (1 - score[3]) <= limit.joint) joint = true;
+    for (int j = 0; j < 3; ++j)
+      if (k == 0 || score[j] > peaks[j].fit) peaks[j] = {score[j], fits[k].frequency, phase_match};
+  }
+  int best = 0;
+  bool pair = false;
+  for (int j = 0; j < 3; ++j) {
+    if (peaks[j].fit > peaks[best].fit) best = j;
+    for (int i = 0; i < j; ++i) {
+      const float a = peaks[i].frequency, b = peaks[j].frequency;
+      if ((1 - peaks[i].fit) * (1 - peaks[j].fit) <= limit.pair &&
+          separated(min(a, b), max(a, b), 60.f / half))
+        pair = true;
+    }
+  }
+  out.e.common = joint;
+  out.e.line = pair || (peaks[best].fit >= limit.amplitude && peaks[best].phase_match);
+}
+
+// Check phase-consistent energy in both halves of the 30-second window.
+void State::energy(Scratch &w, Tick &out) const noexcept {
+  views(60, w);
+  float noise_floor[4], total[4], power[4]{};
+  for (int j = 0; j < 4; ++j) {
+    total[j] = norm(w.col[j], 60);
+    noise_floor[j] = max(norm(w.col[4 + j], 60) * NOISE_FLOOR, 1e-24f);
+    for (int i = 0; i < 30; ++i) w.col[j][60 + i] = w.col[j][29 - i];
+  }
+  float best = -std::numeric_limits<float>::infinity();
+  for (int k = 0; k <= Grid<60>::K; ++k) {
+    auto osc = wave<60>(k);
+    auto *c = w.col[4], *s = w.col[5];
+    for (int i = 0; i < 30; ++i) {
+      const auto h = osc.next();
+      c[i] = h.c;
+      s[i] = h.s;
+    }
+    float common[4];
+    for (int j = 0; j < 4; ++j) {
+      float lc = dot(c, w.col[j] + 60, 30), ls = dot(s, w.col[j] + 60, 30);
+      float rc = dot(c, w.col[j] + 30, 30), rs = dot(s, w.col[j] + 30, 30);
+      // Mirroring the left half reverses its sine sign.
+      common[j] = lc * rc - ls * rs;
+      if (k % 4 == 0) power[j] += sq(rc + lc) + sq(rs - ls);
+    }
+    const float score = (common[0] + common[1] + common[2]) / max(total[0] + total[1] + total[2], 1e-23f) +
+                        common[3] / max(total[3], 1e-23f);
+    best = max(best, score);
+  }
+  auto &f = out.f;
+  f.blend = best * (4.f / 60);
+  f.amp = (power[0] + power[1] + power[2]) / (noise_floor[0] + noise_floor[1] + noise_floor[2]);
+  f.angle = power[3] / noise_floor[3];
+}
+
+bool Memory::update(const float *profile, Evidence &e, const Features &f) noexcept {
+  if (e.motion) n = 0;
+  float delta[12]{}, dist2 = 0;
+  if (n) {
+    for (int i = 0; i < 12; ++i) delta[i] = profile[i] - mean[i];
+    dist2 = norm(delta, 12);
+  }
+  const float variance = max(scatter + f.uncertainty, 1e-24f);
+  const bool near = n >= 3 && dist2 <= 9 * variance;
+  const bool far = n > 0 && dist2 > 16 * variance;
+  // Weak support can sustain an existing anchor, but cannot create one.
+  support = U8(((support << 1) | int(e.weak || e.small)) & 7);
+  streak = e.small ? min(3, streak + 1) : 0;
+  votes = e.periodic ? min(3, votes + 1) : 0;
+  e.anchor = e.motion || (e.periodic && (on || votes >= 3)) || streak >= 3;
+  age = e.anchor ? 0 : min(12, age + 1);
+  on = e.anchor || (on && age < 12 && (age < 3 || support || near));
+  if (!on) n = 0;
+  // Require six consecutive far ticks before replacing a stable profile.
+  outside = (n >= 2 && far) ? min(6, outside + 1) : 0;
+  const bool learn = e.anchor && !e.motion && (outside == 0 || outside == 6);
+  if (learn) {
+    if (!n || far) {
+      for (int i = 0; i < 12; ++i) mean[i] = profile[i];
+      scatter = f.uncertainty;
+      n = 1;
+    } else {
+      n = min(12, n + 1);
+      const float alpha = 1.f / n;
+      for (int i = 0; i < 12; ++i) mean[i] += alpha * delta[i];
+      scatter = (1 - alpha) * scatter + alpha * max(f.uncertainty, dist2);
+    }
+  }
+  return on;
+}
+
+void State::decide(Scratch &w, Tick &out, Band band) noexcept {
+  auto &e = out.e;
+  auto &f = out.f;
+  f.uncertainty = max(m2 / 90, noise / 100);
+  views(10, w);
+  float sa = 0, na = 0;
+  for (int j = 0; j < 3; ++j) {
+    sa += norm(w.col[j], 10);
+    na += norm(w.col[j + 4], 10);
+  }
+  const float pa = norm(w.col[7], 10);
+  f.amp5 = na > 1e-20f ? sa / na : 0;
+  f.phase5 = pa > 1e-20f ? norm(w.col[3], 10) / pa : 0;
+  if (used >= 60) {
+    spatial(w, out);
+    if (used >= 70) line(w, out);
+    energy(w, out);
+  }
+  e.small = min(f.amp5, f.phase5) > 4;
+  if (used >= 60) {
+    const bool ready = max(f.amp, f.angle) > 8;
+    e.weak =
+        (f.p_ratio > 2 && f.p_band > 2.f / 3) || e.adaptive || e.line || e.common || (f.p_ratio > 8 && ready);
+    hits = U8(((hits << 1) | e.weak) & 63);
+    int recent = 0;
+    for (int i = 0; i < 6; ++i) recent += (hits >> i) & 1;
+    e.periodic = e.weak && (ready || recent >= 4);
+  }
+  // Require additional temporal evidence only on entry at 2.4 GHz.
+  if (band == Band::GHz2 && !memory.on && !e.motion && !e.line && !(used >= 60 && f.blend >= .15f))
+    e.periodic = e.small = false;
+  out.on = memory.update(profile, e, f) ? Decision::Occupied : Decision::Empty;
+  if (!memory.on || !out.power_known) {
+    previous = {};
+    out.rates[0] = out.rates[1] = 0;
+  }
+  std::fill_n(profile, 12, 0.f);
+  m2 = noise = 0;
+  group_bins = 0;
+}
+
+float State::trace(const WaveSource &source, float *values) const noexcept {
+  int pos = short_pos;
+  for (int i = 0; i < 60; ++i) {
+    const float *signal = short_ring[pos] + 3;
+    values[i] = source.channel == WaveSource::Projected ? dot(signal + 2, source.axis.data(), 3)
+                                                       : signal[source.channel];
+    if (++pos == 60) pos = 0;
+  }
+  center(values, 60);
+  return norm(values, 60);
+}
+
+bool Clocked::waveform(Scratch &work, float &wave, float &filtered) noexcept {
+  wave = filtered = 0;
+  if (!core.memory.on || core.used < 60) return false;
+
+  const bool projected = core.projection != std::array<float, 3>{};
+  WaveSource source{projected ? WaveSource::Projected : WaveSource::Low, core.projection};
+  float *values = work.col[0];
+  float power = core.trace(source, values);
+  if (!projected) {
+    const float high = core.trace({WaveSource::High}, work.col[1]);
+    if (high > power) {
+      source.channel = WaveSource::High;
+      values = work.col[1];
+      power = high;
+    }
+  }
+  auto &previous = core.previous;
+  if (!std::isfinite(power) || power <= 1e-15f) {
+    previous = {};
+    return false;
+  }
+  if (previous.channel == WaveSource::None) {
+    core.inverted = false;
+  } else if (source.channel != previous.channel || source.axis != previous.axis) {
+    // Compare the last five seconds on the same clock, including when a
+    // new projection is the same direction with its sign reversed.
+    float *prior = work.col[2];
+    if (!projected && previous.channel != WaveSource::Projected) {
+      prior = work.col[previous.channel];
+    } else {
+      core.trace(previous, prior);
+    }
+    if (dot(values + 50, prior + 50, 10) < 0) core.inverted = !core.inverted;
+  }
+  previous = source;
+  const float scale = (core.inverted ? -3.f : 3.f) * std::sqrt(power / 60);
+  wave = std::clamp(values[59] / scale, -1.f, 1.f);
+  filtered = std::clamp(bandpass(values) / scale, -1.f, 1.f);
+  return true;
+}
+
+void Clocked::reset(Band next) noexcept {
+  core.clear();
+  band = next;
+  slot = 0;
+  incomplete = false;
+}
+
+bool Clocked::push(const Bin &bin, bool moving, Scratch &w, Tick &out) noexcept {
+  ++slot;
+  if (!incomplete && !core.ingest(bin)) {
+    core.clear();
+    incomplete = true;
+  }
+  if (slot < 10) return false;
+  out = Tick{};
+  out.e.motion = moving;
+  if (incomplete) {
+    out.on = moving ? Decision::Occupied : Decision::Unknown;
+    out.e.anchor = moving;
+  } else {
+    core.decide(w, out, band);
+  }
+  slot = 0;
+  incomplete = false;
+  return true;
+}
+
+}  // namespace espectre::clocked_detail
