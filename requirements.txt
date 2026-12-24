@@ -27,7 +27,7 @@ prompt_toolkit==3.0.53  # interactive CLI support
 # Test dependencies
 ruff==0.17.8           # Python quality reports (SARIF)
 cppcheck==1.5.3        # Cppcheck 2.17.1 wheel for C/C++ quality reports (SARIF)
-numpy==2.5.5            # ML environments must update through requirements-ml.txt
+-r requirements-presence.txt  # NumPy, PyArrow, and Hugging Face Hub for host datasets
 pytest==9.2.0           # test framework
 pytest-cov==7.1.0       # Python coverage
 pytest-xdist==3.9.0     # parallel Python test execution

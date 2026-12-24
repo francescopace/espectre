@@ -21,7 +21,7 @@ from tools.lib.temporal_csi_sampler import (  # noqa: E402
 DATA_DIR = SCRIPT_DIR.parent / "data"
 
 
-DATASET_INFO = DATA_DIR / "dataset_info.json"
+DATASET_INFO = dataset_metadata.dataset_info_path(DATA_DIR)
 
 
 REPORT_OUTPUT = generated_data_dir() / "DATASET_QUALITY_CHECK.md"
@@ -43,7 +43,7 @@ def configure_dataset_paths(data_dir, report_output=None):
     global DATA_DIR, DATASET_INFO, REPORT_OUTPUT
 
     DATA_DIR = Path(data_dir).resolve()
-    DATASET_INFO = DATA_DIR / "dataset_info.json"
+    DATASET_INFO = dataset_metadata.dataset_info_path(DATA_DIR)
     REPORT_OUTPUT = (
         DATA_DIR / "auto_generated" / "DATASET_QUALITY_CHECK.md"
         if report_output is None
@@ -84,7 +84,7 @@ def _report_input_paths():
     paths = report_source_paths(*roots)
     paths.add(REPO_ROOT / "tools" / "validate_dataset_quality.py")
     paths.add(REPO_ROOT / "tools" / "train_ml_model.py")
-    paths.update(DATA_DIR.glob("*/*.npz"))
+    paths.update(DATA_DIR.glob("*/*.parquet"))
     return tuple(sorted(paths))
 
 

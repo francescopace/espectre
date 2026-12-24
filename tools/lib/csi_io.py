@@ -31,8 +31,9 @@ import numpy as np
 
 from .bootstrap import setup_paths
 from . import dataset_metadata
-from . import npz_cache
-from .atomic_io import atomic_savez_compressed
+from . import parquet_cache
+from .atomic_io import atomic_save_parquet
+from .parquet_io import read_parquet_arrays
 from .detector_loader import (
     detector_needs_startup_calibration,
     load_detector_class,
@@ -157,21 +158,6 @@ CHANNEL_WIDTH_CODES = {
 }
 
 
-def _raise_unsafe_npz_object_array(filepath: Path, key: str | None = None, exc: Exception | None = None):
-    """Raise a consistent error for pickle-backed object arrays in dataset NPZs."""
-    detail = (
-        f"field {key!r} contains a pickle-backed object array"
-        if key is not None
-        else "contains a pickle-backed object array"
-    )
-    error = ValueError(
-        f"Unsafe NPZ dataset {filepath}: {detail}; only numeric and string arrays are supported"
-    )
-    if exc is not None:
-        raise error from exc
-    raise error
-
-
 def normalize_stored_csi_bin_layout(csi: np.ndarray) -> np.ndarray:
     """Rotate stored classic-order HT20 rows into the centered convention.
 
@@ -197,32 +183,17 @@ def normalize_stored_csi_bin_layout(csi: np.ndarray) -> np.ndarray:
     return csi
 
 
-def _load_npz_arrays_uncached(filepath: Path) -> Dict[str, np.ndarray]:
-    """Materialize a dataset NPZ without enabling pickle-backed object arrays.
-
-    CSI rows are returned in the centered bin convention regardless of which
-    ordering the capturing chip used; see ``normalize_stored_csi_bin_layout``.
-    """
-    arrays: Dict[str, np.ndarray] = {}
-    with np.load(filepath, allow_pickle=False) as data:
-        for key in data.files:
-            try:
-                value = np.asarray(data[key])
-            except ValueError as exc:
-                if "Object arrays cannot be loaded when allow_pickle=False" in str(exc):
-                    _raise_unsafe_npz_object_array(filepath, key, exc)
-                raise
-            if value.dtype.kind == "O":
-                _raise_unsafe_npz_object_array(filepath, key)
-            arrays[key] = value
+def _load_parquet_arrays_uncached(filepath: Path) -> Dict[str, np.ndarray]:
+    """Load all arrays and normalize stored CSI to the centered bin convention."""
+    arrays = read_parquet_arrays(filepath)
     for csi_key in ("csi_data", "csi"):
         if csi_key in arrays:
             arrays[csi_key] = normalize_stored_csi_bin_layout(arrays[csi_key])
     return arrays
 
 
-def _freeze_npz_mapping(arrays: Dict[str, Any]) -> Mapping[str, Any]:
-    """Return one immutable, read-only view of cached NPZ arrays."""
+def _freeze_parquet_mapping(arrays: Dict[str, Any]) -> Mapping[str, Any]:
+    """Return one immutable, read-only view of cached Parquet arrays."""
     frozen: Dict[str, Any] = {}
     for key, value in arrays.items():
         if isinstance(value, np.ndarray):
@@ -246,24 +217,24 @@ def _freeze_packet_sequence(
     return tuple(frozen_packets)
 
 
-def load_npz_arrays(filepath: Path) -> Mapping[str, Any]:
-    """Load one dataset NPZ through the shared in-process array cache."""
-    return npz_cache.get_runtime_artifact(
+def load_parquet_arrays(filepath: Path) -> Mapping[str, Any]:
+    """Load one dataset Parquet through the shared in-process array cache."""
+    return parquet_cache.get_runtime_artifact(
         filepath,
         artifact_name="raw_arrays",
         artifact_version=1,
-        builder=lambda: _freeze_npz_mapping(_load_npz_arrays_uncached(filepath)),
+        builder=lambda: _freeze_parquet_mapping(_load_parquet_arrays_uncached(filepath)),
     )
 
 
-def load_npz_sensing_arrays(filepath: Path) -> Mapping[str, Any]:
-    """Load the sensing-only NPZ view through the shared in-process cache."""
-    return npz_cache.get_runtime_artifact(
+def load_parquet_sensing_arrays(filepath: Path) -> Mapping[str, Any]:
+    """Load the sensing-only Parquet view through the shared in-process cache."""
+    return parquet_cache.get_runtime_artifact(
         filepath,
         artifact_name="sensing_arrays",
         artifact_version=1,
-        builder=lambda: _freeze_npz_mapping(
-            filter_npz_arrays_sensing(_load_npz_arrays_uncached(filepath))
+        builder=lambda: _freeze_parquet_mapping(
+            filter_parquet_arrays_sensing(_load_parquet_arrays_uncached(filepath))
         ),
     )
 
@@ -1508,7 +1479,7 @@ class CSICollector:
         self._sample_count += 1
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         chip = self.chip or "unknown"
-        return f"{self.label}_{chip}_{num_subcarriers}sc_{format_device_token(device_id)}_{timestamp}_{self._sample_count:04d}.npz"
+        return f"{self.label}_{chip}_{num_subcarriers}sc_{format_device_token(device_id)}_{timestamp}_{self._sample_count:04d}.parquet"
 
     def _build_default_description(self) -> str:
         if self.label == dataset_metadata.MIXED_LABEL:
@@ -1684,7 +1655,7 @@ class CSICollector:
         label_dir = self._get_label_dir()
         filename = self._generate_filename(packets[0].num_subcarriers, device_id)
         filepath = label_dir / filename
-        atomic_savez_compressed(filepath, sample)
+        atomic_save_parquet(filepath, sample)
 
         try:
             self._update_dataset_info(
@@ -2632,7 +2603,7 @@ def ht20_packet_mask(
     )
 
 
-def filter_npz_arrays_sensing(arrays: Dict[str, Any]) -> Dict[str, Any]:
+def filter_parquet_arrays_sensing(arrays: Dict[str, Any]) -> Dict[str, Any]:
     """Return the sensing-view slice, keeping only HT20/HT-LTF/64-SC packets."""
     if "csi_data" in arrays:
         csi_key = "csi_data"
@@ -2668,14 +2639,14 @@ def filter_npz_arrays_sensing(arrays: Dict[str, Any]) -> Dict[str, Any]:
     return filtered
 
 
-def _packets_from_npz_arrays(
+def _packets_from_parquet_arrays(
     data: Dict[str, np.ndarray],
     *,
     keep_all_phy: bool = False,
 ) -> tuple[Mapping[str, Any], ...]:
-    """Convert materialized NPZ arrays into packet dictionaries."""
+    """Convert materialized Parquet arrays into packet dictionaries."""
     if "csi_data" not in data:
-        raise ValueError("No CSI data found in materialized NPZ")
+        raise ValueError("No CSI data found in materialized Parquet")
     csi_array = data["csi_data"]
 
     label = str(data.get("label", "unknown"))
@@ -2693,6 +2664,7 @@ def _packets_from_npz_arrays(
     ltf_types = data["ltf_type"] if "ltf_type" in data else None
     channel_widths = data["channel_width"] if "channel_width" in data else None
     csi_target_pps = int(data["csi_target_pps"]) if "csi_target_pps" in data else None
+    augmentation_seed = int(data["augmentation_seed"]) if "augmentation_seed" in data else None
 
     def optional_scalar(array, index, cast):
         if array is None:
@@ -2761,36 +2733,38 @@ def _packets_from_npz_arrays(
                 "format_metadata_source": assessment["metadata_source"],
             }
         )
+        if augmentation_seed is not None:
+            packets[-1]["augmentation_seed"] = augmentation_seed
     return tuple(packets)
 
 
-def load_npz_packet_view(
+def load_parquet_packet_view(
     filepath: Path,
     *,
     keep_all_phy: bool = False,
 ) -> tuple[Dict[str, Any], ...]:
-    """Return a shared read-only packet sequence for one dataset NPZ."""
+    """Return a shared read-only packet sequence for one dataset Parquet."""
     artifact_name = "packet_view_all_phy" if keep_all_phy else "packet_view_sensing"
-    return npz_cache.get_runtime_artifact(
+    return parquet_cache.get_runtime_artifact(
         filepath,
         artifact_name=artifact_name,
         artifact_version=1,
         parameters={"keep_all_phy": bool(keep_all_phy)},
         builder=lambda: _freeze_packet_sequence(
-            _packets_from_npz_arrays(
-                _load_npz_arrays_uncached(filepath),
+            _packets_from_parquet_arrays(
+                _load_parquet_arrays_uncached(filepath),
                 keep_all_phy=keep_all_phy,
             )
         ),
     )
 
 
-def load_npz_as_packets(
+def load_parquet_as_packets(
     filepath: Path,
     *,
     keep_all_phy: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Load a ``.npz`` file and convert it to packet dictionaries.
+    """Load a ``.parquet`` file and convert it to packet dictionaries.
 
     By default the sensing view keeps only HT20 + HT-LTF + 64-SC packets. A
     narrow compatibility path still accepts historical captures that lack all
@@ -2804,7 +2778,7 @@ def load_npz_as_packets(
     packet-view cache remains safe to reuse across tools.
     """
     packets = []
-    for packet in load_npz_packet_view(filepath, keep_all_phy=keep_all_phy):
+    for packet in load_parquet_packet_view(filepath, keep_all_phy=keep_all_phy):
         packet_copy = {}
         for key, value in packet.items():
             packet_copy[key] = value.copy() if isinstance(value, np.ndarray) else value
@@ -2812,19 +2786,19 @@ def load_npz_as_packets(
     return packets
 
 
-def load_npz_csi_data(
+def load_parquet_csi_data(
     filepath: Path,
     *,
     keep_all_phy: bool = False,
 ) -> np.ndarray:
-    """Load only the signed CSI matrix from a ``.npz`` recording.
+    """Load only the signed CSI matrix from a ``.parquet`` recording.
 
     Long-recording replays do not consume per-packet transport metadata.  Keep
     that hot path on the compact NumPy matrix instead of expanding every row
     into a metadata dictionary. Non-sensing rows are dropped by default when
     PHY metadata is present. Pass ``keep_all_phy=True`` to keep every row.
     """
-    data = load_npz_arrays(filepath)
+    data = load_parquet_arrays(filepath)
     if "csi_data" not in data:
         raise ValueError(f"No CSI data found in {filepath}")
     csi = np.asarray(data["csi_data"], dtype=np.int8)
@@ -2872,7 +2846,7 @@ def load_static_presence_and_motion(
     dataset: str = None,
     prefer_latest: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Load static-presence and motion data from ``.npz`` files."""
+    """Load static-presence and motion data from ``.parquet`` files."""
     if static_presence_file is None or motion_file is None:
         found_static_presence, found_motion, _ = find_static_presence_motion_dataset(
             chip=chip,
@@ -2894,4 +2868,4 @@ def load_static_presence_and_motion(
             f"{motion_path} not found.\n"
             "Collect data using: ./espectre collect --label motion --duration 10"
         )
-    return load_npz_as_packets(static_presence_path), load_npz_as_packets(motion_path)
+    return load_parquet_as_packets(static_presence_path), load_parquet_as_packets(motion_path)

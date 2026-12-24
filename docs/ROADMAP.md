@@ -33,6 +33,7 @@ The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-st
 
 ### Completed for v3.3.0
 
+- [x] Use the [motion Parquet dataset](https://huggingface.co/datasets/espectre-dev/motion) for training, validation, and Python and C++ replay. Verify packet and detector parity across the migration.
 - [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
 - [x] Preserve the [Python reference](../tools/README.md#clocked-c5-replay) for B/BOTH with Clocked. Check the original empty-room decisions in CI and both occupied validation nights in the [session replays](../tools/README.md#clocked-c5-replay).
 - [x] Run [one presence detector](ALGORITHMS.md#experimental-stationary-presence) on Native C5 with either motion profile at any supported CSI target rate, even without connected clients. Reuse packet selection, amplitudes, and motion evaluations. Verify [C++ and Python decision parity](FEATURES.md#clocked-occupancy-comparison).

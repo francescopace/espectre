@@ -39,13 +39,13 @@ from tools.lib.performance_report import (
     measure_packet_interval_us,
     replay_idle_stream,
 )
-from tools.lib.csi_io import load_npz_packet_view
+from tools.lib.csi_io import load_parquet_packet_view
 from tools.lib.dataset_metadata import (
     build_calibrated_lightweight_detector,
     detector_window_packets,
     derive_detector_timing,
 )
-from tools.lib.ml_training.augmentation import _load_npz_packets_cached
+from tools.lib.ml_training.augmentation import _load_parquet_packets_cached
 from tools.lib.ml_training.evaluation import (
     _load_exported_model_arrays,
     ArrayStreamingEvaluator,
@@ -327,7 +327,7 @@ def _compute_startup_calibration_result(
     window_size_override,
 ):
     """Cache startup calibration results for repeated validation checks."""
-    static_presence_packets = load_npz_packet_view(static_presence_path)
+    static_presence_packets = load_parquet_packet_view(static_presence_path)
     return run_calibration(
         static_presence_packets,
         num_subcarriers,
@@ -1171,8 +1171,8 @@ def test_ml_cached_paired_gate_matches_packet_replay():
         scale,
         layers,
         feature_names,
-        _load_npz_packets_cached(static_path),
-        _load_npz_packets_cached(motion_path),
+        _load_parquet_packets_cached(static_path),
+        _load_parquet_packets_cached(motion_path),
         threshold=0.5,
     )
     actual = evaluate_cached_array_split(
@@ -1235,7 +1235,7 @@ def test_ml_cached_quiet_gate_matches_packet_replay():
     feature_names, center, scale, layers = _load_exported_model_arrays()
     expected = evaluate_idle_streaming(
         ArrayStreamingEvaluator(center, scale, layers, feature_names),
-        _load_npz_packets_cached(empty_path),
+        _load_parquet_packets_cached(empty_path),
         threshold=0.5,
     )
     actual = evaluate_cached_idle_array(
@@ -1255,7 +1255,7 @@ def test_classic_cached_quiet_gate_matches_packet_replay():
     if not empty_datasets:
         pytest.skip("No eligible reserved empty dataset for quiet gate parity")
     empty_path = empty_datasets[0]
-    packets = _load_npz_packets_cached(empty_path)
+    packets = _load_parquet_packets_cached(empty_path)
     calibrated = build_calibrated_lightweight_detector(
         packets,
         selected_subcarriers=DEFAULT_SUBCARRIERS,

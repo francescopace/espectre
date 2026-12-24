@@ -7,7 +7,10 @@ RUN apt-get update \
         g++-13 \
         gcc-13 \
         git \
+        liblz4-dev \
+        libzstd-dev \
         make \
+        pkg-config \
         python3 \
         python3-pip \
         zlib1g-dev \

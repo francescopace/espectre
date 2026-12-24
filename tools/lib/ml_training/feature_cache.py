@@ -24,9 +24,9 @@ from tools.lib.repo_paths import (
     tools_lib_dir,
     python_src_dir,
 )
-from tools.lib import npz_cache
+from tools.lib import parquet_cache
 from contextlib import contextmanager, nullcontext
-from tools.lib.csi_io import load_npz_packet_view
+from tools.lib.csi_io import load_parquet_packet_view
 from config import (
     DEFAULT_SUBCARRIERS,
     SEGMENTATION_WINDOW_SIZE_MS,
@@ -192,13 +192,13 @@ def _host_feature_base_stream_provenance(feature_names, trajectory_bin_us):
         'row_stream': {
             'contract': 'host_feature_row_spine_v1',
             'timing_sources': {
-                'runtime_policy': npz_cache.source_manifest(
+                'runtime_policy': parquet_cache.source_manifest(
                     tools_lib_dir() / 'runtime_policy.py'
                 ),
-                'temporal_csi_sampler': npz_cache.source_manifest(
+                'temporal_csi_sampler': parquet_cache.source_manifest(
                     tools_lib_dir() / 'temporal_csi_sampler.py'
                 ),
-                'config': npz_cache.source_manifest(
+                'config': parquet_cache.source_manifest(
                     python_src_dir() / 'config.py'
                 ),
                 'row_builder_sha256': _implementation_source_digest(
@@ -486,13 +486,13 @@ def _load_or_compute_packet_augmentation_mix_rows(record, *,
         feature_names,
         use_runtime_cache,
     )
-    parameters = npz_cache.ml_training_augmentation_row_parameters(
+    parameters = parquet_cache.ml_training_augmentation_row_parameters(
         selected_subcarriers=DEFAULT_SUBCARRIERS,
         feature_names=feature_names,
         stream_provenance=mix_provenance,
     )
     if use_cache:
-        cached = npz_cache.load_ml_training_augmentation_row_artifact(
+        cached = parquet_cache.load_ml_training_augmentation_row_artifact(
             record['path'],
             parameters=parameters,
         )
@@ -500,10 +500,10 @@ def _load_or_compute_packet_augmentation_mix_rows(record, *,
             cached['cache_hit'] = True
             return cached
     lock_context = (
-        npz_cache.artifact_build_lock(
+        parquet_cache.artifact_build_lock(
             record['path'],
             artifact_name='ml_training_augmentation_rows',
-            artifact_version=npz_cache.ML_TRAINING_AUGMENTATION_ROW_ARTIFACT_VERSION,
+            artifact_version=parquet_cache.ML_TRAINING_AUGMENTATION_ROW_ARTIFACT_VERSION,
             parameters=parameters,
         )
         if use_cache
@@ -511,7 +511,7 @@ def _load_or_compute_packet_augmentation_mix_rows(record, *,
     )
     with lock_context:
         if use_cache:
-            cached = npz_cache.load_ml_training_augmentation_row_artifact(
+            cached = parquet_cache.load_ml_training_augmentation_row_artifact(
                 record['path'],
                 parameters=parameters,
             )
@@ -562,7 +562,7 @@ def _load_or_compute_packet_augmentation_mix_rows(record, *,
 
         mixed = _concatenate_packet_augmentation_replay_rows(views)
         if use_cache:
-            npz_cache.save_ml_training_augmentation_row_artifact(
+            parquet_cache.save_ml_training_augmentation_row_artifact(
                 record['path'],
                 parameters=parameters,
                 rows=mixed,
@@ -1018,7 +1018,7 @@ def load_or_compute_host_feature_rows(source_path, *,
         }
 
     def load_cached_parts():
-        spine = npz_cache.load_host_feature_row_spine_artifact(
+        spine = parquet_cache.load_host_feature_row_spine_artifact(
             source_path,
             parameters=spine_parameters,
         )
@@ -1027,7 +1027,7 @@ def load_or_compute_host_feature_rows(source_path, *,
         row_count = len(spine['packet_index'])
         columns = {}
         for name in requested_feature_names:
-            column = npz_cache.load_host_feature_column_artifact(
+            column = parquet_cache.load_host_feature_column_artifact(
                 source_path,
                 parameters=feature_parameters(name),
             )
@@ -1072,7 +1072,7 @@ def load_or_compute_host_feature_rows(source_path, *,
         elif packets_factory is not None:
             packet_stream = packets_factory()
         else:
-            packet_stream = load_npz_packet_view(Path(source_path))
+            packet_stream = load_parquet_packet_view(Path(source_path))
         rows = build_host_feature_rows(
             packet_stream,
             requested_feature_names,
@@ -1088,10 +1088,10 @@ def load_or_compute_host_feature_rows(source_path, *,
         'spine': spine_parameters,
     }
     lock_context = (
-        npz_cache.artifact_build_lock(
+        parquet_cache.artifact_build_lock(
             source_path,
             artifact_name='host_feature_columns',
-            artifact_version=npz_cache.HOST_FEATURE_COLUMN_ARTIFACT_VERSION,
+            artifact_version=parquet_cache.HOST_FEATURE_COLUMN_ARTIFACT_VERSION,
             parameters=build_lock_parameters,
         )
         if use_cache and cache_write and missing
@@ -1109,7 +1109,7 @@ def load_or_compute_host_feature_rows(source_path, *,
         elif packets_factory is not None:
             packet_stream = packets_factory()
         else:
-            packet_stream = load_npz_packet_view(Path(source_path))
+            packet_stream = load_parquet_packet_view(Path(source_path))
         computed_names = missing or requested_feature_names
         computed = build_host_feature_rows(
             packet_stream,
@@ -1136,7 +1136,7 @@ def load_or_compute_host_feature_rows(source_path, *,
         else:
             spine = computed_spine
             if use_cache and cache_write:
-                npz_cache.save_host_feature_row_spine_artifact(
+                parquet_cache.save_host_feature_row_spine_artifact(
                     source_path,
                     parameters=spine_parameters,
                     rows=spine,
@@ -1146,7 +1146,7 @@ def load_or_compute_host_feature_rows(source_path, *,
             column = computed_matrix[:, index]
             columns[name] = column
             if use_cache and cache_write:
-                npz_cache.save_host_feature_column_artifact(
+                parquet_cache.save_host_feature_column_artifact(
                     source_path,
                     parameters=feature_parameters(name),
                     values=column,

@@ -196,7 +196,7 @@ Diagnostics are read on request only; they are never pushed over SSE or a retain
 
 The CLI requests `["*"]` by default; pass `fields: []` to see the catalog. Selecting fields only affects what is returned, not what is measured.
 
-**Network rates** count station packets passed through the IP stack: UDP, ICMP, TCP, ARP, and so on. They do not count 802.11 ACKs, management frames, retries, or raw `wifi_raw` frames. TX counts packets the driver accepted, not packets delivered over the air. A rate of zero means no traffic; `null` means the counter is not available, for example on NPZ replay or older Micro firmware.
+**Network rates** count station packets passed through the IP stack, including UDP, ICMP, TCP, and ARP. They do not count 802.11 ACKs, management frames, retries, or raw `wifi_raw` frames. TX counts packets the driver accepted, not packets delivered over the air. A rate of zero means no traffic. A value of `null` means the counter is unavailable, for example during Parquet replay or on older Micro firmware.
 
 | Field group | Meaning |
 | --- | --- |
@@ -401,7 +401,7 @@ Each connection gets a `: heartbeat` comment every 10 seconds. Missed events are
 
 HTTP is the default data output. If `capabilities.csi.usb_serial_jtag` is true, the client may request `Accept: application/vnd.espectre.csi-usb` on the same GET. Open the native USB port before the request. Verify the response Content-Type matches, then read the 16-byte binary session ID from the HTTP body and keep the connection open. The device sends the same prefixed V8 records to USB. Match the prefix and session ID at record boundaries to skip console output or bytes left by an earlier session. A USB write blocked for 100 ms ends the session. UART consoles remain available. Firmware without USB support may reject this media type or return the default HTTP stream.
 
-Records use CSI format V8: a 60-byte little-endian prefix per record and a 16-byte session ID that must stay the same for the whole connection. Order is preserved; records dropped by the device queue show up in the diagnostics counters. NPZ datasets store decoded arrays, so they do not depend on the record version.
+Records use CSI format V8 with a 60-byte little-endian prefix per record and a 16-byte session ID that must stay the same for the whole connection. Order is preserved. Records dropped by the device queue show up in the diagnostics counters. The collector stores decoded fields in [Parquet captures](ML_DATA_COLLECTION.md#parquet-contents), so replay is independent of the wire record version.
 
 The `csi` object in `GET /espectre/v1/capabilities` reports the queue capacity in records (`queue_depth`) and the maximum records per HTTP chunk (`batch_records`). The device sends partial batches as soon as records are available.
 

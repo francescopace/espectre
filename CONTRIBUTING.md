@@ -30,6 +30,7 @@ Run the checks closest to your change first, then the integration and parity che
 - **Detector and model:** run the [required validation](docs/ML_TRAINING.md#required-validation).
 
 ```bash
+.venv/bin/python -m tools.lib.motion_dataset
 .venv/bin/pytest test/python -q --tb=short
 ./test/python/run_coverage.sh
 ```
@@ -94,7 +95,7 @@ Only rewrite your own pull request branch; never force-push `main` or `develop`.
 
 ## Data contributions
 
-Follow [contributing data](docs/ML_DATA_COLLECTION.md#contributing-data) for what to record, catalog fields, and checks, and describe your setup in the pull request. Read [data privacy](docs/ML_DATA_COLLECTION.md#data-privacy) before recording. The DCO and CLA apply to data too.
+Follow [contributing data](docs/ML_DATA_COLLECTION.md#contributing-data) for what to record, catalog fields, and checks, and describe your setup in the pull request. Coordinate dataset updates separately with the maintainers. Keep raw recordings and local catalogs out of Git. Read [data privacy](docs/ML_DATA_COLLECTION.md#data-privacy) before recording. The DCO and CLA apply to data too.
 
 ## Documentation
 

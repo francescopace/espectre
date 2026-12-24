@@ -15,6 +15,7 @@ import numpy as np
 from espectre_cli.app import build_parser
 from espectre_cli import device_discovery, host
 from espectre_cli.device_discovery import DiscoveredDevice, ESPECTRE_DIRECT_PORT, ESPECTRE_SERVICE_TYPE
+from tools.lib.parquet_io import read_parquet_arrays
 from tools.home_assistant_addon.espectre_traffic_generator import ExternalTrafficGenerator
 from tools.lib import csi_io, detector_loader
 
@@ -168,7 +169,7 @@ def test_collect_duration_expires_after_packets_stop(monkeypatch, tmp_path, labe
 
         def save_samples_by_device(self, packets):
             saved_packets.extend(packets)
-            return [tmp_path / "capture.npz"]
+            return [tmp_path / "capture.parquet"]
 
     receiver = Receiver()
     generator_stops = []
@@ -1301,8 +1302,8 @@ def test_collect_mixed_saves_excluded_capture_and_counts_it_in_info(tmp_path, mo
     path = csi_io.CSICollector(label=args.label, contributor="tester").save_sample([packet])
 
     assert path.parent == tmp_path / "mixed"
-    with np.load(path, allow_pickle=False) as archive:
-        assert archive["label"].item() == "mixed"
+    archive = read_parquet_arrays(path)
+    assert archive["label"].item() == "mixed"
     info = csi_io.dataset_metadata.load_dataset_info()
     assert info["labels"]["mixed"]["description"]
     entry, = info["files"]["mixed"]

@@ -24,7 +24,27 @@ Use Python `3.14`. For training and ML analysis, also run `python -m pip install
 
 The tools work with every supported chip. If a chip has no dataset or hardware report yet, that does not mean it is unsupported.
 
-For the [Hugging Face replay](#frozen-c5-replay), install `requirements-presence.txt`.
+For a standalone [presence replay](#frozen-c5-replay), install `requirements-presence.txt`.
+
+## Motion dataset
+
+On a fresh checkout, download the [motion dataset](https://huggingface.co/datasets/espectre-dev/motion) before collecting labelled data, training, running dataset tests, or generating reports. Run this command from the repository root with the virtual environment active.
+
+```bash
+python -m tools.lib.motion_dataset
+```
+
+The [motion installer](lib/motion_dataset.py) pins the Hub revision and verifies the SHA-256 manifest, the `recordings.parquet` index, and each capture. It places the packet tables in `data/empty/`, `data/static_presence/`, and `data/motion/`, then writes the local catalog to `data/recordings.json`. These files stay outside Git. The [collector](../docs/ML_DATA_COLLECTION.md#quick-start) adds new captures to the same directories and catalog.
+
+The installer and CI download the public snapshot without a Hugging Face account or token. You can run local tests and training offline once the files are in place. Python reads the Parquet files with PyArrow. The C++ host tests read them directly with Carquet 0.9.0, which CMake sets up for the test build. The first dependency installation and CMake configuration may need network access.
+
+To install from an existing Hugging Face cache, set `HF_HUB_OFFLINE=1`. To install from an offline copy of the exact snapshot, supply its root directory.
+
+```bash
+python -m tools.lib.motion_dataset --dataset-dir /path/to/motion-snapshot
+```
+
+The snapshot must contain `SHA256SUMS`, `recordings.parquet`, and the complete `captures/` tree. The installer refuses to overwrite a different catalog or a changed capture. If you have local additions, back up the catalog and its recordings together. Use a fresh checkout when you need the exact published dataset alongside a private collection.
 
 ## Tool index
 
@@ -53,7 +73,7 @@ For the [Hugging Face replay](#frozen-c5-replay), install `requirements-presence
 | `test/cpp/support/benchmark_detector_resources.cpp` | measure current production Lightweight and High Accuracy host memory, packet cost, inference latency, and nominal CPU load |
 | `replay_lightweight_candidates.py` | fit and replay research-only Lightweight candidates end to end |
 | `fit_lightweight_detector.py` | fit production Lightweight coefficients and optionally apply an approved result |
-| `prune_npz_cache.py` | remove cached analysis artifacts whose sources or implementation dependencies are no longer current |
+| `prune_parquet_cache.py` | remove cached analysis artifacts whose sources or implementation dependencies are no longer current |
 | `home_assistant_addon/espectre_traffic_generator.py` | send phase-paced unicast or multicast UDP traffic to devices in `traffic_generator_mode: external`; configurable DSCP and multicast TTL default to 46 and 8; shared by the CLI and Home Assistant add-on |
 | `home_assistant_addon/` | Home Assistant OS manager for sensing paths, live diagnostics, and external traffic |
 | `traffic_generator_docker/` | standalone Docker image with a web UI that runs the same generator without Home Assistant OS |
@@ -81,7 +101,7 @@ To test the larger profile on current firmware, set `ESPECTRE_RAW_CSI_BATCH_RECO
 
 ## Dataset inspection and validation
 
-Take a quick look before changing a detector:
+After [downloading the motion dataset](#motion-dataset), inspect a recording before changing a detector.
 
 ```bash
 python tools/analyze_raw_data.py
@@ -110,7 +130,7 @@ If a collector updates the catalog during pair analysis, the validator stops bef
 - Every catalog entry needs a `dataset_role`. The collector assigns `exclude` to `mixed` sessions. Set other roles by hand. The validator checks the metadata and embedded label for mixed files and skips their single-activity quality metrics.
 - Excluded quiet recordings with no usable rows are listed first in the report, as `n/a ⚠️`.
 - `--chip` limits the check to one chip. `--check-current` must use the same `--chip` as the run that wrote the report. A filtered run still overwrites the default report; use `--report-output` to write elsewhere.
-- `--data-dir` checks a separate corpus in ESPectre format, with its report in `<data-dir>/auto_generated/`. Add `--preserve-pairs` if that catalog already has its own pairs.
+- `--data-dir` checks a separate corpus with Parquet captures and a `<data-dir>/dataset_info.json` catalog. Its report goes in `<data-dir>/auto_generated/`. Add `--preserve-pairs` if that catalog already has its own pairs.
 - `--diagnostic-all-phy` also evaluates non-HT20 rows of an external corpus. They are reported, never used for training.
 
 ## ML training
@@ -310,11 +330,11 @@ python tools/analyze_stationary_presence.py --daytime-c5
 python tools/analyze_presence_phase.py --daytime-c5 --output-dir .tmp/daytime-phase
 ```
 
-The 14 independent trials in `session-01` lack absolute timestamps. Compare all empty and occupied trials on the same channel and capture profile. This gives 27 comparisons with shared inputs, so report the weakest pairs and avoid treating the comparisons as independent sessions. The gap is unknown. The phase shuffle uses the Parquet file digest as its seed. Without `--daytime-c5`, both tools retain the local NPZ catalog and the original time-based pairing.
+The 14 independent trials in `session-01` lack absolute timestamps. Compare all empty and occupied trials on the same channel and capture profile. This gives 27 comparisons with shared inputs, so report the weakest pairs and avoid treating the comparisons as independent sessions. The gap is unknown. The phase shuffle uses the Parquet file digest as its seed. Without `--daytime-c5`, both tools use the local Parquet captures and the original time-based pairing.
 
 ### Frozen C5 replay
 
-The [presence dataset](https://huggingface.co/datasets/espectre-dev/presence) contains 347 C5, 74 C6, and 185 S3 recordings. The [reader](lib/presence_dataset.py) pins the Hub revision, verifies the SHA-256 manifest, and checks both tables and every selected recording. No Hugging Face login is required. The motion training and validation workflows use the separate NPZ catalog in Git.
+The [presence dataset](https://huggingface.co/datasets/espectre-dev/presence) contains 347 C5, 74 C6, and 185 S3 recordings. The [reader](lib/presence_dataset.py) pins the Hub revision, verifies the SHA-256 manifest, and checks both tables and every selected recording. No Hugging Face login is required. Training and validation of the motion detectors use the separate [motion dataset](#motion-dataset).
 
 From the repository root, use Python 3.14 and a fresh output directory for each run. A standalone environment needs only the replay requirements.
 
@@ -331,9 +351,9 @@ python tools/analyze_presence_motion.py --frozen-c5 --session-id session-08 --ou
 | Reference | `session-01` through `session-07` | 162 | 8,729 |
 | Validation | Later occupied night in `session-08` | 106 | 6,242 |
 
-Each mode checks the input files, grouping, and pairs of pre-entry and final votes for the [frozen occupancy candidate](../docs/FEATURES.md#frozen-c5-occupancy-candidate). The expected decisions come from the original NPZ traces with the public session IDs. The validation command rejects development sessions. It never fits a model or updates the reference.
+Each mode checks the input files, grouping, and pairs of pre-entry and final votes for the [frozen occupancy candidate](../docs/FEATURES.md#frozen-c5-occupancy-candidate). The expected decisions come from the original traces with the public session IDs. The validation command rejects development sessions. It never fits a model or updates the reference.
 
-Set `HF_HUB_CACHE` to choose a cache directory. With a warm cache, set `HF_HUB_OFFLINE=1` to replay without network access. Alternatively, pass `--dataset-dir PATH` to `analyze_presence_motion.py` for an offline copy of the exact published revision. The directory must contain `SHA256SUMS`, `recordings.parquet`, `annotations.parquet`, and the selected files under `captures/`. Missing or changed inputs fail verification. A private NPZ catalog or a different release cannot substitute for these files.
+Set `HF_HUB_CACHE` to choose a cache directory. With a warm cache, set `HF_HUB_OFFLINE=1` to replay without network access. Alternatively, pass `--dataset-dir PATH` to `analyze_presence_motion.py` for an offline copy of the exact published revision. The directory must contain `SHA256SUMS`, `recordings.parquet`, `annotations.parquet`, and the selected files under `captures/`. Missing or changed inputs fail verification. A private catalog or a different release cannot substitute for these files.
 
 - `manifest.json` records the successful run's parameters, dataset revision, input identities, and decision digest.
 - `windows.csv` includes the reference verdict, motion support, spatial evidence when needed, the vote before entry checks (`prior`), the final vote (`candidate`), and the reason for a veto.
@@ -371,17 +391,17 @@ Plots help understand the signal, but do not prove detector quality; use replay 
 
 ## Cache maintenance
 
-Training and NPZ replay tools share a cache under `.cache/npz/` and check automatically that it is still valid. The [Parquet replay](#frozen-c5-replay) uses the Hugging Face cache separately.
+Training and replay tools store derived results under `.cache/parquet/` and check the inputs on each run. Set `ESPECTRE_PARQUET_CACHE_DIR` to put those results elsewhere. Both [motion](#motion-dataset) and [presence](#frozen-c5-replay) use the separate Hugging Face cache for downloads. Set `HF_HUB_CACHE` to relocate that cache.
 
 - Production features are cached as complete matrices. Research features are cached one column per feature, so a new variant computes only its own column, and reordering or picking a subset rebuilds nothing.
 - Parallel runs wait for each other instead of computing the same entry twice.
-- Long fills print `[npz-cache]` progress on stderr when it is a terminal. `ESPECTRE_NPZ_CACHE_PROGRESS=0` turns it off, `=1` forces it on, and `ESPECTRE_NPZ_CACHE_PROGRESS_INTERVAL_S` changes the default 10-second interval.
+- Long fills print `[parquet-cache]` progress on stderr when it is a terminal. `ESPECTRE_PARQUET_CACHE_PROGRESS=0` turns it off, `=1` forces it on, and `ESPECTRE_PARQUET_CACHE_PROGRESS_INTERVAL_S` changes the default 10-second interval.
 
-Pruning removes entries whose inputs or code have changed. Older entries that can still be used stay until you set an age or size limit:
+Pruning removes stale results and leaves the original recordings in place.
 
 ```bash
-python tools/prune_npz_cache.py
-python tools/prune_npz_cache.py --artifact ml_replay_rows
+python tools/prune_parquet_cache.py
+python tools/prune_parquet_cache.py --artifact ml_replay_rows
 ```
 
 ## Related documentation

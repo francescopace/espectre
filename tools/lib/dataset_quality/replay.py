@@ -33,7 +33,7 @@ from .severity import (
 )
 
 def _resolve_dataset_entry_path(entry, label_group):
-    """Resolve an NPZ path from label group + filename, with legacy fallback."""
+    """Resolve a Parquet path from label group + filename, with legacy fallback."""
     return dataset_metadata.resolve_entry_path(str(label_group), entry)
 
 
@@ -62,7 +62,7 @@ def _packet_rssi_at(rssi_dbm, index):
 
 
 def _mapping_optional_value(data, key):
-    """Return one optional field from a mapping-like NPZ container."""
+    """Return one optional field from a mapping-like Parquet container."""
     if hasattr(data, "get"):
         return data.get(key)
     try:

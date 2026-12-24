@@ -90,17 +90,9 @@ int entry_nominal_packet_rate(JsonObjectConst entry, double average_packet_rate)
 
 const std::vector<PacketRateSourceSelection>& source_pairs() {
   static const std::vector<PacketRateSourceSelection> selections = []() {
-    const std::string dataset_info_path = "../../data/dataset_info.json";
-    std::ifstream in(dataset_info_path);
-    if (!in.is_open()) {
-      throw std::runtime_error("Cannot open " + dataset_info_path);
-    }
-
-    DynamicJsonDocument doc(csi_test_data::dataset_info_capacity(in));
-    const auto err = deserializeJson(doc, in);
-    if (err) {
-      throw std::runtime_error(
-          std::string("Failed parsing dataset_info.json: ") + err.c_str());
+    DynamicJsonDocument doc(0);
+    if (!csi_test_data::load_recording_catalog(doc)) {
+      throw std::runtime_error("Cannot load the motion recording catalog");
     }
 
     struct MotionEntry {
@@ -192,7 +184,7 @@ const csi_test_data::CsiData& source_static_presence(
   if (it == cache.end()) {
     it = cache.emplace(
         selection.static_presence_path,
-        csi_test_data::load_npz(selection.static_presence_path)).first;
+        csi_test_data::load_parquet(selection.static_presence_path)).first;
   }
   return it->second;
 }
@@ -201,7 +193,7 @@ const csi_test_data::CsiData& source_motion(const PacketRateSourceSelection& sel
   static std::unordered_map<std::string, csi_test_data::CsiData> cache;
   auto it = cache.find(selection.motion_path);
   if (it == cache.end()) {
-    it = cache.emplace(selection.motion_path, csi_test_data::load_npz(selection.motion_path)).first;
+    it = cache.emplace(selection.motion_path, csi_test_data::load_parquet(selection.motion_path)).first;
   }
   return it->second;
 }

@@ -165,17 +165,21 @@ jobs:
         with:
           python-version: '3.14'
           cache: 'pip'
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-presence.txt
       
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       
+      - uses: ./.github/actions/setup-motion-data
+
       - name: Run Host-side Tests with Coverage
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libclang-rt-dev libssl-dev ninja-build
+          sudo apt-get install -y clang libclang-rt-dev libssl-dev ninja-build zlib1g-dev libzstd-dev liblz4-dev
           ./test/cpp/run_coverage.sh --ci
 
       - name: Check full and critical C++ mutation scores
@@ -197,7 +201,7 @@ jobs:
               src/cpp/core/ src/cpp/runtime/ src/cpp/espectre_sources.cmake \
               src/python/micro_espectre/ test/cpp/ data/ tools/lib/ \
               tools/generate_performance_report.py tools/train_ml_model.py \
-              requirements.txt .github/workflows/ci.yml; then
+              requirements.txt requirements-presence.txt .github/workflows/ci.yml; then
             echo "Sensing and replay inputs are unchanged."
             exit 0
           fi
@@ -247,7 +251,9 @@ jobs:
         with:
           python-version: '3.14'
           cache: 'pip'
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-presence.txt
 
       - name: Install Dependencies
         id: dependencies
@@ -258,13 +264,15 @@ jobs:
           resolved=$(python -m pip freeze | grep -E '^esphome(==| @ )')
           echo "esphome_requirement=$resolved" >> "$GITHUB_OUTPUT"
 
-      - name: Restore shared NPZ cache
+      - uses: ./.github/actions/setup-motion-data
+
+      - name: Restore shared Parquet cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .cache/npz
-          key: ${{ format('npz-cache-v2-{0}-{1}', runner.os, hashFiles('data/dataset_info.json', 'src/python/micro_espectre/runtime_policy.py', 'tools/lib/csi_io.py', 'tools/lib/dataset_metadata.py', 'tools/lib/npz_cache.py', 'tools/lib/performance_report.py', 'tools/train_ml_model.py', 'tools/validate_dataset_quality.py', 'test/python/performance/test_packet_rate_adaptation_regression.py')) }}
+          path: .cache/parquet
+          key: ${{ format('parquet-cache-v3-{0}-{1}', runner.os, hashFiles('data/recordings.json', 'tools/lib/parquet_io.py', 'src/python/micro_espectre/runtime_policy.py', 'tools/lib/csi_io.py', 'tools/lib/dataset_metadata.py', 'tools/lib/parquet_cache.py', 'tools/lib/performance_report.py', 'tools/train_ml_model.py', 'tools/validate_dataset_quality.py', 'test/python/performance/test_packet_rate_adaptation_regression.py')) }}
           restore-keys: |
-            npz-cache-v2-${{ runner.os }}-
+            parquet-cache-v3-${{ runner.os }}-
 
       - uses: ./.github/actions/setup-doxygen
 
@@ -462,12 +470,16 @@ jobs:
         with:
           python-version: '3.14'
           cache: 'pip'
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-presence.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - uses: ./.github/actions/setup-motion-data
 
       - name: Install esp-emu
         run: |

@@ -43,9 +43,10 @@ from tools.lib.performance_report import (
     render_performance_report_markdown,
     write_performance_report,
 )
-from tools.lib import npz_cache
+from tools.lib import parquet_cache
 from tools.lib.cpp_parity import verify_cpp_report_parity
 from tools.lib.dataset_metadata import (
+    dataset_info_path,
     dataset_info_revision,
     generated_input_revision,
     generated_report_is_current,
@@ -58,11 +59,16 @@ DEFAULT_DATA_DIR = REPO_ROOT / "data"
 
 def _dataset_info_path() -> Path:
     """Return the catalog selected for this report run."""
-    return performance_report.DATA_DIR / "dataset_info.json"
+    return dataset_info_path(performance_report.DATA_DIR)
 
 
 def _report_source_path() -> str:
     """Return a stable repository-relative catalog path when possible."""
+    from tools.lib.motion_dataset import published_url
+
+    url = published_url(performance_report._load_dataset_info())
+    if url:
+        return url
     try:
         return _dataset_info_path().relative_to(REPO_ROOT).as_posix()
     except ValueError:
@@ -119,13 +125,14 @@ def _replay_input_paths() -> tuple[Path, ...]:
     paths.add(REPO_ROOT / "tools" / "lib" / "performance_report.py")
     paths.add(REPO_ROOT / "tools" / "lib" / "dataset_metadata.py")
     paths.add(REPO_ROOT / "tools" / "lib" / "csi_io.py")
-    paths.add(REPO_ROOT / "tools" / "lib" / "npz_cache.py")
+    paths.add(REPO_ROOT / "tools" / "lib" / "parquet_io.py")
+    paths.add(REPO_ROOT / "tools" / "lib" / "parquet_cache.py")
     return tuple(sorted(paths))
 
 
 def _load_cached_report_data() -> Optional[dict]:
     """Load the expensive detector replay summary for the current inputs."""
-    parameters = npz_cache.performance_report_result_parameters(
+    parameters = parquet_cache.performance_report_result_parameters(
         kind="detector_replay_summary",
         inputs={
             "dataset_revision": dataset_info_revision(_dataset_info_path()),
@@ -138,7 +145,7 @@ def _load_cached_report_data() -> Optional[dict]:
             ),
         },
     )
-    payload = npz_cache.load_performance_report_result(
+    payload = parquet_cache.load_performance_report_result(
         _dataset_info_path(),
         parameters=parameters,
     )
@@ -146,7 +153,7 @@ def _load_cached_report_data() -> Optional[dict]:
 
 
 def _save_cached_report_data(report_data: Mapping[str, Any]) -> None:
-    parameters = npz_cache.performance_report_result_parameters(
+    parameters = parquet_cache.performance_report_result_parameters(
         kind="detector_replay_summary",
         inputs={
             "dataset_revision": dataset_info_revision(_dataset_info_path()),
@@ -164,7 +171,7 @@ def _save_cached_report_data(report_data: Mapping[str, Any]) -> None:
         for key, value in report_data.items()
         if key not in {"resources", "transfer"}
     }
-    npz_cache.save_performance_report_result(
+    parquet_cache.save_performance_report_result(
         _dataset_info_path(),
         parameters=parameters,
         payload=expensive,

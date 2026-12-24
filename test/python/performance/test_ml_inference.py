@@ -11,6 +11,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 import numpy as np
 import pytest
 
+from tools.lib.parquet_io import read_parquet_arrays
 from tools.lib.repo_paths import generated_data_dir
 
 from high_accuracy_detector import predict, HIGH_ACCURACY_METRIC_SCALE
@@ -21,7 +22,7 @@ from tools.lib.ml_training.export import (
 
 # Test data path
 GENERATED_DATA_DIR = generated_data_dir()
-TEST_DATA_PATH = GENERATED_DATA_DIR / 'ml_test_data.npz'
+TEST_DATA_PATH = GENERATED_DATA_DIR / 'ml_test_data.parquet'
 INFERENCE_TOLERANCE = 2e-3
 
 
@@ -74,7 +75,7 @@ class TestMLInferenceAccuracy:
         if not TEST_DATA_PATH.exists():
             pytest.skip(f"Test data not found: {TEST_DATA_PATH}")
         
-        self.test_data = np.load(TEST_DATA_PATH)
+        self.test_data = read_parquet_arrays(TEST_DATA_PATH)
         self.features = self.test_data['features']
         self.expected_outputs = self.test_data['expected_outputs']
     

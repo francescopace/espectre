@@ -66,7 +66,9 @@ def _generate_report(
     lines = []
     lines.append("# Dataset Quality Check\n")
     lines.append(f"Last update: {datetime.date.today().isoformat()}")
-    lines.append(f"Source: `{_report_source_path()}`")
+    source = _report_source_path()
+    lines.append(f"Source: [Motion recordings]({source})" if source.startswith("https://")
+                 else f"Source: `{source}`")
     lines.append(f"Evaluation view: `{core._report_evaluation_view()}`")
     lines.append(f"Chip filter: `{core._report_chip_filter(chip_filter)}`")
     lines.append(
@@ -252,9 +254,9 @@ def _generate_report(
         "dataset admission; occupancy has its own hard gate.\n"
     )
     lines.append("Computed metrics:\n")
-    lines.append("- `Env`: capture environment from `dataset_info.json`")
+    lines.append(f"- `Env`: capture environment from `{core.DATASET_INFO.name}`")
     lines.append(
-        "- `File` and `static_presence / motion`: capture-date links to the NPZ paths"
+        "- `File` and `static_presence / motion`: links to the Parquet recordings"
     )
     lines.append(
         "- `RSSI`: median per-packet `rssi_dbm`; pair rows show `static_presence / motion`"

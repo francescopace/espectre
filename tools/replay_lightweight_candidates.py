@@ -60,7 +60,7 @@ from tools.fit_lightweight_detector import (  # noqa: E402
     logits,
 )
 from tools.lib.candidate_features import CANDIDATE_FEATURES  # noqa: E402
-from tools.lib.csi_io import load_npz_as_packets  # noqa: E402
+from tools.lib.csi_io import load_parquet_as_packets  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
     dataset_role,
     detector_window_packets,
@@ -516,9 +516,9 @@ def build_replay_cache(
                 record = {
                     "path": source_path,
                     "packets": (
-                        load_npz_as_packets(source_path, keep_all_phy=True)
+                        load_parquet_as_packets(source_path, keep_all_phy=True)
                         if keep_all_phy
-                        else load_npz_as_packets(source_path)
+                        else load_parquet_as_packets(source_path)
                     ),
                 }
                 prepared_packets = augmentation._prepare_feature_packets_for_record(
@@ -541,7 +541,7 @@ def build_replay_cache(
             def packets_factory(source_path: Path = path):
                 nonlocal prepared_packets
                 if prepared_packets is None:
-                    prepared_packets = load_npz_as_packets(
+                    prepared_packets = load_parquet_as_packets(
                         source_path,
                         keep_all_phy=True,
                     )
@@ -580,9 +580,9 @@ def build_replay_cache(
             packets_factory()
             if packets_factory is not None
             else (
-                load_npz_as_packets(path, keep_all_phy=True)
+                load_parquet_as_packets(path, keep_all_phy=True)
                 if keep_all_phy
-                else load_npz_as_packets(path)
+                else load_parquet_as_packets(path)
             )
         )
         window_packets = detector_window_packets(packets_for_window)

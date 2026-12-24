@@ -2,13 +2,18 @@
 
 These CMake and CTest tests run the ESPectre `core`, `runtime`, and `frontend` code on your computer, without a board.
 
-You need the OpenSSL development library (`libssl-dev` on Debian/Ubuntu, `openssl@3` with Homebrew). The device-identity tests use it for real SHA-256 behind both the mbedTLS and PSA interfaces, with known test vectors and error cases; they do not run ESP-IDF's hardware crypto drivers. Run them with `./test/cpp/run_all_tests.sh -R test_device_identity`.
+Install the OpenSSL, LZ4, Zstandard, and zlib development libraries. On Debian or Ubuntu, install `libssl-dev liblz4-dev libzstd-dev zlib1g-dev`. With Homebrew, install `openssl@3 lz4 zstd` and use the system zlib.
+
+The device-identity tests use OpenSSL for real SHA-256 behind both the mbedTLS and PSA interfaces, with known test vectors and error cases. Run them with `./test/cpp/run_all_tests.sh -R test_device_identity`.
 
 ## Quick start
 
 ```bash
 # Activate virtualenv (from repo root)
 source .venv/bin/activate
+
+# Download and verify the pinned motion recordings before the first replay
+python -m tools.lib.motion_dataset
 
 # Configure and run the full host-side suite
 ./test/cpp/run_all_tests.sh
@@ -119,20 +124,9 @@ High Accuracy replays each paired file with independent filter and feature histo
 
 ## Real CSI data
 
-Tests load real CSI data from NPZ files in `data/` using the [cnpy](https://github.com/rogersce/cnpy) library.
+The host tests use [Carquet](https://github.com/Vitruves/carquet) to read the same Parquet files as the Python replay. CMake downloads the pinned reader and verifies its SHA-256 digest. The reader is linked only to the host tests.
 
-### Datasets
-
-| Chip | Static Presence | Motion |
-|------|-----------------|--------|
-| ESP32-C3 | `static_presence_c3_64sc_*.npz` | `motion_c3_64sc_*.npz` |
-| ESP32-C5 | `static_presence_c5_64sc_*.npz` | `motion_c5_64sc_*.npz` |
-| ESP32-C6 | `static_presence_c6_64sc_*.npz` | `motion_c6_64sc_*.npz` |
-| ESP32-S2 | Pending | Pending |
-| ESP32-S3 | `static_presence_s3_64sc_*.npz` | `motion_s3_64sc_*.npz` |
-| ESP32 | `static_presence_esp32_64sc_*.npz` | `motion_esp32_64sc_*.npz` |
-
-Python and C++ read the same HT20 files for all six chips. ESP32-S2 has no dataset yet, so its cases are reported as skipped.
+Run the download command in [Quick start](#quick-start) after a fresh clone or a change to the pinned dataset. The tests read the local catalog in `data/recordings.json` and the recordings in `data/empty/`, `data/static_presence/`, and `data/motion/`. After setup, they work offline. The High Accuracy inference tests use the separate reference vectors in `data/auto_generated/ml_test_data.parquet`, which ship with the model.
 
 ## SDK backward compatibility
 

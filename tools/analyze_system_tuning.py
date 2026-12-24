@@ -26,7 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from tools.lib.bootstrap import setup_paths  # noqa: F401
 
-from tools.lib.csi_io import load_npz_as_packets
+from tools.lib.csi_io import load_parquet_as_packets
 from tools.lib.dataset_metadata import (
     detector_window_packets,
     resolve_explicit_pair,
@@ -151,8 +151,8 @@ def load_dataset(chip="C6", dataset=None, interactive=False):
     static_presence_file = pair.static_presence.path
     motion_file = pair.motion.path
     chip_name = pair.chip
-    static_presence_packets = load_npz_as_packets(static_presence_file)
-    motion_packets = load_npz_as_packets(motion_file)
+    static_presence_packets = load_parquet_as_packets(static_presence_file)
+    motion_packets = load_parquet_as_packets(motion_file)
     num_sc = len(static_presence_packets[0]["csi_data"]) // 2
     return static_presence_packets, motion_packets, num_sc, chip_name
 
@@ -329,7 +329,7 @@ def main():
     parser.add_argument("--dataset", type=str, default=None,
                         help="Dataset filename, stem, or dataset id; pair is resolved from metadata")
     parser.add_argument("--interactive", action="store_true",
-                        help="Choose the dataset interactively from dataset_info.json")
+                        help="Choose the dataset interactively from the dataset catalog")
     args = parser.parse_args()
 
     print("")

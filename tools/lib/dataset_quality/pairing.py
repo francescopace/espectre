@@ -7,6 +7,7 @@ from copy import deepcopy
 
 import numpy as np
 
+from tools.lib.parquet_io import read_parquet_scalars
 from tools.lib import dataset_metadata
 from .capture import (
     _load_validation_packet_view,
@@ -73,16 +74,16 @@ def _entry_matches_selected_chips(entry, selected_chips):
     return str(entry.get("chip", "")).upper() in selected_chips
 
 
-def _synthetic_group_from_npz(label, entry, cache):
-    """Read the pairing group from a generated NPZ without catalog fields."""
+def _synthetic_group_from_parquet(label, entry, cache):
+    """Read the pairing group from a generated Parquet without catalog fields."""
     path = dataset_metadata.resolve_entry_path(label, entry)
     if path in cache:
         return cache[path]
     group_id = ""
     try:
-        with np.load(path, allow_pickle=False) as generated:
-            if "generation_group" in generated:
-                group_id = str(np.asarray(generated["generation_group"]).item())
+        generated = read_parquet_scalars(path)
+        if "generation_group" in generated:
+            group_id = str(np.asarray(generated["generation_group"]).item())
     except (OSError, ValueError):
         pass
     cache[path] = group_id
@@ -150,10 +151,10 @@ def refresh_pair_metadata(files, *, selected_chips=None):
             if static_synthetic != motion_synthetic:
                 continue
             if static_synthetic:
-                static_group = _synthetic_group_from_npz(
+                static_group = _synthetic_group_from_parquet(
                     "static_presence", static_entry, synthetic_group_cache
                 )
-                motion_group = _synthetic_group_from_npz(
+                motion_group = _synthetic_group_from_parquet(
                     "motion", motion_entry, synthetic_group_cache
                 )
                 if not static_group or static_group != motion_group:

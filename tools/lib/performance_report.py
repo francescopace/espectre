@@ -34,7 +34,7 @@ from .dataset_metadata import (
     paired_dataset_role,
     resolve_entry_path,
 )
-from . import dataset_metadata, npz_cache
+from . import dataset_metadata, parquet_cache
 from .repo_paths import data_dir, repo_root
 
 setup_paths()
@@ -59,7 +59,7 @@ from tools.lib.runtime_policy import (
     production_filter_kwargs,
 )
 from tools.lib.temporal_csi_sampler import minimum_valid_slots, temporal_window_slots
-from tools.lib.csi_io import load_npz_arrays, load_npz_packet_view, load_npz_sensing_arrays
+from tools.lib.csi_io import load_parquet_arrays, load_parquet_packet_view, load_parquet_sensing_arrays
 from tools.lib.temporal_replay import (
     apply_temporal_admission,
     iter_temporal_admissions,
@@ -215,7 +215,7 @@ def configure_dataset_root(
     DATA_DIR = Path(data_root).resolve()
     DIAGNOSTIC_ALL_PHY = bool(diagnostic_all_phy)
     dataset_metadata.DATA_DIR = DATA_DIR
-    dataset_metadata.DATASET_INFO_FILE = DATA_DIR / "dataset_info.json"
+    dataset_metadata.DATASET_INFO_FILE = dataset_metadata.dataset_info_path(DATA_DIR)
     _get_available_paired_dataset_specs_cached.cache_clear()
     _get_available_empty_datasets_cached.cache_clear()
     _get_available_long_test_dataset_specs_cached.cache_clear()
@@ -235,7 +235,7 @@ def report_evaluation_view() -> str:
 
 def _load_report_packet_view(path: str | Path) -> tuple[dict[str, Any], ...]:
     """Load packets under the report's selected PHY policy."""
-    return load_npz_packet_view(Path(path), keep_all_phy=DIAGNOSTIC_ALL_PHY)
+    return load_parquet_packet_view(Path(path), keep_all_phy=DIAGNOSTIC_ALL_PHY)
 
 
 def _report_replay_provenance(
@@ -399,7 +399,7 @@ def _format_progress_duration(seconds: float) -> str:
 
 
 def _load_dataset_info() -> Dict[str, Any]:
-    return load_dataset_info(DATA_DIR / "dataset_info.json")
+    return load_dataset_info(dataset_metadata.dataset_info_path(DATA_DIR))
 
 
 @lru_cache(maxsize=1)
@@ -546,7 +546,7 @@ def get_available_chip_types() -> list[str]:
 
 
 def load_real_data_cached(static_presence_path: str | Path, motion_path: str | Path) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
-    """Load paired packet streams through the shared in-process NPZ runtime cache."""
+    """Load paired packet streams through the shared in-process Parquet runtime cache."""
     return (
         _load_report_packet_view(static_presence_path),
         _load_report_packet_view(motion_path),
@@ -842,14 +842,14 @@ def load_or_compute_ml_replay_rows(
             target_pps_for_packets(packet_stream, interval_us),
             SEGMENTATION_WINDOW_SIZE_MS,
         )
-    parameters = npz_cache.ml_replay_row_parameters(
+    parameters = parquet_cache.ml_replay_row_parameters(
         selected_subcarriers=selected_subcarriers,
         window_size=resolved_window_size,
         feature_names=cached_feature_names,
         stream_provenance=resolved_stream_provenance,
     )
     if use_cache:
-        cached = npz_cache.load_ml_replay_row_artifact(
+        cached = parquet_cache.load_ml_replay_row_artifact(
             source_path,
             parameters=parameters,
         )
@@ -865,10 +865,10 @@ def load_or_compute_ml_replay_rows(
                 row_offset=offset,
             )
     lock_context = (
-        npz_cache.artifact_build_lock(
+        parquet_cache.artifact_build_lock(
             source_path,
             artifact_name="ml_replay_rows",
-            artifact_version=npz_cache.ML_REPLAY_ROW_ARTIFACT_VERSION,
+            artifact_version=parquet_cache.ML_REPLAY_ROW_ARTIFACT_VERSION,
             parameters=parameters,
         )
         if use_cache and cache_write
@@ -876,7 +876,7 @@ def load_or_compute_ml_replay_rows(
     )
     with lock_context:
         if use_cache:
-            cached = npz_cache.load_ml_replay_row_artifact(
+            cached = parquet_cache.load_ml_replay_row_artifact(
                 source_path,
                 parameters=parameters,
             )
@@ -908,7 +908,7 @@ def load_or_compute_ml_replay_rows(
             row_offset=offset,
         )
         if use_cache and cache_write:
-            npz_cache.save_ml_replay_row_artifact(
+            parquet_cache.save_ml_replay_row_artifact(
                 source_path,
                 parameters=parameters,
                 X=rows["X"],
@@ -1127,7 +1127,7 @@ def load_or_compute_classic_replay_rows(
         if warmup_packets is None
         else max(0, int(warmup_packets))
     )
-    parameters = npz_cache.classic_replay_row_parameters(
+    parameters = parquet_cache.classic_replay_row_parameters(
         replay_kind=replay_kind,
         selected_subcarriers=selected_subcarriers,
         timing=timing,
@@ -1137,7 +1137,7 @@ def load_or_compute_classic_replay_rows(
         replay_provenance=resolved_replay_provenance,
     )
     if use_cache:
-        cached = npz_cache.load_classic_replay_row_artifact(
+        cached = parquet_cache.load_classic_replay_row_artifact(
             static_presence_path,
             parameters=parameters,
         )
@@ -1147,10 +1147,10 @@ def load_or_compute_classic_replay_rows(
             cached["cache_hit"] = True
             return cached
     lock_context = (
-        npz_cache.artifact_build_lock(
+        parquet_cache.artifact_build_lock(
             static_presence_path,
             artifact_name="classic_replay_rows",
-            artifact_version=npz_cache.CLASSIC_REPLAY_ROW_ARTIFACT_VERSION,
+            artifact_version=parquet_cache.CLASSIC_REPLAY_ROW_ARTIFACT_VERSION,
             parameters=parameters,
         )
         if use_cache
@@ -1158,7 +1158,7 @@ def load_or_compute_classic_replay_rows(
     )
     with lock_context:
         if use_cache:
-            cached = npz_cache.load_classic_replay_row_artifact(
+            cached = parquet_cache.load_classic_replay_row_artifact(
                 static_presence_path,
                 parameters=parameters,
             )
@@ -1181,7 +1181,7 @@ def load_or_compute_classic_replay_rows(
             warmup_packets=resolved_warmup,
         )
         if use_cache:
-            npz_cache.save_classic_replay_row_artifact(
+            parquet_cache.save_classic_replay_row_artifact(
                 static_presence_path,
                 parameters=parameters,
                 rows=rows,
@@ -1937,9 +1937,9 @@ def get_available_long_test_dataset_specs(
 def _load_long_test_packets_cached(path_value: str) -> _LongTestPacketView:
     """Load one long-recording packet stream as a zero-copy packet+metadata view."""
     arrays = (
-        load_npz_arrays(Path(path_value))
+        load_parquet_arrays(Path(path_value))
         if DIAGNOSTIC_ALL_PHY
-        else load_npz_sensing_arrays(Path(path_value))
+        else load_parquet_sensing_arrays(Path(path_value))
     )
     if "csi_data" in arrays:
         csi_key = "csi_data"
@@ -1983,7 +1983,7 @@ def load_long_test_dataset(spec: tuple[Any, ...]) -> tuple[Any, ...]:
     packets = _load_long_test_packets_cached(str(test_path))
     if len(packets) != num_packets:
         raise ValueError(
-            f"Packet count mismatch for {test_path}: metadata={num_packets}, npz={len(packets)}"
+            f"Packet count mismatch for {test_path}: metadata={num_packets}, parquet={len(packets)}"
         )
     return (
         test_path,
@@ -2559,9 +2559,11 @@ def render_performance_report_markdown(
         else str(execution_info.get("algorithms_link", "../ALGORITHMS.md"))
     )
     if execution_info is not None:
+        source = execution_info["source"]
         lines.extend([
             f"Last update: {execution_info['last_update']}",
-            f"Source: `{execution_info['source']}`",
+            f"Source: [Motion recordings]({source})" if source.startswith("https://")
+            else f"Source: `{source}`",
             f"Evaluation view: `{execution_info.get('evaluation_view', 'HT20/HT-LTF')}`",
             f"Dataset revision: `sha256:{execution_info['dataset_revision']}`",
         ])

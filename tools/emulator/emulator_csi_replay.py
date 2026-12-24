@@ -153,8 +153,8 @@ def build_stream(chip: str) -> tuple[list[StreamPacket], list[Segment]]:
     static_path, motion_path, _ = csi_io.find_static_presence_motion_dataset(chip=chip)
     sources = {}
     for label, path in (("static_presence", static_path), ("motion", motion_path)):
-        arrays = csi_io.load_npz_arrays(path)
-        csi = csi_io.load_npz_csi_data(path)
+        arrays = csi_io.load_parquet_arrays(path)
+        csi = csi_io.load_parquet_csi_data(path)
         if len(csi) != len(arrays["csi_data"]):
             raise ValueError(f"{path.name}: PHY filtering would misalign per-packet metadata")
         sources[label] = (arrays, csi, path.name)

@@ -15,7 +15,7 @@ import numpy as np
 import shutil
 import tempfile
 from pathlib import Path
-from tools.lib.atomic_io import atomic_savez, atomic_write_text
+from tools.lib.atomic_io import atomic_save_parquet, atomic_write_text
 from datetime import datetime
 
 try:
@@ -613,12 +613,12 @@ def export_test_data(model, scaler, X_test_raw, y_test, output_path):
     """
     Export test data for validation across Python and C++.
 
-    Generates ml_test_data.npz with RAW features (not normalized) and expected outputs.
+    Generates ml_test_data.parquet with RAW features (not normalized) and expected outputs.
     This allows testing the full pipeline including normalization.
 
     The artifact is committed, so it carries only what the host and C++
     regression suites read: raw features, labels, and expected outputs. It
-    holds no object arrays and stays loadable with ``allow_pickle=False``.
+    stores one sample per row.
 
     Args:
         model: Trained PyTorch model
@@ -640,7 +640,7 @@ def export_test_data(model, scaler, X_test_raw, y_test, output_path):
         'labels': y_test.astype(np.int32),
         'expected_outputs': predictions.astype(np.float32),
     }
-    atomic_savez(output_path, payload)
+    atomic_save_parquet(output_path, payload)
 
     return len(X_test_raw)
 
@@ -650,7 +650,7 @@ def _model_artifact_paths():
     return [
         REFERENCE_SRC_DIR / 'ml_weights.py',
         CPP_DIR / 'ml_weights.h',
-        GENERATED_DATA_DIR / 'ml_test_data.npz',
+        GENERATED_DATA_DIR / 'ml_test_data.parquet',
     ]
 
 

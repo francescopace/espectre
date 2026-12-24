@@ -4,62 +4,29 @@
 
 from __future__ import annotations
 
-import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import numpy as np
 import pyarrow.parquet as pq
-from huggingface_hub import hf_hub_download
 
-from .csi_io import normalize_stored_csi_bin_layout
+from .csi_io import HT20_CSI_LEN, normalize_stored_csi_bin_layout
+from .hub_dataset import HubDataset
+from .parquet_io import decode_csi
 
 REPO_ID = "espectre-dev/presence"
 REVISION = "8aa10c28a60e3724e2ecaae767ea7b76b6d29e83"
 MANIFEST_SHA256 = "694475e7e8500ab795a00f3e58c9acb7dd296be29ff08ea5bf4770210eba759c"
 
 
-class PresenceDataset:
+class PresenceDataset(HubDataset):
     """Authenticate both indexes and the raw packet files against one manifest."""
 
     def __init__(self, directory: Path | None = None):
-        self.directory = directory
-        manifest = self._fetch("SHA256SUMS", MANIFEST_SHA256)
-        self.checksums = {}
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            digest, name = line.split("  ", 1)
-            if (
-                name in self.checksums
-                or Path(name).is_absolute()
-                or ".." in Path(name).parts
-            ):
-                raise ValueError(f"Invalid manifest entry: {name}")
-            self.checksums[name] = digest
-
-    def _fetch(self, name: str, expected: str) -> Path:
-        if self.directory is None:
-            path = Path(
-                hf_hub_download(
-                    repo_id=REPO_ID,
-                    repo_type="dataset",
-                    filename=name,
-                    revision=REVISION,
-                    token=False,
-                )
-            )
-        else:
-            path = self.directory / name
-        with path.open("rb") as stream:
-            actual = hashlib.file_digest(stream, "sha256").hexdigest()
-        if actual != expected:
-            raise ValueError(f"Unexpected SHA-256 for {name} at {REVISION}")
-        return path
+        super().__init__(REPO_ID, REVISION, MANIFEST_SHA256, directory)
 
     def recordings(self, sessions=None, chip=None):
         """One receiver per chip and session. Only timed recording cues label a walk."""
-        events = pq.read_table(
-            self._fetch("annotations.parquet", self.checksums["annotations.parquet"])
-        )
+        events = pq.read_table(self.fetch("annotations.parquet"))
         motion = {}
         for row in events.to_pylist():
             if (row["scope"], row["kind"], row["timing"]) == (
@@ -71,9 +38,7 @@ class PresenceDataset:
                     raise ValueError("Multiple guided walks in the same recording")
                 motion[row["filename"]] = row
 
-        catalog = pq.read_table(
-            self._fetch("recordings.parquet", self.checksums["recordings.parquet"])
-        )
+        catalog = pq.read_table(self.fetch("recordings.parquet"))
         selected = {}
         for row in catalog.to_pylist():
             if sessions is not None and row["session_id"] not in sessions:
@@ -90,16 +55,14 @@ class PresenceDataset:
                 row["external_motion"] = motion[name]
         # Limit concurrent Hub requests and keep catalog order independent of latency.
         with ThreadPoolExecutor(max_workers=4) as pool:
-            paths = pool.map(
-                self._fetch, selected, (self.checksums[n] for n in selected)
-            )
+            paths = pool.map(self.fetch, selected)
             for row, path in zip(selected.values(), paths, strict=True):
                 row["path"] = path
                 yield row
 
 
 def read_packets(path: Path):
-    """Decode 64 signed I/Q pairs per row in the same order as the NPZ reader."""
+    """Decode 64 signed I/Q pairs per row in the same order as motion captures."""
     cols = [
         "device_ticks_us",
         "wifi_rx_ts_us",
@@ -112,12 +75,9 @@ def read_packets(path: Path):
     table = pq.ParquetFile(path).read(columns=[*cols, "csi_data"], use_threads=False)
     if not table.num_rows or any(col.null_count for col in table.columns):
         raise ValueError(f"Empty or incomplete capture: {path}")
-    csi = table["csi_data"].combine_chunks()
-    if csi.type.byte_width != 128:
+    iq = decode_csi(table["csi_data"])
+    if iq.shape[1] != HT20_CSI_LEN:
         raise ValueError(f"Unexpected CSI width: {path}")
-    iq = np.frombuffer(
-        csi.buffers()[1], dtype=np.int8, count=len(csi) * 128, offset=csi.offset * 128
-    ).reshape(-1, 128)
     arrays = {key: table[key].to_numpy() for key in cols}
     arrays["csi_data"] = normalize_stored_csi_bin_layout(iq)
     return arrays

@@ -91,3 +91,11 @@ mosquitto.conf
 
 # Hardware validation
 test/hardware/
+
+# Local motion catalog and captures. The pinned snapshot lives on the Hub.
+/data/recordings.json
+/data/.recordings.json.lock
+/data/.recordings.json.*.tmp
+/data/*/*.parquet
+/data/*/.*.parquet.*.tmp
+!/data/auto_generated/ml_test_data.parquet

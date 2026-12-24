@@ -16,9 +16,9 @@ import json
 import numpy as np
 from functools import lru_cache
 from pathlib import Path
-from tools.lib import npz_cache
+from tools.lib import parquet_cache
 from tools.lib.timing_quality import summarize_capture_timing
-from tools.lib.csi_io import load_npz_packet_view
+from tools.lib.csi_io import load_parquet_packet_view
 from tools.lib.repo_paths import tools_lib_dir
 
 def derive_seed(base_seed, *offsets):
@@ -154,7 +154,7 @@ def _packet_augmentation_stream_provenance_cached(config_json, augmentation_seed
             derive_seed,
             augment_csi_packets,
         ),
-        'timing_quality': npz_cache.source_manifest(
+        'timing_quality': parquet_cache.source_manifest(
             tools_lib_dir() / 'timing_quality.py'
         ),
     }
@@ -326,7 +326,7 @@ def _ensure_record_packets(record):
     if callable(loader):
         packets = loader()
     else:
-        packets = _load_npz_packets_cached(record['path'])
+        packets = _load_parquet_packets_cached(record['path'])
     record['packets'] = packets
     return packets
 
@@ -395,8 +395,13 @@ def augment_csi_packets(packets, config, seed):
         grouped.setdefault(str(packet.get('source_file', '__single_stream__')), []).append(packet)
     augmented = []
     for source in sorted(grouped):
-        rng = np.random.default_rng(derive_seed(seed, _stable_text_seed(source)))
         source_packets = grouped[source]
+        # Published recordings retain their original per-source random stream
+        # across renames. Private captures still derive it from their filename.
+        source_seed = source_packets[0].get('augmentation_seed')
+        if source_seed is None:
+            source_seed = _stable_text_seed(source)
+        rng = np.random.default_rng(derive_seed(seed, source_seed))
         rate_scale = float(rng.uniform(*packet_rate_scale))
         source_packets = _resample_stable_packet_rate(
             source_packets,
@@ -592,9 +597,9 @@ def _append_augmented_training_rows(X_train_scaled, y_train, scaler, X_aug, y_au
     return X_out, y_out, sw_out
 
 
-def _load_npz_packets_cached(path):
-    """Load NPZ packets through the shared packet-view cache."""
-    packets = load_npz_packet_view(Path(path))
+def _load_parquet_packets_cached(path):
+    """Load Parquet packets through the shared packet-view cache."""
+    packets = load_parquet_packet_view(Path(path))
     if not packets:
         raise RuntimeError(
             f"{Path(path).name} has no HT20/HT-LTF/64-SC sensing packets after format filtering"

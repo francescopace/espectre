@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from support.dataset_cases import declare_object_array
+from tools.lib.atomic_io import atomic_save_parquet
 from tools.lib.dataset_quality import (
     capture,
     catalog,
@@ -56,13 +58,8 @@ def _restore_validator_context(monkeypatch):
     )
 
 
-class _Capture:
-    def __init__(self, **values) -> None:
-        self.values = {key: np.asarray(value) for key, value in values.items()}
-        self.files = list(self.values)
-
-    def __getitem__(self, key):
-        return self.values[key]
+def _capture(**values):
+    return {key: np.asarray(value) for key, value in values.items()}
 
 
 def _by_name(results):
@@ -145,7 +142,7 @@ def test_post_collect_temporal_occupancy_uses_recorded_detector_grid(monkeypatch
         lambda values, target_pps: observed["occupancy"],
     )
 
-    result = capture.validate_temporal_occupancy(Path("capture.npz"))[0]
+    result = capture.validate_temporal_occupancy(Path("capture.parquet"))[0]
 
     assert result.name == "temporal_occupancy"
     assert result.status == "FAIL"
@@ -153,9 +150,9 @@ def test_post_collect_temporal_occupancy_uses_recorded_detector_grid(monkeypatch
     assert "69.0%" in result.message
 
     observed["occupancy"] = 0.70
-    assert capture.validate_temporal_occupancy(Path("capture.npz"))[0].status == "WARN"
+    assert capture.validate_temporal_occupancy(Path("capture.parquet"))[0].status == "WARN"
     observed["occupancy"] = 0.85
-    assert capture.validate_temporal_occupancy(Path("capture.npz"))[0].status == "PASS"
+    assert capture.validate_temporal_occupancy(Path("capture.parquet"))[0].status == "PASS"
 
 
 def test_capture_file_centralizes_canonical_admission_checks(monkeypatch) -> None:
@@ -184,7 +181,7 @@ def test_capture_file_centralizes_canonical_admission_checks(monkeypatch) -> Non
     monkeypatch.setattr(capture, "validate_capture_continuity", validate_continuity)
 
     results = capture.validate_capture_file(
-        Path("capture.npz"),
+        Path("capture.parquet"),
         low_rssi=True,
         include_packet_rate=False,
         target_pps=120,
@@ -225,8 +222,8 @@ def test_pair_score_table_replaces_composite_columns_with_occupancy() -> None:
     row = {
         "chip": "C6",
         "environment": "bedroom",
-        "static_presence": "static.npz",
-        "motion": "motion.npz",
+        "static_presence": "static.parquet",
+        "motion": "motion.parquet",
         "static_date": "2026-08-23 10:00",
         "motion_date": "2026-08-23 10:05",
         "static_rssi_dbm": -50.0,
@@ -333,8 +330,8 @@ def test_configure_dataset_paths_updates_shared_roots(tmp_path, monkeypatch) -> 
     )
     assert core.dataset_metadata.DATA_DIR == dataset_root
     assert core.performance_report.DATA_DIR == dataset_root
-    assert rendering._dataset_file_href("motion", "sample.npz") == (
-        "../motion/sample.npz"
+    assert rendering._dataset_file_href("motion", "sample.parquet") == (
+        "../motion/sample.parquet"
     )
     assert rendering._report_source_path() == str(dataset_root / "dataset_info.json")
 
@@ -359,8 +356,8 @@ def test_configure_dataset_paths_accepts_custom_report_output(
     core.configure_dataset_paths(dataset_root, report_output)
 
     assert core.REPORT_OUTPUT == report_output
-    assert rendering._dataset_file_href("empty", "quiet.npz") == (
-        "../external_dataset/empty/quiet.npz"
+    assert rendering._dataset_file_href("empty", "quiet.parquet") == (
+        "../external_dataset/empty/quiet.parquet"
     )
 
 
@@ -369,8 +366,8 @@ def test_dataset_file_href_uses_catalog_relative_path(tmp_path, monkeypatch) -> 
     report_output = dataset_root / "auto_generated" / "quality.md"
     dataset_root.mkdir()
     (dataset_root / "dataset_info.json").write_text(
-        '{"files":{"motion":[{"filename":"logical.npz",'
-        '"relative_path":"jump/canonical.npz"}]}}',
+        '{"files":{"motion":[{"filename":"logical.parquet",'
+        '"relative_path":"jump/canonical.parquet"}]}}',
         encoding="utf-8",
     )
     monkeypatch.setattr(
@@ -387,8 +384,8 @@ def test_dataset_file_href_uses_catalog_relative_path(tmp_path, monkeypatch) -> 
 
     core.configure_dataset_paths(dataset_root, report_output)
 
-    assert rendering._dataset_file_href("motion", "logical.npz") == (
-        "../jump/canonical.npz"
+    assert rendering._dataset_file_href("motion", "logical.parquet") == (
+        "../jump/canonical.parquet"
     )
 
 
@@ -398,11 +395,11 @@ def test_relative_path_catalog_does_not_scan_source_directory_for_orphans(
     dataset_root = tmp_path / "external_dataset"
     source_dir = dataset_root / "empty"
     source_dir.mkdir(parents=True)
-    (source_dir / "canonical.npz").touch()
-    (source_dir / "uncatalogued_other_view.npz").touch()
+    (source_dir / "canonical.parquet").touch()
+    (source_dir / "uncatalogued_other_view.parquet").touch()
     entry = {
-        "filename": "logical.npz",
-        "relative_path": "empty/canonical.npz",
+        "filename": "logical.parquet",
+        "relative_path": "empty/canonical.parquet",
         "chip": "ESP32",
         "subcarriers": 64,
         "num_packets": 1,
@@ -428,8 +425,8 @@ def test_relative_path_catalog_does_not_scan_source_directory_for_orphans(
         ({"dataset_role": "train"}, "mixed", "FAIL"),
         ({"dataset_role": "selection"}, "mixed", "FAIL"),
         ({"dataset_role": "holdout"}, "mixed", "FAIL"),
-        ({"optimal_pair_motion_file": "motion.npz"}, "mixed", "FAIL"),
-        ({"optimal_pair_static_presence_file": "still.npz"}, "mixed", "FAIL"),
+        ({"optimal_pair_motion_file": "motion.parquet"}, "mixed", "FAIL"),
+        ({"optimal_pair_static_presence_file": "still.parquet"}, "mixed", "FAIL"),
         ({}, "static_presence", "FAIL"),
     ],
 )
@@ -439,9 +436,9 @@ def test_mixed_catalog_requires_exclusion_and_consistent_label(
     core.configure_dataset_paths(tmp_path)
     directory = tmp_path / "mixed"
     directory.mkdir()
-    np.savez(directory / "session.npz", label=embedded_label)
+    atomic_save_parquet(directory / "session.parquet", {"label": embedded_label})
     entry = {
-        "filename": "session.npz",
+        "filename": "session.parquet",
         "chip": "C5",
         "subcarriers": 64,
         "num_packets": 30000,
@@ -454,18 +451,18 @@ def test_mixed_catalog_requires_exclusion_and_consistent_label(
 
     results = catalog.validate_metadata_completeness({"files": {"mixed": [entry]}})
 
-    assert _by_name(results)["metadata_mixed/session.npz"].status == expected
+    assert _by_name(results)["metadata_mixed/session.parquet"].status == expected
 
 
 def test_mixed_catalog_detects_orphan_recordings(tmp_path) -> None:
     core.configure_dataset_paths(tmp_path)
     directory = tmp_path / "mixed"
     directory.mkdir()
-    (directory / "unregistered.npz").touch()
+    (directory / "unregistered.parquet").touch()
 
     results = catalog.validate_metadata_completeness({"files": {}})
 
-    assert _by_name(results)["metadata_orphan/mixed/unregistered.npz"].status == "FAIL"
+    assert _by_name(results)["metadata_orphan/mixed/unregistered.parquet"].status == "FAIL"
 
 
 def test_logical_pair_aliases_are_deduplicated_for_per_file_evidence(
@@ -474,8 +471,8 @@ def test_logical_pair_aliases_are_deduplicated_for_per_file_evidence(
     dataset_root = tmp_path / "external_dataset"
     monkeypatch.setattr(core.dataset_metadata, "DATA_DIR", dataset_root)
     entries = [
-        {"filename": "idle_for_jump.npz", "relative_path": "idle/canonical.npz"},
-        {"filename": "idle_for_walk.npz", "relative_path": "idle/canonical.npz"},
+        {"filename": "idle_for_jump.parquet", "relative_path": "idle/canonical.parquet"},
+        {"filename": "idle_for_walk.parquet", "relative_path": "idle/canonical.parquet"},
     ]
 
     unique = references._unique_entries_by_resolved_path("static_presence", entries)
@@ -487,27 +484,27 @@ def test_pair_refresh_is_reciprocal_and_keeps_unselected_chips() -> None:
     files = {
         "static_presence": [
             {
-                "filename": "static_c6.npz",
+                "filename": "static_c6.parquet",
                 "chip": "C6",
                 "subcarriers": 64,
                 "collected_at": "2026-08-28T12:00:00+00:00",
                 "device_id": "c6-a",
                 "environment": "lab",
                 "dataset_role": "train",
-                "optimal_pair_motion_file": "stale.npz",
+                "optimal_pair_motion_file": "stale.parquet",
             },
             {
-                "filename": "static_s3.npz",
+                "filename": "static_s3.parquet",
                 "chip": "S3",
                 "subcarriers": 64,
                 "collected_at": "2026-08-28T12:00:00+00:00",
                 "dataset_role": "train",
-                "optimal_pair_motion_file": "motion_s3.npz",
+                "optimal_pair_motion_file": "motion_s3.parquet",
             },
         ],
         "motion": [
             {
-                "filename": "wrong_environment.npz",
+                "filename": "wrong_environment.parquet",
                 "chip": "C6",
                 "subcarriers": 64,
                 "collected_at": "2026-08-28T12:01:00+00:00",
@@ -516,7 +513,7 @@ def test_pair_refresh_is_reciprocal_and_keeps_unselected_chips() -> None:
                 "dataset_role": "train",
             },
             {
-                "filename": "motion_c6.npz",
+                "filename": "motion_c6.parquet",
                 "chip": "C6",
                 "subcarriers": 64,
                 "collected_at": "2026-08-28T12:02:00+00:00",
@@ -525,12 +522,12 @@ def test_pair_refresh_is_reciprocal_and_keeps_unselected_chips() -> None:
                 "dataset_role": "train",
             },
             {
-                "filename": "motion_s3.npz",
+                "filename": "motion_s3.parquet",
                 "chip": "S3",
                 "subcarriers": 64,
                 "collected_at": "2026-08-28T12:02:00+00:00",
                 "dataset_role": "train",
-                "optimal_pair_static_presence_file": "static_s3.npz",
+                "optimal_pair_static_presence_file": "static_s3.parquet",
             },
         ],
     }
@@ -539,20 +536,20 @@ def test_pair_refresh_is_reciprocal_and_keeps_unselected_chips() -> None:
 
     assert rows == [
         {
-            "static_presence": "static_c6.npz",
-            "motion": "motion_c6.npz",
+            "static_presence": "static_c6.parquet",
+            "motion": "motion_c6.parquet",
             "delta_seconds": 120.0,
         }
     ]
-    assert files["static_presence"][0]["optimal_pair_motion_file"] == "motion_c6.npz"
+    assert files["static_presence"][0]["optimal_pair_motion_file"] == "motion_c6.parquet"
     assert (
         files["motion"][1]["optimal_pair_static_presence_file"]
-        == "static_c6.npz"
+        == "static_c6.parquet"
     )
-    assert files["static_presence"][1]["optimal_pair_motion_file"] == "motion_s3.npz"
+    assert files["static_presence"][1]["optimal_pair_motion_file"] == "motion_s3.parquet"
     assert (
         files["motion"][2]["optimal_pair_static_presence_file"]
-        == "static_s3.npz"
+        == "static_s3.parquet"
     )
 
 
@@ -570,19 +567,19 @@ def test_pair_refresh_rejects_captures_beyond_the_pair_window() -> None:
 
     files = {
         "static_presence": [
-            entry("static_near.npz", "2026-10-03T19:33:54"),
-            entry("static_far.npz", "2026-10-04T08:00:00"),
+            entry("static_near.parquet", "2026-10-03T19:33:54"),
+            entry("static_far.parquet", "2026-10-04T08:00:00"),
         ],
         "motion": [
-            entry("motion_near.npz", "2026-10-03T21:55:21"),
-            entry("motion_far.npz", "2026-10-04T11:00:01"),
+            entry("motion_near.parquet", "2026-10-03T21:55:21"),
+            entry("motion_far.parquet", "2026-10-04T11:00:01"),
         ],
     }
 
     rows = pairing.refresh_pair_metadata(files)
 
     assert [(row["static_presence"], row["motion"]) for row in rows] == [
-        ("static_near.npz", "motion_near.npz")
+        ("static_near.parquet", "motion_near.parquet")
     ]
     assert "optimal_pair_motion_file" not in files["static_presence"][1]
     assert "optimal_pair_static_presence_file" not in files["motion"][1]
@@ -603,21 +600,21 @@ def test_pair_refresh_keeps_sessions_with_different_role_or_link_apart() -> None
 
     files = {
         "static_presence": [
-            entry("static_selection.npz", "2026-10-03T12:00:00", "selection"),
-            entry("static_holdout_low.npz", "2026-10-03T12:10:00", "holdout", True),
+            entry("static_selection.parquet", "2026-10-03T12:00:00", "selection"),
+            entry("static_holdout_low.parquet", "2026-10-03T12:10:00", "holdout", True),
         ],
         "motion": [
-            entry("motion_holdout_normal.npz", "2026-10-03T12:11:00", "holdout"),
-            entry("motion_holdout_low.npz", "2026-10-03T12:30:00", "holdout", True),
-            entry("motion_selection.npz", "2026-10-03T12:40:00", "selection"),
+            entry("motion_holdout_normal.parquet", "2026-10-03T12:11:00", "holdout"),
+            entry("motion_holdout_low.parquet", "2026-10-03T12:30:00", "holdout", True),
+            entry("motion_selection.parquet", "2026-10-03T12:40:00", "selection"),
         ],
     }
 
     rows = pairing.refresh_pair_metadata(files)
 
     assert sorted((row["static_presence"], row["motion"]) for row in rows) == [
-        ("static_holdout_low.npz", "motion_holdout_low.npz"),
-        ("static_selection.npz", "motion_selection.npz"),
+        ("static_holdout_low.parquet", "motion_holdout_low.parquet"),
+        ("static_selection.parquet", "motion_selection.parquet"),
     ]
     assert "optimal_pair_static_presence_file" not in files["motion"][0]
 
@@ -773,30 +770,29 @@ def test_main_forwards_no_report_and_no_cache(monkeypatch, tmp_path) -> None:
 
 
 def test_validate_file_integrity_rejects_object_arrays(tmp_path) -> None:
-    filepath = tmp_path / "malicious_dataset.npz"
-    np.savez_compressed(
-        filepath,
-        csi_data=np.zeros((1, 128), dtype=np.int8),
-        num_subcarriers=64,
-        chip=np.array("c6", dtype=object),
-        label="motion",
-    )
+    filepath = tmp_path / "malicious_dataset.parquet"
+    atomic_save_parquet(filepath, {
+        "csi_data": np.zeros((1, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "chip": "c6",
+        "label": "motion",
+    })
+    declare_object_array(filepath, "chip")
 
     results, data = capture.validate_file_integrity(filepath)
 
     assert data is None
     assert results[0].name == "file_load"
     assert results[0].status == "FAIL"
-    assert "Unsafe NPZ dataset" in results[0].message
+    assert "Unsafe Parquet dataset" in results[0].message
 
 
 def test_file_integrity_rejects_subcarrier_shape_mismatch(tmp_path) -> None:
-    path = tmp_path / "bad.npz"
-    np.savez(
-        path,
-        csi_data=np.zeros((10, 128), dtype=np.int8),
-        num_subcarriers=np.array(52),
-    )
+    path = tmp_path / "bad.parquet"
+    atomic_save_parquet(path, {
+        "csi_data": np.zeros((10, 128), dtype=np.int8),
+        "num_subcarriers": np.array(52),
+    })
 
     results, data = capture.validate_file_integrity(path)
     shape = _by_name(results)["csi_shape"]
@@ -807,17 +803,16 @@ def test_file_integrity_rejects_subcarrier_shape_mismatch(tmp_path) -> None:
 
 
 def test_file_integrity_returns_ht20_sensing_view(tmp_path) -> None:
-    path = tmp_path / "mixed_phy.npz"
-    np.savez(
-        path,
-        csi_data=np.zeros((5, 128), dtype=np.int8),
-        num_subcarriers=np.array(64),
-        label=np.array("motion"),
-        phy_mode=np.array(["ht", "legacy", "ht", "legacy", "ht"]),
-        ltf_type=np.array(["ht-ltf", "lltf", "ht-ltf", "lltf", "ht-ltf"]),
-        channel_width=np.array(["20"] * 5),
-        stream_seq_num=np.array([1, 2, 3, 4, 5], dtype=np.uint32),
-    )
+    path = tmp_path / "mixed_phy.parquet"
+    atomic_save_parquet(path, {
+        "csi_data": np.zeros((5, 128), dtype=np.int8),
+        "num_subcarriers": np.array(64),
+        "label": np.array("motion"),
+        "phy_mode": np.array(["ht", "legacy", "ht", "legacy", "ht"]),
+        "ltf_type": np.array(["ht-ltf", "lltf", "ht-ltf", "lltf", "ht-ltf"]),
+        "channel_width": np.array(["20"] * 5),
+        "stream_seq_num": np.array([1, 2, 3, 4, 5], dtype=np.uint32),
+    })
 
     results, data = capture.validate_file_integrity(path)
 
@@ -831,16 +826,15 @@ def test_file_integrity_returns_ht20_sensing_view(tmp_path) -> None:
 
 
 def test_file_integrity_diagnostic_mode_keeps_nonstandard_phy(tmp_path) -> None:
-    path = tmp_path / "lltf_ht40.npz"
-    np.savez(
-        path,
-        csi_data=np.zeros((5, 128), dtype=np.int8),
-        num_subcarriers=np.array(64),
-        label=np.array("motion"),
-        phy_mode=np.array(["ht"] * 5),
-        ltf_type=np.array(["lltf"] * 5),
-        channel_width=np.array(["40"] * 5),
-    )
+    path = tmp_path / "lltf_ht40.parquet"
+    atomic_save_parquet(path, {
+        "csi_data": np.zeros((5, 128), dtype=np.int8),
+        "num_subcarriers": np.array(64),
+        "label": np.array("motion"),
+        "phy_mode": np.array(["ht"] * 5),
+        "ltf_type": np.array(["lltf"] * 5),
+        "channel_width": np.array(["40"] * 5),
+    })
     core.configure_validation_mode(diagnostic_all_phy=True)
 
     results, data = capture.validate_file_integrity(path)
@@ -869,18 +863,17 @@ def test_signal_quality_checks_packet_count_zero_packets_and_amplitude() -> None
 
 
 def test_capture_continuity_sees_gaps_after_ht20_filter(tmp_path) -> None:
-    path = tmp_path / "legacy_heavy.npz"
-    np.savez(
-        path,
-        csi_data=np.zeros((40, 128), dtype=np.int8),
-        num_subcarriers=np.array(64),
-        label=np.array("static_presence"),
-        duration_ms=np.array(1000.0),
-        phy_mode=np.array(["ht", "legacy"] * 20),
-        ltf_type=np.array(["ht-ltf", "lltf"] * 20),
-        channel_width=np.array(["20"] * 40),
-        stream_seq_num=np.arange(1, 41, dtype=np.uint32),
-    )
+    path = tmp_path / "legacy_heavy.parquet"
+    atomic_save_parquet(path, {
+        "csi_data": np.zeros((40, 128), dtype=np.int8),
+        "num_subcarriers": np.array(64),
+        "label": np.array("static_presence"),
+        "duration_ms": np.array(1000.0),
+        "phy_mode": np.array(["ht", "legacy"] * 20),
+        "ltf_type": np.array(["ht-ltf", "lltf"] * 20),
+        "channel_width": np.array(["20"] * 40),
+        "stream_seq_num": np.arange(1, 41, dtype=np.uint32),
+    })
 
     _, data = capture.validate_file_integrity(path)
     assert data is not None
@@ -893,7 +886,7 @@ def test_capture_continuity_sees_gaps_after_ht20_filter(tmp_path) -> None:
 
 
 def test_capture_continuity_flags_low_rate_and_stream_gaps() -> None:
-    data = _Capture(
+    data = _capture(
         duration_ms=1000.0,
         stream_seq_num=np.array([10, 11, 12, 60], dtype=np.uint32),
     )
@@ -912,14 +905,14 @@ def test_capture_continuity_flags_low_rate_and_stream_gaps() -> None:
 
 
 def test_capture_continuity_uses_low_rssi_loss_ceiling() -> None:
-    bounded = _Capture(
+    bounded = _capture(
         duration_ms=960.0,
         stream_seq_num=np.delete(
             np.arange(100, dtype=np.uint32),
             [20, 40, 60, 80],
         ),
     )
-    excessive = _Capture(
+    excessive = _capture(
         duration_ms=940.0,
         stream_seq_num=np.delete(
             np.arange(100, dtype=np.uint32),
@@ -956,7 +949,7 @@ def test_capture_continuity_uses_low_rssi_loss_ceiling() -> None:
 
 
 def test_capture_continuity_accepts_supported_boundaries() -> None:
-    data = _Capture(
+    data = _capture(
         duration_ms=1000.0,
         stream_seq_num=np.arange(95, dtype=np.uint32),
         device_ticks_us=np.concatenate(
@@ -981,7 +974,7 @@ def test_capture_continuity_accepts_supported_boundaries() -> None:
 
 
 def test_capture_continuity_rejects_large_inter_packet_gap() -> None:
-    data = _Capture(
+    data = _capture(
         duration_ms=1000.0,
         stream_seq_num=np.array([1, 2, 3, 4], dtype=np.uint32),
         device_ticks_us=np.array([0, 10_000, 20_000, 2_500_000], dtype=np.uint64),
@@ -1003,7 +996,7 @@ def test_excluded_idle_unusable_rows_are_marked_and_listed() -> None:
     rows = [
         {
             "label": "empty",
-            "filename": "empty_c6.npz",
+            "filename": "empty_c6.parquet",
             "display_date": "2026-07-04 15:16",
             "chip": "C6",
             "environment": "hobby_room",
@@ -1020,7 +1013,7 @@ def test_excluded_idle_unusable_rows_are_marked_and_listed() -> None:
         },
         {
             "label": "empty",
-            "filename": "empty_c3_zero.npz",
+            "filename": "empty_c3_zero.parquet",
             "display_date": "2026-07-04 16:15",
             "chip": "C3",
             "environment": "hobby_room",
@@ -1034,15 +1027,15 @@ def test_excluded_idle_unusable_rows_are_marked_and_listed() -> None:
     results = pairing._excluded_idle_unusable_results(rows)
     assert len(results) == 1
     assert results[0].status == "WARN"
-    assert results[0].name == "excluded_idle_unusable/empty_c3_zero.npz"
+    assert results[0].name == "excluded_idle_unusable/empty_c3_zero.parquet"
 
     rendered = rendering._format_excluded_idle_row(rows[1], markdown=True)
     assert rendered.count("**n/a ⚠️**") == 4
 
     section = "\n".join(rendering._render_unusable_excluded_idle_section(rows))
     assert "## Unscorable excluded idle" in section
-    assert "empty_c3_zero.npz" in section
-    assert "empty_c6.npz" not in section
+    assert "empty_c3_zero.parquet" in section
+    assert "empty_c6.parquet" not in section
 
     table = "\n".join(
         rendering._render_score_table(

@@ -26,13 +26,13 @@ ESP-IDF 6.1.1 includes TF-PSA-Crypto 1.1.1. Its source inventory covers the bund
 
 Firmware audits fail CI and release checks for incompatible license expressions or incomplete scans. Unidentified licenses remain review warnings. CVE findings are uploaded to GitHub Security through SARIF and do not block firmware builds, snapshots, or releases; triage and dismissals are managed in GitHub Code scanning. A failed SARIF upload fails its CI or release audit job. The CI summary contains license findings only. Snapshot publication still requires a successful source CI run.
 
-## Repository-vendored source
+## Host-side C++ replay
 
-| Material | Location | License |
-| --- | --- | --- |
-| cnpy test support by Carl Rogers | `test/cpp/support/cnpy.cpp` and `test/cpp/support/cnpy.h` | MIT; full text in `test/cpp/support/LICENSE.cnpy` |
+The C++ test build downloads [Carquet v0.9.0](https://github.com/Vitruves/carquet/releases/tag/v0.9.0), copyright © 2025 Johan HG Natter, under the [MIT license](https://github.com/Vitruves/carquet/blob/v0.9.0/LICENSE). CMake verifies the source archive against a pinned SHA-256 digest. The test executables use the host zlib (Zlib), LZ4 (BSD-2-Clause library), and Zstandard (BSD-3-Clause option) libraries. Brotli is disabled. Firmware and SDK bundles do not include these test dependencies.
 
-`cnpy` is used only by host-side C++ tests and is not linked into production firmware.
+Carquet includes a [Snappy implementation](https://github.com/Vitruves/carquet/blob/v0.9.0/src/compression/snappy.c) based on Google's Snappy under BSD-3-Clause, copyright 2005 Google Inc. and 2024 carquet contributors. On platforms with OpenMP, CMake can also link the host OpenMP runtime.
+
+Redistributors of the host binaries must retain the applicable copyright and license notices, including the Carquet permission notice and Snappy attribution. PyArrow and huggingface_hub are Apache-2.0 host dependencies.
 
 ## Documentation build tooling
 

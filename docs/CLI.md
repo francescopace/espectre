@@ -83,9 +83,9 @@ Generated files live under `.cache/`:
 | `firmware/`, `sdk/` | Distribution files |
 | `reports/` | Audit and coverage reports |
 | `build/` | Docker toolchain homes |
-| `npz/`, `ruff/`, `pytest/` | Reusable caches |
+| `parquet/`, `ruff/`, `pytest/` | Reusable caches |
 
-The virtual environment is `.venv/`, and each frontend keeps its own build directories. Set `ESPECTRE_NPZ_CACHE_DIR` to keep the NPZ cache on another disk. An old `.npz_cache/` can be moved to `.cache/npz/`; do not move caches while a build, test, or training run is using them.
+The virtual environment is `.venv/`, and each frontend keeps its own build directories. Set `ESPECTRE_PARQUET_CACHE_DIR` to keep [derived replay and training results](../tools/README.md#cache-maintenance) on another disk. The Hugging Face download cache has a separate location, controlled by `HF_HUB_CACHE`.
 
 ## Command map
 
@@ -282,9 +282,11 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 
 `collect` receives raw CSI over HTTP by default. A device that advertises `csi.usb_serial_jtag` can send the same records over its native USB Serial/JTAG port. The device must stay reachable over Wi-Fi because Direct HTTP opens and closes both kinds of session. See the [Native firmware setup and compatibility table](../src/cpp/frontend/native/README.md#binary-csi-over-usb). It has three modes:
 
-- **Live view:** without `--label`.
-- **Recording:** with `--label`, saves a dataset.
-- **Inventory:** `--info` prints the recorded datasets from `dataset_info.json`, one table per environment, without touching any device.
+- **Live view** shows the stream without saving it when you omit `--label`.
+- **Recording** saves one Parquet file per device when you supply `--label`.
+- **Inventory** uses `--info` to list the recordings in `data/recordings.json`, one table per environment, without touching any device.
+
+On a fresh checkout, [download the motion dataset](../tools/README.md#motion-dataset) before saving your first labelled recording. The installer and the collector share a local catalog. The installer stops if it finds a different catalog or a modified recording.
 
 On macOS, `collect` checks the selected receiver’s USB configuration before opening the stream. If the configuration request stalls after a board reset, it verifies the receiver’s identity and asks macOS to enumerate that USB device again. It waits up to three seconds for the same receiver to return on the same physical port, even if macOS assigns it a new serial device path.
 
@@ -331,7 +333,7 @@ A device ID selects its matching discovery record. For any discovered device, th
 
 On HTTP, when the stream closes or after eight seconds without data, the CLI reads `diagnostics.raw_csi`. If the device reports that collection has ended, the CLI stops with an error and reports the send-backpressure and drop counters. A closed stream with unavailable diagnostics stops with a stream error. An active session may remain empty when the device rejects all CSI; unavailable diagnostics do not establish that the session has ended. Idle checks repeat while the stream is open. Either diagnostics read can add up to two seconds to a duration check. On USB, eight seconds without a complete record from the negotiated session ends collection with a timeout. Check that the selected port belongs to the target device.
 
-**Saving recordings.** Concurrent collectors take turns updating `dataset_info.json`. All files in a capture are registered together. If saving fails, the CLI removes that capture's new files and keeps the previous catalog.
+**Saving recordings.** The collector writes `data/<label>/*.parquet`. Concurrent collectors take turns updating `data/recordings.json`. All files in a capture are registered together. If saving fails, the CLI removes that capture's new files and keeps the previous catalog. Keep both the recordings and the catalog out of Git. Review the [privacy guidance](ML_DATA_COLLECTION.md#data-privacy) before sharing any data.
 
 After saving, each file is checked for integrity, signal quality, occupancy, and continuity. Occupancy is measured on full detector windows: below 85% gives a warning, below 70% fails. A failed file is kept for diagnosis, but `collect` exits with an error. Each file records the device, firmware, endpoint, requested and measured rate, and format versions.
 

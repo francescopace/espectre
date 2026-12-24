@@ -18,14 +18,16 @@
     <li>A computer that can reach the device on the local network, with Python 3.14 and a copy of the <a href="https://github.com/francescopace/espectre">ESPectre repository on GitHub</a>.</li>
     <li>A room where you can record quiet periods, a person sitting still, and movement without mixing those activities in one recording.</li>
   </ul>
-  <p>By default the collector sends UDP markers and receives raw CSI over HTTP. Use <code>--no-udp</code> when an external peer supplies traffic. On a USB-capable build, <code>--transport usb --usb-port PORT</code> reads CSI over the native USB cable while Direct HTTP controls the session. The collector saves a compressed NumPy file (<code>.npz</code>) for each device and recording. Micro-ESPectre does not expose the raw CSI stream needed for this workflow.</p>
+  <p>By default the collector sends UDP markers and receives raw CSI over HTTP. Use <code>--no-udp</code> when an external peer supplies traffic. On a USB-capable build, <code>--transport usb --usb-port PORT</code> reads CSI over the native USB cable while Direct HTTP controls the session. The collector saves one compressed Parquet file per device and recording. Micro-ESPectre does not expose the raw CSI stream needed for this workflow.</p>
 
   <h2 id="collection-setup">Prepare the collector</h2>
-  <p>From the repository root, create the Python environment and install the dependencies:</p>
+  <p>On a fresh checkout, download the <a href="https://huggingface.co/datasets/espectre-dev/motion">motion dataset on Hugging Face</a> before saving your first recording. Run these commands from the repository root.</p>
   <pre class="code"><code>python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt</code></pre>
+python -m pip install -r requirements.txt
+python -m tools.lib.motion_dataset</code></pre>
   <p>In Windows PowerShell, activate with <code>.venv\Scripts\Activate.ps1</code> and use <code>.\espectre.cmd</code> instead of <code>./espectre</code>.</p>
+  <p>The last command verifies the published recordings and creates the local catalog in <code>data/recordings.json</code>. The collector adds your recordings to the same catalog. If the installer finds a different catalog or a modified recording, it stops. Back up your local files and catalog together before switching datasets. See the <a href="https://github.com/francescopace/espectre/blob/develop/tools/README.md#motion-dataset">offline setup instructions</a> if you already have the snapshot.</p>
   <div class="note"><strong>Before the first preview, note the current traffic source.</strong> Even a live preview switches the sensor to <em>External device</em> and saves that choice. Once the collector stops, the sensor needs another sender or a switch back to its own traffic.</div>
   <p>Find the device’s address in <a href="/tools/device-settings/">Device settings</a>, then try a live preview. Replace the example IP with your device’s address.</p>
   <pre class="code"><code>./espectre collect --target 192.168.1.50</code></pre>
@@ -54,14 +56,14 @@ python -m pip install -r requirements.txt</code></pre>
   <p>After previewing or recording, open <a href="/tools/monitor/">Motion &amp; presence</a>, expand <em>Advanced sensing settings</em>, and restore the previous <em>Wi-Fi traffic source</em>.</p>
 
   <h2 id="collection-validate">Describe and check the recordings</h2>
-  <p>The collector creates entries in <code>data/dataset_info.json</code> with the technical metadata. Add an <code>environment</code> name for the room and start with <code>dataset_role</code> set to <code>exclude</code> while you review the data. Use the same room name across its recordings, and describe anything unusual in <code>description</code>.</p>
+  <p>The collector stores the Parquet files under <code>data/</code> in folders named after their labels. For each new entry in <code>data/recordings.json</code>, add an <code>environment</code> name for the room and start with <code>dataset_role</code> set to <code>exclude</code> while you review the data. Use the same room name across its recordings, and describe anything unusual in <code>description</code>.</p>
   <pre class="code"><code>./espectre collect --info
 python tools/validate_dataset_quality.py</code></pre>
   <p>The first command lists the recordings. The validator checks capture quality, creates the pair fields, and writes <code>data/auto_generated/DATASET_QUALITY_CHECK.md</code>. Fix every FAIL before submitting data or training. Do not add pair fields manually; the validator writes them.</p>
   <p>Dataset roles decide which recordings are used for training, model selection, or the final test. Validation does not assign those roles. See the <a href="https://github.com/francescopace/espectre/blob/develop/docs/ML_DATA_COLLECTION.md#reference">dataset reference on GitHub</a> for the catalog schema and quality criteria.</p>
 
   <h2 id="collection-contribute">Contribute a dataset</h2>
-  <p>Recordings from different chips, routers, and room layouts help test how well the model generalizes. Include the labelled files, their catalog entries, a short description of the setup, and a passing quality report in your pull request against <code>develop</code>.</p>
-  <p>CSI contains no images or audio, but its metadata and activity patterns can reveal private information. Tell the people involved before recording, and inspect both the NPZ metadata and catalog before sharing. Remove unnecessary identifying details; never submit Wi-Fi passwords, SSIDs, BSSIDs, local IP addresses, serial logs, or unrelated personal data.</p>
+  <p>Recordings from different chips, routers, and room layouts help test how well the model generalizes. Describe your setup and summarize the validation results. Coordinate the transfer of recordings separately with the maintainers. Keep measurements, local catalogs, and private annotations out of Git and pull requests.</p>
+  <p>CSI contains no images or audio, but metadata and activity patterns can reveal private information. Tell everyone involved before recording and confirm permission to share the data. Check filenames, Parquet metadata, catalog entries, and reports for identifying details. Remove names, device identifiers, original dates and times, and network addresses. Never share credentials, SSIDs, BSSIDs, or serial logs.</p>
   <p>Read the <a href="https://github.com/francescopace/espectre/blob/develop/CONTRIBUTING.md#dco-and-cla">contribution terms on GitHub</a> before submitting. To work on the model itself, continue with the <a href="https://github.com/francescopace/espectre/blob/develop/docs/ML_TRAINING.md">ML training reference on GitHub</a>.</p>
 </article>

@@ -352,7 +352,7 @@ def _print_dataset_catalog_stats(stats) -> None:
 
 
 def _show_dataset_info() -> None:
-    """Print dataset statistics from dataset_info.json."""
+    """Print dataset statistics from the dataset catalog."""
     try:
         from tools.lib.dataset_metadata import get_dataset_catalog_stats
     except ImportError as e:

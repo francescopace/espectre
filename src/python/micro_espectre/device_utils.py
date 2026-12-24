@@ -406,7 +406,7 @@ def is_ht20_sensing_frame(frame):
     MicroPython ``wlan.csi_read()`` list layout:
     index 7 = ``sig_mode`` (0=legacy, 1=HT, 3=VHT), index 9 = ``cwb``
     (0=20 MHz, 1=40 MHz). Frames without those fields are treated as HT20 for
-    older firmware compatibility (same as host NPZ without PHY metadata).
+    older firmware compatibility (same as host Parquet without PHY metadata).
     """
     if frame is None:
         return False

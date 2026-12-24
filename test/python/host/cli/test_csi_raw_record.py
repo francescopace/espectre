@@ -27,6 +27,9 @@ from urllib.error import HTTPError
 import numpy as np
 import pytest
 
+from support.dataset_cases import declare_object_array
+from tools.lib.atomic_io import atomic_save_parquet
+from tools.lib.parquet_io import read_parquet_arrays
 from tools.home_assistant_addon import espectre_traffic_generator
 from tools.home_assistant_addon import traffic as traffic_addon
 from tools.home_assistant_addon import ha_client, panel
@@ -47,9 +50,9 @@ from tools.lib.csi_io import (
     RAW_CSI_HTTP_FRAME_STRUCT,
     RAW_CSI_PROTOCOL_VERSION,
     RAW_CSI_RESPONSE_MAGIC,
-    load_npz_arrays,
-    load_npz_as_packets,
-    load_npz_packet_view,
+    load_parquet_arrays,
+    load_parquet_as_packets,
+    load_parquet_packet_view,
     normalize_stored_csi_bin_layout,
 )
 
@@ -89,26 +92,30 @@ def test_sparse_rows_are_left_alone():
     np.testing.assert_array_equal(normalize_stored_csi_bin_layout(sparse), sparse)
 
 
-def test_load_npz_arrays_rotates_classic_recordings(tmp_path):
-    filepath = tmp_path / "classic_layout.npz"
+def test_load_parquet_arrays_rotates_classic_recordings(tmp_path):
+    filepath = tmp_path / "classic_layout.parquet"
     classic = _layout_rows(HT20_CLASSIC_ONLY_NULL_BINS)
-    np.savez_compressed(filepath, csi_data=classic, num_subcarriers=64, label="motion", chip="c3")
+    atomic_save_parquet(filepath, {
+        "csi_data": classic,
+        "num_subcarriers": 64,
+        "label": "motion",
+        "chip": "c3",
+    })
 
-    loaded = load_npz_arrays(filepath)["csi_data"]
+    loaded = load_parquet_arrays(filepath)["csi_data"]
     np.testing.assert_array_equal(loaded, np.roll(classic, 64, axis=1))
 
 
-def test_load_npz_arrays_returns_read_only_cached_mapping(tmp_path):
-    filepath = tmp_path / "read_only_arrays.npz"
-    np.savez_compressed(
-        filepath,
-        csi_data=np.zeros((1, 128), dtype=np.int8),
-        num_subcarriers=64,
-        label="motion",
-        chip="c3",
-    )
+def test_load_parquet_arrays_returns_read_only_cached_mapping(tmp_path):
+    filepath = tmp_path / "read_only_arrays.parquet"
+    atomic_save_parquet(filepath, {
+        "csi_data": np.zeros((1, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "label": "motion",
+        "chip": "c3",
+    })
 
-    arrays = load_npz_arrays(filepath)
+    arrays = load_parquet_arrays(filepath)
 
     assert arrays["csi_data"].flags.writeable is False
     with pytest.raises(TypeError):
@@ -116,24 +123,23 @@ def test_load_npz_arrays_returns_read_only_cached_mapping(tmp_path):
 
 
 def test_packet_view_is_read_only_but_packet_loader_returns_writable_copies(tmp_path):
-    filepath = tmp_path / "packet_views.npz"
-    np.savez_compressed(
-        filepath,
-        csi_data=np.arange(128, dtype=np.int8).reshape(1, 128),
-        num_subcarriers=64,
-        label="motion",
-        chip="c3",
-    )
+    filepath = tmp_path / "packet_views.parquet"
+    atomic_save_parquet(filepath, {
+        "csi_data": np.arange(128, dtype=np.int8).reshape(1, 128),
+        "num_subcarriers": 64,
+        "label": "motion",
+        "chip": "c3",
+    })
 
-    packet_view = load_npz_packet_view(filepath)
+    packet_view = load_parquet_packet_view(filepath)
     assert packet_view[0]["csi_data"].flags.writeable is False
     with pytest.raises(TypeError):
         packet_view[0]["label"] = "changed"
 
-    packets = load_npz_as_packets(filepath)
+    packets = load_parquet_as_packets(filepath)
     assert packets[0]["csi_data"].flags.writeable is True
     packets[0]["csi_data"][0] = -5
-    assert load_npz_packet_view(filepath)[0]["csi_data"][0] != -5
+    assert load_parquet_packet_view(filepath)[0]["csi_data"][0] != -5
 
 
 def build_packet(
@@ -4407,7 +4413,7 @@ def test_save_sample_keeps_existing_schema_and_adds_optional_metadata(tmp_path, 
     assert filepath is not None
     assert filepath.exists()
 
-    data = np.load(filepath, allow_pickle=False)
+    data = read_parquet_arrays(filepath)
     assert str(data['label']) == 'static_presence'
     assert str(data['chip']) == 'c6'
     assert int(data['num_subcarriers']) == 2
@@ -4475,7 +4481,7 @@ def test_save_sample_preserves_short_transport_schema(tmp_path, monkeypatch):
     filepath = collector.save_sample([packet])
 
     assert filepath is not None
-    data = np.load(filepath, allow_pickle=False)
+    data = read_parquet_arrays(filepath)
     assert int(data['num_subcarriers']) == 12
     assert data['csi_data'].shape == (1, 24)
     np.testing.assert_array_equal(data['csi_data'][0], np.array(short_payload, dtype=np.int8))
@@ -4483,16 +4489,15 @@ def test_save_sample_preserves_short_transport_schema(tmp_path, monkeypatch):
 
 
 def test_load_historical_dataset_labels_missing_phy_as_ht20(tmp_path):
-    filepath = tmp_path / 'historical_ht20.npz'
-    np.savez_compressed(
-        filepath,
-        csi_data=np.zeros((1, 128), dtype=np.int8),
-        num_subcarriers=64,
-        label='motion',
-        chip='esp32',
-    )
+    filepath = tmp_path / 'historical_ht20.parquet'
+    atomic_save_parquet(filepath, {
+        "csi_data": np.zeros((1, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "label": 'motion',
+        "chip": 'esp32',
+    })
 
-    packet = load_npz_as_packets(filepath)[0]
+    packet = load_parquet_as_packets(filepath)[0]
 
     assert packet['phy_format'] == 'ht20'
     assert packet['phy_mode'] == 'ht'
@@ -4502,34 +4507,33 @@ def test_load_historical_dataset_labels_missing_phy_as_ht20(tmp_path):
     assert packet['format_metadata_source'] == 'historical_missing_phy'
 
 
-def test_load_npz_as_packets_rejects_object_arrays(tmp_path):
-    filepath = tmp_path / 'malicious_object_array.npz'
-    np.savez_compressed(
-        filepath,
-        csi_data=np.zeros((1, 128), dtype=np.int8),
-        num_subcarriers=64,
-        label='motion',
-        chip=np.array('esp32', dtype=object),
-    )
+def test_load_parquet_as_packets_rejects_object_arrays(tmp_path):
+    filepath = tmp_path / 'malicious_object_array.parquet'
+    atomic_save_parquet(filepath, {
+        "csi_data": np.zeros((1, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "label": 'motion',
+        "chip": 'esp32',
+    })
+    declare_object_array(filepath, "chip")
 
-    with pytest.raises(ValueError, match="Unsafe NPZ dataset"):
-        load_npz_as_packets(filepath)
+    with pytest.raises(ValueError, match="object arrays are not supported"):
+        load_parquet_as_packets(filepath)
 
 
 def test_load_dataset_preserves_explicit_ht20_phy_metadata(tmp_path):
-    filepath = tmp_path / 'explicit_phy.npz'
-    np.savez_compressed(
-        filepath,
-        csi_data=np.zeros((1, 128), dtype=np.int8),
-        num_subcarriers=64,
-        label='motion',
-        chip='esp32',
-        phy_mode=np.array(['ht']),
-        ltf_type=np.array(['ht-ltf']),
-        channel_width=np.array(['20']),
-    )
+    filepath = tmp_path / 'explicit_phy.parquet'
+    atomic_save_parquet(filepath, {
+        "csi_data": np.zeros((1, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "label": 'motion',
+        "chip": 'esp32',
+        "phy_mode": np.array(['ht']),
+        "ltf_type": np.array(['ht-ltf']),
+        "channel_width": np.array(['20']),
+    })
 
-    packet = load_npz_as_packets(filepath, keep_all_phy=True)[0]
+    packet = load_parquet_as_packets(filepath, keep_all_phy=True)[0]
 
     assert packet['phy_format'] == 'ht20'
     assert packet['phy_mode'] == 'ht'
@@ -4538,128 +4542,123 @@ def test_load_dataset_preserves_explicit_ht20_phy_metadata(tmp_path):
     assert packet['layout_id'] == 'ht20_64'
 
 
-def test_load_npz_filters_non_ht20_packets_by_default(tmp_path):
-    filepath = tmp_path / 'mixed_phy.npz'
+def test_load_parquet_filters_non_ht20_packets_by_default(tmp_path):
+    filepath = tmp_path / 'mixed_phy.parquet'
     rows = np.zeros((3, 128), dtype=np.int8)
     rows[0, :4] = np.array([1, 2, 3, 4], dtype=np.int8)
     rows[1, :4] = np.array([5, 6, 7, 8], dtype=np.int8)
     rows[2, :4] = np.array([9, 10, 11, 12], dtype=np.int8)
-    np.savez_compressed(
-        filepath,
-        csi_data=rows,
-        num_subcarriers=64,
-        label='motion',
-        chip='esp32',
-        phy_mode=np.array(['ht', 'legacy', 'ht']),
-        ltf_type=np.array(['ht-ltf', 'unknown', 'ht-ltf']),
-        channel_width=np.array(['20', '20', '20']),
-        stream_seq_num=np.array([10, 11, 12], dtype=np.uint32),
-    )
+    atomic_save_parquet(filepath, {
+        "csi_data": rows,
+        "num_subcarriers": 64,
+        "label": 'motion',
+        "chip": 'esp32',
+        "phy_mode": np.array(['ht', 'legacy', 'ht']),
+        "ltf_type": np.array(['ht-ltf', 'unknown', 'ht-ltf']),
+        "channel_width": np.array(['20', '20', '20']),
+        "stream_seq_num": np.array([10, 11, 12], dtype=np.uint32),
+    })
 
-    packets = load_npz_as_packets(filepath)
+    packets = load_parquet_as_packets(filepath)
     assert len(packets) == 2
     assert [packet['phy_mode'] for packet in packets] == ['ht', 'ht']
     assert [packet['stream_seq_num'] for packet in packets] == [10, 12]
     np.testing.assert_array_equal(packets[0]['csi_data'][:4], np.array([1, 2, 3, 4], dtype=np.int8))
     np.testing.assert_array_equal(packets[1]['csi_data'][:4], np.array([9, 10, 11, 12], dtype=np.int8))
 
-    all_packets = load_npz_as_packets(filepath, keep_all_phy=True)
+    all_packets = load_parquet_as_packets(filepath, keep_all_phy=True)
     assert len(all_packets) == 3
     assert [packet['phy_mode'] for packet in all_packets] == ['ht', 'legacy', 'ht']
 
 
-def test_load_npz_filters_non_ht_ltf_packets_by_default(tmp_path):
-    filepath = tmp_path / 'mixed_ltf.npz'
-    np.savez_compressed(
-        filepath,
-        csi_data=np.zeros((2, 128), dtype=np.int8),
-        num_subcarriers=64,
-        label='motion',
-        chip='esp32',
-        phy_mode=np.array(['ht', 'ht']),
-        ltf_type=np.array(['ht-ltf', 'vht-ltf']),
-        channel_width=np.array(['20', '20']),
-    )
+def test_load_parquet_filters_non_ht_ltf_packets_by_default(tmp_path):
+    filepath = tmp_path / 'mixed_ltf.parquet'
+    atomic_save_parquet(filepath, {
+        "csi_data": np.zeros((2, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "label": 'motion',
+        "chip": 'esp32',
+        "phy_mode": np.array(['ht', 'ht']),
+        "ltf_type": np.array(['ht-ltf', 'vht-ltf']),
+        "channel_width": np.array(['20', '20']),
+    })
 
-    packets = load_npz_as_packets(filepath)
+    packets = load_parquet_as_packets(filepath)
     assert len(packets) == 1
     assert packets[0]['ltf_type'] == 'ht-ltf'
 
 
-def test_load_npz_filters_non_64sc_historical_rows_by_default(tmp_path):
-    filepath = tmp_path / 'historical_short.npz'
-    np.savez_compressed(
-        filepath,
-        csi_data=np.array([[1, 2, 3, 4]], dtype=np.int8),
-        num_subcarriers=2,
-        label='motion',
-        chip='esp32',
-    )
+def test_load_parquet_filters_non_64sc_historical_rows_by_default(tmp_path):
+    filepath = tmp_path / 'historical_short.parquet'
+    atomic_save_parquet(filepath, {
+        "csi_data": np.array([[1, 2, 3, 4]], dtype=np.int8),
+        "num_subcarriers": 2,
+        "label": 'motion',
+        "chip": 'esp32',
+    })
 
-    packets = load_npz_as_packets(filepath)
+    packets = load_parquet_as_packets(filepath)
     assert packets == []
 
 
-def test_load_npz_csi_data_filters_non_ht20_rows(tmp_path):
-    from tools.lib.csi_io import load_npz_csi_data
+def test_load_parquet_csi_data_filters_non_ht20_rows(tmp_path):
+    from tools.lib.csi_io import load_parquet_csi_data
 
-    filepath = tmp_path / 'mixed_phy_matrix.npz'
+    filepath = tmp_path / 'mixed_phy_matrix.parquet'
     rows = np.zeros((2, 128), dtype=np.int8)
     rows[0, :4] = np.array([1, 2, 3, 4], dtype=np.int8)
     rows[1, :4] = np.array([5, 6, 7, 8], dtype=np.int8)
-    np.savez_compressed(
-        filepath,
-        csi_data=rows,
-        num_subcarriers=64,
-        phy_mode=np.array(['legacy', 'ht']),
-        ltf_type=np.array(['unknown', 'ht-ltf']),
-        channel_width=np.array(['20', '20']),
-    )
+    atomic_save_parquet(filepath, {
+        "csi_data": rows,
+        "num_subcarriers": 64,
+        "phy_mode": np.array(['legacy', 'ht']),
+        "ltf_type": np.array(['unknown', 'ht-ltf']),
+        "channel_width": np.array(['20', '20']),
+    })
 
-    filtered = load_npz_csi_data(filepath)
+    filtered = load_parquet_csi_data(filepath)
     assert filtered.shape == (1, 128)
     np.testing.assert_array_equal(filtered[0][:4], np.array([5, 6, 7, 8], dtype=np.int8))
 
-    raw = load_npz_csi_data(filepath, keep_all_phy=True)
+    raw = load_parquet_csi_data(filepath, keep_all_phy=True)
     assert raw.shape == (2, 128)
 
 
-def test_load_npz_csi_data_drops_legacy20_rows_even_for_original_esp32(tmp_path):
-    from tools.lib.csi_io import load_npz_csi_data
+def test_load_parquet_csi_data_drops_legacy20_rows_even_for_original_esp32(tmp_path):
+    from tools.lib.csi_io import load_parquet_csi_data
 
-    filepath = tmp_path / 'esp32_legacy_only_matrix.npz'
-    np.savez_compressed(
-        filepath,
-        csi_data=np.array(
+    filepath = tmp_path / 'esp32_legacy_only_matrix.parquet'
+    atomic_save_parquet(filepath, {
+        "csi_data": np.array(
             [
                 [1, 2, 3, 4],
                 [5, 6, 7, 8],
             ],
             dtype=np.int8,
         ),
-        chip=np.array('esp32'),
-        phy_mode=np.array(['legacy', 'legacy']),
-        channel_width=np.array(['20', '20']),
-    )
+        "chip": np.array('esp32'),
+        "phy_mode": np.array(['legacy', 'legacy']),
+        "channel_width": np.array(['20', '20']),
+    })
 
-    filtered = load_npz_csi_data(filepath)
+    filtered = load_parquet_csi_data(filepath)
     assert filtered.shape == (0, 4)
 
 
-def test_load_npz_csi_data_rejects_object_arrays(tmp_path):
-    from tools.lib.csi_io import load_npz_csi_data
+def test_load_parquet_csi_data_rejects_object_arrays(tmp_path):
+    from tools.lib.csi_io import load_parquet_csi_data
 
-    filepath = tmp_path / 'malicious_csi_object_array.npz'
-    np.savez_compressed(
-        filepath,
-        csi_data=np.array([object()], dtype=object),
-        num_subcarriers=64,
-        label='motion',
-        chip='esp32',
-    )
+    filepath = tmp_path / 'malicious_csi_object_array.parquet'
+    atomic_save_parquet(filepath, {
+        "csi_data": np.zeros((1, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "label": 'motion',
+        "chip": 'esp32',
+    })
+    declare_object_array(filepath, "csi_data")
 
-    with pytest.raises(ValueError, match="Unsafe NPZ dataset"):
-        load_npz_csi_data(filepath)
+    with pytest.raises(ValueError, match="object arrays are not supported"):
+        load_parquet_csi_data(filepath)
 
 
 def test_save_samples_by_device_splits_capture_window(tmp_path, monkeypatch):
@@ -4734,7 +4733,7 @@ def test_concurrent_capture_writers_preserve_both_catalog_entries(tmp_path, monk
     assert writer.exitcode == 0
     entries = dataset_metadata.load_dataset_info()["files"]["motion"]
     assert {entry["device_id"] for entry in entries} == {"0000000000000010", "0000000000000020"}
-    assert {path.name for path in (tmp_path / "motion").glob("*.npz")} == {entry["filename"] for entry in entries}
+    assert {path.name for path in (tmp_path / "motion").glob("*.parquet")} == {entry["filename"] for entry in entries}
 
 
 @pytest.mark.parametrize('label', ('../motion', '/tmp/motion', 'room/left', '.', 'motion label'))
@@ -4763,7 +4762,7 @@ def test_save_sample_removes_archive_when_catalog_update_fails(tmp_path, monkeyp
     with pytest.raises(OSError, match='catalog unavailable'):
         collector.save_sample([packet])
 
-    assert not list(data_dir.rglob('*.npz'))
+    assert not list(data_dir.rglob('*.parquet'))
     assert not dataset_metadata.DATASET_INFO_FILE.exists()
 
 
@@ -4779,7 +4778,7 @@ def test_multi_device_save_rolls_back_archives_and_catalog(tmp_path, monkeypatch
     ]
     original_info = dataset_metadata.load_dataset_info()
     dataset_metadata.save_dataset_info(original_info)
-    real_save = csi_io.atomic_savez_compressed
+    real_save = csi_io.atomic_save_parquet
     save_calls = 0
 
     def fail_second_device(filepath, sample):
@@ -4789,12 +4788,12 @@ def test_multi_device_save_rolls_back_archives_and_catalog(tmp_path, monkeypatch
             raise OSError('second device failed')
         return real_save(filepath, sample)
 
-    monkeypatch.setattr(csi_io, 'atomic_savez_compressed', fail_second_device)
+    monkeypatch.setattr(csi_io, 'atomic_save_parquet', fail_second_device)
 
     with pytest.raises(OSError, match='second device failed'):
         collector.save_samples_by_device(packets)
 
-    assert not list(data_dir.rglob('*.npz'))
+    assert not list(data_dir.rglob('*.parquet'))
     assert dataset_metadata.load_dataset_info() == original_info
 
 
