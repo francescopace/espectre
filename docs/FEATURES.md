@@ -118,6 +118,7 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Motion features for stationary presence](#motion-features-for-stationary-presence) | Research | Slow variation in phase–amplitude correlation warrants a controlled repeat. Spatial coherence changed direction across devices. |
 | [Empty-room calibration for stationary presence](#empty-room-calibration-for-stationary-presence) | Research | Profile distance complements micro-motion energy, but a second empty session can trigger continuous false presence. |
 | [Updating the empty reference and detecting exit](#updating-the-empty-reference-and-detecting-exit) | Research | Keep a fixed reference for now. Rechecking presence after motion reduced post-exit errors on average but hurt the worst three-link configuration. |
+| [Profile distance and spiking models on the first C5 night](#profile-distance-and-spiking-models-on-the-first-c5-night) | Research | The calibrated distance alone matched the best neural models. Without an empty reference, a resonator detected every quiet window but triggered on two empty windows. |
 | [Stationary presence without an empty-room reference](#stationary-presence-without-an-empty-room-reference) | Research | Retain two amplitude shares and an adaptive combination of three contrasts as evidence for Clocked. |
 | [Weak motion and breathing-like periodicity](#weak-motion-and-breathing-like-periodicity) | Research | A spectral peak or a repeating waveform rejects the guided walk, but requiring periodicity for all occupancy misses too many occupied windows. |
 | [Frozen C5 occupancy candidate](#frozen-c5-occupancy-candidate) | Research | The Python replay retains 7,189 occupied night updates and reduces empty positives from 41 to 18. The next evaluation requires a new session. |
@@ -783,6 +784,8 @@ The host replay reused the augmented BUET classifiers, seed, gain normalization,
 
 #### Dual-band C5 presence and bounded reference updates
 
+**Capture quality.** The first 2.4 GHz empty trial (C1) lost 112 consecutive packets out of 6,000, leaving a 1.13 s gap. We excluded it before analysis and publication. C2–C4 are the three retained empty trials on that band.
+
 **Scope.** Two ESP32-C5 boards yielded 14 Wi-Fi Raw captures at 100 packets/s in `session-01` of the [ESPectre presence dataset](https://huggingface.co/datasets/espectre-dev/presence/tree/7fe4b5cbd73f8e5cdb7508586bbe76ec3328b0c7). The trials include spontaneous and paced breathing. Each trial starts independently. Host analyses L2-normalized each packet’s amplitudes to cancel common gain. The 38 disjoint 30 s windows include just two from the single occupied 2.4 GHz capture. No post-exit control was available.
 
 **Spectral concentration.** Pool detrended, Hann-windowed power from eight evenly spaced tones at 2 Hz. The largest share of 8–36 cycles/min power in three adjacent bins measures periodicity. At a threshold of 0.5, all seven tone offsets detected 16/16 occupied windows with 0/22 false alarms. Across 65 historical captures, median scores detected only 2–3 of 47 occupied files. The first offset gave 7/216 false windows and worst-pair AUC 0.00.
@@ -807,6 +810,26 @@ The host replay reused the augmented BUET classifiers, seed, gain normalization,
 **Spiking readout.** A separate logistic readout of 24 fixed leaky integrate-and-fire neurons reached mean balanced accuracy 0.782 versus 0.795 for event counts across three held-out episodes (5% training dropout, seeds 20260807 and 20260808), and both triggered on all 59 windows from separate empty files in CSI Sense Zero.
 
 **Decision.** Keep bounded updates and the fixed control host-side. Both flagged all 20 empty C6 windows after a 19-day gap. Validate long occupancy, posture changes, actual exits, and independent empty captures on unchanged links.
+
+#### Profile distance and spiking models on the first C5 night
+
+**Split.** This offline study used one 5 GHz link on channel 48. It combined ten C5 trials from `session-01` with 69 files from the continuously occupied `session-06`. We trained on seated trials E–H and one empty trial, alternating B3 and B4 as the held-out empty file. We kept seated A and supine I for separate checks. Of 674 disjoint 30 s night windows, the first 339 entered training, 36 separated training from testing, and the final 299 served as the same test in both rotations. The 73 quiet windows had no motion alarm on a replay of the same CSI.
+
+**Calibrated distance.** L2-normalize the 56 active amplitudes per packet to remove common gain and average at 2 Hz. Measure the Euclidean distance from each window's median profile to the bounded reference above. B1 initializes the reference and the maximum distance on B2 sets the scale (60 s each). A logistic regression used only the log of the scaled distance. Across both rotations and three training sets (day alone, day plus all 339 early windows, or day plus the 154 quiet ones), fitted thresholds ranged from 11.21 to 13.34 times the B2 scale. The largest held-out empty distance was 2.67 and the smallest late-night distance was 38.51.
+
+**Alternatives.** We trained a leaky integrate-and-fire network with surrogate gradients (`sg_lif`) and a logistic readout of a fixed recurrent bank (`rec_carry`). Masking three absolute distance indicators in `sg_change` left other inputs dependent on calibration. Only `tone_rz` in the table needed no empty reference. It linearly detrended each tone and fed the signs of the first three temporal principal components in both polarities to Izhikevich resonators with a logistic readout. Its classifier still learned from the same room.
+
+| Day plus early night | Night hits, B3 held out | Night hits, B4 held out | Quiet hits, B3 then B4 | False positives on B3 | False positives on B4 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Distance alone | 299/299 | 299/299 | 73/73, 73/73 | 0/2 | 0/10 |
+| Bounded distance with activity confirmation | 296/299 | 296/299 | 72/73, 72/73 | 0/2 | 0/10 |
+| `sg_lif` and `rec_carry`, each | 299/299 | 299/299 | 73/73, 73/73 | 0/2 | 0/10 |
+| `sg_change` | 298/299 | 299/299 | 72/73, 73/73 | 0/2 | 1/10 |
+| `tone_rz` | 287/299 | 289/299 | 73/73, 73/73 | 0/2 | 2/10 |
+
+We balanced class weights and used two additional training views with 5% event dropout (seeds 20261231 and 20261232) for event models. The table gives medians for the trainable spiking networks over seeds 20261220–20261224. Only `sg_change` varied in night detections, from 298 to 299 with B3 held out. With either rotation, `tone_rz` detected all four supine windows and one of two earlier seated windows. Distance detected all six even with daytime training alone.
+
+**Decision.** Keep distance as a calibrated control. The more complex models showed no advantage on this link. The distance may reflect a changed propagation path throughout the night. One previously inspected room, two short empty controls, and no recorded exit to an empty room leave transfer and release time unresolved. A quiet window provides no independent evidence of breathing.
 
 #### Reusing Lightweight inputs for stationary presence
 
@@ -957,6 +980,10 @@ The [Native C5 detector](ALGORITHMS.md#experimental-stationary-presence) and its
 
 **Interpretation.** The Parquet replay matched all 6,573 historical decisions. After dropping the first five ticks of each of the nine night blocks, Clocked was ON for 2,812/2,832 updates at 2.4 GHz and 3,410/3,410 at 5 GHz. The weakest block, `c5082g`, missed ten consecutive updates (50 s). The night had no empty control. It cannot establish specificity, identify breathing, or measure release after the last occupant leaves.
 
+**Motion controls.** Across those 6,242 mature updates in `session-08`, holding ON for less than 60 s or 300 s after a motion alert gave 2,189 or 4,089 positives, respectively. Clocked gave 6,222, the stationary reference 6,072, and the frozen weak-motion candidate 6,107. Clocked gained 134 updates and lost 19 against that candidate. After at least 300 s without a motion flag, Clocked retained 1,992/1,992 and the weak candidate 1,969/1,992. On seven short seated or supine trials Clocked retained only 50/54 versus 54/54 for both alternatives. These checks distinguish Clocked from a short timer. Motion and occupancy come from the same radio link, and an always-ON rule would also cover the entire night.
+
+**Cold starts and renewal.** Removing explicit motion priority on six earlier occupied streams changed two startup decisions and none of 3,565 mature decisions. Across 145 occupied restarts it changed 35 startup and 61 mature decisions. On the 67 restarts at 2.4 GHz, entry by 60 s fell from 55 to 52. Removing learned proximity reduced the weakest continuous block from 682 to 633 positives out of 711. Retain motion priority and proximity. Removing a motion flag does not remove physical movement from the input.
+
 **SDK parity.** The C++ core reuses packet selection and amplitudes from motion. It computes packet features in single precision and accumulates alternating sums in double precision. High Accuracy admitted 9,388,480 of 9,761,904 packets in 347 C5 recordings grouped into 41 blocks. The temporal sampler left out 373,424 packets. These exclusions measure packet selection, not radio losses.
 
 The host C++ replay matched Python on all 19,535 emitted decisions, including 15,186 from the first 268 files and 4,349 from the 79 C5 recordings in `session-09`. Replaying the published C5 Parquet files from that session reproduced all 4,094 ON, 234 OFF, and 21 unknown states from the original captures. The 74 simultaneous C6 files support separate offline comparisons. Native C6 still runs motion only.
@@ -970,6 +997,8 @@ Motion and readiness also matched on C5. Replaying the same packets with the for
 The pending-frame drop counter held at four during that window and reached 27 by 13 minutes of uptime. In a subsequent two-minute observation, the C5 accepted 11,990 packets with no additional queue drops or receive errors. Across 31 readings, median admission was 97.6 packets/s and the lowest reported task stack watermark was 1,604 bytes. The counts do not identify the cause of the earlier drops.
 
 **Room specificity.** In `session-04`, someone walked in the kitchen below the empty bedroom for 120 s and then stood still. Clocked reported ON for 23 consecutive updates from 65 s through 175 s. Periodic evidence accounted for the first 12 updates (60 s) and the hold for the next 11 (55 s). The debounced motion detector never raised an alarm. The movement was real, but all 115 s were false positives for bedroom occupancy. The hold after the stop cue does not measure release after an occupant exits. On the same 42 updates after warm-up, the earlier stationary detector had three positives and the frozen weak-motion candidate had two. The latter used these controls during development.
+
+**Rejected entry veto.** While OFF, suppress stationary entry votes if `weak_motion` fired now or during any of the preceding six 5 s updates. Leave motion priority and renewals unchanged. On the walk used to design the veto, positives fell from 23/42 mature updates to zero and from 20/20 alarmed admission restarts to zero. On 100 alternative timing grids per 2.4 GHz stream, lunch alarms fell from 24 to 12 grids and appliance controls stayed silent. Four grids on the occupied `c5062g` block lost 33 updates in total. The first detection came 30–45 s later, including a shift from 60 s to 105 s on one grid. An independent batch calculation reproduced the delays. The surviving lunch alarms ran into the recording boundary. The 15 s longest observed fragment does not bound their duration. These repeated timings share the same recordings.
 
 **Decision for use.** Use Clocked as the single experimental presence detector on Native C5. It retains sensitivity through quiet periods on the occupied night. Its response to activity outside the room still requires [prospective room-specificity tests](review/2026-12-22-presence-cross-review.md#next-study-and-decision-rules) and continuous recordings of the last occupant leaving before broader use.
 

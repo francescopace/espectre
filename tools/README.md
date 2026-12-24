@@ -369,13 +369,22 @@ python tools/analyze_presence_motion.py --clocked-c5 --session-id session-08 --o
 python tools/analyze_presence_motion.py --clocked-c5 --session-id session-09 --output-dir .tmp/experiments/clocked-paired-night
 ```
 
-The first command checks the two empty-room controls (`session-04` and `session-05`). The other two check the C5 traces on separate occupied nights. The 79 C5 recordings in `session-09` produce 4,349 updates across six alternating radio blocks. The 74 concurrent C6 recordings share the same session clock origin and remain outside the C5 replay. Use a fresh directory for each run. Select another public C5 session with `--session-id` for a descriptive replay. These four sessions have historical decision hashes. The tool rejects `--offsets` because changing the clock origin changes the experiment.
+The first command checks the two empty-room controls (`session-04` and `session-05`). The other two check the C5 traces on separate occupied nights. The 79 C5 recordings in `session-09` produce 4,349 updates across six alternating radio blocks. The 74 concurrent C6 recordings share the same session clock origin and remain outside the C5 replay. The tool rejects `--offsets` because changing the clock origin changes the experiment.
+
+To check all 347 C5 recordings from the pinned public dataset, run the following loop from the repository root with a fresh output directory. It checks 19,538 scheduled updates across 41 blocks. The four sessions above retain their original decision digests. The other five use the Python replay from before the early C5 path annotations, checked against the host C++ detector. These are regression checks on the same recordings. See [SDK parity and gaps](../docs/FEATURES.md#clocked-occupancy-comparison) for the three updates without an SDK emission.
+
+```bash
+for id in 01 02 03 04 05 06 07 08 09; do
+  python tools/analyze_presence_motion.py --clocked-c5 --session-id "session-$id" \
+    --output-dir ".tmp/experiments/clocked/session-$id" || exit 1
+done
+```
 
 In `session-04`, someone walked outside the monitored room. The [115-second ON episode](../docs/FEATURES.md#clocked-occupancy-comparison) began during the walk and continued after the stop cue. The movement was real, but the monitored room remained empty. Count the episode as a false positive for room occupancy. The `motion` column records the motion detector output independently of the guided walk.
 
 - `ticks.csv` includes one row per completed 5 s group from the first admitted packet. Motion can yield `on` immediately at a group boundary. A verdict of `off` requires motion readiness, 60 consecutive valid half-second bins, and a usable noise estimate from the primary shares or an accepted adaptive projection. Without enough evidence for either verdict, `state` is `unknown`. The `valid_bins` count is capped at 110.
 - `summary.csv` counts states and motion by block. A missing group breaks an episode. Partial final groups have no decision. The longest ON run measures reported time, not measured exit latency.
-- `manifest.json` identifies the public revision, input files, and per-session checks. The SHA-256 covers ordered rows of block, tick number, state (1, 0, or −1), motion, and valid bins. A mismatch fails the run before the manifest is written. For sessions without a reference the manifest records `checked: false`.
+- `manifest.json` identifies the public revision, input files, and per-session checks. The SHA-256 covers ordered rows of block, tick number, state (1, 0, or −1), motion, and valid bins. A mismatch fails the run before the manifest is written. All nine current sessions must report `checked: true`.
 
 The [Presence replay workflow](../.github/workflows/presence.yml) checks 19 C5 recordings (about 19 MB) on relevant changes. The daytime tools, historical experiments, and Clocked replay share the cache. Run the workflow manually with `full` enabled to replay all 606 captures (about 1.43 GB), both frozen C5 cohorts, and the Clocked night in `session-08`. Run the `session-09` Clocked command separately for the paired night. An exact cache hit for the dataset revision and scope runs offline. Restoring an Actions cache still transfers data to the runner.
 

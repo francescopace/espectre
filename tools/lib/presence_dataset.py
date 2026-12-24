@@ -14,8 +14,8 @@ from .hub_dataset import HubDataset
 from .parquet_io import decode_csi
 
 REPO_ID = "espectre-dev/presence"
-REVISION = "8aa10c28a60e3724e2ecaae767ea7b76b6d29e83"
-MANIFEST_SHA256 = "694475e7e8500ab795a00f3e58c9acb7dd296be29ff08ea5bf4770210eba759c"
+REVISION = "84c0d7b74670eba4814327c8862e30f65540fbe2"
+MANIFEST_SHA256 = "6ff3f6a3a63a0eb58b53585b8bbbbda3cc2d69a4e137c526d031b4edb53cfb3c"
 
 
 class PresenceDataset(HubDataset):

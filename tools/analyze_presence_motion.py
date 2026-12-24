@@ -45,11 +45,17 @@ METHODS = (
 WINDOW_S = PresenceDetector.WINDOW_BINS * PresenceDetector.BIN_US / 1e6
 DEVELOPMENT_SESSIONS = frozenset(f"session-{n:02}" for n in range(1, 8))
 SMOKE_SESSIONS = frozenset({"session-01", "session-04"})
-# Round 5 controls and subsequent occupied nights, from the original C5 traces.
+# Sessions 04, 05, 08, and 09 use original C5 traces. The other five use the
+# pre-annotation replay at 8aa10c28, checked against the host C++ detector.
 # Hash ordered [block, tick, state, motion, valid_bins], including startup.
 CLOCKED_TRACES = {
+    "session-01": "207980b8e61fe42f00d556fc20c993f6bd0e25dd7533dac2f5995bbb2a983e99",
+    "session-02": "cc1bc545518c1144905177b6d8a1615a3eedd314995859d3dc20c78874bf7bd2",
+    "session-03": "1f5bb7fa7c816b9cabba875b283b442d556a777e0710553404500df46977a4a2",
     "session-04": "ba531898efa74a851854f17704b4a47d65124fa6ab6da9abd8d0b9cc6c0e8171",
     "session-05": "efe9eee6a413e2d9ce2b25d7969a02ca6c47a2777ee1562fb896b354a4c943ab",
+    "session-06": "e5db31b6a43b739eb57f20dc1c619638655554f6c5ffe66b69bb1368c5873761",
+    "session-07": "aa7829e0eb2eaed3a2dd97997828e0d3cee1ed966fe567180995473671cd3906",
     "session-08": "fce73c6e4669e0d9b921227421fa088aa798515f16d74975728f19061fb4cfbc",
     "session-09": "416b81164de6e85d8f6881decf462a203f707d1314a0682c6ddb49d4da3922dd",
 }
@@ -57,7 +63,7 @@ CLOCKED_TRACES = {
 # Decision digests come from the original traces with public session IDs.
 EXPECTED = {
     "reference": (
-        "5d68b963ba58b3d5982c5a02b88186c179479f47e91cfa71554e9d11c488e3e0",
+        "7796ccf6e7fc970f9791ad429da81beccd1fbcdb4eaa713ad8d3d6274fd3423e",
         "502048b0969fed1a2c44a5563a499969349877c4d7d63e5b1d61068e12085525",
     ),
     "session-08": (
@@ -65,7 +71,7 @@ EXPECTED = {
         "e78ce64ef63713fd53eab8a1fea069e693141514355eb53fb39e1fe69bf85e07",
     ),
     "smoke": (
-        "d89efe3841c1a538a551fd370edd413e891bb33283e00ea4aeaef5a77300afad",
+        "838ae23483bcbb8b9ebbb0297d185cc7abcf6167e5801b02a86a0d09e630a0da",
         "68b25fd956b8c7cb9db150e28f7e74253879cc27fb9ac89192db265b766a6c68",
     ),
 }
