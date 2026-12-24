@@ -80,10 +80,19 @@ export class ImprovSerial extends BaseImprovSerial {
 
         let timer;
         let retryInterval;
+        // Closing this session or losing the port must also end the retries below.
+        // They would otherwise write to the next session on the same port.
+        const ended = new Promise((_resolve, reject) => {
+            this.addEventListener('disconnect', () => {
+                reject(new Error('The serial session ended.'));
+            }, { once: true });
+        });
+        ended.catch(() => {});
         const state = this.requestCurrentState();
         try {
             await Promise.race([
                 state,
+                ended,
                 new Promise((resolve, reject) => {
                     timer = setTimeout(() => reject(new Error('Improv Wi-Fi Serial not detected')), timeout);
                     retryInterval = setInterval(() => this._sendRPC(2, []), 1000);
@@ -91,7 +100,9 @@ export class ImprovSerial extends BaseImprovSerial {
             ]);
             clearInterval(retryInterval);
             clearTimeout(timer);
-            await this.requestInfo();
+            const info = this.requestInfo();
+            info.catch(() => {});
+            await Promise.race([info, ended]);
             return this.info;
         } catch (error) {
             clearInterval(retryInterval);

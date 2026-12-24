@@ -23,6 +23,7 @@
     const FLASH_METADATA_BLOCK_SIZE = 128;
     const FLASH_SERIAL_BUFFER_SIZE = 64 * 1024;
     const FLASH_CLOSE_TIMEOUT_MS = 3000;
+    const FLASH_DISCONNECT_EVENT_MS = 250;
     const FLASH_CATALOG_TIMEOUT_MS = 10000;
     const FLASH_SERIAL_SETTLE_MS = 250;
     const FLASH_SERIAL_REOPEN_DELAY_MS = 500;
@@ -51,6 +52,8 @@
     const FLASH_CRITICAL_STATES = new Set(['erase', 'write']);
     const FLASH_TRANSITION_STATES = new Set(['selecting', 'detecting', 'restart']);
     const FLASH_FLOW_MODAL_STEPS = new Set(['onboarding', 'error']);
+    // Stands in for the port of a closed bootloader session.
+    const FLASH_CLOSED_PORT = Object.freeze({ readable: null, writable: null });
     const FLASH_RESET_NOTE = 'Firmware installed. Press RESET to start it, or unplug the USB cable and plug it back in.';
 
     const flash = {
@@ -60,7 +63,7 @@
         selectedUpdateArtifact: null, frontends: {},
         detectedChip: '', usbDialog: null, usbPortInfo: null,
         port: null, transport: null, loader: null, improv: null,
-        improvAnswered: false, manualBoot: false, installNote: '', reader: null, mode: null, state: 'loading', step: 'select',
+        improvAnswered: false, installNote: '', installChip: '', startingOperation: null, reader: null, mode: null, state: 'loading', step: 'select',
         currentInfo: null, detectedFrontend: '', installChoice: 'change', nextUrl: '',
         sameFirmware: false, requiresErase: true,
         resultReported: false, dependency: null, initialized: false,
@@ -70,7 +73,7 @@
         consoleOpen: false, consoleText: '', consoleAnsiText: '', consoleRedacting: false,
         ansiDependency: null, ansiConstructor: null, ansiRenderer: null,
         attempt: null, usbAttempt: null, wifiAttempt: null, flow: 'flash', operation: 0,
-        closePromise: null, lastSerialCloseAt: 0,
+        opening: null, closePromise: null, lastSerialCloseAt: 0,
         activityTimer: null
     };
     const flashRestartedTransports = new WeakSet();
@@ -101,6 +104,27 @@
     async function flashWaitForSerialReopen() {
         const remaining = FLASH_SERIAL_REOPEN_DELAY_MS - (Date.now() - flash.lastSerialCloseAt);
         if (remaining > 0) await flashDelay(remaining);
+    }
+
+    // Every new user action and every disconnection starts another operation.
+    // An earlier one must then stop, and leave the port and the page alone.
+    function flashCheckOperation(operation) {
+        if (operation !== flash.operation) {
+            throw new DOMException('Another USB operation has started.', 'AbortError');
+        }
+    }
+
+    // Record a pending open, so closing the session can wait for it.
+    async function flashOpenSession(operation, open) {
+        flashCheckOperation(operation);
+        const opening = open();
+        flash.opening = opening;
+        try {
+            await opening;
+        } finally {
+            if (flash.opening === opening) flash.opening = null;
+        }
+        flashCheckOperation(operation);
     }
 
     function flashUsbId(info) {
@@ -603,23 +627,24 @@
     }
 
     async function flashCloseMode({ keepPort = true } = {}) {
+        const port = flash.port;
         if (flash.closePromise) {
             flashReportUsbStep('Waiting for the USB session to close…');
             await flash.closePromise;
-            if (!keepPort && flash.port) {
+            if (!keepPort && port && flash.port === port) {
                 flash.port = null;
                 flashReleaseUsb();
             }
             return;
         }
 
-        const port = flash.port;
         const closingConsole = flash.mode === 'console';
         if (closingConsole) flash.consoleOpen = false;
         const improv = flash.improv;
         const transport = flash.transport;
         const loader = flash.loader;
-        const hadOpenSession = Boolean(improv || transport
+        const opening = flash.opening;
+        const hadOpenSession = Boolean(improv || transport || opening
             || port?.readable || port?.writable || flash.reader);
         if (hadOpenSession) flashReportUsbStep('Closing the USB session…');
         flash.improv = null;
@@ -628,6 +653,7 @@
         flash.mode = null;
 
         const closing = (async () => {
+            if (opening) await opening.catch(() => {});
             await flashCloseReader();
             if (improv) await improv.close().catch(() => {});
             if (transport) {
@@ -636,6 +662,8 @@
                     await flashHardResetLoader(loader, transport).catch(() => {});
                 }
                 await transport.disconnect().catch(() => {});
+                // The loader can still be running. Keep it away from the next session.
+                transport.device = FLASH_CLOSED_PORT;
             } else if (port && (port.readable || port.writable)) {
                 await port.close().catch(() => {});
             }
@@ -655,16 +683,20 @@
     }
 
     async function flashOpenPort(mode) {
+        const operation = flash.operation;
         await flashCloseMode({ keepPort: true });
         flashReportUsbStep('Waiting for the USB port to reopen…');
         await flashWaitForSerialReopen();
+        flashCheckOperation(operation);
         const port = flash.port;
         if (!port) throw new DOMException('The USB device is disconnected.', 'NetworkError');
         flashReportUsbStep('Opening the USB port…');
-        await port.open({ baudRate: FLASH_SERIAL_BAUD, bufferSize: 8192 });
+        await flashOpenSession(operation, () =>
+            port.open({ baudRate: FLASH_SERIAL_BAUD, bufferSize: 8192 }));
         flash.mode = mode;
         flashReportUsbStep('Waiting for the USB port to become ready…');
         await flashDelay(FLASH_SERIAL_SETTLE_MS);
+        flashCheckOperation(operation);
     }
 
     function flashImprovLogger() {
@@ -676,6 +708,7 @@
     }
 
     async function flashProbeImprov(api, timeout = FLASH_IMPROV_PROBE_TIMEOUT_MS) {
+        const operation = flash.operation;
         await flashOpenPort('probe');
         const improv = new api.ImprovSerial(flash.port, flashImprovLogger());
         flash.improv = improv;
@@ -684,17 +717,21 @@
         try {
             flashReportUsbStep('Starting Improv detection…');
             await improv.initialize(timeout);
+            flashCheckOperation(operation);
             flash.currentInfo = improv.info || null;
             flash.nextUrl = improv.nextUrl || '';
             flash.mode = 'improv';
             flashShowInstallNote('');
             return improv;
         } catch (_error) {
-            // Tell a silent device apart from one that failed after answering.
-            flash.improvAnswered = improv.state !== undefined || Boolean(improv.error);
-            flash.currentInfo = null;
-            flash.nextUrl = '';
-            await flashCloseMode({ keepPort: true });
+            if (operation === flash.operation) {
+                // Tell a silent device apart from one that failed after answering.
+                flash.improvAnswered = improv.state !== undefined || Boolean(improv.error);
+                flash.currentInfo = null;
+                flash.nextUrl = '';
+            }
+            // A later operation may already have replaced this session.
+            if (flash.improv === improv) await flashCloseMode({ keepPort: true });
             return null;
         }
     }
@@ -702,18 +739,25 @@
     // Stay on the page until the installed firmware answers, unlike a toast.
     function flashShowInstallNote(message) {
         const note = $('.js-flash-install-note');
+        if (message !== flash.installNote) flash.installChip = message ? flash.detectedChip : '';
         flash.installNote = message;
         note.textContent = message;
         note.hidden = !message;
     }
 
-    function flashImprovFailure() {
+    function flashInstallReason(frontend, answered = false) {
+        return frontend === 'matter'
+            ? 'Firmware installed. The Matter setup codes were not received. Press RESET, then select Matter QR code.'
+            : 'Firmware installed. Wi-Fi is not set up yet. ' + flashImprovFailure(answered).message;
+    }
+
+    function flashImprovFailure(answered = flash.improvAnswered) {
         // Except on the classic ESP32, the firmware console is the native USB
         // port. A USB-to-serial adapter still flashes and identifies the board.
         const vendorId = flash.usbPortInfo?.usbVendorId;
         const adapter = vendorId && vendorId !== FLASH_ESPRESSIF_USB_VENDOR_ID
             && flash.detectedChip && flash.detectedChip !== 'ESP32';
-        const [name, message] = flash.improvAnswered
+        const [name, message] = answered
             ? ['ImprovIncompleteError', 'The device started Wi-Fi setup but did not complete it. Reset the board, then try again.']
             : adapter
                 ? ['ImprovWrongPortError', 'This connection uses a USB-to-serial adapter, but the firmware normally accepts Wi-Fi settings only through the chip’s native USB port. Connect the board through its other USB port, then try again.']
@@ -924,10 +968,12 @@
         };
     }
 
-    async function flashEnterLoader(api, resetMode = 'default_reset') {
+    async function flashCreateLoader(api, mode) {
+        const operation = flash.operation;
         await flashCloseMode({ keepPort: true });
         flashReportUsbStep('Waiting for the USB port before bootloader connection…');
         await flashWaitForSerialReopen();
+        flashCheckOperation(operation);
         const port = flash.port;
         if (!port) {
             const error = new Error('The USB device is disconnected.');
@@ -935,8 +981,10 @@
             throw error;
         }
         const transport = new api.Transport(port, false);
+        const { connect } = transport;
+        transport.connect = (...args) => flashOpenSession(operation, () => connect.apply(transport, args));
         flash.transport = transport;
-        flash.mode = 'loader';
+        flash.mode = mode;
         transport.setDeviceLostCallback(() => {
             if (FLASH_CRITICAL_STATES.has(flash.state)) {
                 void flashFail(new Error('The USB device was disconnected during installation.'));
@@ -947,6 +995,11 @@
             serialOptions: { bufferSize: FLASH_SERIAL_BUFFER_SIZE }
         });
         flash.loader = loader;
+        return loader;
+    }
+
+    async function flashEnterLoader(api, resetMode = 'default_reset') {
+        const loader = await flashCreateLoader(api, 'loader');
         let attempt = 0;
         flashTrackUsbMethod(loader, 'connect', 'Opening the bootloader connection…', 'Reading chip information…');
         flashTrackUsbMethod(loader, '_connectAttempt', () => 'Connecting to bootloader (attempt ' + (++attempt) + ')…');
@@ -954,6 +1007,27 @@
         flashTrackUsbMethod(loader, 'readFlashId', 'Checking the flash connection…');
         flashReportUsbStep('Starting board identification…');
         return flashNormalizeChip(await loader.main(resetMode));
+    }
+
+    // After manual boot mode, some chips return to the bootloader when the installer
+    // restarts them, and need RESET. Ask the chip, because the connection steps do
+    // not tell: an automatic reset can also succeed on a board in manual boot mode.
+    async function flashStillInBootloader(api) {
+        const operation = flash.operation;
+        const loader = await flashCreateLoader(api, 'probe');
+        const { transport } = loader;
+        // Closing this session must not reset the board.
+        flashRestartedTransports.add(transport);
+        try {
+            await loader.openAndSync('no_reset', 1);
+            return true;
+        } catch (_error) {
+            return false;
+        } finally {
+            if (operation === flash.operation || flash.transport === transport) {
+                await flashCloseMode({ keepPort: true });
+            }
+        }
     }
 
     async function flashHardResetLoader(loader = flash.loader, transport = flash.transport) {
@@ -977,10 +1051,9 @@
         flash.detectedFrontend = '';
         flash.installChoice = 'change';
         flash.nextUrl = '';
-        flash.manualBoot = inBootMode;
         $('.js-flash-force-erase').checked = false;
         const operation = ++flash.operation;
-        const choosesPort = !(reusePort && flash.port);
+        let choosesPort = false;
         flash.usbAttempt = { startedAt: Date.now(), stage: 'dependency', flow: 'flash' };
         flashNotifyTransition('selecting', 'Loading USB tools…');
         track('firmware_installer_open', flashParams());
@@ -992,6 +1065,7 @@
             flashReportUsbStep(reusePort
                 ? 'Checking the selected USB device…'
                 : 'Choose the ESPectre USB device in the browser dialog.');
+            choosesPort = !(reusePort && flash.port);
             const port = choosesPort ? await navigator.serial.requestPort() : flash.port;
             if (operation !== flash.operation) return;
             flash.usbAttempt.stage = 'detection';
@@ -1029,6 +1103,7 @@
                     || (serialInfo && needsFirmwareDescriptor))) {
                 flashNotifyTransition('detecting', 'Identifying the connected board…');
                 chip = await flashEnterLoader(api);
+                if (operation !== flash.operation) return;
             }
             if (!improv && needsFirmwareDescriptor && flash.loader) {
                 const storedInfo = await flashReadInstalledFirmwareInfo(flash.loader, chip, (message) => {
@@ -1059,7 +1134,7 @@
             flashSetStep('review');
             flashReportUsbResult('identified');
             // The board is connected again, but its new firmware has not started.
-            if (flash.installNote) flashShowInstallNote(flash.installNote);
+            if (flash.installNote) flashShowInstallNote(chip === flash.installChip ? flash.installNote : '');
             toast('Device connected.');
         } catch (error) {
             if (operation !== flash.operation) return;
@@ -1074,12 +1149,14 @@
                 return;
             }
             const portUnavailable = inBootMode && ['NetworkError', 'InvalidStateError'].includes(error?.name);
-            await flashFail(error, portUnavailable);
+            const failing = flashFail(error, portUnavailable);
             // Let Try again offer the ports again, in case the wrong one was chosen.
-            if (inBootMode && (choosesPort || portUnavailable) && flash.step === 'error') {
+            // Do it now, because the user can select Try again while the port closes.
+            if (inBootMode && (choosesPort || portUnavailable)) {
                 flash.port = null;
                 flashReleaseUsb();
             }
+            await failing;
         }
     }
 
@@ -1606,6 +1683,11 @@
         const espHomeUpdate = flash.installChoice === 'update' && flash.detectedFrontend === 'esphome';
         if ((erase || espHomeUpdate) && !await flashConfirmEraseDialog(erase, espHomeUpdate)) return;
         if (flash.attempt) return;
+        // Stop waiting for the firmware installed before this one.
+        const operation = ++flash.operation;
+        flashReportWifiResult('cancelled');
+        flash.resultReported = false;
+        flashSetFlow('flash');
         if (!flash.port) {
             const error = new Error(
                 'The serial installation session is no longer active. Reconnect the board and try again.'
@@ -1628,8 +1710,9 @@
                 flashSetState('restart');
                 flashSetProgress(2, 'Opening firmware installation mode…');
                 const api = await flashLoadHeadless();
+                flashCheckOperation(operation);
                 const detectedChip = await flashEnterLoader(api);
-                if (flash.attempt !== attempt) return;
+                flashCheckOperation(operation);
                 if (expectedChip && detectedChip !== expectedChip) {
                     const error = new Error(
                         'The connected board changed before installation. Reconnect it and try again.'
@@ -1698,33 +1781,73 @@
             attempt.stage = 'reset';
             flashSetState('restart');
             flashSetProgress(98, 'Restarting the board…');
-            await flashHardResetLoader(loader, flash.transport);
+            try {
+                await flashHardResetLoader(loader, flash.transport);
+            } catch (error) {
+                // The request can fail just before the browser reports the lost port.
+                // The disconnect handler then completes this installation.
+                if (error?.name === 'NetworkError') await flashDelay(FLASH_DISCONNECT_EVENT_MS);
+                throw error;
+            }
             await flashCloseMode({ keepPort: true });
-            flashSetProgress(100, 'Firmware installed.');
-            flashShowProgress(false);
-            flashReportResult('success');
-            flash.attempt = null;
+            flashCheckOperation(operation);
+            flashFinishInstall();
             const installedFrontend = document.getElementById('flash-frontend').value;
             flashRecordInstalledFirmware(installedFrontend);
             await flashPostInstall(installedFrontend);
         } catch (error) {
-            await flashFail(error);
-            flash.attempt = null;
+            // Whatever started another operation has already updated the page.
+            const failing = operation === flash.operation ? flashFail(error) : null;
+            // The attempt is over, even if its port is still closing.
+            if (flash.attempt === attempt) flash.attempt = null;
+            await failing;
         } finally {
             flashSyncControls();
         }
     }
 
+    function flashFinishInstall() {
+        flashSetProgress(100, 'Firmware installed.');
+        flashShowProgress(false);
+        flashReportResult('success');
+        flash.attempt = null;
+    }
+
     async function flashPostInstall(frontend) {
+        const operation = flash.operation;
+        // RESET is expected from here on. It can drop the port while this waits.
+        flash.startingOperation = operation;
+        try {
+            await flashStartFirmware(frontend, operation);
+        } catch (error) {
+            if (operation === flash.operation) throw error;
+        } finally {
+            if (flash.startingOperation === operation) flash.startingOperation = null;
+        }
+    }
+
+    async function flashStartFirmware(frontend, operation) {
+        flash.improvAnswered = false;
+        if (frontend !== 'matter') flashBeginWifiTracking('prepare');
+        const api = await flashLoadHeadless();
+        flashCheckOperation(operation);
+        flashSetState('onboarding', 'Waiting for the new firmware…');
+        await flashDelay(500);
+        flashCheckOperation(operation);
+        const improv = await flashProbeImprov(api, FLASH_IMPROV_BOOT_TIMEOUT_MS).catch((error) => {
+            // The firmware is already written. A port that cannot be opened is not a failed installation.
+            console.warn('The new firmware could not be reached:', error);
+            return null;
+        });
+        flashCheckOperation(operation);
+        const inBootloader = !improv && !flash.improvAnswered
+            && await flashStillInBootloader(api).catch(() => false);
+        flashCheckOperation(operation);
         if (frontend === 'matter') {
-            const api = await flashLoadHeadless();
-            flashSetState('onboarding', 'Waiting for the new firmware…');
-            await flashDelay(500);
-            const improv = await flashProbeImprov(api, FLASH_IMPROV_BOOT_TIMEOUT_MS);
             if (improv && flashCurrentFrontend(improv.info) === 'matter') {
                 flashRecordInstalledFirmware(frontend, improv.info);
                 flash.detectedFrontend = 'matter';
-            } else if (flash.manualBoot && !flash.improvAnswered) {
+            } else if (inBootloader) {
                 flashShowInstallNote(FLASH_RESET_NOTE);
                 flashComplete('Firmware installed.');
                 return;
@@ -1734,26 +1857,20 @@
             $('.js-flash-matter-onboarding').hidden = false;
             flashSetState('onboarding', 'Waiting for Matter setup codes…');
             if (await flashReadMatterCodes() === false) {
-                flashShowInstallNote('Firmware installed. The Matter setup codes were not received. Press RESET, then select Matter QR code.');
+                flashShowInstallNote(flashInstallReason(frontend));
                 flashComplete('Firmware installed.');
             }
             return;
         }
-        flashBeginWifiTracking('prepare');
-        const api = await flashLoadHeadless();
-        flashSetState('onboarding', 'Waiting for the new firmware…');
-        await flashDelay(500);
-        const improv = await flashProbeImprov(api, FLASH_IMPROV_BOOT_TIMEOUT_MS);
         if (!improv) {
             const error = flashImprovFailure();
             flashReportWifiResult('unavailable', error);
             flashRecordInstalledFirmware(frontend);
-            // After manual boot mode, a chip can stay in its bootloader until RESET.
-            const reset = flash.manualBoot && !flash.improvAnswered;
-            const cause = reset && error.name === 'ImprovUnavailableError' ? '' : error.message;
-            flashShowInstallNote([
-                reset ? FLASH_RESET_NOTE : 'Firmware installed. Wi-Fi is not set up yet.', cause
-            ].filter(Boolean).join(' '));
+            flashShowInstallNote(!inBootloader
+                ? flashInstallReason(frontend, flash.improvAnswered)
+                : error.name === 'ImprovWrongPortError'
+                    ? FLASH_RESET_NOTE + ' ' + error.message
+                    : FLASH_RESET_NOTE);
             flashComplete('Firmware installed.');
             return;
         }
@@ -1864,15 +1981,19 @@
     }
 
     async function flashReadSerial(timeoutMs, match) {
+        const operation = flash.operation;
         await flashOpenPort('probe');
-        flashReportUsbStep('Restarting the device to read startup logs…');
-        await flashResetDevice();
-        const reader = flash.port.readable.getReader();
-        flash.reader = reader;
+        const port = flash.port;
+        let reader = null;
         const decoder = new TextDecoder();
         const deadline = Date.now() + timeoutMs;
         let input = '';
         try {
+            flashReportUsbStep('Restarting the device to read startup logs…');
+            await flashResetDevice();
+            flashCheckOperation(operation);
+            reader = port.readable.getReader();
+            flash.reader = reader;
             flashReportUsbStep('Waiting for device startup logs…');
             while (Date.now() < deadline) {
                 const result = await Promise.race([
@@ -1887,19 +2008,24 @@
                 if (value) return value;
             }
         } finally {
-            await flashCloseReader();
-            await flashCloseMode({ keepPort: true });
+            // A later operation may already have replaced this session.
+            if (operation === flash.operation || (reader && flash.reader === reader)) {
+                await flashCloseReader();
+                await flashCloseMode({ keepPort: true });
+            }
         }
         return null;
     }
 
     async function flashProbeFirmware(timeoutMs = FLASH_FIRMWARE_PROBE_TIMEOUT_MS) {
+        const operation = flash.operation;
         const info = await flashReadSerial(timeoutMs, flashSerialIdentity);
-        if (info) flash.currentInfo = info;
+        if (info && operation === flash.operation) flash.currentInfo = info;
         return info;
     }
 
     async function flashReadMatterInput(timeoutMs = 20000) {
+        const operation = flash.operation;
         if (!flash.improv) {
             if (flash.loader) {
                 await flashHardResetLoader();
@@ -1907,7 +2033,9 @@
                 await flashDelay(500);
             }
             const api = await flashLoadHeadless();
+            flashCheckOperation(operation);
             await flashProbeImprov(api, FLASH_IMPROV_BOOT_TIMEOUT_MS);
+            flashCheckOperation(operation);
         }
         if (flash.improv && flashCurrentFrontend(flash.improv.info) === 'matter'
                 && typeof flash.improv.requestMatterOnboarding === 'function') {
@@ -1919,6 +2047,7 @@
             } catch (_error) {
                 // Older firmware can still expose onboarding codes in serial logs.
             }
+            flashCheckOperation(operation);
         }
         const result = await flashReadSerial(timeoutMs, (input) => {
             const codes = flashMatterCodes(input);
@@ -1937,7 +2066,6 @@
         $('.js-matter-loading').hidden = false;
         $('.js-matter-result').hidden = true;
         try {
-            await loadScriptOnce('/vendor/qrcodejs-1.0.0/qrcode.min.js');
             const codes = await flashReadMatterInput();
             if (operation !== flash.operation) return;
             if (codes.info) {
@@ -1945,18 +2073,32 @@
             }
             const canvas = $('.js-matter-canvas');
             canvas.replaceChildren();
-            new window.QRCode(canvas, {
-                text: codes.qr, width: 220, height: 220,
-                colorDark: '#000000', colorLight: '#ffffff',
-                correctLevel: window.QRCode.CorrectLevel.M
-            });
+            let drawError = null;
+            try {
+                await loadScriptOnce('/vendor/qrcodejs-1.0.0/qrcode.min.js');
+                if (operation !== flash.operation) return;
+                new window.QRCode(canvas, {
+                    text: codes.qr, width: 220, height: 220,
+                    colorDark: '#000000', colorLight: '#ffffff',
+                    correctLevel: window.QRCode.CorrectLevel.M
+                });
+            } catch (error) {
+                // The manual code still works without the picture.
+                if (operation !== flash.operation) return;
+                console.warn('Matter QR code could not be drawn:', error);
+                canvas.replaceChildren();
+                drawError = error;
+            }
             $('.js-matter-payload').textContent = codes.qr;
             $('.js-matter-manual').textContent = codes.manual;
             $('.js-matter-loading').hidden = true;
             $('.js-matter-result').hidden = false;
-            track('matter_qr_read', { result: 'success' });
+            track('matter_qr_read', drawError
+                ? { result: 'failure', error_type: errorType(drawError) } : { result: 'success' });
             flashShowInstallNote('');
-            flashComplete('Matter setup codes are ready. Use them to commission the device.', true);
+            flashComplete(drawError
+                ? 'The QR code could not be drawn. Use the manual code to commission the device.'
+                : 'Matter setup codes are ready. Use them to commission the device.', true);
         } catch (error) {
             if (operation !== flash.operation) return;
             console.warn('Matter setup code could not be read:', error);
@@ -1970,6 +2112,7 @@
     }
 
     async function flashShowMatterCodes() {
+        flash.operation += 1;
         $('.js-flash-improv-onboarding').hidden = true;
         $('.js-flash-matter-onboarding').hidden = false;
         flashSetStep('onboarding');
@@ -2153,10 +2296,12 @@
                 return;
             }
         }
+        // Stop waiting for new firmware, which would close the console again.
+        const operation = ++flash.operation;
         try {
             await flashOpenPort('console');
         } catch (error) {
-            await flashFail(error);
+            if (operation === flash.operation) await flashFail(error);
             $('.js-flash-console').open = false;
             return;
         }
@@ -2217,13 +2362,16 @@
 
     async function flashCleanup(reportCancelled = true) {
         flashSyncActivity('ready');
-        flash.operation += 1;
+        const operation = ++flash.operation;
         flashShowProgress(false);
         if (reportCancelled && !flash.resultReported && flash.attempt) flashReportResult('cancelled');
         flashReportUsbResult('cancelled');
         flashReportWifiResult('cancelled');
         flash.consoleOpen = false;
+        const password = $('.js-flash-wifi-password');
+        if (password) password.value = '';
         await flashCloseMode({ keepPort: false });
+        if (operation !== flash.operation) return;
         flash.selectedArtifact = null;
         flash.selectedUpdateArtifact = null;
         flash.currentInfo = null;
@@ -2232,8 +2380,6 @@
         flash.nextUrl = '';
         flash.attempt = null;
         flash.flow = 'flash';
-        const password = $('.js-flash-wifi-password');
-        if (password) password.value = '';
     }
 
     function flashResetUi() {
@@ -2337,7 +2483,7 @@
     // still holds the old catalog, so read the channel again before every installation.
     // Resolves to null when the installation cannot continue.
     async function flashPrepareInstall(kind, channel) {
-        const operation = flash.operation;
+        const operation = ++flash.operation;
         const shownVersion = flash.manifests[channel].version;
         flashSetState('detecting');
         flashSyncControls();
@@ -2561,24 +2707,36 @@
         window.addEventListener('beforeunload', flashBeforeUnload);
         navigator.serial?.addEventListener('disconnect', (event) => {
             if (event.target !== flash.port) return;
+            // After writing, RESET or a new USB connection only starts the new firmware.
+            const written = flash.attempt?.stage === 'reset';
+            const starting = written || flash.startingOperation === flash.operation;
+            if (starting) {
+                flashShowInstallNote(flashInstallReason(document.getElementById('flash-frontend').value));
+            }
+            if (written) flashFinishInstall();
             const critical = flashIsCritical();
             flash.operation += 1;
             const error = new Error('The USB device was disconnected.');
             error.name = 'NetworkError';
             flashReportUsbResult('failure', error);
-            flashReportWifiResult('failure', error);
+            if (starting) flashReportWifiResult('cancelled');
+            else flashReportWifiResult('failure', error);
             flash.consoleOpen = false;
             flash.transport?.setDeviceLostCallback(null);
             flash.improv = null;
             flash.transport = null;
             flash.loader = null;
             flash.reader = null;
+            flash.opening = null;
             flash.mode = null;
             flash.port = null;
             flashReleaseUsb();
             flashSyncConsoleControls(false);
-            if (critical) void flashFail(error);
-            else {
+            if (critical) {
+                void flashFail(error);
+                flash.attempt = null;
+                flashSyncControls();
+            } else {
                 // Entering boot mode can drop the USB port. Keep the steps on
                 // screen; Try again then asks for the port.
                 const keepSteps = flash.step === 'error' && !$('.js-flash-boot-steps').hidden;

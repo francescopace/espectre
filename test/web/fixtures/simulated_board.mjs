@@ -17,10 +17,12 @@ function encode(payload) {
 
 /**
  * RTS drives reset. DTR drives the boot pin only if `autoBoot` is set.
+ * A `latched` board stays in the bootloader after a restart, as some chips do
+ * after manual boot mode over native USB.
  * `log` lists the signal levels and the first sync of each series.
  */
-export function simulatedBoard({ installed, chipId, autoBoot = false }) {
-    const board = { mode: 'app', autoBoot, log: [], port: null };
+export function simulatedBoard({ installed, chipId, autoBoot = false, latched = false }) {
+    const board = { mode: 'app', autoBoot, latched, log: [], port: null };
     const levels = { dataTerminalReady: false, requestToSend: false };
     let input, frame = [], escaping = false, inReset = false;
     const send = payload => input.enqueue(encode(payload));
@@ -69,6 +71,8 @@ export function simulatedBoard({ installed, chipId, autoBoot = false }) {
         readable: null, writable: null,
         getInfo: () => ({ usbVendorId: 0x1a86, usbProductId: 0x7523 }),
         async open() {
+            await board.opening;
+            if (this.readable) throw new DOMException('The port is already open.', 'InvalidStateError');
             board.log.push('open');
             // Operating systems usually assert both lines on open, which resets nothing.
             levels.dataTerminalReady = levels.requestToSend = true;
@@ -76,16 +80,21 @@ export function simulatedBoard({ installed, chipId, autoBoot = false }) {
             this.writable = new WritableStream({ write: decode });
         },
         async close() {
+            if (!this.readable) throw new DOMException('The port is already closed.', 'InvalidStateError');
             if (this.readable?.locked || this.writable?.locked) throw new TypeError('The port is locked.');
             board.log.push('close');
             this.readable = this.writable = null;
         },
         async setSignals(changes) {
+            if (!this.readable) throw new DOMException('The port is closed.', 'InvalidStateError');
             for (const name of Object.keys(levels)) if (name in changes) levels[name] = Boolean(changes[name]);
             const { dataTerminalReady: dtr, requestToSend: rts } = levels;
             board.log.push('DTR' + Number(dtr) + ' RTS' + Number(rts));
             const reset = rts && !dtr;
-            if (inReset && !reset) board.mode = board.autoBoot && dtr && !rts ? 'boot' : 'app';
+            if (inReset && !reset) {
+                const boot = (board.autoBoot && dtr && !rts) || (board.latched && board.mode === 'boot');
+                board.mode = boot ? 'boot' : 'app';
+            }
             inReset = reset;
         },
     };
