@@ -13,7 +13,7 @@ All notable changes to this project will be documented in this file.
 ### ESPectre Manager
 
 - Version 0.5.1 encrypts the saved map and device address cache. [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the files and their key together.
-- The map refreshes calibration status and warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
+- Version 0.5.2 refreshes calibration status and warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
 
 ### ESPHome and SDK
 
