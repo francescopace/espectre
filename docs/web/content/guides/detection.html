@@ -43,6 +43,11 @@
 
     <div class="note">ESPectre detects changes in the radio environment. It does not identify people, count them, reconstruct their exact movement, or replace a safety-certified presence sensor. Placement matters: movement in adjacent rooms can also affect the signal. Test the area you want to cover before relying on an automation.</div>
 
+    <h2 id="detection-presence">Can ESPectre detect someone sitting still?</h2>
+    <p>The Native 3.3 preview on ESP32-C5 tests for small, slow changes in how signal strength is distributed across the Wi-Fi channel. <strong>Motion</strong> can show <em>Idle</em> while <strong>Presence</strong> shows <em>Detected</em>. The presence detector can start in an occupied room. The first stationary reading needs 30 seconds of usable CSI. Motion can trigger presence during that time. The detector updates every five seconds.</p>
+    <p>Open <a href="/tools/monitor/">Motion &amp; presence</a> and choose <strong>Demo</strong> to try it without a device. For live readings, connect over Direct to a C5 that exposes the experimental feature. A green band below the motion chart’s time axis marks when the detector reported presence. Gaps can also mean missing data. Home Assistant’s motion entity still reports movement only.</p>
+    <p>In <a href="/tools/breathing/">Breathing</a>, the sphere follows a filtered Wi-Fi signal. Its direction cannot tell you whether someone is breathing in or out. Other movement can produce similar peaks, so avoid using them to count breaths or people.</p>
+
     <h2 id="detection-deeper">Going deeper</h2>
     <p>The <a href="https://github.com/francescopace/espectre/blob/main/docs/ALGORITHMS.md" target="_blank" rel="noopener">algorithm reference</a> explains the signal processing and the detectors in detail.</p>
 

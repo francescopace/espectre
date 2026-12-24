@@ -62,7 +62,7 @@
     </figure>
     <p>Choose <em>Multicast ping</em> to share one stream among receivers running ESPectre 3.1.0 or later, or the component built into ESPHome 2026.11 or later. Choose <em>Unicast ping</em> for older receivers or when multicast cannot reach them. Reserve unicast addresses in DHCP.</p>
     <p>If the map reports that the host cannot open an ICMP socket, traffic is stopped. Select <em>Home Assistant</em> on the map and change <em>Generator protocol</em> to <em>Multicast UDP</em> or <em>Unicast UDP</em> to match your recipients.</p>
-    <p>For a receiver outside Home Assistant, enter its IPv4 address and select <em>Add recipient</em>. On the receiver, set the traffic source to <code>external</code>. In <a href="/tools/monitor/">Motion detection</a>, open <em>Advanced sensing settings</em> and set <em>Wi-Fi traffic source</em> to <em>External device</em>.</p>
+    <p>For a receiver outside Home Assistant, enter its IPv4 address and select <em>Add recipient</em>. On the receiver, set the traffic source to <code>external</code>. In <a href="/tools/monitor/">Motion &amp; presence</a>, open <em>Advanced sensing settings</em> and set <em>Wi-Fi traffic source</em> to <em>External device</em>.</p>
     <details class="article-details">
       <summary>Generator settings</summary>
       <div class="article-details-body">
@@ -149,7 +149,7 @@
 
     <h2 id="ha-troubleshooting">Troubleshooting</h2>
     <div class="mini-cards two-columns">
-      <article><h3>Home Assistant does not find the device (MQTT)</h3><ul><li>Check the broker address, port, and credentials in <a href="/tools/device-settings/">Device settings</a>.</li><li>Check that Home Assistant and the device use the same broker.</li><li>Connect with Motion detection and open its Diagnostics section to check the device. The discovery messages should also appear on the broker under <code>homeassistant/</code>.</li></ul></article>
+      <article><h3>Home Assistant does not find the device (MQTT)</h3><ul><li>Check the broker address, port, and credentials in <a href="/tools/device-settings/">Device settings</a>.</li><li>Check that Home Assistant and the device use the same broker.</li><li>Connect with Motion &amp; presence and open its Diagnostics section to check the device. The discovery messages should also appear on the broker under <code>homeassistant/</code>.</li></ul></article>
       <article><h3>The dashboard button is missing</h3><ul><li>Update ESPectre Manager and select the receiving ESPectre sensor on the map.</li><li>Check that Home Assistant lists its traffic source selector and motion or movement entity.</li><li>If you use an older version, follow the <a href="#ha-manual">manual steps</a>.</li></ul></article>
       <article><h3>Cards show “Entity not available”</h3><ul><li>Compare each entity ID with <em>Settings → Devices &amp; services → Entities</em>.</li><li>Replace the prefix, including its final underscore, then fix any numbered IDs one by one.</li><li>Remove rows for entities your firmware does not have.</li></ul></article>
       <article><h3>Diagnostics are stale</h3><ul><li>Select <em>Refresh Diagnostics</em> if the sensor exposes that button.</li><li>With the built-in ESPHome component, set the diagnostics’ <a href="/guides/esphome/#esphome-entities"><code>update_interval</code></a> for periodic readings.</li><li>Check the traffic rate, CSI rate, and RSSI together when testing placement.</li></ul></article>
