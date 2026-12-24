@@ -236,10 +236,28 @@ CI replays the ESP32-C3, ESP32-C5, ESP32-C6, and ESP32-S3 images of both fronten
 
 ### Firmware integration checks
 
-`emulator/emulator_integration.py` runs two additional checks on the same subnet. Both take `--firmware`, `--emulator`, and `--log`.
+`emulator/emulator_integration.py` runs three additional checks on the same subnet. Each takes `--firmware`, `--emulator`, and `--log`.
 
 - `rollback` uses the Native C6 image. The test provisions Wi-Fi over Improv, submits an unreachable SSID, and advances the emulator clock through the 30-second deadline. It checks that provisioning remains pending at 29.5 seconds and that Direct reports the original connection restored after the timeout. Put the release’s `tools/cosim_tcp.py` on `PYTHONPATH`.
 - `led` uses the locally compiled `espectre-s3-led.yaml` example and `--ws2812 /path/to/ws2812.wasm` from the 1.2.0 examples kit. It replays quiet and motion samples through the emulated radio, reads the strip on GPIO48, and compares its colors with the firmware’s Direct motion events.
+- `browser` boots the official ESPHome 3.2.3 S3 image and the candidate S3 image separately. It exercises the eight sensing fields and manual calibration through `./espectre direct` and the Monitor in Chromium. A fresh browser session must show the edited hit counts, display motion, and return to idle. The test allows a full ESPHome flash write interval before resetting the emulated chip. The CLI verifies the counts before and after reset. The comparison fails if a control disappears or the supported hit range narrows.
+
+To run the browser check, build the S3 factory image as in the replay example above, using `espectre-s3.yaml` and `--target esp32s3`. Install the optional browser dependencies and run the comparison from the repository root.
+
+```bash
+npm --prefix docs/web ci --ignore-scripts
+npm --prefix docs/web run stage:vendor
+python -m pip install playwright==1.66.1
+python -m playwright install chromium --only-shell
+baseline=espectre-esphome-3.2.3-esp32s3.bin
+work=$(mktemp -d)
+gh release download 3.2.3 --repo francescopace/espectre -p "$baseline" -D "$work"
+python tools/emulator/emulator_integration.py browser --emulator esp-emu \
+  --baseline-firmware "$work/$baseline" --log "$work/browser.log" \
+  --firmware src/cpp/frontend/esphome/examples/.esphome/build/signed-esp32s3/build/firmware.factory.bin
+```
+
+Use `--browser-executable /path/to/chrome` to run installed Chrome instead of downloading Chromium. Playwright serves local website files at the allowed test origin. All Direct requests and the event stream go to the emulator on `localhost`. The command prints a JSON comparison and writes `browser.baseline.log` and `browser.log` in the temporary directory. OTA upgrades require a separate check.
 
 ## Research-only detector experiments
 

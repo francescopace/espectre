@@ -534,6 +534,40 @@ jobs:
             --log .cache/reports/emulator/led.log | tee .cache/reports/emulator/led.json
         shell: bash
 
+      - name: Set up Node.js for Monitor
+        if: matrix.frontend == 'esphome'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: docs/web/package-lock.json
+
+      - name: Stage Monitor dependencies and install Chromium
+        if: matrix.frontend == 'esphome'
+        run: |
+          npm --prefix docs/web ci --ignore-scripts
+          npm --prefix docs/web run stage:vendor
+          python -m pip install playwright==1.66.1
+          python -m playwright install --with-deps chromium --only-shell
+
+      - name: Verify the ESPHome S3 baseline image from release 3.2.3
+        if: matrix.frontend == 'esphome'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMAGE=espectre-esphome-3.2.3-esp32s3.bin
+          gh release download 3.2.3 --repo francescopace/espectre -p "${IMAGE}" -D "${RUNNER_TEMP}"
+          echo "5591bc20754e57774f590147d15068ab6e33bc3b47ddf28108541fe6240e71d7  ${RUNNER_TEMP}/${IMAGE}" | sha256sum -c -
+          echo "S3_BASELINE=${RUNNER_TEMP}/${IMAGE}" >> "${GITHUB_ENV}"
+
+      - name: Compare Monitor and CLI sensing controls on both ESPHome S3 images
+        if: matrix.frontend == 'esphome'
+        run: |
+          python tools/emulator/emulator_integration.py browser --emulator "${ESP_EMU}" \
+            --firmware .cache/replay/espectre-esphome-*-esp32s3.bin --baseline-firmware "${S3_BASELINE}" \
+            --log .cache/reports/emulator/browser.log | tee .cache/reports/emulator/browser.json
+        shell: bash
+
       - name: Upload emulator replay report
         if: always() && hashFiles('.cache/reports/emulator/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

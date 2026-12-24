@@ -19,6 +19,8 @@ USB tools require a desktop Chromium browser with Web Serial. Hosted Direct acce
 
 To connect from localhost, build firmware with `CONFIG_ESPECTRE_DIRECT_DEV_ORIGINS_ENABLED=y`. Published firmware keeps local development origins disabled.
 
+For an [end-to-end Monitor check](../../tools/README.md#firmware-integration-checks) against an emulated S3, the page uses the test origin and the device endpoint uses `localhost`. Direct requests to `localhost` and `[::1]` select the browser’s loopback address space. LAN endpoints use the local address space.
+
 ## Sources and generated pages
 
 | Source | Purpose |
