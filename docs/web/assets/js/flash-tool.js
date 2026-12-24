@@ -10,7 +10,7 @@
 
 'use strict';
 
-    const FLASH_SERIAL_BUNDLE = '/vendor/espectre-web-serial-0.7.1-3.1.1/headless.js?v=6';
+    const FLASH_SERIAL_BUNDLE = '/vendor/espectre-web-serial-0.7.1-3.1.1/headless.js?v=7';
     const FLASH_ANSI_BUNDLE = '/vendor/ansi_up-6.0.6/ansi_up.js';
     const FLASH_SERIAL_BAUD = 115200;
     const FLASH_IMPROV_PROBE_TIMEOUT_MS = 1500;
@@ -51,6 +51,7 @@
     const FLASH_CRITICAL_STATES = new Set(['erase', 'write']);
     const FLASH_TRANSITION_STATES = new Set(['selecting', 'detecting', 'restart']);
     const FLASH_FLOW_MODAL_STEPS = new Set(['onboarding', 'error']);
+    const FLASH_RESET_NOTE = 'Firmware installed. Press RESET to start it, or unplug the USB cable and plug it back in.';
 
     const flash = {
         manifests: {}, catalogReports: new Set(), refreshRequest: 0, loadedChannel: '',
@@ -59,7 +60,7 @@
         selectedUpdateArtifact: null, frontends: {},
         detectedChip: '', usbDialog: null, usbPortInfo: null,
         port: null, transport: null, loader: null, improv: null,
-        improvAnswered: false, reader: null, mode: null, state: 'loading', step: 'select',
+        improvAnswered: false, manualBoot: false, installNote: '', reader: null, mode: null, state: 'loading', step: 'select',
         currentInfo: null, detectedFrontend: '', installChoice: 'change', nextUrl: '',
         sameFirmware: false, requiresErase: true,
         resultReported: false, dependency: null, initialized: false,
@@ -686,6 +687,7 @@
             flash.currentInfo = improv.info || null;
             flash.nextUrl = improv.nextUrl || '';
             flash.mode = 'improv';
+            flashShowInstallNote('');
             return improv;
         } catch (_error) {
             // Tell a silent device apart from one that failed after answering.
@@ -695,6 +697,14 @@
             await flashCloseMode({ keepPort: true });
             return null;
         }
+    }
+
+    // Stay on the page until the installed firmware answers, unlike a toast.
+    function flashShowInstallNote(message) {
+        const note = $('.js-flash-install-note');
+        flash.installNote = message;
+        note.textContent = message;
+        note.hidden = !message;
     }
 
     function flashImprovFailure() {
@@ -707,7 +717,7 @@
             ? ['ImprovIncompleteError', 'The device started Wi-Fi setup but did not complete it. Reset the board, then try again.']
             : adapter
                 ? ['ImprovWrongPortError', 'This connection uses a USB-to-serial adapter, but the firmware normally accepts Wi-Fi settings only through the chip’s native USB port. Connect the board through its other USB port, then try again.']
-                : ['ImprovUnavailableError', 'The device did not answer over USB. Close other programs that use this port, reset the board, then try again. Wi-Fi setup over USB requires the Native or ESPHome firmware.'];
+                : ['ImprovUnavailableError', 'The device did not answer over USB. Press RESET, close other programs that use this port, then try again. Wi-Fi setup over USB requires the Native or ESPHome firmware.'];
         return Object.assign(new Error(message), { name });
     }
 
@@ -914,7 +924,7 @@
         };
     }
 
-    async function flashEnterLoader(api) {
+    async function flashEnterLoader(api, resetMode = 'default_reset') {
         await flashCloseMode({ keepPort: true });
         flashReportUsbStep('Waiting for the USB port before bootloader connection…');
         await flashWaitForSerialReopen();
@@ -943,7 +953,7 @@
         flashTrackUsbMethod(loader, 'runStub', 'Starting the flash reader…');
         flashTrackUsbMethod(loader, 'readFlashId', 'Checking the flash connection…');
         flashReportUsbStep('Starting board identification…');
-        return flashNormalizeChip(await loader.main('default_reset'));
+        return flashNormalizeChip(await loader.main(resetMode));
     }
 
     async function flashHardResetLoader(loader = flash.loader, transport = flash.transport) {
@@ -954,7 +964,7 @@
         flashRestartedTransports.add(transport);
     }
 
-    async function flashDetect(reusePort = false) {
+    async function flashDetect(reusePort = false, inBootMode = false) {
         if (!browserSupport.flash) {
             toast(flashUnsupportedMessage());
             return;
@@ -967,8 +977,10 @@
         flash.detectedFrontend = '';
         flash.installChoice = 'change';
         flash.nextUrl = '';
+        flash.manualBoot = inBootMode;
         $('.js-flash-force-erase').checked = false;
         const operation = ++flash.operation;
+        const choosesPort = !(reusePort && flash.port);
         flash.usbAttempt = { startedAt: Date.now(), stage: 'dependency', flow: 'flash' };
         flashNotifyTransition('selecting', 'Loading USB tools…');
         track('firmware_installer_open', flashParams());
@@ -980,27 +992,41 @@
             flashReportUsbStep(reusePort
                 ? 'Checking the selected USB device…'
                 : 'Choose the ESPectre USB device in the browser dialog.');
-            const port = reusePort && flash.port ? flash.port : await navigator.serial.requestPort();
+            const port = choosesPort ? await navigator.serial.requestPort() : flash.port;
             if (operation !== flash.operation) return;
             flash.usbAttempt.stage = 'detection';
             flashActivateUsb(port, false);
-            flashNotifyTransition('detecting', 'USB device selected. Reading its firmware…');
-            const improv = await flashProbeImprov(api);
+            let chip = '';
+            if (inBootMode) {
+                // The firmware probes and the automatic boot sequence reset the
+                // board, which can undo manual boot mode. Look for the bootloader first.
+                flashNotifyTransition('detecting', 'Identifying the connected board…');
+                try {
+                    chip = await flashEnterLoader(api, 'no_reset');
+                } catch (error) {
+                    if (error?.name !== 'BootloaderNotRespondingError') throw error;
+                }
+                if (operation !== flash.operation) return;
+            }
+            const inLoader = Boolean(chip);
+            if (!inLoader) flashNotifyTransition('detecting', 'USB device selected. Reading its firmware…');
+            const improv = inLoader ? null : await flashProbeImprov(api);
             if (operation !== flash.operation) return;
             let serialInfo = null;
-            if (!improv) {
+            if (!improv && !inLoader) {
                 flashNotifyTransition('detecting', 'Identifying installed firmware…');
                 serialInfo = await flashProbeFirmware();
                 if (operation !== flash.operation) return;
+                if (serialInfo) flashShowInstallNote('');
             }
             const reportedChip = flashNormalizeChip(
                 improv?.info?.chipFamily || serialInfo?.chipFamily || ''
             );
-            let chip = reportedChip;
+            if (!inLoader) chip = reportedChip;
             const needsFirmwareDescriptor = (!serialInfo || !serialInfo.version)
                 && !flashIsMicroFirmware(serialInfo);
-            if (!flashAnyFrontendSupportsChip(reportedChip)
-                    || (serialInfo && needsFirmwareDescriptor)) {
+            if (!inLoader && (!flashAnyFrontendSupportsChip(reportedChip)
+                    || (serialInfo && needsFirmwareDescriptor))) {
                 flashNotifyTransition('detecting', 'Identifying the connected board…');
                 chip = await flashEnterLoader(api);
             }
@@ -1032,19 +1058,28 @@
             flashActivateUsb(port);
             flashSetStep('review');
             flashReportUsbResult('identified');
+            // The board is connected again, but its new firmware has not started.
+            if (flash.installNote) flashShowInstallNote(flash.installNote);
             toast('Device connected.');
         } catch (error) {
             if (operation !== flash.operation) return;
             if (error?.name === 'NotFoundError' && flash.usbAttempt?.stage === 'port_selection') {
                 flashReportUsbResult('cancelled');
                 await flashCleanup(false);
-                flashSetStep('select');
-                flashSetState('ready');
+                // Keep the boot mode steps, so Try again still skips the board reset.
+                if (!inBootMode) flashSetStep('select');
+                flashSetState(inBootMode ? 'error' : 'ready');
                 flashSyncControls();
                 toast('No USB device was selected.');
                 return;
             }
-            await flashFail(error);
+            const portUnavailable = inBootMode && ['NetworkError', 'InvalidStateError'].includes(error?.name);
+            await flashFail(error, portUnavailable);
+            // Let Try again offer the ports again, in case the wrong one was chosen.
+            if (inBootMode && (choosesPort || portUnavailable) && flash.step === 'error') {
+                flash.port = null;
+                flashReleaseUsb();
+            }
         }
     }
 
@@ -1585,6 +1620,7 @@
             activeAttempt.params = { ...flashParams(), firmware_version: flash.targetVersion };
             track('firmware_install_start', activeAttempt.params);
         });
+        flashShowInstallNote('');
         flashShowProgress(true);
         flashSyncControls();
         try {
@@ -1688,12 +1724,19 @@
             if (improv && flashCurrentFrontend(improv.info) === 'matter') {
                 flashRecordInstalledFirmware(frontend, improv.info);
                 flash.detectedFrontend = 'matter';
+            } else if (flash.manualBoot && !flash.improvAnswered) {
+                flashShowInstallNote(FLASH_RESET_NOTE);
+                flashComplete('Firmware installed.');
+                return;
             }
             flashSetStep('onboarding');
             $('.js-flash-improv-onboarding').hidden = true;
             $('.js-flash-matter-onboarding').hidden = false;
             flashSetState('onboarding', 'Waiting for Matter setup codes…');
-            await flashReadMatterCodes();
+            if (await flashReadMatterCodes() === false) {
+                flashShowInstallNote('Firmware installed. The Matter setup codes were not received. Press RESET, then select Matter QR code.');
+                flashComplete('Firmware installed.');
+            }
             return;
         }
         flashBeginWifiTracking('prepare');
@@ -1705,7 +1748,13 @@
             const error = flashImprovFailure();
             flashReportWifiResult('unavailable', error);
             flashRecordInstalledFirmware(frontend);
-            flashComplete('Firmware installed. Wi-Fi is not set up yet. ' + error.message);
+            // After manual boot mode, a chip can stay in its bootloader until RESET.
+            const reset = flash.manualBoot && !flash.improvAnswered;
+            const cause = reset && error.name === 'ImprovUnavailableError' ? '' : error.message;
+            flashShowInstallNote([
+                reset ? FLASH_RESET_NOTE : 'Firmware installed. Wi-Fi is not set up yet.', cause
+            ].filter(Boolean).join(' '));
+            flashComplete('Firmware installed.');
             return;
         }
         flashRecordInstalledFirmware(frontend, improv.info);
@@ -1906,12 +1955,14 @@
             $('.js-matter-loading').hidden = true;
             $('.js-matter-result').hidden = false;
             track('matter_qr_read', { result: 'success' });
+            flashShowInstallNote('');
             flashComplete('Matter setup codes are ready. Use them to commission the device.', true);
         } catch (error) {
             if (operation !== flash.operation) return;
             console.warn('Matter setup code could not be read:', error);
             toast(error.message || 'The Matter setup code could not be read.');
             track('matter_qr_read', { result: 'failure', error_type: errorType(error) });
+            return false;
         } finally {
             $('.js-matter-loading').hidden = true;
             buttons.forEach((button) => { button.disabled = false; });
@@ -1964,7 +2015,7 @@
         void flashCloseMode({ keepPort: true });
     }
 
-    async function flashFail(error) {
+    async function flashFail(error, portUnavailable = false) {
         const operation = flash.operation;
         console.warn('Web Serial operation failed:', error);
         flashShowProgress(false);
@@ -1973,8 +2024,13 @@
         if (flashShouldReportInstallResult()) {
             flashReportResult(error?.name === 'UnsupportedChipError' ? 'unsupported' : 'failure', error);
         }
-        $('.js-flash-error-detail').textContent = error?.message
-            || 'The USB operation failed. Reconnect the board and try again.';
+        const needsBootMode = error?.name === 'BootloaderNotRespondingError';
+        $('.js-flash-boot-steps').hidden = !needsBootMode && !portUnavailable;
+        $('.js-flash-error-detail').textContent = portUnavailable
+            ? 'The selected port could not be opened. Close other programs that use it, or choose another port. Then put the board in boot mode and try again.'
+            : needsBootMode
+            ? 'The board did not respond to the installer. Put it in boot mode, then try again.'
+            : error?.message || 'The USB operation failed. Reconnect the board and try again.';
         flashSetStep('error');
         flashSetState('error', 'The operation was interrupted.');
         flashSyncControls();
@@ -2195,6 +2251,7 @@
     }
 
     async function flashStartOver() {
+        flashShowInstallNote('');
         flashResetUi();
         await flashCleanup();
         flash.resultReported = false;
@@ -2214,6 +2271,7 @@
             toast('Wait until the board has finished writing before leaving this page.');
             return false;
         }
+        flashShowInstallNote('');
         flashResetUi();
         void flashCleanup();
         return true;
@@ -2475,8 +2533,11 @@
             button.addEventListener('click', () => { void flashStartOver(); });
         });
         $('.js-flash-retry').addEventListener('click', () => {
+            const inBootMode = !$('.js-flash-boot-steps').hidden;
+            // Restarting this attempt would reset the board out of boot mode.
+            if (inBootMode && FLASH_TRANSITION_STATES.has(flash.state)) return;
             if (flash.flow === 'wifi') void flashConfigureWifi(true);
-            else void flashDetect(true);
+            else void flashDetect(true, inBootMode);
         });
         const consoleDetails = $('.js-flash-console');
         consoleDetails.addEventListener('toggle', () => {
@@ -2518,10 +2579,17 @@
             flashSyncConsoleControls(false);
             if (critical) void flashFail(error);
             else {
-                flashResetUi();
-                flashSetState('ready');
+                // Entering boot mode can drop the USB port. Keep the steps on
+                // screen; Try again then asks for the port.
+                const keepSteps = flash.step === 'error' && !$('.js-flash-boot-steps').hidden;
+                if (!keepSteps) flashResetUi();
+                flashSetState(keepSteps ? 'error' : 'ready');
                 flashSyncControls();
-                toast('The USB device was disconnected. Reconnect it to continue.');
+                // RESET or a new USB connection starts the installed firmware.
+                if (flash.installNote) {
+                    $('.js-flash-install-note').textContent =
+                        'Firmware installed. Connect the device again to finish its setup.';
+                } else toast('The USB device was disconnected. Reconnect it to continue.');
             }
         });
         flashSetStep('select');

@@ -15,6 +15,7 @@ import { verifyCatalog, verifyArtifact, authenticateDownload } from '../../docs/
 import { AnsiUp } from '../../docs/web/node_modules/ansi_up/ansi_up.js';
 import { build } from '../../docs/web/node_modules/esbuild/lib/main.js';
 import serialConfig from '../../docs/web/esbuild.config.mjs';
+import { simulatedBoard } from './fixtures/simulated_board.mjs';
 import { SERIAL_PACKET_HEADER, ImprovSerialMessageType, ImprovSerialCurrentState } from '../../docs/web/node_modules/@improv-wifi/serial-sdk/dist/const.js';
 import { index, read, routeManifest, runAppShell, runSiteScript, toolContent } from './fixtures/site_test_helpers.mjs';
 import { peer, result } from './fixtures/peer_discovery_fixture.mjs';
@@ -10772,6 +10773,313 @@ describe('USB firmware installer', () => {
         await settle();
         assert.equal(flash.step, 'review');
         assert.equal(calls.filter(action => action === 'select').length, 1);
+    });
+
+    // Fail in the shipped loader, after every attempt to reach the bootloader.
+    function silentBootloader({ api, board }) {
+        const { main } = api.ESPLoader.prototype;
+        board.info = null;
+        api.ESPLoader.prototype.main = async function () {
+            Object.assign(this.transport, { async connect() {}, readLoop() {} });
+            this._connectAttempt = async () => 'error';
+            await this.openAndSync('no_reset', 7);
+        };
+        return () => { api.ESPLoader.prototype.main = main; };
+    }
+
+    it('shows the boot mode steps only when the bootloader does not respond', async () => {
+        const fixture = installer();
+        const { runtime, flash, $, api, board, calls, events, connect } = fixture;
+        const steps = $('.js-flash-boot-steps');
+        assert.equal(steps.hidden, true);
+        const answer = silentBootloader(fixture);
+        await connect();
+        assert.equal(flash.step, 'error');
+        assert.equal(events.at(-1).error_type, 'BootloaderNotRespondingError');
+        assert.equal(steps.hidden, false);
+        assert.ok($('.js-flash-error-detail').textContent);
+        answer();
+        $('.js-flash-retry').click();
+        await settle();
+        assert.equal(flash.step, 'review');
+        assert.equal(calls.filter(action => action === 'select').length, 1);
+        const failure = Object.assign(new Error('Unexpected chip'), { name: 'UnexpectedChipIdError' });
+        api.ESPLoader.prototype.main = async () => { throw failure; };
+        board.info = null;
+        await runtime.flashDetect(true);
+        assert.equal(steps.hidden, true);
+        assert.equal($('.js-flash-error-detail').textContent, failure.message);
+    });
+
+    it('keeps the boot mode steps when the port drops and then asks for the new port', async () => {
+        const fixture = installer();
+        const { runtime, flash, $, api, port, serial, calls, events, connect } = fixture;
+        const answer = silentBootloader(fixture);
+        await connect();
+        const reported = events.length;
+        serial.disconnect({ target: port });
+        await settle();
+        assert.equal(flash.port, null);
+        assert.equal(flash.step, 'error');
+        assert.equal($('.js-flash-flow-modal').hidden, false);
+        assert.equal($('.js-flash-boot-steps').hidden, false);
+        assert.equal(events.length, reported);
+        // The port can also drop while a new attempt is running.
+        flash.port = port;
+        const probe = Promise.withResolvers();
+        api.ImprovSerial.prototype.initialize = () => probe.promise;
+        const retry = runtime.flashDetect(true);
+        await settle();
+        assert.equal(flash.state, 'detecting');
+        serial.disconnect({ target: port });
+        assert.equal(flash.state, 'error');
+        assert.equal($('.js-flash-boot-steps').hidden, false);
+        assert.equal(events.at(-1).error_type, 'NetworkError');
+        probe.reject(new Error('No response'));
+        await retry;
+        assert.equal(flash.state, 'error');
+        answer();
+        const renamed = { ...port };
+        serial.requestPort = async () => { calls.push('select'); return renamed; };
+        $('.js-flash-retry').click();
+        await settle();
+        assert.equal(flash.port, renamed);
+        assert.equal(flash.step, 'review');
+        assert.equal(calls.filter(action => action === 'select').length, 2);
+    });
+
+    // Drive the shipped loader and transport against a simulated board.
+    async function simulated(options) {
+        const fixture = installer();
+        const { runtime, api, serial, board: { installed } } = fixture;
+        // Describe the installed application, so detection can read it from flash.
+        new DataView(installed.buffer).setUint32(0x20020, 0xABCD5432, true);
+        for (const [offset, text] of [[0x20030, '3.2.2'], [0x20050, 'espectre-native']]) {
+            installed.fill(0, offset, offset + 32).set(new TextEncoder().encode(text), offset);
+        }
+        const board = simulatedBoard({ installed, chipId: flashS3Rom.IMAGE_CHIP_ID, ...options });
+        serial.requestPort = async () => board.port;
+        api.ESPLoader = class extends ESPLoader {
+            async eraseFlash() { board.log.push('erase'); }
+            async writeFlash() { board.log.push('write'); }
+        };
+        // Only a board in its bootloader answers, so silence needs no long wait.
+        api.Transport = class extends Transport {
+            read(timeout) { return super.read(board.mode === 'boot' ? timeout : Math.min(timeout, 5)); }
+        };
+        api.ImprovSerial.prototype.initialize = async () => { throw new Error('No response'); };
+        assert.equal(await runtime.flashRefresh(), true);
+        await runtime.flashDetect();
+        const until = async (done) => {
+            while (!done()) await new Promise(resolve => setTimeout(resolve, 5));
+        };
+        const retry = async () => {
+            board.log.length = 0;
+            const reported = fixture.events.length;
+            fixture.$('.js-flash-retry').click();
+            await until(() => fixture.events.slice(reported).some(e => e.name === 'firmware_usb_result')
+                && !fixture.flash.closePromise);
+        };
+        return { ...fixture, board, retry };
+    }
+    const probeReset = ['open', 'close', 'open', 'DTR0 RTS1', 'DTR0 RTS0', 'close'];
+    const automaticBoot = ['open', 'DTR0 RTS1', 'DTR1 RTS0', 'DTR0 RTS0', 'sync'];
+
+    it('resets a board into the bootloader on the first connection', async () => {
+        const { flash, board } = await simulated({ autoBoot: true });
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.detectedChip, 'ESP32-S3');
+        assert.deepEqual(board.log, [...probeReset, ...automaticBoot]);
+    });
+
+    it('keeps manual boot mode when retrying, then installs and restarts the board', async () => {
+        const { flash, $, board, retry, choice, runtime, events } = await simulated();
+        assert.equal($('.js-flash-boot-steps').hidden, false);
+        board.mode = 'boot';
+        // A second click must not restart an attempt that already reached the board.
+        board.onSync = () => {
+            board.onSync = null;
+            $('.js-flash-retry').click();
+        };
+        await retry();
+        assert.deepEqual(board.log, ['open', 'sync']);
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.detectedChip, 'ESP32-S3');
+        assert.equal(flash.detectedFrontend, 'native');
+        choice('matter').click();
+        await settle();
+        const install = runtime.flashInstallChange('release');
+        await settle();
+        $('.js-flash-erase-confirm').click();
+        await install;
+        assert.equal(events.find(e => e.name === 'firmware_install_result').result, 'success');
+        const writes = board.log.indexOf('write');
+        assert.deepEqual(board.log.slice(0, writes + 1), ['open', 'sync', 'erase', 'write']);
+        const restart = board.log.indexOf('DTR0 RTS1');
+        assert.ok(restart > writes && restart < board.log.indexOf('close'));
+        assert.equal(board.mode, 'app');
+        await runtime.flashStartOver();
+    });
+
+    it('falls back to the normal connection when the board is not in boot mode', async () => {
+        const { flash, $, board, retry, events } = await simulated();
+        await retry();
+        assert.equal(flash.step, 'error');
+        assert.equal(events.at(-1).error_type, 'BootloaderNotRespondingError');
+        assert.equal($('.js-flash-boot-steps').hidden, false);
+        assert.equal(board.port.readable, null);
+        board.autoBoot = true;
+        await retry();
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.detectedChip, 'ESP32-S3');
+        // The first look sends no reset. Closing it restarts the board as usual.
+        const fallback = board.log.length - probeReset.length - automaticBoot.length;
+        assert.deepEqual(board.log.slice(0, 2), ['open', 'sync']);
+        assert.equal(board.log[fallback - 1], 'close');
+        assert.deepEqual(board.log.slice(fallback), [...probeReset, ...automaticBoot]);
+    });
+
+    it('keeps the boot mode steps when no usable port is chosen', async () => {
+        const { flash, $, serial, board, port, events, retry } = await simulated();
+        const steps = () => [flash.step, flash.state, $('.js-flash-flow-modal').hidden, $('.js-flash-boot-steps').hidden];
+        const kept = ['error', 'error', false, false];
+        serial.disconnect({ target: board.port });
+        serial.requestPort = async () => { throw new DOMException('Dismissed', 'NotFoundError'); };
+        await retry();
+        assert.equal(events.at(-1).result, 'cancelled');
+        assert.deepEqual(steps(), kept);
+
+        const busy = { ...port, async open() { throw new DOMException('Busy', 'NetworkError'); } };
+        serial.requestPort = async () => busy;
+        await retry();
+        assert.equal(events.at(-1).error_type, 'NetworkError');
+        assert.deepEqual(steps(), kept);
+        // The next attempt offers the ports again and still sends no reset.
+        assert.equal(flash.port, null);
+        serial.requestPort = async () => board.port;
+        board.mode = 'boot';
+        await retry();
+        assert.equal(flash.step, 'review');
+        assert.deepEqual(board.log, ['open', 'sync']);
+    });
+
+    it('lets the user leave the boot mode steps', async () => {
+        const { flash, $, serial, board, retry } = await simulated();
+        serial.disconnect({ target: board.port });
+        serial.requestPort = async () => { throw new DOMException('Dismissed', 'NotFoundError'); };
+        await retry();
+        $('.js-flash-flow-close').click();
+        await settle();
+        assert.equal(flash.step, 'select');
+        assert.equal(flash.state, 'ready');
+        assert.equal($('.js-flash-flow-modal').hidden, true);
+    });
+
+    for (const frontend of ['native', 'matter']) {
+        it('asks for RESET after a manual boot mode installation of ' + frontend, async () => {
+            const { flash, $, serial, api, board, port, runtime, retry } = await simulated();
+            const note = $('.js-flash-install-note');
+            board.mode = 'boot';
+            await retry();
+            assert.equal(note.hidden, true);
+            await runtime.flashPostInstall(frontend);
+            assert.equal(flash.step, 'review');
+            assert.equal(flash.state, 'complete');
+            assert.equal(note.hidden, false);
+            assert.match(note.textContent, /RESET/);
+            const request = note.textContent;
+
+            // RESET drops a native USB port. The note stays, and the device can be connected again.
+            serial.disconnect({ target: board.port });
+            assert.equal(flash.step, 'select');
+            assert.equal(note.hidden, false);
+            assert.notEqual(note.textContent, request);
+            serial.requestPort = async () => port;
+            api.ImprovSerial.prototype.initialize = async function () {
+                this.state = ImprovSerialCurrentState.READY;
+                this.info = { chipFamily: 'ESP32-S3', firmware: 'ESPectre Native', version: '3.2.3' };
+            };
+            await runtime.flashDetect();
+            assert.equal(flash.step, 'review');
+            assert.equal(note.hidden, true);
+            await runtime.flashConfigureWifi(true);
+            assert.equal(flash.state, 'provisioning');
+        });
+    }
+
+    it('asks for RESET again while the installed firmware has not started', async () => {
+        const { flash, $, serial, board, runtime, retry } = await simulated({ autoBoot: true });
+        const note = $('.js-flash-install-note');
+        $('.js-flash-boot-steps').hidden = false;
+        await retry();
+        await runtime.flashPostInstall('native');
+        const request = note.textContent;
+        serial.disconnect({ target: board.port });
+        await runtime.flashDetect();
+        assert.equal(flash.step, 'review');
+        assert.equal(note.hidden, false);
+        // This includes the reason, such as a USB-to-serial adapter.
+        assert.equal(note.textContent, request);
+        await runtime.flashStartOver();
+        assert.equal(note.hidden, true);
+    });
+
+    it('keeps the reason on the page when an installed device does not answer', async () => {
+        const { runtime, flash, $, board, connect } = installer();
+        const { info } = board;
+        const note = $('.js-flash-install-note');
+        await connect();
+        board.info = null;
+        await runtime.flashPostInstall('native');
+        assert.equal(flash.state, 'complete');
+        assert.equal(note.hidden, false);
+        const native = note.textContent;
+        await runtime.flashPostInstall('matter');
+        assert.equal(flash.step, 'review');
+        assert.equal(note.hidden, false);
+        assert.notEqual(note.textContent, native);
+        // Setup can continue without a new installation once the device answers.
+        board.info = info;
+        await runtime.flashConfigureWifi(true);
+        assert.equal(flash.step, 'onboarding');
+        assert.equal(note.hidden, true);
+    });
+
+    it('closes other USB errors when the port drops', async () => {
+        const { flash, $, port, serial, api, board, connect } = installer();
+        board.info = null;
+        api.ESPLoader.prototype.main = async () => { throw new Error('Unreadable board'); };
+        await connect();
+        assert.equal(flash.step, 'error');
+        serial.disconnect({ target: port });
+        assert.equal(flash.step, 'select');
+        assert.equal($('.js-flash-flow-modal').hidden, true);
+    });
+
+    it('shows the boot mode steps when installation cannot reach the bootloader', async () => {
+        const fixture = installer();
+        const { flash, $, port, serial, board, events, connect, choice, runtime } = fixture;
+        await connect();
+        choice('matter').click();
+        await settle();
+        const { info } = board;
+        const answer = silentBootloader(fixture);
+        const install = runtime.flashInstallChange('release');
+        await settle();
+        $('.js-flash-erase-confirm').click();
+        await install;
+        const result = events.find(e => e.name === 'firmware_install_result');
+        assert.equal(result.error_type, 'BootloaderNotRespondingError');
+        assert.equal(board.writes.length, 0);
+        assert.equal($('.js-flash-boot-steps').hidden, false);
+        serial.disconnect({ target: port });
+        assert.equal(flash.step, 'error');
+        assert.equal($('.js-flash-boot-steps').hidden, false);
+        answer();
+        board.info = info;
+        $('.js-flash-retry').click();
+        await settle();
+        assert.equal(flash.step, 'review');
     });
 
     it('identifies firmware from split startup logs and closes the reader before another probe', async () => {

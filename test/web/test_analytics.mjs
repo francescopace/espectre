@@ -9,6 +9,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { build } from '../../docs/web/node_modules/esbuild/lib/main.js';
+import serialConfig from '../../docs/web/esbuild.config.mjs';
 import { read, routeManifest, runAppShell, runSiteScript } from './fixtures/site_test_helpers.mjs';
 
 const testExports = `
@@ -1043,5 +1045,59 @@ describe('campaign consent and conversion boundaries', () => {
             assert.equal(window.dataLayer.some((row) => row[0] === 'config' && row[1] === api.adsId), false);
             assert.equal(events(window, 'conversion').length, 0);
         }
+    });
+});
+
+// Run the bundle that ships, so a build that renames the error classes fails here.
+describe('USB bootloader error types', async () => {
+    const { outputFiles } = await build({ ...serialConfig, write: false });
+    const { ESPLoader, Transport } = await import(
+        `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+    const packets = (transport, packet) => { transport.read = async () => new Uint8Array(packet); };
+    const failures = {
+        BootloaderNotRespondingError(loader) {
+            loader._connectAttempt = async () => 'error';
+            return loader.main('no_reset');
+        },
+        SerialDataError: (_loader, transport) => transport.read(1),
+        UnexpectedChipIdError(loader) {
+            loader._connectAttempt = async () => 'success';
+            loader.getChipId = async () => 0xffff;
+            return loader.main('no_reset');
+        },
+        UnexpectedChipMagicError(loader) {
+            loader.readReg = async () => 0x1234;
+            return loader.identifyChipByMagic();
+        },
+        UnsupportedCommandError(loader, transport) {
+            transport.drainInput = async () => {};
+            packets(transport, [1, 9, 2, 0, 0, 0, 0, 0, 1, loader.ROM_INVALID_RECV_MSG]);
+            return loader.readPacket(8);
+        },
+        ESPError(loader, transport) {
+            packets(transport, [0, 0, 0, 0, 0, 0, 0, 0]);
+            return loader.readPacket(8);
+        },
+        NetworkError(loader, _transport, port) {
+            port.open = async () => { throw new DOMException('Failed to open serial port.', 'NetworkError'); };
+            return loader.main('no_reset');
+        },
+    };
+    for (const [expected, fail] of Object.entries(failures)) {
+        it('reports ' + expected, async () => {
+            const { api } = analyticsContext();
+            const port = { async open() {}, getInfo: () => ({}) };
+            const transport = new Transport(port, false);
+            const loader = new ESPLoader({ transport, baudrate: 115200, terminal: { clean() {}, write() {}, writeLine() {} } });
+            const error = await fail(loader, transport, port).then(() => null, reason => reason);
+            assert.equal(error?.name, expected);
+            assert.equal(api.sanitizeAnalyticsEvent('firmware_usb_result', { error_type: error.name }).error_type, expected);
+        });
+    }
+
+    it('names a serial packet that starts with invalid data', async () => {
+        const transport = new Transport({ getInfo: () => ({}) }, false);
+        transport.buffer = new Uint8Array([1, 2, 3]);
+        await assert.rejects(transport.read(1000), { name: 'SerialDataError' });
     });
 });

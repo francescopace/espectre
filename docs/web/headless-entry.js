@@ -8,14 +8,35 @@
 
 import { ImprovSerial as BaseImprovSerial } from '@improv-wifi/serial-sdk/dist/serial.js';
 import { PortNotReady } from '@improv-wifi/serial-sdk/dist/const.js';
-import { Transport as BaseTransport } from 'esptool-js';
+import { ESPError, ESPLoader as BaseESPLoader, Transport as BaseTransport } from 'esptool-js';
 
-export { ESPLoader } from 'esptool-js';
 export { ImprovSerialCurrentState } from '@improv-wifi/serial-sdk/dist/const.js';
 
 const ESPECTRE_IMPROV_GET_MATTER_ONBOARDING = 0x80;
 
+// esptool-js reports most failures as a plain ESPError. Name the ones that need
+// a different explanation, and leave browser errors such as NetworkError alone.
+async function nameEspErrors(name, operation) {
+    try {
+        return await operation();
+    } catch (error) {
+        if (error instanceof ESPError) error.name = name;
+        throw error;
+    }
+}
+
+export class ESPLoader extends BaseESPLoader {
+    // The only ESPError raised here means that every sync attempt failed.
+    openAndSync(...args) {
+        return nameEspErrors('BootloaderNotRespondingError', () => super.openAndSync(...args));
+    }
+}
+
 export class Transport extends BaseTransport {
+    read(timeout) {
+        return nameEspErrors('SerialDataError', () => super.read(timeout));
+    }
+
     trace(message) {
         if (this.tracing) super.trace(message);
     }

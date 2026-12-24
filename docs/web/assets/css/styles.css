@@ -2075,6 +2075,18 @@ body.modal-open { overflow: hidden; }
 .flash-console-body:fullscreen .tool-note { flex: 0 0 auto; margin-top: 0; }
 .flash-console-body:fullscreen .flash-console-output { flex: 1; min-height: 0; height: auto; }
 .flash-console-body:fullscreen .panel-actions { flex: 0 0 auto; }
+.flash-install-note {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  color: var(--text);
+  font-size: 14px;
+}
+.flash-boot-steps { color: var(--dim); font-size: 14px; }
+.flash-boot-steps ol { margin: 12px 0; padding-left: 22px; }
+.flash-boot-steps li + li { margin-top: 6px; }
 .flash-error { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
 
 @media (max-width: 760px) {

@@ -184,6 +184,8 @@ const ANALYTICS_ERROR_TYPES = new Set([
     'FirmwareSignatureError', 'ImprovIncompleteError', 'ImprovUnavailableError',
     'ImprovWifiStoppedError', 'ImprovWrongPortError', 'MatterCodeTimeoutError',
     'SerialDeviceChangedError', 'SerialSessionError', 'UnsupportedChipError', 'UsbFlashReadError', 'WebSerialBundleError',
+    'BootloaderNotRespondingError', 'ESPError', 'SerialDataError', 'UnexpectedChipIdError',
+    'UnexpectedChipMagicError', 'UnsupportedCommandError',
     'improv_bad_hostname', 'improv_invalid_rpc_packet', 'improv_timeout',
     'improv_unable_to_connect', 'improv_unknown_error', 'improv_unknown_rpc_command',
     'AbortError', 'BreakError', 'BufferOverrunError', 'ClientDisconnected', 'DataError',

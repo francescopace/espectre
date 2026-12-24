@@ -42,7 +42,7 @@ Pick a release channel: `Release` for official firmware, `Preview` for the lates
 
 For an update that keeps settings, the installer checks the board’s partition table before writing. It stops if it cannot read the table or if the table differs from the one in the new firmware. For example, ESPectre 2.8.0 and 3.2.3 use different layouts for ESPHome. Record your settings before choosing **Erase device data**. A full erase requires you to set up the device again.
 
-If the board does not enter download mode, hold `BOOT`, press and release `RESET`, release `BOOT`, and try again. Some boards label these buttons differently; check the board documentation.
+If the board does not enter download mode, hold `BOOT`, press and release `RESET`, release `BOOT`, and try again. If the new firmware does not start after the installation, press `RESET` once. Some boards label these buttons differently; check the board documentation.
 
 ## Connect and configure
 

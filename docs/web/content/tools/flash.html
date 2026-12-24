@@ -17,6 +17,7 @@
 
 <div class="tool-interactive">
   <div class="flash-wizard" aria-labelledby="flash-wizard-title">
+    <p class="flash-install-note js-flash-install-note" role="status" hidden></p>
     <section class="empty-state connection-card flash-connect-card flash-stage js-flash-stage" data-flash-step="select" aria-labelledby="flash-wizard-title">
       <span class="connection-card-eyebrow">USB installer</span>
       <h2 id="flash-wizard-title">Connect your device</h2>
@@ -155,6 +156,15 @@
       <button type="button" class="modal-close js-flash-flow-close" aria-label="Close error">×</button>
     </div>
     <p class="js-flash-error-detail">Reconnect the board and try again.</p>
+    <div class="flash-boot-steps js-flash-boot-steps" hidden>
+      <ol>
+        <li>Hold the <strong>BOOT</strong> button.</li>
+        <li>Press and release <strong>RESET</strong>. If the board has no RESET button, unplug the USB cable and plug it back in while holding BOOT.</li>
+        <li>Release <strong>BOOT</strong>.</li>
+        <li>Select <strong>Try again</strong>. If the browser asks for a port, choose the board again. Its port name may have changed.</li>
+      </ol>
+      <p>After the installation, you may need to press <strong>RESET</strong> once. If the board still does not respond, see <a href="/guides/setup/#setup-troubleshooting">installation troubleshooting</a>.</p>
+    </div>
     <div class="panel-actions">
       <button type="button" class="btn-primary btn-sm js-flash-retry">Try again</button>
       <button type="button" class="btn-secondary btn-sm js-flash-new-session">Start over</button>
