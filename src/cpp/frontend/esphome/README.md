@@ -263,7 +263,7 @@ The built-in component determines which SDK you can use, even if you leave both 
 | No motion hit controls, or 1 through 20 | 3.2.0 |
 | 1 through 255 | 3.2.3, with `RuntimeConfig::motion_hits_max` and `RuntimeControlSink::motion_hits_max` |
 
-Leave `sdk` unset to use the matching checkout. To pin a published registry release, use `espectre_direct.sdk.version`, for example `sdk: {version: "3.2.3"}` once available. The add-on checks the selected SDK during code generation. If an override is incompatible, remove it or select a compatible release or local directory. SDK 3.2.0 also excludes mDNS 1.15.0 when Direct is enabled.
+Leave `sdk` unset to use the matching checkout. To pin a published registry release, use `espectre_direct.sdk.version`, for example `sdk: {version: "3.2.3"}` once available. The add-on checks the selected SDK during code generation. If an override is incompatible, remove it or select a compatible release or local directory. SDK 3.2.0 also excludes mDNS 1.15.0 when Direct is enabled. SDK 3.2.3 excludes mDNS 1.16.1, which ESPHome 2026.12.2 uses. For that ESPHome version, use the add-on and SDK from a newer checkout.
 
 For a local SDK, point `sdk.path` to the directory containing `espectre_sdk.h` in a checkout or extracted SDK bundle. Any directory name works. ESPHome resolves relative paths from the main YAML and then from the included package. To override the checkout without editing YAML, set `ESPECTRE_SDK_ROOT` to the absolute SDK directory. Explicit YAML settings take priority.
 

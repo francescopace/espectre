@@ -1458,6 +1458,7 @@ def test_frontend_mdns_and_mqtt_compatibility_with_installed_esphome(tmp_path: P
     assert len(set(pins.values())) == 1, f"espressif/mdns version mismatch: {pins}"
 
     sdk = yaml.safe_load((REPO_ROOT / "src/cpp/idf_component.yml").read_text(encoding="utf-8"))
+    assert SimpleSpec(sdk["dependencies"]["espressif/mdns"]["version"]).match(pins["ESPHome"])
     mqtt_version = dependencies_by_frontend["ESPHome"]["espressif/mqtt"]["version"].removeprefix("==").strip()
     assert SimpleSpec(sdk["dependencies"]["espressif/mqtt"]["version"]).match(Version(mqtt_version))
 
