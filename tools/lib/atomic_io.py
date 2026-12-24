@@ -9,8 +9,6 @@ import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
-import numpy as np
-
 
 def _temporary_sibling(destination: Path, suffix: str) -> Path:
     """Return a writer-private temporary path beside ``destination``."""
@@ -86,17 +84,15 @@ def atomic_write_set(payloads: Mapping[str | Path, bytes]) -> tuple[Path, ...]:
     return destinations
 
 
-def _atomic_savez(
-    path: str | Path,
-    payload: Mapping[str, Any],
-    writer: Any,
-) -> Path:
-    """Publish an NPZ archive using the selected NumPy writer."""
+def atomic_save_parquet(path: str | Path, payload: Mapping[str, Any]) -> Path:
+    """Publish one Parquet file without exposing a partial row group or footer."""
+    from .parquet_io import write_parquet_arrays
+
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = _temporary_sibling(destination, ".tmp.npz")
+    temporary = _temporary_sibling(destination, ".tmp.parquet")
     try:
-        writer(temporary, **payload)
+        write_parquet_arrays(temporary, payload)
         with temporary.open("rb+") as handle:
             os.fsync(handle.fileno())
         os.replace(temporary, destination)
@@ -104,13 +100,3 @@ def _atomic_savez(
         temporary.unlink(missing_ok=True)
         raise
     return destination
-
-
-def atomic_savez(path: str | Path, payload: Mapping[str, Any]) -> Path:
-    """Publish an uncompressed NPZ archive without exposing a partial ZIP file."""
-    return _atomic_savez(path, payload, np.savez)
-
-
-def atomic_savez_compressed(path: str | Path, payload: Mapping[str, Any]) -> Path:
-    """Publish a compressed NPZ archive without exposing a partial ZIP file."""
-    return _atomic_savez(path, payload, np.savez_compressed)

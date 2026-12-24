@@ -422,21 +422,12 @@ def test_source_files_have_consistent_license_headers():
     relative_paths = {
         path for path in relative_paths if not path.startswith("test/hardware/")
     }
-    license_exceptions = {
-        "test/cpp/support/cnpy.cpp": "MIT",
-        "test/cpp/support/cnpy.h": "MIT",
-    }
     missing = []
     for relative_path in sorted(relative_paths):
         path = REPO_ROOT / relative_path
         if not path.is_file():
             continue
         header = "\n".join(path.read_text(encoding="utf-8", errors="ignore").splitlines()[:45])
-        exception = license_exceptions.get(relative_path)
-        if exception is not None:
-            if f"SPDX-License-Identifier: {exception}" not in header:
-                missing.append(f"{relative_path}: SPDX {exception} header")
-            continue
         if GPL_SPDX_HEADER not in header:
             missing.append(f"{relative_path}: SPDX GPL header")
         if COMMERCIAL_LICENSE_NOTICE not in header:

@@ -46,7 +46,7 @@ from tools.lib.occupancy_thinning import (
 
 from .augmentation import (
     _implementation_source_digest,
-    _load_npz_packets_cached,
+    _load_parquet_packets_cached,
 )
 
 from .dataset import (
@@ -1114,8 +1114,8 @@ def evaluate_paired_gate(model, scaler, feature_names, threshold=0.5, chips=None
                 model,
                 scaler,
                 feature_names,
-                _load_npz_packets_cached(static_path),
-                _load_npz_packets_cached(motion_path),
+                _load_parquet_packets_cached(static_path),
+                _load_parquet_packets_cached(motion_path),
                 threshold=threshold,
             )
         row['low_rssi'] = low_rssi
@@ -1184,8 +1184,8 @@ def _evaluate_exported_paired_gate_at_active_bin(
                 scale,
                 layers,
                 feature_names,
-                _load_npz_packets_cached(static_path),
-                _load_npz_packets_cached(motion_path),
+                _load_parquet_packets_cached(static_path),
+                _load_parquet_packets_cached(motion_path),
                 threshold=threshold,
             )
         row['low_rssi'] = low_rssi
@@ -1305,7 +1305,7 @@ def evaluate_quiet_gate(model, scaler, feature_names, threshold=0.5,
         else:
             by_dataset[key] = evaluate_idle_streaming(
                 StreamingEvaluator(model, scaler, feature_names),
-                _load_npz_packets_cached(path),
+                _load_parquet_packets_cached(path),
                 threshold=threshold,
             )
         row = by_dataset[key]
@@ -1353,7 +1353,7 @@ def _evaluate_exported_quiet_gate_at_active_bin(
         else:
             by_dataset[key] = evaluate_idle_streaming(
                 ArrayStreamingEvaluator(center, scale, layers, feature_names),
-                _load_npz_packets_cached(path),
+                _load_parquet_packets_cached(path),
                 threshold=threshold,
             )
         by_dataset[key]['long_recording'] = long_recording
@@ -1402,7 +1402,7 @@ def _load_occupancy_gate_feature_rows(
     """Load one reserved replay after deterministic 70% occupancy thinning."""
     path = Path(path)
     thinned, keep_ratio, seed = thin_to_occupancy(
-        _load_npz_packets_cached(path),
+        _load_parquet_packets_cached(path),
         occupancy_percent=OCCUPANCY_GATE_PERCENT,
         dataset_id=str(dataset_id),
         offset=int(offset),

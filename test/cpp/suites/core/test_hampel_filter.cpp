@@ -283,7 +283,6 @@ void test_hampel_with_varying_values(void) {
 // REAL CSI DATA TESTS
 // ============================================================================
 
-// Include CSI data loader (loads from NPZ files)
 #include "csi_test_data.h"
 
 // Compatibility macros for existing test code
@@ -361,9 +360,9 @@ void test_hampel_outlier_detection_on_real_data(void) {
 }
 
 int process(void) {
-    // Load CSI test data from NPZ files
+    // Load CSI test data from Parquet files
     if (!csi_test_data::load()) {
-        printf("ERROR: Failed to load CSI test data from NPZ files\n");
+        printf("ERROR: Failed to load CSI test data from Parquet files\n");
         return 1;
     }
     

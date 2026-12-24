@@ -11,7 +11,7 @@ Usage:
     python tools/plot_heatmap.py
     python tools/plot_heatmap.py --chip S3 --environment bedroom
     python tools/plot_heatmap.py --labels empty,static_presence,motion
-    python tools/plot_heatmap.py --files data/empty/foo.npz data/motion/bar.npz
+    python tools/plot_heatmap.py --files data/empty/foo.parquet data/motion/bar.parquet
     python tools/plot_heatmap.py --packets 400 --offset 100 --output /tmp/csi.png
 
 Author: Francesco Pace <francesco.pace@gmail.com>
@@ -38,7 +38,7 @@ from tools.lib.bootstrap import setup_paths  # noqa: E402
 setup_paths()
 
 from tools.lib.csi_analysis import extract_amplitudes_matrix  # noqa: E402
-from tools.lib.csi_io import load_npz_csi_data  # noqa: E402
+from tools.lib.csi_io import load_parquet_csi_data  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
     excluded_vht20_capture,
     load_dataset_info,
@@ -129,7 +129,7 @@ def load_amplitude_window(
     keep_all_phy: bool = False,
 ) -> np.ndarray:
     """Load HT20 CSI amplitudes for a contiguous packet window."""
-    csi = load_npz_csi_data(path, keep_all_phy=keep_all_phy)
+    csi = load_parquet_csi_data(path, keep_all_phy=keep_all_phy)
     if csi.ndim != 2 or csi.shape[0] == 0:
         raise ValueError(f"Empty or invalid CSI matrix in {path}")
     if offset >= len(csi):
@@ -391,7 +391,7 @@ Examples:
   python tools/plot_heatmap.py --chip S3 --environment bedroom
 
   # Explicit files
-  python tools/plot_heatmap.py --files data/empty/foo.npz data/motion/bar.npz
+  python tools/plot_heatmap.py --files data/empty/foo.parquet data/motion/bar.parquet
 
   # Save without opening a window
   python tools/plot_heatmap.py --output /tmp/csi_heatmaps.png --no-show
@@ -405,7 +405,7 @@ Examples:
         "--chip",
         type=str,
         default="C6",
-        help="Chip filter when selecting from dataset_info.json (default: C6)",
+        help="Chip filter when selecting from the dataset catalog (default: C6)",
     )
     parser.add_argument(
         "--environment",
@@ -424,7 +424,7 @@ Examples:
         nargs="+",
         type=Path,
         default=None,
-        help="Explicit NPZ paths; when set, chip/label filters are ignored",
+        help="Explicit Parquet paths; when set, chip/label filters are ignored",
     )
     parser.add_argument(
         "--packets",

@@ -11,6 +11,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 import pytest
 import numpy as np
 
+from tools.lib.parquet_io import read_parquet_arrays
 from tools.lib.repo_paths import generated_data_dir
 from tools.lib.host_feature_trackers import (
     ChannelShapeTrajectoryTracker as HostChannelShapeTrajectoryTracker,
@@ -269,11 +270,11 @@ class TestPredict:
         # Use real reference samples from the current exported model data.
         # Pick the pair with the minimum and maximum exported outputs rather
         # than assuming the first two samples should differ after retraining.
-        test_data_path = generated_data_dir() / "ml_test_data.npz"
+        test_data_path = generated_data_dir() / "ml_test_data.parquet"
         if not test_data_path.exists():
             pytest.skip(f"Test data not found: {test_data_path}")
 
-        test_data = np.load(test_data_path)
+        test_data = read_parquet_arrays(test_data_path)
         features = test_data["features"]
         expected_outputs = test_data["expected_outputs"]
 

@@ -15,7 +15,6 @@ supported operating region, and the test checks that:
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -25,7 +24,7 @@ import pytest
 from config import DEFAULT_SUBCARRIERS
 from runtime_policy import derive_detector_timing
 from support.chip_matrix import DETECTION_CHIPS, chip_label
-from support.dataset_cases import DATA_DIR, DATASET_INFO_PATH
+from support.dataset_cases import DATA_DIR, load_test_dataset_info
 from tools.lib.dataset_metadata import measure_packet_interval_us
 from tools.lib.performance_report import (
     _compute_ml_row_result,
@@ -84,10 +83,7 @@ def _entry_nominal_packet_rate(entry: dict[str, object]) -> int | None:
 
 @lru_cache(maxsize=1)
 def _source_pairs() -> tuple[PacketRateSourcePair, ...]:
-    if not DATASET_INFO_PATH.exists():
-        return ()
-    with DATASET_INFO_PATH.open("r", encoding="utf-8") as handle:
-        dataset_info = json.load(handle)
+    dataset_info = load_test_dataset_info()
 
     motion_by_filename = {
         str(entry.get("filename")): entry

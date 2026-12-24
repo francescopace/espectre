@@ -6,7 +6,7 @@ from . import core
 import numpy as np
 
 from config import DEFAULT_SUBCARRIERS
-from tools.lib.csi_io import load_npz_packet_view
+from tools.lib.csi_io import load_parquet_packet_view
 from tools.lib.occupancy_thinning import mean_window_occupancy
 from tools.lib.performance_report import (
     build_ml_replay_rows,
@@ -218,7 +218,7 @@ def _load_or_compute_validation_feature_matrix(filepath, *, feature_names=None, 
     requested_feature_names = tuple(feature_names or VALIDATION_FEATURE_NAMES)
     if core.DIAGNOSTIC_ALL_PHY:
         return _feature_matrix_packets(
-            load_npz_packet_view(filepath, keep_all_phy=True),
+            load_parquet_packet_view(filepath, keep_all_phy=True),
             feature_names=requested_feature_names,
         )
     rows = load_or_compute_ml_replay_rows(

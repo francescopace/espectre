@@ -4,10 +4,10 @@ This guide covers CSI recordings for the High Accuracy model and mixed sessions 
 
 Terms:
 
-- **Label:** what was happening in the room during the recording.
-- **Pair:** a `static_presence` and a `motion` recording made in comparable conditions.
-- **Dataset role:** how a recording may be used: for training, for model selection, for the final test, or not at all.
-- **NPZ:** the compressed NumPy file written for each device and recording.
+- A **label** describes what happened in the room during the recording.
+- A **pair** consists of a `static_presence` recording and a `motion` recording made in comparable conditions.
+- A **dataset role** specifies whether to use a recording for training, model selection, or the final test, or to exclude it.
+- **Parquet** is the compressed columnar format used for both motion and presence recordings.
 
 Related: the [setup guide](SETUP.md) to install a device, the [ML training guide](ML_TRAINING.md) to train and validate, and the [algorithms reference](ALGORITHMS.md) for how the detector works.
 
@@ -29,22 +29,25 @@ ESPectre device
   <- Wi-Fi traffic from the collector or an external peer
   -> raw CSI over HTTP or native USB Serial/JTAG
   -> ./espectre collect
-  -> one .npz per device
+  -> one .parquet file per device
 ```
 
 `./espectre collect` switches the receiver to external traffic and waits for fresh CSI before opening the stream. By default it sends UDP markers and reads CSI over HTTP. Choose `--no-udp` for an external source or `--transport usb --usb-port PORT` for USB output. You need a running ESPectre device (ESPHome, Native, or Matter) with Direct enabled, reachable from your computer. All flags are in the [`collect` command](CLI.md#collect) reference.
 
 ## Quick start
 
-Set up the Python environment once, from the repository root:
+On a fresh checkout, install the Python dependencies and download the [motion dataset](https://huggingface.co/datasets/espectre-dev/motion) before saving your first recording. Run these commands from the repository root.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+python -m tools.lib.motion_dataset
 ```
 
 On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1` and use `.\espectre.cmd` instead of `./espectre`.
+
+The download verifies the pinned snapshot and creates the local catalog in `data/recordings.json`. New recordings go into this same catalog. If you have local changes, back up your catalog and recordings together. The installer refuses to overwrite a different catalog or a modified recording. See the [offline setup](../tools/README.md#motion-dataset) for cache and snapshot options.
 
 Watch the live stream first to check that everything works:
 
@@ -83,11 +86,11 @@ A good session:
 
 ## Add the catalog fields
 
-Each motion dataset recording has an entry in `data/dataset_info.json`. See [presence experiments](#presence-experiments) for the separate research dataset. The collector fills in the technical details but cannot know the room or how the recording should be used, so add two fields by hand:
+Each recording has an entry in `data/recordings.json`. The collector fills in the technical details. Add the room and role to each new entry as shown below. See [presence experiments](#presence-experiments) for the separate research dataset.
 
 ```json
 {
-  "filename": "static_presence_c6_64sc_dev...npz",
+  "filename": "static_presence_c6_64sc_dev0000000000000001_20260101_120000_000000_0001.parquet",
   "environment": "bedroom",
   "dataset_role": "exclude"
 }
@@ -100,9 +103,9 @@ Do not add pair fields yourself: the validator creates them.
 
 ### Presence experiments
 
-Use [espectre-dev/presence](https://huggingface.co/datasets/espectre-dev/presence) for the published C5, C6, and S3 sessions. The [presence tools](../tools/README.md#frozen-c5-replay) fetch Parquet files from a fixed revision. The motion catalog and its training, selection, and holdout sets stay in Git. Its `static_presence` samples are quiet controls for motion detection.
+Use [espectre-dev/presence](https://huggingface.co/datasets/espectre-dev/presence) for the published C5, C6, and S3 sessions. The [presence tools](../tools/README.md#frozen-c5-replay) fetch Parquet files from a fixed revision. The separate [motion dataset](https://huggingface.co/datasets/espectre-dev/motion) uses `static_presence` samples as quiet controls for motion detection.
 
-The collector writes NPZ files and local catalog entries. For a new presence study, a separate local checkout can help keep these files apart from the motion corpus. Record one entry per file with `experiment: breathing`, `dataset_role: exclude`, a session ID, and a trial ID. Use `block` for consecutive files on the same link. Start a new block after a band or path change. Preserve the private catalog and captures together under an ignored directory such as `data/untracked/presence-sources/`. Keep the raw files and their entries out of Git. The replay reads the published snapshot independently of the collector.
+The collector writes Parquet files and local catalog entries. For a new presence study, a separate local checkout can help keep these files apart from the motion corpus. Record one entry per file with `experiment: breathing`, `dataset_role: exclude`, a session ID, and a trial ID. Use `block` for consecutive files on the same link. Start a new block after a band or path change. Preserve the private catalog and captures together under an ignored directory such as `data/untracked/presence-sources/`. Keep the raw files and their entries out of Git. The replay reads the published snapshot independently of the collector.
 
 Before publishing another revision, confirm redistribution rights and participant consent. Replace personal identifiers, source names, free text, and wall-clock timestamps in both tables and embedded metadata. Preserve packet order, both device clocks, and the original signed I/Q bytes. Express host times in microseconds from the first host receipt across all receivers in a session. Leave unavailable times null. Compare packet arrays and detector decisions against the originals before updating the [revision and manifest digest](../tools/lib/presence_dataset.py).
 
@@ -114,7 +117,7 @@ Keep the label tied to the monitored room. If the room is empty while someone wa
 
 ## Check the dataset
 
-These checks cover the local NPZ catalog. The [presence replay](../tools/README.md#frozen-c5-replay) verifies the released Parquet files separately.
+These checks cover the local motion catalog and your additions. The [presence replay](../tools/README.md#frozen-c5-replay) verifies the published presence recordings separately.
 
 ```bash
 ./espectre collect --info
@@ -136,7 +139,7 @@ The most useful recordings right now:
 - `static_presence`, to make idle detection more robust
 - `motion`, from different chips, routers, and room layouts
 
-Before opening a pull request:
+Prepare your recordings locally before proposing a dataset update.
 
 1. Record at least 10 files per label, if you can.
 2. Make sure each file has a single label.
@@ -145,12 +148,14 @@ Before opening a pull request:
 5. Run `./espectre collect --info`.
 6. Run `python tools/validate_dataset_quality.py` and fix every FAIL.
 
+Coordinate data transfer and publication separately with the maintainers. Describe your setup and summarize the checks in the proposal. Keep measurements, local catalogs, and private annotations out of Git, including pull requests. Check generated reports for identifying information before sharing them.
+
 ### Data privacy
 
 CSI contains no images or audio, but it is not anonymous. Device IDs, timestamps, names, room labels, radio metadata, and detected activity can identify people or reveal private information.
 
 - Record only where you have the right to, tell the people affected, and follow privacy laws.
-- Before the pull request, check the `.npz` metadata and `data/dataset_info.json`. Remove unnecessary details, and use a pseudonym as contributor if you prefer.
+- Before sharing, confirm permission to redistribute the data. Review filenames, the Parquet footer, and `data/recordings.json`. Replace device and room identifiers with pseudonyms, omit original dates and wall-clock times, and remove endpoints, contributor identifiers, and free text.
 - Never submit Wi-Fi passwords, SSIDs, BSSIDs, local IP addresses, serial logs, or unrelated personal data.
 
 You keep ownership of your data and are credited in the dataset documentation. See [DCO and CLA](../CONTRIBUTING.md#dco-and-cla) for the contribution terms.
@@ -159,26 +164,29 @@ You keep ownership of your data and are credited in the dataset documentation. S
 
 ### Dataset layout
 
-The local collector supports the following layout. The `mixed/` directory is created when needed for research captures.
+The [motion dataset](https://huggingface.co/datasets/espectre-dev/motion) is published under GPLv3. Each snapshot includes `SHA256SUMS`, a `recordings.parquet` index, and one packet table per recording under `captures/<label>/`. The index stores roles, explicit pairs, checksums, and pseudonymous room and receiver identifiers. It preserves grouping and relative timing with a day index and a microsecond offset from the first recording on that day.
+
+The installer and collector use the following local layout. The collector creates `mixed/` as needed.
 
 ```text
 data/
-├── dataset_info.json
-├── empty/
-├── static_presence/
-├── motion/
-└── mixed/
+├── recordings.json
+├── empty/*.parquet
+├── static_presence/*.parquet
+├── motion/*.parquet
+└── mixed/*.parquet
 ```
 
-File names follow `{label}_{chip}_{num_sc}sc_{device_token}_{timestamp}_{save_index}.npz`. Each file holds one device; mixed-device files are not supported.
+New files use `{label}_{chip}_{num_sc}sc_{device_token}_{timestamp}_{save_index}.parquet`. Each file holds one receiver. Published recordings use pseudonymous names. For a separate directory passed to `--data-dir`, use the same label folders and name its catalog `dataset_info.json`.
 
 ### Catalog fields
 
-`data/dataset_info.json` stores, for each file:
+The local catalog in `data/recordings.json` combines imported and newly collected entries. For published recordings, the installer assigns artificial dates to `collected_at` to preserve grouping and within-day intervals for pairing. Use the packet clocks for signal timing.
 
 | Field | Meaning |
 |-------|---------|
 | `filename`, `chip`, `subcarriers`, `device_id` | Which file and device |
+| `sha256` | File digest from the published motion index, when available |
 | `contributor`, `collected_at`, `description` | Who, when, and notes |
 | `duration_ms`, `num_packets` | Length of the recording |
 | `environment` | Room name (set by hand) |
@@ -197,11 +205,11 @@ File names follow `{label}_{chip}_{num_sc}sc_{device_token}_{timestamp}_{save_in
 
 The validator writes the pair fields itself and never pairs a real recording with a synthetic one. It pairs the closest recordings made within 3 hours of each other with the same chip, subcarrier count, `dataset_role`, and `low_rssi`, and the same device and room when both recordings name them. Recordings with role `exclude` are never paired.
 
-Older synthetic weak-link files live in the normal label folders, marked `low_rssi: true` and `synthetic: true`. The generator that made them is no longer shipped, and model promotion now relies on real recordings.
+Mark synthetic weak-link recordings with both `low_rssi: true` and `synthetic: true`. Model promotion relies on real recordings.
 
-### NPZ contents
+### Parquet contents
 
-Each `.npz` holds the raw CSI and the capture metadata:
+Each capture has one row per packet. `csi_data` is a fixed-width binary column containing the original signed Q/I bytes, 128 bytes for a 64-subcarrier row. The collector writes one row group with Zstandard compression, uses dictionary encoding for text columns, and stores scalar capture metadata and array types in the Parquet footer. The table shows the arrays returned by the reader. Some fields exist only on recent captures or in private collector output.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -232,6 +240,7 @@ Each `.npz` holds the raw CSI and the capture metadata:
 | `send_backpressure_total`, `raw_send_backpressure_total` | `uint64` | Final failed-send backpressure counter |
 | `raw_final_stream_sequence` | `uint64` | Final offered-frame sequence used with the final counters to validate the raw-loss invariant |
 | `csi_target_pps` | `uint64` | Nominal temporal-admission rate recorded for replay |
+| `augmentation_seed` | `uint32` | Per-recording training seed preserved across public filename changes, when present |
 | `detector_admitted_packets` | `uint64` | Records accepted by the production temporal sampler during capture review |
 | `temporal_missing_slots`, `temporal_excess_packets` | `uint64` | Missing nominal slots and records above the configured slot cadence |
 | `temporal_stale_packets`, `temporal_out_of_order_packets` | `uint64` | Records rejected for stale or reversed timing |
@@ -242,11 +251,11 @@ Each `.npz` holds the raw CSI and the capture metadata:
 | `rssi_dbm` | `int16[N]` | Optional RSSI metadata |
 | `noise_floor_dbm` | `int16[N]` | Optional noise-floor metadata |
 
-Legacy generated NPZ files may additionally store `synthetic`, `source_dataset`, `low_rssi_profile`, `generation_mode`, `generation_seed`, `generation_group`, `generated_at`, and `generator_version`. They may also embed historical Core-6 feature names, source, target, and achieved medians, normalized fit errors, and fitted impairment parameters. These fields keep old generated files self-describing for ML analysis; the runtime packet loader ignores them.
-
-CSI values are stored in Espressif order, `[Q0, I0, Q1, I1, ...]`:
+CSI values use Espressif order, `[Q0, I0, Q1, I1, ...]`.
 
 ```python
+import numpy as np
+
 Q = csi_data[:, 0::2].astype(float)
 I = csi_data[:, 1::2].astype(float)
 amplitudes = np.sqrt(I**2 + Q**2)
@@ -255,23 +264,24 @@ phases = np.arctan2(Q, I)
 
 ### Loading data
 
-Plain NumPy returns the raw arrays, including rows the detector would skip:
+Use the shared reader to normalize subcarrier order across chips. This example includes every row, even those the detector would skip.
 
 ```python
-import numpy as np
+from pathlib import Path
+from tools.lib.csi_io import load_parquet_arrays
 
-data = np.load("data/static_presence/sample.npz")
+path = next(Path("data/static_presence").glob("*.parquet"))
+data = load_parquet_arrays(path)
 csi_data = data["csi_data"]
 label = str(data["label"])
 ```
 
-The tool library returns the same view the detector uses (HT20, HT-LTF, 64 subcarriers):
+To replay the same file with the detector's packet filters (HT20, HT-LTF, 64 subcarriers), use the packet reader.
 
 ```python
-from pathlib import Path
-from tools.lib.csi_io import load_npz_as_packets
+from tools.lib.csi_io import load_parquet_as_packets
 
-packets = load_npz_as_packets(Path("data/static_presence/sample.npz"))
+packets = load_parquet_as_packets(path)
 ```
 
 - Old recordings without any PHY fields are accepted only if their data already has the 64-subcarrier HT20 layout.

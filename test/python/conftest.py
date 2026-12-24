@@ -50,7 +50,7 @@ from support.performance import (
     get_ml_recall_target,
     load_long_test_dataset,
 )
-from tools.lib.repo_paths import data_dir, tools_lib_dir, python_src_dir, repo_root
+from tools.lib.repo_paths import tools_lib_dir, python_src_dir, repo_root
 
 assert REPO_ROOT == repo_root()
 
@@ -90,9 +90,6 @@ from config import (
 )
 from runtime_policy import derive_detector_timing, nominal_packet_interval_us
 
-# Data directory (shared between tests and tools)
-DATA_DIR = data_dir()
-DATASET_INFO_PATH = DATA_DIR / 'dataset_info.json'
 UNIT_TEST_SUBCARRIERS = DEFAULT_SUBCARRIERS
 DEFAULT_XDIST_AUTO_WORKERS = 4
 

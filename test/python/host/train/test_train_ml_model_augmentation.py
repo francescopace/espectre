@@ -8,6 +8,7 @@ import numpy as np
 import json
 import pytest
 
+from tools.lib.atomic_io import atomic_save_parquet
 from tools.lib.ml_training import (
     augmentation,
     dataset,
@@ -35,7 +36,7 @@ def test_export_embeds_the_same_fitting_provenance_in_both_artifacts(tmp_path, e
     assert json.loads(line.split("Training provenance: ", 1)[1]) == metadata
 
 
-def _synthetic_packets(count=200, *, source="sample.npz", interval_us=10_000):
+def _synthetic_packets(count=200, *, source="sample.parquet", interval_us=10_000):
     packets = []
     base_row = np.tile(np.asarray([20, -12], dtype=np.int8), 64)
     for index in range(count):
@@ -235,15 +236,15 @@ def test_host_occupancy_cache_keeps_thinned_and_original_streams_separate(
     monkeypatch, tmp_path,
 ):
     monkeypatch.setenv(
-        feature_cache.npz_cache.NPZ_CACHE_DIR_ENV, str(tmp_path / "cache"),
+        feature_cache.parquet_cache.PARQUET_CACHE_DIR_ENV, str(tmp_path / "cache"),
     )
-    source = tmp_path / "capture.npz"
-    np.savez(source, csi_data=np.zeros((1, 128), dtype=np.int8))
+    source = tmp_path / "capture.parquet"
+    atomic_save_parquet(source, {"csi_data": np.zeros((1, 128), dtype=np.int8)})
     packets = _synthetic_packets(600, source=source.name)
     rng = np.random.default_rng(29)
     for packet in packets:
         packet["csi_data"] = rng.integers(-40, 41, size=128, dtype=np.int8)
-    monkeypatch.setattr(evaluation, "_load_npz_packets_cached", lambda _: packets)
+    monkeypatch.setattr(evaluation, "_load_parquet_packets_cached", lambda _: packets)
     names = ["chan_shape_intraband_innovation_energy"]
     original = feature_cache.load_or_compute_host_feature_rows(
         source, packets=packets, feature_names=names,
@@ -364,9 +365,9 @@ def test_mixed_packet_augmentation_cache_skips_both_views_when_warm(
     tmp_path,
 ):
     cache_root = tmp_path / "cache"
-    monkeypatch.setenv(feature_cache.npz_cache.NPZ_CACHE_DIR_ENV, str(cache_root))
-    source_path = tmp_path / "capture.npz"
-    np.savez(source_path, csi_data=np.zeros((4, 2), dtype=np.int8))
+    monkeypatch.setenv(feature_cache.parquet_cache.PARQUET_CACHE_DIR_ENV, str(cache_root))
+    source_path = tmp_path / "capture.parquet"
+    atomic_save_parquet(source_path, {"csi_data": np.zeros((4, 2), dtype=np.int8)})
     record = {"path": source_path}
     calls = []
 
@@ -405,7 +406,7 @@ def test_mixed_packet_augmentation_cache_skips_both_views_when_warm(
     assert first["X"].ravel().tolist() == [0.0, 2.0, 11.0, 13.0]
     np.testing.assert_array_equal(first["X"], second["X"])
     assert (
-        len(list((cache_root / "ml_training_augmentation_rows").glob("*.npz")))
+        len(list((cache_root / "ml_training_augmentation_rows").glob("*.parquet")))
         == 1
     )
     assert not (cache_root / "ml_replay_rows").exists()
@@ -439,8 +440,8 @@ def test_mixed_session_is_not_binary_training_input(monkeypatch, tmp_path):
     monkeypatch.setattr(dataset, "DATA_DIR", tmp_path)
     folder = tmp_path / "mixed"
     folder.mkdir()
-    path = folder / "mixed_capture.npz"
-    np.savez(path, label="mixed", csi_data=np.zeros((4, 128), dtype=np.int8))
+    path = folder / "mixed_capture.parquet"
+    atomic_save_parquet(path, {"label": "mixed", "csi_data": np.zeros((4, 128), dtype=np.int8)})
     entry = {"filename": path.name, "dataset_role": "exclude"}
     (tmp_path / "dataset_info.json").write_text(json.dumps({"files": {"mixed": [entry]}}))
     records, stats = dataset._load_training_file_records(
@@ -453,15 +454,19 @@ def test_mixed_session_is_not_binary_training_input(monkeypatch, tmp_path):
 
 def test_excluded_vht20_capture_does_not_block_ht20_training(monkeypatch, tmp_path):
     monkeypatch.setattr(dataset, "DATA_DIR", tmp_path)
-    monkeypatch.setenv(feature_cache.npz_cache.NPZ_CACHE_DIR_ENV, str(tmp_path / ".cache"))
+    monkeypatch.setenv(feature_cache.parquet_cache.PARQUET_CACHE_DIR_ENV, str(tmp_path / ".cache"))
     folder = tmp_path / "empty"
     folder.mkdir()
-    path = folder / "control.npz"
-    np.savez(
-        path, csi_data=np.zeros((2, 128), dtype=np.int8), num_subcarriers=64,
-        label="empty", chip="C5", phy_mode=["vht"] * 2, ltf_type=["vht-ltf"] * 2,
-        channel_width=["20"] * 2,
-    )
+    path = folder / "control.parquet"
+    atomic_save_parquet(path, {
+        "csi_data": np.zeros((2, 128), dtype=np.int8),
+        "num_subcarriers": 64,
+        "label": "empty",
+        "chip": "C5",
+        "phy_mode": ["vht"] * 2,
+        "ltf_type": ["vht-ltf"] * 2,
+        "channel_width": ["20"] * 2,
+    })
     entry = {"filename": path.name, "capture_profile": "vht20", "dataset_role": "exclude"}
     catalog = tmp_path / "dataset_info.json"
     catalog.write_text(json.dumps({"files": {"empty": [entry]}}))
@@ -480,23 +485,22 @@ def test_training_source_metadata_cache_avoids_reloading_packet_rows(
     tmp_path,
 ):
     cache_root = tmp_path / "cache"
-    monkeypatch.setenv(feature_cache.npz_cache.NPZ_CACHE_DIR_ENV, str(cache_root))
-    source_path = tmp_path / "motion.npz"
-    np.savez(
-        source_path,
-        csi_data=np.zeros((8, 128), dtype=np.int8),
-        device_ticks_us=np.arange(8, dtype=np.int64) * 10_000,
-        stream_seq_num=np.arange(8, dtype=np.int64),
-        num_subcarriers=np.asarray(64),
-        label=np.asarray("motion"),
-        chip=np.asarray("c6"),
-    )
+    monkeypatch.setenv(feature_cache.parquet_cache.PARQUET_CACHE_DIR_ENV, str(cache_root))
+    source_path = tmp_path / "motion.parquet"
+    atomic_save_parquet(source_path, {
+        "csi_data": np.zeros((8, 128), dtype=np.int8),
+        "device_ticks_us": np.arange(8, dtype=np.int64) * 10_000,
+        "stream_seq_num": np.arange(8, dtype=np.int64),
+        "num_subcarriers": np.asarray(64),
+        "label": np.asarray("motion"),
+        "chip": np.asarray("c6"),
+    })
 
     first = dataset._load_or_compute_training_source_metadata(source_path)
-    feature_cache.npz_cache.clear_runtime_artifacts()
+    feature_cache.parquet_cache.clear_runtime_artifacts()
     monkeypatch.setattr(
         dataset,
-        "load_npz_packet_view",
+        "load_parquet_packet_view",
         lambda *_args, **_kwargs: pytest.fail(
             "metadata cache hit must not reload packet rows"
         ),
@@ -507,7 +511,7 @@ def test_training_source_metadata_cache_avoids_reloading_packet_rows(
     assert first["packet_count"] == 8
     assert first["label"] == "motion"
     assert len(
-        list((cache_root / "ml_training_source_metadata").glob("*.npz"))
+        list((cache_root / "ml_training_source_metadata").glob("*.parquet"))
     ) == 1
 
 
@@ -661,9 +665,9 @@ def test_quiet_alarm_budget_applies_per_recording():
 
 def test_quiet_replay_uses_catalog_long_recording_flag(monkeypatch, tmp_path):
     entries = [
-        {"filename": "long.npz", "dataset_role": "selection", "long_recording": True},
-        {"filename": "short.npz", "dataset_role": "holdout"},
-        {"filename": "train.npz", "dataset_role": "train", "long_recording": True},
+        {"filename": "long.parquet", "dataset_role": "selection", "long_recording": True},
+        {"filename": "short.parquet", "dataset_role": "holdout"},
+        {"filename": "train.parquet", "dataset_role": "train", "long_recording": True},
     ]
     for entry in entries:
         (tmp_path / entry["filename"]).touch()
@@ -677,7 +681,7 @@ def test_quiet_replay_uses_catalog_long_recording_flag(monkeypatch, tmp_path):
     rows = list(evaluation._iter_quiet_gate_replays())
 
     assert [(path.name, long_recording) for _key, path, long_recording in rows] == [
-        ("long.npz", True), ("short.npz", False),
+        ("long.parquet", True), ("short.parquet", False),
     ]
 
 
@@ -720,12 +724,12 @@ def test_occupancy_thinning_reduces_admitted_count_deterministically():
     first, keep_ratio, seed = occupancy_thinning.thin_to_occupancy(
         packets,
         occupancy_percent=occupancy_thinning.OCCUPANCY_GATE_PERCENT,
-        dataset_id="sample.npz",
+        dataset_id="sample.parquet",
     )
     second, second_ratio, second_seed = occupancy_thinning.thin_to_occupancy(
         packets,
         occupancy_percent=occupancy_thinning.OCCUPANCY_GATE_PERCENT,
-        dataset_id="sample.npz",
+        dataset_id="sample.parquet",
     )
 
     assert 0.0 < keep_ratio <= 1.0
@@ -797,10 +801,10 @@ def test_candidate_gain_stress_respects_deployment_roles(monkeypatch):
 @pytest.mark.parametrize(
     ("roles", "expected_static_files", "expected_uncovered"),
     [
-        (("selection",), ["static_presence_c3_sel.npz"], ["C6"]),
+        (("selection",), ["static_presence_c3_sel.parquet"], ["C6"]),
         (
             ("selection", "holdout"),
-            ["static_presence_c3_sel.npz", "static_presence_c6_train.npz"],
+            ["static_presence_c3_sel.parquet", "static_presence_c6_train.parquet"],
             [],
         ),
     ],
@@ -809,8 +813,8 @@ def test_paired_gate_replays_train_pairs_only_when_holdout_is_open(
     monkeypatch, tmp_path, roles, expected_static_files, expected_uncovered,
 ):
     def pair(chip, role, tag):
-        static_name = f"static_presence_{chip.lower()}_{tag}.npz"
-        motion_name = f"motion_{chip.lower()}_{tag}.npz"
+        static_name = f"static_presence_{chip.lower()}_{tag}.parquet"
+        motion_name = f"motion_{chip.lower()}_{tag}.parquet"
         common = {"chip": chip, "subcarriers": 64, "dataset_role": role}
         return (
             {**common, "filename": static_name, "optimal_pair_motion_file": motion_name},
@@ -847,7 +851,7 @@ def test_paired_gate_replays_train_pairs_only_when_holdout_is_open(
 
     monkeypatch.setattr(evaluation, "load_dataset_info", lambda: catalog)
     monkeypatch.setattr(evaluation, "resolve_entry_path", fake_resolve_entry_path)
-    monkeypatch.setattr(evaluation, "_load_npz_packets_cached", lambda path: path.name)
+    monkeypatch.setattr(evaluation, "_load_parquet_packets_cached", lambda path: path.name)
     monkeypatch.setattr(evaluation, "evaluate_split", fake_evaluate_split)
 
     summary = evaluation.evaluate_paired_gate(
@@ -1206,6 +1210,9 @@ def test_stable_rate_augmentation_reaches_the_seventy_pps_floor():
 
 def test_drift_augmentation_is_deterministic_and_count_preserving():
     packets = _synthetic_packets()
+    # Keep the original synthetic stream's drift episode when its name changes.
+    for packet in packets:
+        packet["augmentation_seed"] = 636275516
     config = {
         "drift_sigma": 0.25,
         "drift_episode_count": 1,
@@ -1213,6 +1220,8 @@ def test_drift_augmentation_is_deterministic_and_count_preserving():
     }
 
     first = augmentation.augment_csi_packets(packets, config, seed=7)
+    for packet in packets:
+        packet["source_file"] = "renamed.parquet"
     second = augmentation.augment_csi_packets(packets, config, seed=7)
 
     assert len(first) == len(packets)
@@ -1223,6 +1232,30 @@ def test_drift_augmentation_is_deterministic_and_count_preserving():
     )
     for first_packet, second_packet in zip(first, second, strict=True):
         np.testing.assert_array_equal(first_packet["csi_data"], second_packet["csi_data"])
+
+
+def test_published_capture_preserves_augmentation_after_rename(tmp_path):
+    source = tmp_path / "original.parquet"
+    published = tmp_path / "recording_001.parquet"
+    arrays = {"csi_data": np.tile(np.array([20, -12], dtype=np.int8), (100, 64))}
+    atomic_save_parquet(source, arrays)
+    atomic_save_parquet(published, {
+        **arrays,
+        "augmentation_seed": np.uint32(augmentation._stable_text_seed(source.name)),
+    })
+
+    def replay(path):
+        return augmentation._prepare_feature_packets_for_record(
+            {"path": path},
+            packet_augmentation={"noise_sigma": 0.1},
+            augmentation_seed=17,
+        )
+
+    original_rows = replay(source)
+    published_rows = replay(published)
+    assert len(original_rows) == len(published_rows) == len(arrays["csi_data"])
+    for before, after in zip(original_rows, published_rows, strict=True):
+        np.testing.assert_array_equal(before["csi_data"], after["csi_data"])
 
 
 def test_burst_loss_augmentation_is_deterministic_and_drops_packets():
@@ -1349,7 +1382,7 @@ def test_host_feature_rows_match_runtime_rows_for_production_features():
             raw *= 6.0
         packets.append({
             "csi_data": np.clip(np.rint(raw), -127, 127).astype(np.int8),
-            "source_file": "parity.npz",
+            "source_file": "parity.parquet",
             "device_ticks_us": index * 10_000,
         })
     names = list(training.DEFAULT_FEATURES)

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.lib.atomic_io import atomic_save_parquet
 from tools.lib.performance_report import (
     evaluate_classic_long_recording as _evaluate_classic_long_recording,
     evaluate_ml_long_recording as _evaluate_ml_long_recording,
@@ -66,7 +67,7 @@ def _representative_long_recording_param():
         return pytest.param(
             None,
             marks=pytest.mark.skip(
-                reason="No eligible long dataset in dataset_info.json"
+                reason="No eligible long dataset in the dataset catalog"
             ),
             id="no_long_test_recordings",
         )
@@ -130,7 +131,7 @@ class TestLongRecordings:
     def test_long_recording_replays(self, long_dataset):
         """Validate split metadata plus ML and Lightweight replays once per recording."""
         if long_dataset is None:
-            pytest.skip("No eligible long dataset in dataset_info.json")
+            pytest.skip("No eligible long dataset in the dataset catalog")
 
         long_dataset = load_long_test_dataset(long_dataset)
         test_path, baseline_packets, movement_packets, motion_start_packet, chip, entry = long_dataset
@@ -192,7 +193,7 @@ class TestLongRecordings:
 def test_classic_long_recording_cached_rows_match_packet_replay(long_dataset):
     """Keep exact raw-versus-row parity on one deterministic long replay."""
     if long_dataset is None:
-        pytest.skip("No eligible long dataset in dataset_info.json")
+        pytest.skip("No eligible long dataset in the dataset catalog")
 
     test_path, baseline_packets, movement_packets, motion_start_packet, _chip, _entry = (
         load_long_test_dataset(long_dataset)
@@ -218,14 +219,14 @@ def test_long_recording_preserves_temporal_admission_target(tmp_path, recorded_t
     from tools.lib.performance_report import _load_long_test_packets_cached
     from tools.lib.temporal_replay import target_pps_for_packets
 
-    path = tmp_path / "long_recording.npz"
+    path = tmp_path / "long_recording.parquet"
     arrays = {
         "csi_data": np.zeros((20, 128), dtype=np.int8),
         "wifi_rx_ts_us": np.arange(20, dtype=np.uint32) * 12500,
     }
     if recorded_target_pps is not None:
         arrays["csi_target_pps"] = np.asarray(recorded_target_pps)
-    np.savez(path, **arrays)
+    atomic_save_parquet(path, arrays)
 
     packets = _load_long_test_packets_cached(str(path))
     expected_target = 80 if recorded_target_pps is None else recorded_target_pps

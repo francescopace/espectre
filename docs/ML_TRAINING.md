@@ -1,6 +1,6 @@
 # ML training guide
 
-This guide explains how to train, test, and promote the High Accuracy model. It is for ML contributors and assumes you know supervised classification. Collect the data first with the [data collection guide](ML_DATA_COLLECTION.md).
+This guide explains how to train, test, and promote the High Accuracy model. It is for ML contributors and assumes you know supervised classification. Start with the [published motion recordings](https://huggingface.co/datasets/espectre-dev/motion). To add your own recordings, follow the [data collection guide](ML_DATA_COLLECTION.md).
 
 For all options, run `python tools/train_ml_model.py --help`. Feature evidence is in the [feature analysis](FEATURES.md), current results in the [performance report](performance/README.md).
 
@@ -14,13 +14,14 @@ Terms:
 
 ## Prerequisites
 
-Install the ML training stack:
+From a fresh checkout, activate your Python 3.14 environment and install the training stack and [pinned motion dataset](../tools/README.md#motion-dataset).
 
 ```bash
-pip install -r requirements-ml.txt
+python -m pip install -r requirements-ml.txt
+python -m tools.lib.motion_dataset
 ```
 
-Use Python `3.14`. Before training, validate the dataset and refresh its quality report:
+If you already have local recordings or catalog changes, keep them together and skip the download. Before training, validate the dataset and refresh its quality report.
 
 ```bash
 python tools/validate_dataset_quality.py
@@ -30,7 +31,7 @@ The trainer accepts only HT20 data (`phy_mode=ht`, `ltf_type=ht-ltf`, `channel_w
 
 ## Dataset roles
 
-`data/dataset_info.json` assigns each recording one role:
+The local catalog in `data/recordings.json` carries the roles and pairings from the public Parquet index. Each recording has one role.
 
 | Role | Purpose | Used to fit weights |
 | --- | --- | --- |
@@ -240,25 +241,25 @@ It checks how the model reacts to amplitude gain changes. It does not simulate w
 
 ## Exported artifacts
 
-A successful promotion updates:
+A successful promotion updates three files.
 
-- `tools/lib/ml_weights.py`;
-- `src/cpp/core/ml_weights.h`; and
-- `data/auto_generated/ml_test_data.npz`.
+- `tools/lib/ml_weights.py`
+- `src/cpp/core/ml_weights.h`
+- `data/auto_generated/ml_test_data.parquet`
 
-Each export stores the seed, time, feature order, scaler and log scales, topology, and weights. It also stores a `Training provenance` JSON line with the dataset revision, a fingerprint of the training code, and the fit settings. The current weights predate that line, so their training data and settings are unknown; do not rebuild them from today's catalog. `ml_test_data.npz` checks inference, not quality.
+Each export stores the seed, time, feature order, scaler and log scales, topology, and weights. It also stores a `Training provenance` JSON line with the dataset revision, a fingerprint of the training code, and the fit settings. The current weights predate that line, so their training data and settings are unknown. Do not rebuild them from today's catalog. The only Parquet file tracked in Git, `ml_test_data.parquet`, contains raw feature vectors, labels, and expected outputs for Python and C++ inference checks. Measure detector quality on the separate motion recordings.
 
 Never edit these files by hand: export them with the trainer so Python, C++, and test data stay in sync.
 
 ## Cache maintenance
 
-Training and replay tools cache computed features under `.cache/npz/`, so repeated runs and new feature variants only compute what is missing. The cache checks its inputs automatically. All outputs are written atomically, and the three model files are published together (a seed search rolls back files it created).
+Training and replay tools cache computed features under `.cache/parquet/`, so repeated runs and new feature variants only compute what is missing. The cache checks its inputs automatically. All outputs are written atomically, and the three model files are published together (a seed search rolls back files it created).
 
 - `--no-cache` forces a cold run of the feature rows.
-- `python tools/prune_npz_cache.py` removes entries that can no longer be used.
-- `ESPECTRE_NPZ_CACHE_PROGRESS=0` or `=1` turns progress lines off or on.
+- `python tools/prune_parquet_cache.py` removes entries that can no longer be used.
+- `ESPECTRE_PARQUET_CACHE_PROGRESS=0` or `=1` turns progress lines off or on.
 
-Report freshness checks cover the detector, model, tool, and capture inputs, not just `dataset_info.json`. See [cache maintenance](../tools/README.md#cache-maintenance) in the tools guide for details.
+Report freshness checks cover the catalog, detector, model, tools, and captures. See [cache maintenance](../tools/README.md#cache-maintenance) in the tools guide for details.
 
 ## Required validation
 

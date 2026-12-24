@@ -106,7 +106,7 @@ def load_test_dataset(chip=None, motion_start_packet=None):
 
     Split logic:
     - Use --test-motion-start-packet when provided
-    - Else parse packet index from test description in dataset_info.json
+    - Else parse packet index from test description in the dataset catalog
     - Else use the full stream as quiet baseline
     """
     specs = get_available_long_test_dataset_specs(
@@ -115,7 +115,7 @@ def load_test_dataset(chip=None, motion_start_packet=None):
     if not specs:
         suffix = f" for chip {chip.upper()}" if chip else ""
         raise FileNotFoundError(
-            f"No long-recording dataset found{suffix} in dataset_info.json"
+            f"No long-recording dataset found{suffix} in the dataset catalog"
         )
 
     selected = sorted(
@@ -805,7 +805,7 @@ def main():
     parser.add_argument('--dataset', type=str, default=None,
                         help='Dataset filename, stem, or dataset id; pair is resolved from metadata')
     parser.add_argument('--interactive', action='store_true',
-                        help='Choose the dataset interactively from dataset_info.json')
+                        help='Choose the dataset interactively from the dataset catalog')
     parser.add_argument('--all', action='store_true', help='Run on all available chips and show summary')
     parser.add_argument('--use-test-dataset', action='store_true',
                         help='Use the latest long-recording replay for the selected chip and split by motion start packet')

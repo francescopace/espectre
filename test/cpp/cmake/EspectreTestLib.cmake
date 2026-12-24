@@ -8,6 +8,31 @@ endif()
 find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
+# Use the host codecs so Carquet never needs to fetch or build them.
+# Homebrew's lz4 does not provide a CMake target on all installations.
+foreach(codec IN ITEMS lz4 zstd)
+    find_path(${codec}_INCLUDE_DIR ${codec}.h REQUIRED)
+    find_library(${codec}_LIBRARY ${codec} REQUIRED)
+    add_library(host_${codec} UNKNOWN IMPORTED)
+    set_target_properties(host_${codec} PROPERTIES
+        IMPORTED_LOCATION "${${codec}_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${${codec}_INCLUDE_DIR}"
+    )
+endforeach()
+set(CARQUET_LZ4_TARGET host_lz4)
+set(CARQUET_ZSTD_TARGET host_zstd)
+set(CARQUET_ZLIB_TARGET ZLIB::ZLIB)
+set(CARQUET_ENABLE_BROTLI OFF)
+set(CARQUET_BUILD_CLI OFF)
+FetchContent_Declare(
+    Carquet
+    URL https://codeload.github.com/Vitruves/carquet/legacy.tar.gz/refs/tags/v0.9.0
+    URL_HASH SHA256=7fde4ce708ecbac055fea0f42ab5a374063f3c6bfc0e9c48d77aa66faa9a7704
+)
+FetchContent_MakeAvailable(Carquet)
+# The host reader uses POSIX file and memory APIs.
+set_target_properties(carquet PROPERTIES C_EXTENSIONS ON)
+
 find_path(ARDUINOJSON_INCLUDE_DIR ArduinoJson.h)
 if(NOT ARDUINOJSON_INCLUDE_DIR)
     FetchContent_Declare(
@@ -60,7 +85,7 @@ target_link_libraries(espectre_test_framework
 )
 
 add_library(espectre_test_support STATIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/support/cnpy.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/support/parquet_test_data.cpp"
 )
 target_include_directories(espectre_test_support
     PUBLIC
@@ -70,7 +95,8 @@ target_include_directories(espectre_test_support
 target_link_libraries(espectre_test_support
     PUBLIC
         espectre_test_mocks
-        ZLIB::ZLIB
+    PRIVATE
+        carquet
 )
 
 add_library(espectre_core_testlib STATIC

@@ -60,7 +60,7 @@ setup_paths()
 import config  # noqa: E402
 from tools.lib.lightweight_detector import LightweightDetector  # noqa: E402
 from tools.lib.temporal_csi_sampler import minimum_valid_slots, temporal_window_slots  # noqa: E402
-from tools.lib.csi_io import load_npz_as_packets  # noqa: E402
+from tools.lib.csi_io import load_parquet_as_packets  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
     derive_detector_timing,
     load_dataset_info,
@@ -200,7 +200,7 @@ def build_corpus(
             print(f"  [{index}/{len(pairs)}] {pair['session'][:64]}", flush=True)
         for path, label in ((pair["static_path"], IDLE_LABEL), (pair["motion_path"], MOTION_LABEL)):
             rows, row_deoverlapped = extract_window_features(
-                load_npz_as_packets(path), selected_band
+                load_parquet_as_packets(path), selected_band
             )
             if rows.size == 0:
                 continue

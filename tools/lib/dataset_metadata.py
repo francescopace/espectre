@@ -78,8 +78,17 @@ DATASET_ROLES = ADMITTED_DATASET_ROLES | {"exclude"}
 DEFAULT_DATASET_ROLE = "exclude"
 MIXED_LABEL = "mixed"
 MIXED_LABEL_DESCRIPTION = "Activity changes during the recording, with no single motion or stillness label"
+
+
+def dataset_info_path(directory: Path) -> Path:
+    """Keep local imports separate from the downloaded motion catalog."""
+    root = Path(directory)
+    name = "recordings.json" if root.resolve() == data_dir().resolve() else "dataset_info.json"
+    return root / name
+
+
 DATA_DIR = data_dir()
-DATASET_INFO_FILE = DATA_DIR / "dataset_info.json"
+DATASET_INFO_FILE = dataset_info_path(DATA_DIR)
 _DATASET_LABEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 
 
@@ -266,7 +275,7 @@ def get_dataset_stats() -> Dict[str, Any]:
 
     for label_dir in DATA_DIR.iterdir():
         if label_dir.is_dir() and not label_dir.name.startswith("."):
-            samples = list(label_dir.glob("*.npz"))
+            samples = list(label_dir.glob("*.parquet"))
             if not samples:
                 continue
             stats["labels"][label_dir.name] = {"samples": len(samples)}
@@ -349,7 +358,7 @@ def _entry_matches_filters(
 
 
 def resolve_entry_path(label: str, entry: Dict[str, Any]) -> Path:
-    """Resolve one dataset_info entry to its NPZ path."""
+    """Resolve one dataset_info entry to its Parquet path."""
     relative_path = entry.get("relative_path")
     if relative_path:
         return DATA_DIR / str(relative_path)
@@ -636,7 +645,7 @@ def resolve_dataset_selection(
 
     if not candidates:
         detail = dataset_key or chip or label or "requested filters"
-        raise FileNotFoundError(f"No dataset found in dataset_info.json for {detail}")
+        raise FileNotFoundError(f"No dataset found in the catalog for {detail}")
 
     if len(candidates) > 1:
         candidates.sort(key=lambda item: _dataset_sort_key(item[1]), reverse=prefer_latest)
@@ -698,7 +707,7 @@ def resolve_explicit_pair(
         )
     if resolved.counterpart_entry is None or resolved.counterpart_path is None:
         raise FileNotFoundError(
-            f"Dataset '{resolved.path.name}' is missing explicit pair metadata in dataset_info.json"
+            f"Dataset '{resolved.path.name}' is missing explicit pair metadata in the catalog"
         )
 
     if resolved.label == "static_presence":

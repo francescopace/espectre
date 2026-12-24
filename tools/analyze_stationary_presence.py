@@ -62,7 +62,7 @@ from tools.lib.bootstrap import setup_paths  # noqa: E402
 
 setup_paths()
 
-from tools.lib.csi_io import load_npz_arrays, load_npz_sensing_arrays  # noqa: E402
+from tools.lib.csi_io import load_parquet_arrays, load_parquet_sensing_arrays  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
     admitted_dataset_role,
     dataset_role,
@@ -128,8 +128,8 @@ def load_presence_arrays(path: Path, entry: Dict[str, Any]):
             raise ValueError(f"{path.name} does not match its capture profile")
         return arrays
     if not excluded_vht20_capture(entry):
-        return load_npz_sensing_arrays(path)
-    arrays = load_npz_arrays(path)
+        return load_parquet_sensing_arrays(path)
+    arrays = load_parquet_arrays(path)
     # Both 20 MHz profiles use the same 56 live tones in a 64-bin layout.
     if not (
         len(arrays["csi_data"])

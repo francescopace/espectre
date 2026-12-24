@@ -329,7 +329,7 @@ Examples:
     parser.add_argument('--dataset', type=str, default=None,
                        help='Dataset filename, stem, or dataset id; pair is resolved from metadata')
     parser.add_argument('--interactive', action='store_true',
-                       help='Choose the dataset interactively from dataset_info.json')
+                       help='Choose the dataset interactively from the dataset catalog')
     parser.add_argument('--packets', type=int, default=500,
                        help='Number of contiguous packets to plot (default: 500)')
     parser.add_argument('--offset', type=int, default=100,

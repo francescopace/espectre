@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from tools import generate_performance_report
+from tools.lib.atomic_io import atomic_save_parquet
 from tools.lib import csi_io, performance_report, performance_report_inputs
 from tools.lib import performance_report_audit as audit
 
@@ -348,31 +349,31 @@ def test_external_dataset_root_can_replay_explicit_nonstandard_phy(tmp_path):
         "ltf_type": np.array(["lltf"] * 4),
         "channel_width": np.array(["40"] * 4),
     }
-    np.savez(static_dir / "static.npz", **arrays)
+    atomic_save_parquet(static_dir / "static.parquet", arrays)
     arrays["label"] = np.array("motion")
-    np.savez(motion_dir / "motion.npz", **arrays)
+    atomic_save_parquet(motion_dir / "motion.parquet", arrays)
     (tmp_path / "dataset_info.json").write_text(
         json.dumps(
             {
                 "files": {
                     "static_presence": [
                         {
-                            "filename": "static.npz",
-                            "relative_path": "idle/static.npz",
+                            "filename": "static.parquet",
+                            "relative_path": "idle/static.parquet",
                             "chip": "ESP32",
                             "subcarriers": 64,
                             "dataset_role": "holdout",
-                            "optimal_pair_motion_file": "motion.npz",
+                            "optimal_pair_motion_file": "motion.parquet",
                         }
                     ],
                     "motion": [
                         {
-                            "filename": "motion.npz",
-                            "relative_path": "jump/motion.npz",
+                            "filename": "motion.parquet",
+                            "relative_path": "jump/motion.parquet",
                             "chip": "ESP32",
                             "subcarriers": 64,
                             "dataset_role": "holdout",
-                            "optimal_pair_static_presence_file": "static.npz",
+                            "optimal_pair_static_presence_file": "static.parquet",
                         }
                     ],
                 }
@@ -557,7 +558,7 @@ def test_report_input_collection_never_starts_training(monkeypatch):
         lambda: {"detectors": {}},
     )
     monkeypatch.setattr(
-        performance_report_inputs.npz_cache,
+        performance_report_inputs.parquet_cache,
         "load_performance_report_result",
         lambda *_args, **_kwargs: {"recipe": "cached", "rows": []},
     )
@@ -577,7 +578,7 @@ def test_reserved_diagnostic_uses_only_reserved_roles_and_two_seed_mix(monkeypat
     ml_paths = []
 
     monkeypatch.setattr(performance_report_inputs, "_paired_records", lambda: records)
-    monkeypatch.setattr("tools.lib.csi_io.load_npz_packet_view", lambda path: [{"path": path}])
+    monkeypatch.setattr("tools.lib.csi_io.load_parquet_packet_view", lambda path: [{"path": path}])
     monkeypatch.setattr(
         "tools.lib.ml_training.augmentation.resolve_training_augmentation",
         lambda components: (True, {}, {"components": list(components)}),

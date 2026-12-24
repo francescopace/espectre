@@ -80,7 +80,7 @@ ESPectre publishes the research assets and validation evidence behind its detect
 
 | Asset | What it gives you | Start here |
 |---|---|---|
-| **Motion dataset** | Real recordings for empty rooms, static presence, and motion, with catalog and provenance in [dataset_info.json](data/dataset_info.json) | [Data collection guide](docs/ML_DATA_COLLECTION.md), [Data/](data/) |
+| **Motion dataset** | 120 Parquet recordings of empty rooms, static presence, and motion across five ESP32 chip families | [Hugging Face](https://huggingface.co/datasets/espectre-dev/motion), [download and replay](tools/README.md#motion-dataset), [data collection guide](docs/ML_DATA_COLLECTION.md) |
 | **Presence dataset** | 606 ESP32-C5, ESP32-C6, and ESP32-S3 recordings with occupancy, breathing, and external activity annotations in Parquet | [Hugging Face](https://huggingface.co/datasets/espectre-dev/presence), [local and CI replay](tools/README.md#frozen-c5-replay) |
 | **Model weights** | Trained weights in [C++](src/cpp/core/ml_weights.h) and [Python](tools/lib/ml_weights.py), plus the training, export, and validation workflow | [ML training guide](docs/ML_TRAINING.md) |
 | **Feature analysis** | Features that were tested, promoted, or rejected, including unsuccessful experiments | [Feature analysis](docs/FEATURES.md) |

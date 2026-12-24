@@ -1360,7 +1360,7 @@ def show_info():
     # Load dataset info
     dataset_info = load_dataset_info()
 
-    print("Labels defined in dataset_info.json:")
+    print("Labels defined in the dataset catalog:")
     for label, info in dataset_info.get('labels', {}).items():
         if label == MIXED_LABEL:
             label_type = "EXCLUDED"
@@ -1401,7 +1401,7 @@ def show_info():
     print("Data directory contents:")
     for subdir in sorted(DATA_DIR.iterdir()):
         if subdir.is_dir() and not subdir.name.startswith('.'):
-            files = list(subdir.glob('*.npz'))
+            files = list(subdir.glob('*.parquet'))
             if files:
                 print(f"  {subdir.name}/: {len(files)} files")
                 for f in sorted(files)[:3]:
@@ -1919,7 +1919,7 @@ def train_all(fp_weight=DEFAULT_FP_WEIGHT, seed=None, feature_names=None,
 
     mp_path = REFERENCE_SRC_DIR / 'ml_weights.py'
     cpp_path = CPP_DIR / 'ml_weights.h'
-    test_data_path = GENERATED_DATA_DIR / 'ml_test_data.npz'
+    test_data_path = GENERATED_DATA_DIR / 'ml_test_data.parquet'
     from tools.lib.dataset_metadata import dataset_info_revision, generated_input_revision
     from tools.lib.ml_training import implementation_paths
 

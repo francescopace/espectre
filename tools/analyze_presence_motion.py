@@ -54,7 +54,7 @@ CLOCKED_TRACES = {
     "session-09": "416b81164de6e85d8f6881decf462a203f707d1314a0682c6ddb49d4da3922dd",
 }
 # Input identities bind each ordered replay group to the public file and digest.
-# Decision digests come from the original NPZ traces with public session IDs.
+# Decision digests come from the original traces with public session IDs.
 EXPECTED = {
     "reference": (
         "5d68b963ba58b3d5982c5a02b88186c179479f47e91cfa71554e9d11c488e3e0",

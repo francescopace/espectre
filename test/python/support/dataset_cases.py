@@ -9,17 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-import numpy as np
+import pyarrow.parquet as pq
 import pytest
 
-from tools.lib.dataset_metadata import ADMITTED_DATASET_ROLES
+from tools.lib.dataset_metadata import ADMITTED_DATASET_ROLES, dataset_info_path
 from tools.lib.repo_paths import data_dir
 
 from support.chip_matrix import DETECTION_CHIPS, chip_label
 
 
 DATA_DIR = data_dir()
-DATASET_INFO_PATH = DATA_DIR / "dataset_info.json"
+DATASET_INFO_PATH = dataset_info_path(DATA_DIR)
 RESERVED_ROLES = frozenset({"selection", "holdout"})
 
 
@@ -39,13 +39,25 @@ class DatasetGateCase:
 def load_test_dataset_info(path: Path = DATASET_INFO_PATH) -> dict[str, Any]:
     """Load the test catalog, treating absence and malformed JSON as failures."""
     if not path.is_file():
-        raise AssertionError(f"Dataset catalog is missing: {path}")
+        hint = ""
+        if path == DATASET_INFO_PATH:
+            hint = ". Run .venv/bin/python -m tools.lib.motion_dataset"
+        raise AssertionError(f"Dataset catalog is missing: {path}{hint}")
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise AssertionError(f"Dataset catalog is not readable JSON: {path}") from exc
     if not isinstance(payload, dict) or not isinstance(payload.get("files"), dict):
         raise AssertionError("Dataset catalog must contain a files object")
+    if not any(
+        _role(entry) in ADMITTED_DATASET_ROLES
+        for label in ("empty", "static_presence", "motion")
+        for entry in _entries(payload, label)
+    ):
+        raise AssertionError(
+            "Dataset catalog has no admitted recordings. "
+            "Run .venv/bin/python -m tools.lib.motion_dataset"
+        )
     return payload
 
 
@@ -83,16 +95,24 @@ def _rate(entry: dict[str, Any]) -> float:
     return packets * 1000.0 / duration_ms if duration_ms > 0.0 and packets > 0 else 0.0
 
 
-def _validate_npz(path: Path) -> None:
-    """Validate the archive directory and required CSI member without materializing it."""
+def _validate_parquet(path: Path) -> None:
+    """Check the Parquet schema without materializing the packet stream."""
     try:
-        with np.load(path, allow_pickle=False) as archive:
-            if "csi_data" not in archive.files:
-                raise AssertionError(f"Dataset NPZ has no csi_data member: {path}")
-    except AssertionError:
-        raise
+        if "csi_data" not in pq.read_schema(path).names:
+            raise AssertionError(f"Parquet file has no csi_data column: {path}")
     except (OSError, ValueError, EOFError) as exc:
-        raise AssertionError(f"Dataset NPZ is corrupt or unreadable: {path}") from exc
+        raise AssertionError(f"Parquet file is corrupt or unreadable: {path}") from exc
+
+
+def declare_object_array(path: Path, key: str) -> None:
+    """Inject an unsupported type directly into a stored capture's metadata."""
+    table = pq.ParquetFile(path).read()
+    metadata = table.schema.metadata
+    dtypes = json.loads(metadata[b"dtypes"])
+    assert key in dtypes
+    dtypes[key] = "|O"
+    metadata[b"dtypes"] = json.dumps(dtypes).encode()
+    pq.write_table(table.replace_schema_metadata(metadata), path)
 
 
 def validate_testable_catalog(path: Path = DATASET_INFO_PATH) -> None:
@@ -111,7 +131,7 @@ def validate_testable_catalog(path: Path = DATASET_INFO_PATH) -> None:
             entry_path = _path(label, entry, root)
             if not entry_path.is_file():
                 raise AssertionError(f"Catalogued dataset file is missing: {entry_path}")
-            _validate_npz(entry_path)
+            _validate_parquet(entry_path)
             if not entry.get("chip"):
                 raise AssertionError(f"Admitted dataset has no chip: {entry_path}")
             if int(entry.get("subcarriers", 0) or 0) <= 0:

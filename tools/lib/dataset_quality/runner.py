@@ -80,9 +80,9 @@ def run_validation(
     # Load dataset info
     if core.DATASET_INFO.exists():
         dataset_info = load_dataset_info()
-        print(f"dataset_info.json updated_at={dataset_info.get('updated_at', 'unknown')}")
+        print(f"{core.DATASET_INFO.name} updated_at={dataset_info.get('updated_at', 'unknown')}")
     else:
-        print("⚠️  dataset_info.json not found, scanning files directly")
+        print(f"⚠️  {core.DATASET_INFO.name} not found, scanning files directly")
         dataset_info = {'files': {'empty': [], 'static_presence': [], 'motion': []}}
 
     if core.DATASET_INFO.exists() and refresh_pair_metadata:
@@ -140,9 +140,9 @@ def run_validation(
     _emit_issues(metadata_results, heading="Metadata completeness")
 
     # ------------------------------------------------------------------
-    # Phase 2: Load all NPZ files once, validate integrity & quality
+    # Phase 2: Load all Parquet files once, validate integrity & quality
     # ------------------------------------------------------------------
-    # Shared NPZ loaders keep the materialized arrays and packet streams warm
+    # Shared Parquet loaders keep the materialized arrays and packet streams warm
     # across later validation phases.
     validated_paths = set()
     for label in PER_FILE_QUALITY_LABELS:
@@ -153,14 +153,14 @@ def run_validation(
         for entry in entries:
             if _is_excluded_entry(entry) or not _entry_matches_chip(entry, chip_filter):
                 continue
-            npz_file = dataset_metadata.resolve_entry_path(label, entry)
-            resolved_path = npz_file.resolve()
+            parquet_file = dataset_metadata.resolve_entry_path(label, entry)
+            resolved_path = parquet_file.resolve()
             if resolved_path in validated_paths:
                 continue
             validated_paths.add(resolved_path)
 
             file_results = validate_capture_file(
-                npz_file,
+                parquet_file,
                 low_rssi=bool(entry.get("low_rssi")),
                 target_pps=entry.get("nominal_packet_rate"),
             )
@@ -168,7 +168,7 @@ def run_validation(
 
             _emit_issues(
                 file_results,
-                heading=str(npz_file.relative_to(core.DATA_DIR)),
+                heading=str(parquet_file.relative_to(core.DATA_DIR)),
             )
 
     # ------------------------------------------------------------------

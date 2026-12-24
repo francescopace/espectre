@@ -1,7 +1,7 @@
 /*
  * ESPectre - CSI Test Data Loader
  *
- * Loads real CSI data from NPZ files for C++ tests using cnpy library.
+ * Loads real CSI recordings from Parquet for the C++ tests.
  * Provides the same interface as the old static arrays for backward compatibility.
  *
  * Usage:
@@ -23,8 +23,7 @@
 #ifndef CSI_TEST_DATA_H
 #define CSI_TEST_DATA_H
 
-// Include cnpy declarations; implementation is linked from espectre_test_support.
-#include "cnpy.h"
+#include "parquet_test_data.h"
 #include "csi_format.h"
 #include "runtime/csi_raw_record.h"
 
@@ -48,243 +47,6 @@
 using namespace ArduinoJson;
 
 namespace csi_test_data {
-
-// ============================================================================
-// NPZ Loading
-// ============================================================================
-
-/**
- * CSI data loaded from NPZ file
- */
-struct CsiData {
-    std::vector<std::vector<int8_t>> packets;  // [num_packets][packet_size]
-    std::vector<int8_t> rssi_dbm;              // [num_packets]
-    std::vector<uint32_t> stream_seq_num;      // [num_packets]
-    std::vector<uint64_t> device_ticks_us;     // [num_packets]
-    std::vector<uint32_t> wifi_rx_ts_us;       // [num_packets]
-    uint32_t csi_target_pps{0};                // Dataset temporal-admission provenance
-    int num_packets;
-    int packet_size;      // bytes per packet (num_subcarriers * 2)
-    int num_subcarriers;
-};
-
-/**
- * Read one fixed-width NumPy string (bytes or UTF-32 code units) from an NPZ array.
- */
-inline std::string npy_string_at(const cnpy::NpyArray& arr, size_t index) {
-    if (arr.num_vals == 0 || arr.word_size == 0) {
-        return {};
-    }
-    if (index >= arr.num_vals) {
-        return {};
-    }
-
-    const char* base = arr.data<char>() + index * arr.word_size;
-    std::string out;
-    if ((arr.word_size % 4U) == 0U) {
-        // NumPy unicode arrays (`<U*` / `>U*`) store UCS-4 code points.
-        const size_t nchars = arr.word_size / 4U;
-        const auto* codepoints = reinterpret_cast<const uint32_t*>(base);
-        out.reserve(nchars);
-        for (size_t i = 0; i < nchars; ++i) {
-            const uint32_t cp = codepoints[i];
-            if (cp == 0U) {
-                break;
-            }
-            if (cp < 128U) {
-                out.push_back(static_cast<char>(cp));
-            }
-        }
-        return out;
-    }
-
-    const size_t len = ::strnlen(base, arr.word_size);
-    return std::string(base, len);
-}
-
-inline bool is_ht20_phy(const std::string& phy_mode,
-                        const std::string& channel_width,
-                        const std::string& ltf_type = "ht-ltf") {
-    return phy_mode == "ht" && channel_width == "20" && ltf_type == "ht-ltf";
-}
-
-/**
- * Load CSI data from NPZ file.
- *
- * When per-record PHY metadata is present, prefer HT20 packets
- * (`phy_mode=ht`, `channel_width=20`) so C++ tests match the Python loaders.
- * Captures without PHY metadata are treated as already-HT20.
- */
-inline CsiData load_npz(const std::string& filepath) {
-    CsiData result;
-    
-    cnpy::npz_t npz = cnpy::npz_load(filepath);
-    
-    if (npz.find("csi_data") == npz.end()) {
-        throw std::runtime_error("NPZ file missing 'csi_data' field: " + filepath);
-    }
-    
-    cnpy::NpyArray& csi_arr = npz["csi_data"];
-    
-    if (csi_arr.shape.size() != 2) {
-        throw std::runtime_error("csi_data should be 2D array");
-    }
-    
-    const int raw_num_packets = static_cast<int>(csi_arr.shape[0]);
-    result.packet_size = static_cast<int>(csi_arr.shape[1]);
-    result.num_subcarriers = result.packet_size / 2;
-    
-    // Load num_subcarriers if available
-    if (npz.find("num_subcarriers") != npz.end()) {
-        cnpy::NpyArray& ns_arr = npz["num_subcarriers"];
-        if (ns_arr.word_size == 8) {
-            result.num_subcarriers = static_cast<int>(*ns_arr.data<int64_t>());
-        } else if (ns_arr.word_size == 4) {
-            result.num_subcarriers = static_cast<int>(*ns_arr.data<int32_t>());
-        }
-    }
-    const bool has_phy_mode = npz.find("phy_mode") != npz.end();
-    const bool has_ltf_type = npz.find("ltf_type") != npz.end();
-    const bool has_channel_width = npz.find("channel_width") != npz.end();
-    const cnpy::NpyArray* phy_modes = has_phy_mode ? &npz["phy_mode"] : nullptr;
-    const cnpy::NpyArray* ltf_types = has_ltf_type ? &npz["ltf_type"] : nullptr;
-    const cnpy::NpyArray* channel_widths =
-        has_channel_width ? &npz["channel_width"] : nullptr;
-
-    std::vector<int> keep_indices;
-    keep_indices.reserve(static_cast<size_t>(raw_num_packets));
-    if (!has_phy_mode && !has_ltf_type && !has_channel_width) {
-        for (int i = 0; i < raw_num_packets; ++i) {
-            keep_indices.push_back(i);
-        }
-    } else {
-        for (int i = 0; i < raw_num_packets; ++i) {
-            const std::string phy_mode =
-                has_phy_mode ? npy_string_at(*phy_modes, static_cast<size_t>(i)) : "ht";
-            const std::string ltf_type =
-                has_ltf_type ? npy_string_at(*ltf_types, static_cast<size_t>(i))
-                             : "ht-ltf";
-            const std::string channel_width =
-                has_channel_width ? npy_string_at(*channel_widths, static_cast<size_t>(i))
-                                  : "20";
-            if (is_ht20_phy(phy_mode, channel_width, ltf_type)) {
-                keep_indices.push_back(i);
-            }
-        }
-    }
-
-    result.num_packets = static_cast<int>(keep_indices.size());
-    const int8_t* data = csi_arr.data<int8_t>();
-    result.packets.resize(static_cast<size_t>(result.num_packets));
-    if (npz.find("rssi_dbm") != npz.end()) {
-        cnpy::NpyArray& rssi_arr = npz["rssi_dbm"];
-        result.rssi_dbm.resize(static_cast<size_t>(result.num_packets), static_cast<int8_t>(-120));
-        for (int out_i = 0; out_i < result.num_packets; ++out_i) {
-            const int src_i = keep_indices[static_cast<size_t>(out_i)];
-            if (rssi_arr.word_size == 1) {
-                result.rssi_dbm[static_cast<size_t>(out_i)] = rssi_arr.data<int8_t>()[src_i];
-            } else if (rssi_arr.word_size == 2) {
-                result.rssi_dbm[static_cast<size_t>(out_i)] =
-                    static_cast<int8_t>(rssi_arr.data<int16_t>()[src_i]);
-            } else if (rssi_arr.word_size == 4) {
-                result.rssi_dbm[static_cast<size_t>(out_i)] =
-                    static_cast<int8_t>(rssi_arr.data<int32_t>()[src_i]);
-            } else if (rssi_arr.word_size == 8) {
-                result.rssi_dbm[static_cast<size_t>(out_i)] =
-                    static_cast<int8_t>(rssi_arr.data<int64_t>()[src_i]);
-            }
-        }
-    }
-
-    auto load_uint32_series = [&](const char* key, std::vector<uint32_t>& out) {
-        auto it = npz.find(key);
-        if (it == npz.end()) {
-            return;
-        }
-        cnpy::NpyArray& arr = it->second;
-        out.resize(static_cast<size_t>(result.num_packets), 0U);
-        for (int out_i = 0; out_i < result.num_packets; ++out_i) {
-            const int src_i = keep_indices[static_cast<size_t>(out_i)];
-            if (arr.word_size == 1) {
-                out[static_cast<size_t>(out_i)] = static_cast<uint32_t>(arr.data<uint8_t>()[src_i]);
-            } else if (arr.word_size == 2) {
-                out[static_cast<size_t>(out_i)] = static_cast<uint32_t>(arr.data<uint16_t>()[src_i]);
-            } else if (arr.word_size == 4) {
-                out[static_cast<size_t>(out_i)] = arr.data<uint32_t>()[src_i];
-            } else if (arr.word_size == 8) {
-                out[static_cast<size_t>(out_i)] = static_cast<uint32_t>(arr.data<uint64_t>()[src_i]);
-            }
-        }
-    };
-    auto load_uint64_series = [&](const char* key, std::vector<uint64_t>& out) {
-        auto it = npz.find(key);
-        if (it == npz.end()) {
-            return;
-        }
-        cnpy::NpyArray& arr = it->second;
-        out.resize(static_cast<size_t>(result.num_packets), 0U);
-        for (int out_i = 0; out_i < result.num_packets; ++out_i) {
-            const int src_i = keep_indices[static_cast<size_t>(out_i)];
-            if (arr.word_size == 1) {
-                out[static_cast<size_t>(out_i)] = static_cast<uint64_t>(arr.data<uint8_t>()[src_i]);
-            } else if (arr.word_size == 2) {
-                out[static_cast<size_t>(out_i)] = static_cast<uint64_t>(arr.data<uint16_t>()[src_i]);
-            } else if (arr.word_size == 4) {
-                out[static_cast<size_t>(out_i)] = static_cast<uint64_t>(arr.data<uint32_t>()[src_i]);
-            } else if (arr.word_size == 8) {
-                out[static_cast<size_t>(out_i)] = arr.data<uint64_t>()[src_i];
-            }
-        }
-    };
-    load_uint32_series("stream_seq_num", result.stream_seq_num);
-    load_uint64_series("device_ticks_us", result.device_ticks_us);
-    load_uint32_series("wifi_rx_ts_us", result.wifi_rx_ts_us);
-    auto target_pps_it = npz.find("csi_target_pps");
-    if (target_pps_it != npz.end() && target_pps_it->second.num_vals > 0U) {
-        const cnpy::NpyArray& arr = target_pps_it->second;
-        if (arr.word_size == 1U) {
-            result.csi_target_pps = static_cast<uint32_t>(arr.data<uint8_t>()[0]);
-        } else if (arr.word_size == 2U) {
-            result.csi_target_pps = static_cast<uint32_t>(arr.data<uint16_t>()[0]);
-        } else if (arr.word_size == 4U) {
-            result.csi_target_pps = arr.data<uint32_t>()[0];
-        } else if (arr.word_size == 8U) {
-            result.csi_target_pps = static_cast<uint32_t>(arr.data<uint64_t>()[0]);
-        }
-    }
-    
-    for (int out_i = 0; out_i < result.num_packets; ++out_i) {
-        const int src_i = keep_indices[static_cast<size_t>(out_i)];
-        result.packets[static_cast<size_t>(out_i)].resize(static_cast<size_t>(result.packet_size));
-        for (int j = 0; j < result.packet_size; ++j) {
-            result.packets[static_cast<size_t>(out_i)][static_cast<size_t>(j)] =
-                data[src_i * result.packet_size + j];
-        }
-    }
-
-    // Recordings predating the firmware bin rotation stored classic-MAC captures
-    // in Espressif's native "0~31, -32~-1" order. The host loader corrects them on
-    // read, so replay here has to apply the same correction or the two stacks
-    // would evaluate different physical subcarriers from the same file.
-    if (result.packet_size == static_cast<int>(espectre::HT20_CSI_LEN)) {
-        int classic_layout_votes = 0;
-        for (const std::vector<int8_t>& packet : result.packets) {
-            if (espectre::detect_ht20_bin_layout(packet.data(), espectre::HT20_CSI_LEN) ==
-                espectre::Ht20BinLayout::CLASSIC) {
-                classic_layout_votes++;
-            }
-        }
-        if (classic_layout_votes * 2 > result.num_packets) {
-            std::vector<int8_t> rotated(espectre::HT20_CSI_LEN);
-            for (std::vector<int8_t>& packet : result.packets) {
-                espectre::rotate_ht20_classic_to_centered(packet.data(), rotated.data());
-                packet = rotated;
-            }
-        }
-    }
-
-    return result;
-}
 
 /**
  * Build array of packet pointers for compatibility with existing tests
@@ -525,13 +287,34 @@ inline CsiData slice_packets(const CsiData& source, int start_idx, int end_idx) 
     return result;
 }
 
-// ArduinoJson stores object slots as well as strings. Scale the host-side
-// allocation with the catalog, including metadata for excluded recordings.
-inline size_t dataset_info_capacity(std::ifstream& in) {
-    in.seekg(0, std::ios::end);
+inline bool load_recording_catalog(DynamicJsonDocument& doc) {
+    constexpr const char* path = "../../data/recordings.json";
+    std::ifstream in(path, std::ios::ate);
+    if (!in.is_open()) {
+        std::fprintf(stderr, "[CSI Test Data] Cannot open %s. Run python -m tools.lib.motion_dataset "
+                            "from the repository root.\n", path);
+        return false;
+    }
+
+    // Even an empty collector catalog needs space for ArduinoJson's object slots.
     const std::streamoff bytes = in.tellg();
     in.seekg(0);
-    return bytes > 0 ? 2U * static_cast<size_t>(bytes) : 0U;
+    doc = DynamicJsonDocument(bytes > 512 ? 2U * static_cast<size_t>(bytes) : 1024U);
+    const auto error = deserializeJson(doc, in);
+    if (error) {
+        std::fprintf(stderr, "[CSI Test Data] Failed parsing %s: %s\n", path, error.c_str());
+        return false;
+    }
+    const JsonObjectConst files = doc["files"].as<JsonObjectConst>();
+    for (const char* label : {"empty", "static_presence", "motion"}) {
+        for (JsonObjectConst entry : files[label].as<JsonArrayConst>()) {
+            if (is_admitted_dataset_role(entry["dataset_role"] | "exclude")) return true;
+        }
+    }
+    std::fprintf(stderr, "[CSI Test Data] No train, selection, or holdout recordings in %s. "
+                         "Move the local catalog and captures aside, then run "
+                         "python -m tools.lib.motion_dataset from the repository root.\n", path);
+    return false;
 }
 
 inline bool load_real_low_rssi_cache() {
@@ -539,19 +322,8 @@ inline bool load_real_low_rssi_cache() {
         return true;
     }
 
-    const std::string dataset_info_path = "../../data/dataset_info.json";
-    std::ifstream in(dataset_info_path);
-    if (!in.is_open()) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Cannot open %s\n", dataset_info_path.c_str());
-        return false;
-    }
-
-    DynamicJsonDocument doc(dataset_info_capacity(in));
-    auto err = deserializeJson(doc, in);
-    if (err) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());
-        return false;
-    }
+    DynamicJsonDocument doc(0);
+    if (!load_recording_catalog(doc)) return false;
 
     struct PairFile {
         std::string filename;
@@ -670,19 +442,8 @@ inline bool load_tuning_cache() {
         return true;
     }
 
-    const std::string dataset_info_path = "../../data/dataset_info.json";
-    std::ifstream in(dataset_info_path);
-    if (!in.is_open()) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Cannot open %s\n", dataset_info_path.c_str());
-        return false;
-    }
-
-    DynamicJsonDocument doc(dataset_info_capacity(in));
-    auto err = deserializeJson(doc, in);
-    if (err) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());
-        return false;
-    }
+    DynamicJsonDocument doc(0);
+    if (!load_recording_catalog(doc)) return false;
 
     struct PairFile {
         std::string filename;
@@ -770,7 +531,7 @@ inline bool load_tuning_cache() {
     g_pair_selections.clear();
     g_current_pair_index = -1;
 
-    // Load every explicit static-presence/motion pair from dataset_info.json.
+    // Load every explicit static-presence/motion pair from the recording catalog.
     for (ChipType chip : get_supported_chips()) {
         const int idx = chip_index(chip);
         if (idx < 0) {
@@ -850,19 +611,8 @@ inline bool load_long_recording_cache() {
         return true;
     }
 
-    const std::string dataset_info_path = "../../data/dataset_info.json";
-    std::ifstream in(dataset_info_path);
-    if (!in.is_open()) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Cannot open %s\n", dataset_info_path.c_str());
-        return false;
-    }
-
-    DynamicJsonDocument doc(dataset_info_capacity(in));
-    auto err = deserializeJson(doc, in);
-    if (err) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());
-        return false;
-    }
+    DynamicJsonDocument doc(0);
+    if (!load_recording_catalog(doc)) return false;
 
     for (auto& selected : g_long_selected_by_chip) {
         selected = LongRecordingSelection{};
@@ -1012,19 +762,8 @@ inline bool load_empty_room_cache() {
         return true;
     }
 
-    const std::string dataset_info_path = "../../data/dataset_info.json";
-    std::ifstream in(dataset_info_path);
-    if (!in.is_open()) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Cannot open %s\n", dataset_info_path.c_str());
-        return false;
-    }
-
-    DynamicJsonDocument doc(dataset_info_capacity(in));
-    auto err = deserializeJson(doc, in);
-    if (err) {
-        std::fprintf(stderr, "[CSI Test Data] ERROR: Failed parsing dataset_info.json: %s\n", err.c_str());
-        return false;
-    }
+    DynamicJsonDocument doc(0);
+    if (!load_recording_catalog(doc)) return false;
 
     g_empty_room_selections.clear();
 
@@ -1116,14 +855,14 @@ inline bool switch_empty_room_dataset(int empty_index) {
         printf("\n[CSI Test Data] Loading %s empty room #%d (%s)...\n",
                chip_name(selected->chip), empty_index, selected->environment.c_str());
         printf("[CSI Test Data] Empty: %s\n", selected->path.c_str());
-        g_empty_data = load_npz(selected->path);
+        g_empty_data = load_parquet(selected->path);
         g_empty_ptrs = get_packet_pointers(g_empty_data);
         printf("[CSI Test Data] Loaded %d empty-room packets (%d bytes each)\n",
                g_empty_data.num_packets, g_empty_data.packet_size);
         g_current_empty_index = empty_index;
         return true;
     } catch (const std::exception& e) {
-        printf("[CSI Test Data] ERROR: Failed to load NPZ file: %s\n", e.what());
+        printf("[CSI Test Data] ERROR: Failed to load Parquet file: %s\n", e.what());
         return false;
     }
 }
@@ -1215,7 +954,7 @@ inline const LongRecordingSelection* long_recording_selection(int recording_inde
 }
 
 /**
- * Load CSI test data from NPZ files for a specific chip.
+ * Load CSI test data from Parquet files for a specific chip.
  * Static-presence data is loaded from packet 0 so threshold calibration matches
  * live startup behavior.
  * @param chip Chip type (C3, C6, ESP32, or S3)
@@ -1237,13 +976,13 @@ inline bool load(ChipType chip = ChipType::C6) {
     try {
         printf("\n[CSI Test Data] Loading %s 64 SC dataset (HT20)...\n", chip_name(chip));
         printf("[CSI Test Data] Static presence: %s\n", static_presence_file);
-        g_static_presence_data = load_npz(static_presence_file);
+        g_static_presence_data = load_parquet(static_presence_file);
         g_static_presence_ptrs = get_packet_pointers(g_static_presence_data);
         printf("[CSI Test Data] Loaded %d static-presence packets (%d bytes each, from packet 0)\n",
                g_static_presence_data.num_packets, g_static_presence_data.packet_size);
         
         printf("[CSI Test Data] Motion: %s\n", motion_file);
-        g_motion_data = load_npz(motion_file);
+        g_motion_data = load_parquet(motion_file);
         g_motion_ptrs = get_packet_pointers(g_motion_data);
         printf("[CSI Test Data] Loaded %d motion packets (%d bytes each)\n", 
                g_motion_data.num_packets, g_motion_data.packet_size);
@@ -1256,7 +995,7 @@ inline bool load(ChipType chip = ChipType::C6) {
         return true;
         
     } catch (const std::exception& e) {
-        printf("[CSI Test Data] ERROR: Failed to load NPZ files: %s\n", e.what());
+        printf("[CSI Test Data] ERROR: Failed to load Parquet files: %s\n", e.what());
         return false;
     }
 }
@@ -1278,13 +1017,13 @@ inline bool load_pair(int pair_index) {
         printf("\n[CSI Test Data] Loading %s 64 SC pair #%d (%s)...\n",
                chip_name(selected.chip), pair_index, selected.environment.c_str());
         printf("[CSI Test Data] Static presence: %s\n", selected.static_presence_path.c_str());
-        g_static_presence_data = load_npz(selected.static_presence_path);
+        g_static_presence_data = load_parquet(selected.static_presence_path);
         g_static_presence_ptrs = get_packet_pointers(g_static_presence_data);
         printf("[CSI Test Data] Loaded %d static-presence packets (%d bytes each, from packet 0)\n",
                g_static_presence_data.num_packets, g_static_presence_data.packet_size);
 
         printf("[CSI Test Data] Motion: %s\n", selected.motion_path.c_str());
-        g_motion_data = load_npz(selected.motion_path);
+        g_motion_data = load_parquet(selected.motion_path);
         g_motion_ptrs = get_packet_pointers(g_motion_data);
         printf("[CSI Test Data] Loaded %d motion packets (%d bytes each)\n",
                g_motion_data.num_packets, g_motion_data.packet_size);
@@ -1297,7 +1036,7 @@ inline bool load_pair(int pair_index) {
         return true;
 
     } catch (const std::exception& e) {
-        printf("[CSI Test Data] ERROR: Failed to load NPZ files: %s\n", e.what());
+        printf("[CSI Test Data] ERROR: Failed to load Parquet files: %s\n", e.what());
         return false;
     }
 }
@@ -1315,7 +1054,7 @@ inline bool load_long_recording(ChipType chip = ChipType::C6) {
     try {
         printf("\n[CSI Test Data] Loading %s long recording dataset...\n", chip_name(chip));
         printf("[CSI Test Data] Test: %s\n", long_recording_file);
-        CsiData full_data = load_npz(long_recording_file);
+        CsiData full_data = load_parquet(long_recording_file);
         if (motion_start_packet >= full_data.num_packets) {
             std::fprintf(stderr,
                          "[CSI Test Data] ERROR: Invalid motion_start_packet=%d for %s (%d packets)\n",
@@ -1341,7 +1080,7 @@ inline bool load_long_recording(ChipType chip = ChipType::C6) {
         return true;
 
     } catch (const std::exception& e) {
-        printf("[CSI Test Data] ERROR: Failed to load long NPZ file: %s\n", e.what());
+        printf("[CSI Test Data] ERROR: Failed to load long Parquet file: %s\n", e.what());
         return false;
     }
 }
@@ -1358,7 +1097,7 @@ inline bool load_long_recording_by_index(int recording_index) {
     try {
         printf("\n[CSI Test Data] Loading %s long recording #%d...\n", chip_name(chip), recording_index);
         printf("[CSI Test Data] Test: %s\n", selected->path.c_str());
-        CsiData full_data = load_npz(selected->path);
+        CsiData full_data = load_parquet(selected->path);
         if (selected->motion_start_packet > full_data.num_packets) {
             std::fprintf(stderr,
                          "[CSI Test Data] ERROR: Invalid motion_start_packet=%d for %s (%d packets)\n",
@@ -1384,7 +1123,7 @@ inline bool load_long_recording_by_index(int recording_index) {
         return true;
 
     } catch (const std::exception& e) {
-        printf("[CSI Test Data] ERROR: Failed to load long NPZ file: %s\n", e.what());
+        printf("[CSI Test Data] ERROR: Failed to load long Parquet file: %s\n", e.what());
         return false;
     }
 }
@@ -1414,13 +1153,13 @@ inline bool load_low_rssi_pair(int pair_index) {
         printf("\n[CSI Test Data] Loading %s low-RSSI pair #%d (%s)...\n",
                chip_name(selected->chip), pair_index, selected->environment.c_str());
         printf("[CSI Test Data] Static presence: %s\n", selected->static_presence_path.c_str());
-        g_static_presence_data = load_npz(selected->static_presence_path);
+        g_static_presence_data = load_parquet(selected->static_presence_path);
         g_static_presence_ptrs = get_packet_pointers(g_static_presence_data);
         printf("[CSI Test Data] Loaded %d static-presence packets (%d bytes each, from packet 0)\n",
                g_static_presence_data.num_packets, g_static_presence_data.packet_size);
 
         printf("[CSI Test Data] Motion: %s\n", selected->motion_path.c_str());
-        g_motion_data = load_npz(selected->motion_path);
+        g_motion_data = load_parquet(selected->motion_path);
         g_motion_ptrs = get_packet_pointers(g_motion_data);
         printf("[CSI Test Data] Loaded %d motion packets (%d bytes each)\n",
                g_motion_data.num_packets, g_motion_data.packet_size);
@@ -1434,7 +1173,7 @@ inline bool load_low_rssi_pair(int pair_index) {
         return true;
 
     } catch (const std::exception& e) {
-        printf("[CSI Test Data] ERROR: Failed to load NPZ files: %s\n", e.what());
+        printf("[CSI Test Data] ERROR: Failed to load Parquet files: %s\n", e.what());
         return false;
     }
 }

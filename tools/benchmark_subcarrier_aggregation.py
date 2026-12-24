@@ -64,7 +64,7 @@ from tools.fit_lightweight_detector import (  # noqa: E402
     iter_training_pairs,
     logits,
 )
-from tools.lib.csi_io import load_npz_as_packets, load_npz_csi_data  # noqa: E402
+from tools.lib.csi_io import load_parquet_as_packets, load_parquet_csi_data  # noqa: E402
 from tools.lib.dataset_metadata import (  # noqa: E402
     derive_detector_timing,
     load_dataset_info,
@@ -221,7 +221,7 @@ def run_channel(args: argparse.Namespace) -> Dict[str, Any]:
 
     for label, entries in (("quiet", quiet_entries), ("motion", motion_entries)):
         for index, (folder, entry) in enumerate(entries, 1):
-            csi = load_npz_csi_data(resolve_entry_path(folder, entry))
+            csi = load_parquet_csi_data(resolve_entry_path(folder, entry))
             if csi.shape[1] != 128 or csi.shape[0] < 400:
                 continue
             amplitude = live_amplitudes(csi)
@@ -402,8 +402,8 @@ def run_features(args: argparse.Namespace) -> Dict[str, Any]:
         rows = []
         with aggregated_amplitudes(configured, args.coherent):
             for index, pair in enumerate(pairs, 1):
-                quiet = ml_feature_rows(load_npz_as_packets(pair["static_path"]), band)
-                motion = ml_feature_rows(load_npz_as_packets(pair["motion_path"]), band)
+                quiet = ml_feature_rows(load_parquet_as_packets(pair["static_path"]), band)
+                motion = ml_feature_rows(load_parquet_as_packets(pair["motion_path"]), band)
                 if len(quiet) == 0 or len(motion) == 0:
                     continue
                 rows.append(
@@ -559,8 +559,8 @@ def run_candidates(args: argparse.Namespace) -> Dict[str, Any]:
         rows = []
         with aggregated_amplitudes(configured, args.coherent):
             for index, pair in enumerate(pairs, 1):
-                quiet = candidate_rows(load_npz_as_packets(pair["static_path"]), band)
-                motion = candidate_rows(load_npz_as_packets(pair["motion_path"]), band)
+                quiet = candidate_rows(load_parquet_as_packets(pair["static_path"]), band)
+                motion = candidate_rows(load_parquet_as_packets(pair["motion_path"]), band)
                 if len(quiet) == 0 or len(motion) == 0:
                     continue
                 rows.append(

@@ -28,7 +28,7 @@ if str(REPO_ROOT) not in sys.path:
 from tools.lib.bootstrap import setup_paths  # noqa: F401
 
 from tools.lib.csi_analysis import calculate_spatial_turbulence
-from tools.lib.csi_io import load_npz_as_packets, load_static_presence_and_motion
+from tools.lib.csi_io import load_parquet_as_packets, load_static_presence_and_motion
 from tools.lib.dataset_metadata import (
     load_dataset_info,
     resolve_entry_path,
@@ -148,7 +148,7 @@ def compute_packet_stats(packets):
 
 def analyze_all_pairs_from_dataset_info() -> list:
     """
-    Analyze all explicit static-presence/motion pairs from dataset_info.json.
+    Analyze all explicit static-presence/motion pairs from the dataset catalog.
 
     Returns:
         list: table rows sorted by chip asc and ratio desc
@@ -174,8 +174,8 @@ def analyze_all_pairs_from_dataset_info() -> list:
         if not static_presence_path.exists() or not motion_path.exists():
             continue
 
-        static_presence_packets = load_npz_as_packets(static_presence_path)
-        motion_packets = load_npz_as_packets(motion_path)
+        static_presence_packets = load_parquet_as_packets(static_presence_path)
+        motion_packets = load_parquet_as_packets(motion_path)
         static_presence_stats = compute_packet_stats(static_presence_packets)
         motion_stats = compute_packet_stats(motion_packets)
         if static_presence_stats is None or motion_stats is None:
@@ -214,7 +214,7 @@ def analyze_all_pairs_from_dataset_info() -> list:
 def print_pairs_table(rows: list):
     """Print compact table for all historical pairs."""
     print(f"\n{'='*70}")
-    print("  HISTORICAL PAIRS TABLE (dataset_info.json)")
+    print("  HISTORICAL PAIRS TABLE")
     print(f"{'='*70}")
     print(
         f"\n{'Chip':<6} {'Static Var':>12} {'Motion Var':>12} "
@@ -365,7 +365,7 @@ def main():
     parser.add_argument(
         '--interactive',
         action='store_true',
-        help='Choose the dataset interactively from dataset_info.json'
+        help='Choose the dataset interactively from the dataset catalog'
     )
     args = parser.parse_args()
     
@@ -383,7 +383,7 @@ def main():
     # Default mode: export historical table from dataset_info pairs
     rows = analyze_all_pairs_from_dataset_info()
     if not rows:
-        print("\nError: No valid static-presence/motion pairs found in dataset_info.json")
+        print("\nError: No valid static-presence/motion pairs found in the dataset catalog")
         return
     print_pairs_table(rows)
 

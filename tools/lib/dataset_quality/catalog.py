@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""dataset_info.json loading, derived metadata, and validation."""
+"""Catalog loading, derived metadata, and validation."""
+
+import re
 
 from . import core
-import re
-from zipfile import BadZipFile
-
-import numpy as np
-
+from tools.lib.parquet_io import read_parquet_arrays, read_parquet_scalars
 from tools.lib import dataset_metadata
 from tools.lib.dataset_metadata import (
     DATASET_ROLES,
@@ -125,12 +123,12 @@ def _extract_motion_start_from_description(description):
 
 
 def load_dataset_info():
-    """Load dataset_info.json."""
+    """Load the selected dataset catalog."""
     return dataset_metadata.load_dataset_info(core.DATASET_INFO)
 
 
 def save_dataset_info(info):
-    """Write dataset_info.json with stable formatting."""
+    """Write the selected dataset catalog with stable formatting."""
     dataset_metadata.save_dataset_info(info, core.DATASET_INFO)
 
 
@@ -200,10 +198,10 @@ def validate_metadata_completeness(dataset_info, chip_filter=None):
                     # Check only the label. Mixed captures can use PHY formats
                     # outside the HT20 sensing contract used for detector replay.
                     try:
-                        with np.load(primary_path, allow_pickle=False) as data:
-                            if str(_read_scalar_metadata(data, "label")).lower() != label:
-                                entry_errors.append("embedded label must match the mixed catalog label")
-                    except (OSError, ValueError, EOFError, BadZipFile) as exc:
+                        data = read_parquet_scalars(primary_path)
+                        if str(_read_scalar_metadata(data, "label")).lower() != label:
+                            entry_errors.append("embedded label must match the mixed catalog label")
+                    except (OSError, ValueError, EOFError) as exc:
                         entry_errors.append(f"cannot read embedded label: {exc}")
 
             pair_field = REQUIRED_PAIR_FIELD_BY_LABEL.get(label)
@@ -295,7 +293,7 @@ def validate_metadata_completeness(dataset_info, chip_filter=None):
         if not label_dir.exists():
             continue
         disk_paths = {
-            path.resolve() for path in label_dir.glob('*.npz')
+            path.resolve() for path in label_dir.glob('*.parquet')
             if _entry_matches_chip({'filename': path.name}, chip_filter)
         }
         for orphan_path in sorted(
@@ -305,7 +303,7 @@ def validate_metadata_completeness(dataset_info, chip_filter=None):
             results.append(ValidationResult(
                 f"metadata_orphan/{label}/{orphan_path.name}",
                 "FAIL",
-                "Capture exists on disk but is absent from dataset_info.json",
+                f"Capture exists on disk but is absent from {core.DATASET_INFO.name}",
             ))
 
     return results
@@ -334,39 +332,39 @@ def _estimate_average_packet_rate_from_capture(label, entry):
             entry.get("duration_ms"),
         )
     try:
-        with np.load(path, allow_pickle=False) as data:
-            csi_data = data.get("csi_data")
-            if csi_data is None:
-                return dataset_metadata.estimate_average_packet_rate(
-                    entry.get("num_packets"),
-                    entry.get("duration_ms"),
-                )
-            num_packets = int(csi_data.shape[0])
-            if num_packets < 2:
-                return dataset_metadata.estimate_average_packet_rate(
-                    entry.get("num_packets"),
-                    entry.get("duration_ms"),
-                )
+        data = read_parquet_arrays(path)
+        csi_data = data.get("csi_data")
+        if csi_data is None:
+            return dataset_metadata.estimate_average_packet_rate(
+                entry.get("num_packets"),
+                entry.get("duration_ms"),
+            )
+        num_packets = int(csi_data.shape[0])
+        if num_packets < 2:
+            return dataset_metadata.estimate_average_packet_rate(
+                entry.get("num_packets"),
+                entry.get("duration_ms"),
+            )
 
-            stream_seq_num = data.get("stream_seq_num")
-            device_ticks_us = data.get("device_ticks_us")
-            wifi_rx_ts_us = data.get("wifi_rx_ts_us")
-            packet_views = []
-            for index in range(num_packets):
-                packet_view = {}
-                if stream_seq_num is not None and index < len(stream_seq_num):
-                    seq_num = int(stream_seq_num[index])
-                    packet_view["seq_num"] = seq_num
-                    packet_view["stream_seq_num"] = seq_num
-                if device_ticks_us is not None and index < len(device_ticks_us):
-                    packet_view["device_ticks_us"] = int(device_ticks_us[index])
-                if wifi_rx_ts_us is not None and index < len(wifi_rx_ts_us):
-                    packet_view["wifi_rx_ts_us"] = int(wifi_rx_ts_us[index])
-                packet_views.append(packet_view)
+        stream_seq_num = data.get("stream_seq_num")
+        device_ticks_us = data.get("device_ticks_us")
+        wifi_rx_ts_us = data.get("wifi_rx_ts_us")
+        packet_views = []
+        for index in range(num_packets):
+            packet_view = {}
+            if stream_seq_num is not None and index < len(stream_seq_num):
+                seq_num = int(stream_seq_num[index])
+                packet_view["seq_num"] = seq_num
+                packet_view["stream_seq_num"] = seq_num
+            if device_ticks_us is not None and index < len(device_ticks_us):
+                packet_view["device_ticks_us"] = int(device_ticks_us[index])
+            if wifi_rx_ts_us is not None and index < len(wifi_rx_ts_us):
+                packet_view["wifi_rx_ts_us"] = int(wifi_rx_ts_us[index])
+            packet_views.append(packet_view)
 
-            interval_us = dataset_metadata.measure_packet_interval_us(packet_views)
-            if interval_us > 0:
-                return 1_000_000.0 / float(interval_us)
+        interval_us = dataset_metadata.measure_packet_interval_us(packet_views)
+        if interval_us > 0:
+            return 1_000_000.0 / float(interval_us)
     except (OSError, KeyError, ValueError, TypeError, IndexError):
         pass
     return dataset_metadata.estimate_average_packet_rate(

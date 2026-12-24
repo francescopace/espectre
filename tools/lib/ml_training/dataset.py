@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from tools.lib.dataset_metadata import (
     MIXED_LABEL,
+    dataset_info_path,
     dataset_role,
     excluded_vht20_capture,
     measure_packet_interval_us,  # noqa: F401 - re-exported for training callers
@@ -25,11 +26,12 @@ from tools.lib.repo_paths import (
     tools_lib_dir,
     python_src_dir,
 )
-from tools.lib import npz_cache
+from tools.lib import parquet_cache
+from tools.lib.parquet_io import read_parquet_scalars
 from tools.lib.timing_quality import summarize_capture_timing
 from datetime import datetime
 from time import perf_counter
-from tools.lib.csi_io import load_npz_packet_view
+from tools.lib.csi_io import load_parquet_packet_view
 from tools.lib.dataset_metadata import DATA_DIR
 from config import (
     DEFAULT_SUBCARRIERS,
@@ -105,8 +107,8 @@ TIMING_QUALITY_POLICIES = (
 
 
 def load_dataset_info():
-    """Load dataset_info.json with label mappings."""
-    info_path = DATA_DIR / 'dataset_info.json'
+    """Load the dataset catalog with label mappings."""
+    info_path = dataset_info_path(DATA_DIR)
     if info_path.exists():
         with open(info_path, 'r') as f:
             return json.load(f)
@@ -286,7 +288,7 @@ def _build_file_context(label, file_info, dataset_info=None):
 
 
 def _fallback_file_context(filename, label, packet):
-    """Create grouping metadata for files missing from dataset_info.json."""
+    """Create grouping metadata for files missing from the dataset catalog."""
     fallback = {
         'filename': filename,
         'chip': packet.get('chip', 'unknown'),
@@ -302,11 +304,11 @@ def is_motion_label(label_name, dataset_info):
     """
     Determine if a label represents motion or idle.
 
-    Uses dataset_info.json labels when available (name-based schema).
+    Uses catalog labels when available (name-based schema).
 
     Args:
-        label_name: Label name from npz file
-        dataset_info: Loaded dataset_info.json
+        label_name: Label name from a Parquet file
+        dataset_info: Loaded catalog
 
     Returns:
         bool: True if motion, False if idle
@@ -318,7 +320,7 @@ def is_motion_label(label_name, dataset_info):
     return label_name == 'motion'
 
 
-def _npz_provenance_fields(label, file_info):
+def _parquet_provenance_fields(label, file_info):
     """Read scalar lineage metadata missing from older dataset-info entries."""
     fields = {}
     filename = str(file_info.get('filename', ''))
@@ -328,13 +330,13 @@ def _npz_provenance_fields(label, file_info):
     if not path.exists():
         return fields
     try:
-        with np.load(path, allow_pickle=False) as data:
-            for key in ('source_dataset', 'generation_group', 'generation_mode', 'synthetic'):
-                if key not in data.files:
-                    continue
-                value = np.asarray(data[key])
-                if value.ndim == 0:
-                    fields[key] = value.item()
+        data = read_parquet_scalars(path)
+        for key in ('source_dataset', 'generation_group', 'generation_mode', 'synthetic'):
+            if key not in data:
+                continue
+            value = np.asarray(data[key])
+            if value.ndim == 0:
+                fields[key] = value.item()
     except (OSError, ValueError):
         return fields
     return fields
@@ -342,13 +344,13 @@ def _npz_provenance_fields(label, file_info):
 
 def get_file_metadata(dataset_info):
     """
-    Get metadata for all files in dataset_info.json.
+    Get metadata for all files in the dataset catalog.
 
     Returns a dict mapping filename to metadata including normalization flags and
     grouping context used by training/evaluation.
 
     Args:
-        dataset_info: Loaded dataset_info.json
+        dataset_info: Loaded catalog
 
     Returns:
         dict: {filename: {...}}
@@ -361,7 +363,7 @@ def get_file_metadata(dataset_info):
             filename = file_info.get('filename', '')
             if filename:
                 enriched = dict(file_info)
-                for key, value in _npz_provenance_fields(label, enriched).items():
+                for key, value in _parquet_provenance_fields(label, enriched).items():
                     enriched.setdefault(key, value)
                 entries_by_filename[str(filename)] = (str(label), enriched)
 
@@ -398,34 +400,35 @@ def _training_source_metadata_parameters():
             _build_training_source_metadata,
         ),
         'sources': {
-            'csi_io': npz_cache.source_manifest(tools_lib_dir() / 'csi_io.py'),
-            'dataset_metadata': npz_cache.source_manifest(
+            'csi_io': parquet_cache.source_manifest(tools_lib_dir() / 'csi_io.py'),
+            'parquet_io': parquet_cache.source_manifest(tools_lib_dir() / 'parquet_io.py'),
+            'dataset_metadata': parquet_cache.source_manifest(
                 tools_lib_dir() / 'dataset_metadata.py'
             ),
-            'timing_quality': npz_cache.source_manifest(
+            'timing_quality': parquet_cache.source_manifest(
                 tools_lib_dir() / 'timing_quality.py'
             ),
-            'python_config': npz_cache.source_manifest(
+            'python_config': parquet_cache.source_manifest(
                 python_src_dir() / 'config.py'
             ),
-            'python_runtime_policy': npz_cache.source_manifest(
+            'python_runtime_policy': parquet_cache.source_manifest(
                 tools_lib_dir() / 'runtime_policy.py'
             ),
         },
     }
 
 
-def _build_training_source_metadata(npz_file):
+def _build_training_source_metadata(parquet_file):
     """Materialize only the admission metadata reused across training runs."""
-    packets = load_npz_packet_view(npz_file)
+    packets = load_parquet_packet_view(parquet_file)
     if not packets:
         raise RuntimeError(
-            f"{Path(npz_file).name} has no HT20/HT-LTF/64-SC sensing packets "
+            f"{Path(parquet_file).name} has no HT20/HT-LTF/64-SC sensing packets "
             "after format filtering"
         )
     first_packet = packets[0]
     return {
-        'label': str(first_packet.get('label', Path(npz_file).parent.name)),
+        'label': str(first_packet.get('label', Path(parquet_file).parent.name)),
         'chip': str(first_packet.get('chip', 'unknown')).upper(),
         'packet_count': len(packets),
         'has_sync_metadata': any(
@@ -445,35 +448,35 @@ def _build_training_source_metadata(npz_file):
     }
 
 
-def _load_or_compute_training_source_metadata(npz_file):
+def _load_or_compute_training_source_metadata(parquet_file):
     """Load cached source admission metadata without retaining packet rows."""
     parameters = _training_source_metadata_parameters()
-    cached = npz_cache.load_ml_training_source_metadata_artifact(
-        npz_file,
+    cached = parquet_cache.load_ml_training_source_metadata_artifact(
+        parquet_file,
         parameters=parameters,
     )
     if cached is not None:
         return cached
-    with npz_cache.artifact_build_lock(
-        npz_file,
+    with parquet_cache.artifact_build_lock(
+        parquet_file,
         artifact_name='ml_training_source_metadata',
-        artifact_version=npz_cache.ML_TRAINING_SOURCE_METADATA_ARTIFACT_VERSION,
+        artifact_version=parquet_cache.ML_TRAINING_SOURCE_METADATA_ARTIFACT_VERSION,
         parameters=parameters,
     ):
-        cached = npz_cache.load_ml_training_source_metadata_artifact(
-            npz_file,
+        cached = parquet_cache.load_ml_training_source_metadata_artifact(
+            parquet_file,
             parameters=parameters,
         )
         if cached is not None:
             return cached
-        metadata = _build_training_source_metadata(npz_file)
-        npz_cache.save_ml_training_source_metadata_artifact(
-            npz_file,
+        metadata = _build_training_source_metadata(parquet_file)
+        parquet_cache.save_ml_training_source_metadata_artifact(
+            parquet_file,
             parameters=parameters,
             metadata=metadata,
         )
-        persisted = npz_cache.load_ml_training_source_metadata_artifact(
-            npz_file,
+        persisted = parquet_cache.load_ml_training_source_metadata_artifact(
+            parquet_file,
             parameters=parameters,
         )
         return persisted if persisted is not None else metadata
@@ -521,7 +524,7 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
     dataset_info = load_dataset_info()
     file_metadata = get_file_metadata(dataset_info)
     # Scan raw dataset subdirectories only. Generated artifacts such as
-    # data/auto_generated/*.npz are not packet captures and should not be
+    # data/auto_generated/*.parquet are not packet captures and should not be
     # parsed as CSI inputs.
     excluded_dirs = {'.', GENERATED_DATA_DIR.name}
     for subdir in sorted(DATA_DIR.iterdir()):
@@ -533,16 +536,16 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
             stats['excluded_labels'].add(MIXED_LABEL)
             continue
 
-        # Load all npz files in this directory
-        for npz_file in sorted(subdir.glob('*.npz')):
+        # Load all Parquet files in this directory
+        for parquet_file in sorted(subdir.glob('*.parquet')):
             try:
-                meta = file_metadata.get(npz_file.name)
+                meta = file_metadata.get(parquet_file.name)
                 if meta and meta.get("excluded_vht20"):
                     # Even diagnostics that include excluded files need HT20 rows.
                     stats['excluded_dataset_roles'].add('exclude')
                     continue
                 source_metadata = _load_or_compute_training_source_metadata(
-                    npz_file
+                    parquet_file
                 )
 
                 # Get label from the shared packet view metadata.
@@ -561,13 +564,13 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
 
                 if meta is None:
                     meta = _fallback_file_context(
-                        npz_file.name,
+                        parquet_file.name,
                         label_lc,
                         source_metadata.get('fallback_context', {}),
                     )
 
                 if label_lc == 'empty' and bool(meta.get('long_recording', False)):
-                    stats['excluded_long_recordings'].add(npz_file.name)
+                    stats['excluded_long_recordings'].add(parquet_file.name)
                     continue
 
                 role = dataset_role(meta)
@@ -584,16 +587,16 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
                     source_metadata.get('has_sync_metadata', False)
                 )
                 if require_sync_metadata and not has_sync_metadata:
-                    stats['excluded_missing_sync_metadata'].add(npz_file.name)
+                    stats['excluded_missing_sync_metadata'].add(parquet_file.name)
                     continue
                 if has_sync_metadata:
-                    stats['sync_metadata_files'].add(npz_file.name)
+                    stats['sync_metadata_files'].add(parquet_file.name)
 
                 timing_summary = source_metadata['timing_summary']
                 timing_status = str(timing_summary['quality_status'])
                 timing_bucket = str(timing_summary['quality_bucket'])
                 if timing_policy_excludes_status(timing_status, timing_quality_policy):
-                    stats['excluded_timing_quality'].add(npz_file.name)
+                    stats['excluded_timing_quality'].add(parquet_file.name)
                     continue
                 stats['timing_quality_counts'][timing_bucket] += 1
 
@@ -605,17 +608,17 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
                 stats['total'] += packet_count
                 stats['chips'].add(chip)
 
-                stats['session_groups'].add(meta.get('session_group', f"file:{npz_file.name}"))
-                stats['lineage_groups'].add(meta.get('lineage_group', f"file:{npz_file.name}"))
+                stats['session_groups'].add(meta.get('session_group', f"file:{parquet_file.name}"))
+                stats['lineage_groups'].add(meta.get('lineage_group', f"file:{parquet_file.name}"))
                 if environment_group != 'unknown-environment':
                     stats['environment_groups'].add(environment_group)
 
                 is_motion = is_motion_label(label, dataset_info)
-                stats['files'].append(npz_file.name)
+                stats['files'].append(parquet_file.name)
                 records.append({
-                    'path': npz_file,
+                    'path': parquet_file,
                     'packets_loader': (
-                        lambda current_path=npz_file: load_npz_packet_view(
+                        lambda current_path=parquet_file: load_parquet_packet_view(
                             current_path
                         )
                     ),
@@ -625,8 +628,8 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
                     'collected_at': meta.get('collected_at', ''),
                     'day_group': meta.get('day_group', 'unknown-day'),
                     'pair_id': meta.get('pair_id', ''),
-                    'session_group': meta.get('session_group', f"file:{npz_file.name}"),
-                    'lineage_group': meta.get('lineage_group', meta.get('session_group', f"file:{npz_file.name}")),
+                    'session_group': meta.get('session_group', f"file:{parquet_file.name}"),
+                    'lineage_group': meta.get('lineage_group', meta.get('session_group', f"file:{parquet_file.name}")),
                     'dataset_role': role,
                     'synthetic': bool(meta.get('synthetic', False)),
                     'long_recording': bool(meta.get('long_recording', False)),
@@ -646,7 +649,7 @@ def _load_training_file_records(environment_filter=None, excluded_chips=None,
                 # a silently skipped file would hide a contaminated dataset.
                 raise
             except Exception as e:
-                print(f"  Warning: Could not load {npz_file.name}: {e}")
+                print(f"  Warning: Could not load {parquet_file.name}: {e}")
 
     stats['chips'] = sorted(stats['chips'])
     stats['excluded_labels'] = sorted(stats['excluded_labels'])

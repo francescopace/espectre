@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tools.lib.atomic_io import atomic_save_parquet
 from tools.lib.ml_training import (
     dataset,
     feature_cache,
@@ -220,7 +221,7 @@ def test_stream_dense_emits_every_packet_after_warmup_on_clean_stream():
 def test_load_training_matrix_preserves_timing_context_and_weights(monkeypatch):
     records = [
         {
-            "path": Path("clean.npz"),
+            "path": Path("clean.parquet"),
             "packets": (),
             "label_name": "empty",
             "is_motion": False,
@@ -240,7 +241,7 @@ def test_load_training_matrix_preserves_timing_context_and_weights(monkeypatch):
             "timing_weight": 1.0,
         },
         {
-            "path": Path("warn.npz"),
+            "path": Path("warn.parquet"),
             "packets": (),
             "label_name": "motion",
             "is_motion": True,
@@ -264,7 +265,7 @@ def test_load_training_matrix_preserves_timing_context_and_weights(monkeypatch):
         "chips": ["C6"],
         "labels": {"empty": 1, "motion": 1},
         "total": 2,
-        "files": ["clean.npz", "warn.npz"],
+        "files": ["clean.parquet", "warn.parquet"],
         "excluded_labels": [],
         "excluded_chips": [],
         "excluded_environments": [],
@@ -326,17 +327,16 @@ def test_load_training_matrix_preserves_timing_context_and_weights(monkeypatch):
 
 
 def test_load_or_compute_ml_replay_rows_reuses_full_runtime_cache(monkeypatch, tmp_path):
-    source_path = tmp_path / "capture.npz"
+    source_path = tmp_path / "capture.parquet"
     packets = _timed_packets(count=256)
-    np.savez(
-        source_path,
-        csi_data=np.asarray([packet["csi_data"] for packet in packets], dtype=np.int8),
-        device_ticks_us=np.asarray([packet["device_ticks_us"] for packet in packets], dtype=np.int64),
-        stream_seq_num=np.asarray([packet["stream_seq_num"] for packet in packets], dtype=np.int64),
-        num_subcarriers=np.asarray(64),
-        label=np.asarray("motion"),
-        chip=np.asarray("c6"),
-    )
+    atomic_save_parquet(source_path, {
+        "csi_data": np.asarray([packet["csi_data"] for packet in packets], dtype=np.int8),
+        "device_ticks_us": np.asarray([packet["device_ticks_us"] for packet in packets], dtype=np.int64),
+        "stream_seq_num": np.asarray([packet["stream_seq_num"] for packet in packets], dtype=np.int64),
+        "num_subcarriers": np.asarray(64),
+        "label": np.asarray("motion"),
+        "chip": np.asarray("c6"),
+    })
     cached_rows = performance_report.build_ml_replay_rows(
         packets,
         feature_cache.DEFAULT_SUBCARRIERS,
@@ -351,13 +351,13 @@ def test_load_or_compute_ml_replay_rows_reuses_full_runtime_cache(monkeypatch, t
         return cached_rows
 
     monkeypatch.setattr(
-        feature_cache.npz_cache,
+        feature_cache.parquet_cache,
         "load_ml_replay_row_artifact",
         fake_load,
     )
     monkeypatch.setattr(
         performance_report,
-        "load_npz_packet_view",
+        "load_parquet_packet_view",
         lambda *_args, **_kwargs: pytest.fail("cache hit must not load packet rows"),
     )
 
@@ -407,12 +407,11 @@ def test_load_or_compute_ml_replay_rows_reuses_full_runtime_cache(monkeypatch, t
 
 
 def test_host_feature_cache_hit_does_not_materialize_packets(monkeypatch, tmp_path):
-    source_path = tmp_path / "host_feature_cache_hit.npz"
+    source_path = tmp_path / "host_feature_cache_hit.parquet"
     packets = _timed_packets(count=128)
-    np.savez(
-        source_path,
-        csi_data=np.asarray([packet["csi_data"] for packet in packets], dtype=np.int8),
-    )
+    atomic_save_parquet(source_path, {
+        "csi_data": np.asarray([packet["csi_data"] for packet in packets], dtype=np.int8),
+    })
     cached_rows = {
         "X": np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32),
         "feature_names": ["turb_autocorr", "turb_zcr"],
@@ -441,12 +440,12 @@ def test_host_feature_cache_hit_does_not_materialize_packets(monkeypatch, tmp_pa
         return cached_rows["X"][:, cached_rows["feature_names"].index(name)]
 
     monkeypatch.setattr(
-        feature_cache.npz_cache,
+        feature_cache.parquet_cache,
         "load_host_feature_row_spine_artifact",
         fake_load_spine,
     )
     monkeypatch.setattr(
-        feature_cache.npz_cache,
+        feature_cache.parquet_cache,
         "load_host_feature_column_artifact",
         fake_load_column,
     )
@@ -467,9 +466,9 @@ def test_host_feature_cache_hit_does_not_materialize_packets(monkeypatch, tmp_pa
 
 def test_host_feature_cache_computes_only_new_columns(monkeypatch, tmp_path):
     cache_root = tmp_path / "cache"
-    monkeypatch.setenv(feature_cache.npz_cache.NPZ_CACHE_DIR_ENV, str(cache_root))
-    source_path = tmp_path / "host_feature_columns.npz"
-    np.savez(source_path, csi_data=np.zeros((4, 128), dtype=np.int8))
+    monkeypatch.setenv(feature_cache.parquet_cache.PARQUET_CACHE_DIR_ENV, str(cache_root))
+    source_path = tmp_path / "host_feature_columns.parquet"
+    atomic_save_parquet(source_path, {"csi_data": np.zeros((4, 128), dtype=np.int8)})
     calls = []
 
     def fake_build(_packets, feature_names, **_kwargs):
@@ -551,27 +550,26 @@ def test_augmented_replay_rows_persist_only_for_matching_provenance(
     tmp_path,
 ):
     cache_root = tmp_path / "cache"
-    monkeypatch.setenv(feature_cache.npz_cache.NPZ_CACHE_DIR_ENV, str(cache_root))
-    source_path = tmp_path / "capture.npz"
+    monkeypatch.setenv(feature_cache.parquet_cache.PARQUET_CACHE_DIR_ENV, str(cache_root))
+    source_path = tmp_path / "capture.parquet"
     packets = _timed_packets(count=128)
-    np.savez(
-        source_path,
-        csi_data=np.asarray(
+    atomic_save_parquet(source_path, {
+        "csi_data": np.asarray(
             [packet["csi_data"] for packet in packets],
             dtype=np.int8,
         ),
-        device_ticks_us=np.asarray(
+        "device_ticks_us": np.asarray(
             [packet["device_ticks_us"] for packet in packets],
             dtype=np.int64,
         ),
-        stream_seq_num=np.asarray(
+        "stream_seq_num": np.asarray(
             [packet["stream_seq_num"] for packet in packets],
             dtype=np.int64,
         ),
-        num_subcarriers=np.asarray(64),
-        label=np.asarray("motion"),
-        chip=np.asarray("c6"),
-    )
+        "num_subcarriers": np.asarray(64),
+        "label": np.asarray("motion"),
+        "chip": np.asarray("c6"),
+    })
     builds = []
 
     def packet_factory():
@@ -617,13 +615,13 @@ def test_augmented_replay_rows_persist_only_for_matching_provenance(
     assert second["cache_hit"] is True
     assert different_seed["cache_hit"] is False
     assert builds == ["built", "built"]
-    assert len(list((cache_root / "ml_replay_rows").glob("*.npz"))) == 2
+    assert len(list((cache_root / "ml_replay_rows").glob("*.parquet"))) == 2
 
 
 def test_load_training_matrix_stream_dense_uses_stream_dense_rows(monkeypatch):
     records = [
         {
-            "path": Path("clean.npz"),
+            "path": Path("clean.parquet"),
             "packets": _timed_packets(count=96),
             "label_name": "empty",
             "is_motion": False,
@@ -647,7 +645,7 @@ def test_load_training_matrix_stream_dense_uses_stream_dense_rows(monkeypatch):
         "chips": ["C6"],
         "labels": {"empty": 1},
         "total": 1,
-        "files": ["clean.npz"],
+        "files": ["clean.parquet"],
         "excluded_labels": [],
         "excluded_chips": [],
         "excluded_environments": [],
@@ -689,7 +687,7 @@ def test_load_training_matrix_stream_dense_uses_stream_dense_rows(monkeypatch):
         fake_load_or_compute_ml_replay_rows,
     )
     monkeypatch.setattr(
-        feature_cache.npz_cache,
+        feature_cache.parquet_cache,
         "load_ml_replay_row_artifact",
         lambda *_args, **_kwargs: None,
     )
@@ -735,7 +733,7 @@ def test_classic_candidate_replay_reuses_time_aware_runtime_rows(monkeypatch):
     )
     monkeypatch.setattr(
         replay_lightweight_candidates,
-        "load_npz_as_packets",
+        "load_parquet_as_packets",
         lambda _path: [],
     )
     monkeypatch.setattr(
@@ -745,13 +743,13 @@ def test_classic_candidate_replay_reuses_time_aware_runtime_rows(monkeypatch):
     )
 
     cache = replay_lightweight_candidates.build_replay_cache(
-        [Path("runtime.npz")],
+        [Path("runtime.parquet")],
         [feature_cache.EXPORTED_FEATURE_NAMES[0]],
         quiet=True,
     )
 
     assert seen[0][1]["sample_contract"] == "replay_tick"
-    assert cache["runtime.npz"]["deoverlapped"].tolist() == [
+    assert cache["runtime.parquet"]["deoverlapped"].tolist() == [
         True,
         False,
         True,
@@ -780,7 +778,7 @@ def test_classic_candidate_replay_can_retain_external_diagnostic_phy(monkeypatch
 
     monkeypatch.setattr(
         replay_lightweight_candidates,
-        "load_npz_as_packets",
+        "load_parquet_as_packets",
         fake_load_packets,
     )
     monkeypatch.setattr(
@@ -795,13 +793,13 @@ def test_classic_candidate_replay_can_retain_external_diagnostic_phy(monkeypatch
     )
 
     replay_lightweight_candidates.build_replay_cache(
-        [Path("diagnostic.npz")],
+        [Path("diagnostic.parquet")],
         [feature_cache.EXPORTED_FEATURE_NAMES[0]],
         quiet=True,
         keep_all_phy=True,
     )
 
-    assert seen["packet_path"] == Path("diagnostic.npz")
+    assert seen["packet_path"] == Path("diagnostic.parquet")
     assert seen["keep_all_phy"] is True
     assert seen["stream_provenance"] == {"packet_view": "all_explicit_phy"}
 
@@ -811,25 +809,25 @@ def test_classic_candidate_replay_resolves_external_holdout_catalog(tmp_path):
         "files": {
             "static_presence": [
                 {
-                    "filename": "static-logical.npz",
-                    "relative_path": "idle/static.npz",
+                    "filename": "static-logical.parquet",
+                    "relative_path": "idle/static.parquet",
                     "dataset_role": "holdout",
                     "chip": "ESP32",
-                    "optimal_pair_motion_file": "motion-logical.npz",
+                    "optimal_pair_motion_file": "motion-logical.parquet",
                 }
             ],
             "motion": [
                 {
-                    "filename": "motion-logical.npz",
-                    "relative_path": "walk/motion.npz",
+                    "filename": "motion-logical.parquet",
+                    "relative_path": "walk/motion.parquet",
                     "dataset_role": "holdout",
                     "chip": "ESP32",
                 }
             ],
             "empty": [
                 {
-                    "filename": "empty-logical.npz",
-                    "relative_path": "empty/quiet.npz",
+                    "filename": "empty-logical.parquet",
+                    "relative_path": "empty/quiet.parquet",
                     "dataset_role": "holdout",
                     "chip": "ESP32",
                 }
@@ -850,14 +848,14 @@ def test_classic_candidate_replay_resolves_external_holdout_catalog(tmp_path):
 
     assert len(pairs) == 1
     assert pairs[0]["role"] == "holdout"
-    assert pairs[0]["static_path"] == tmp_path / "idle/static.npz"
-    assert pairs[0]["motion_path"] == tmp_path / "walk/motion.npz"
+    assert pairs[0]["static_path"] == tmp_path / "idle/static.parquet"
+    assert pairs[0]["motion_path"] == tmp_path / "walk/motion.parquet"
     assert empties == [
         {
-            "session": "empty-logical.npz",
+            "session": "empty-logical.parquet",
             "chip": "ESP32",
             "role": "holdout",
-            "path": tmp_path / "empty/quiet.npz",
+            "path": tmp_path / "empty/quiet.parquet",
         }
     ]
 
@@ -887,7 +885,7 @@ def test_classic_candidate_replay_persists_host_feature_rows(monkeypatch):
     )
     monkeypatch.setattr(
         replay_lightweight_candidates,
-        "load_npz_as_packets",
+        "load_parquet_as_packets",
         lambda _path: [],
     )
     monkeypatch.setattr(
@@ -897,7 +895,7 @@ def test_classic_candidate_replay_persists_host_feature_rows(monkeypatch):
     )
 
     cache = replay_lightweight_candidates.build_replay_cache(
-        [Path("host.npz")],
+        [Path("host.parquet")],
         ["chan_freq_coh_curve_std"],
         quiet=True,
     )
@@ -906,8 +904,8 @@ def test_classic_candidate_replay_persists_host_feature_rows(monkeypatch):
     assert seen["kwargs"]["stream_provenance"] == {
         "features": ["chan_freq_coh_curve_std"]
     }
-    assert cache["host.npz"]["cache_hit"] is True
-    assert cache["host.npz"]["deoverlapped"].tolist() == [True, True]
+    assert cache["host.parquet"]["cache_hit"] is True
+    assert cache["host.parquet"]["deoverlapped"].tolist() == [True, True]
 
 
 def test_classic_candidate_packet_stress_has_distinct_cache_provenance(monkeypatch):
@@ -916,7 +914,7 @@ def test_classic_candidate_packet_stress_has_distinct_cache_provenance(monkeypat
 
     monkeypatch.setattr(
         replay_lightweight_candidates,
-        "load_npz_as_packets",
+        "load_parquet_as_packets",
         lambda _path: packets,
     )
 
@@ -951,7 +949,7 @@ def test_classic_candidate_packet_stress_has_distinct_cache_provenance(monkeypat
     )
 
     replay_lightweight_candidates.build_replay_cache(
-        [Path("runtime.npz")],
+        [Path("runtime.parquet")],
         [feature_cache.EXPORTED_FEATURE_NAMES[0]],
         quiet=True,
         packet_augmentation={"packet_loss": 0.05},

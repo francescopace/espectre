@@ -41,7 +41,7 @@ def _idle_reference_stratum(entry):
 
 
 def _unique_entries_by_resolved_path(label, entries):
-    """Keep one logical catalog entry for each canonical NPZ path."""
+    """Keep one logical catalog entry for each canonical Parquet path."""
     unique = []
     seen_paths = set()
     for entry in entries:

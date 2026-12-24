@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 
-from . import npz_cache
-from .dataset_metadata import dataset_info_revision, load_dataset_info
+from . import parquet_cache
+from .dataset_metadata import dataset_info_path, dataset_info_revision, load_dataset_info
 from .repo_paths import repo_root
 
 REPO_ROOT = repo_root()
@@ -60,7 +60,7 @@ def _resource_binary() -> Path:
     ).stdout.splitlines()[0]
     digest.update(version.encode("utf-8"))
     digest.update(platform.machine().encode("utf-8"))
-    binary_dir = npz_cache.artifact_dir("performance_resource_binaries")
+    binary_dir = parquet_cache.artifact_dir("performance_resource_binaries")
     binary_path = binary_dir / digest.hexdigest()
     if binary_path.exists():
         return binary_path
@@ -138,7 +138,7 @@ def compute_reserved_augmentation_diagnostic() -> Optional[dict[str, Any]]:
     """Evaluate Lightweight and High Accuracy on one shared two-seed reserved stress corpus."""
     from config import DEFAULT_SUBCARRIERS
     from tools.lib.high_accuracy_detector import FEATURE_NAMES
-    from tools.lib.csi_io import load_npz_packet_view
+    from tools.lib.csi_io import load_parquet_packet_view
     from tools.lib.performance_report import (
         _compute_ml_row_result,
         compute_classic_row_result,
@@ -171,7 +171,7 @@ def compute_reserved_augmentation_diagnostic() -> Optional[dict[str, Any]]:
             augmented = {}
             for phase in ("static", "motion"):
                 path = record[f"{phase}_path"]
-                source = {"path": path, "packets": load_npz_packet_view(path)}
+                source = {"path": path, "packets": load_parquet_packet_view(path)}
                 augmented[phase] = _prepare_feature_packets_for_record(
                     source,
                     packet_augmentation=packet_config,
@@ -272,28 +272,28 @@ def collect_extended_report_inputs(
         REPO_ROOT / "tools" / "lib" / "csi_features.py",
         REPO_ROOT / "tools" / "lib" / "high_accuracy_detector.py",
     )
-    augmentation_parameters = npz_cache.performance_report_result_parameters(
+    augmentation_parameters = parquet_cache.performance_report_result_parameters(
         kind="reserved_augmentation_diagnostic",
         inputs={
             "dataset_revision": dataset_info_revision(),
-            "ml_weights": npz_cache.source_manifest(
+            "ml_weights": parquet_cache.source_manifest(
                 REPO_ROOT / "tools" / "lib" / "ml_weights.py"
             ),
             "implementations": {
-                str(path.relative_to(REPO_ROOT)): npz_cache.source_manifest(path)
+                str(path.relative_to(REPO_ROOT)): parquet_cache.source_manifest(path)
                 for path in diagnostic_implementations
             },
         },
     )
-    augmentation = npz_cache.load_performance_report_result(
-        REPO_ROOT / "data" / "dataset_info.json",
+    augmentation = parquet_cache.load_performance_report_result(
+        dataset_info_path(REPO_ROOT / "data"),
         parameters=augmentation_parameters,
     )
     if augmentation is None:
         augmentation = compute_reserved_augmentation_diagnostic()
         if augmentation is not None:
-            npz_cache.save_performance_report_result(
-                REPO_ROOT / "data" / "dataset_info.json",
+            parquet_cache.save_performance_report_result(
+                dataset_info_path(REPO_ROOT / "data"),
                 parameters=augmentation_parameters,
                 payload=augmentation,
             )

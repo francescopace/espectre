@@ -38,7 +38,6 @@ using namespace espectre;
 namespace replay = espectre::test::replay;
 namespace replay_summary = espectre::test::summary;
 
-// Include CSI data loader (loads from NPZ files)
 #include "csi_test_data.h"
 
 // Compatibility macros for existing test code

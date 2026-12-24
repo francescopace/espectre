@@ -179,7 +179,7 @@ def _format_score_cell(score, severity=None, *, markdown=False):
 
 def _median_rssi_dbm(data):
     """Return the median per-packet RSSI in dBm, or None when unavailable."""
-    if not hasattr(data, "files") or "rssi_dbm" not in data.files:
+    if data is None or "rssi_dbm" not in data:
         return None
     rssi = np.asarray(data["rssi_dbm"], dtype=np.float64)
     if rssi.size == 0:
@@ -548,10 +548,17 @@ _EXCLUDED_IDLE_SCORE_TABLE = {
 
 
 def _dataset_file_href(label, filename):
-    """Return a report-relative href for one catalogued dataset NPZ."""
+    """Link published files to their pinned snapshot and local files to disk."""
+    from tools.lib.motion_dataset import published_url
+
     target = core.DATA_DIR / label / filename
-    for entry in load_dataset_info().get("files", {}).get(label, []):
+    catalog = load_dataset_info()
+    for entry in catalog.get("files", {}).get(label, []):
         if str(entry.get("filename", "")) == str(filename):
+            if entry.get("sha256"):
+                url = published_url(catalog, f"captures/{label}/{filename}")
+                if url:
+                    return url
             target = dataset_metadata.resolve_entry_path(label, entry)
             break
     return Path(os.path.relpath(target, core.REPORT_OUTPUT.parent)).as_posix()
@@ -559,6 +566,11 @@ def _dataset_file_href(label, filename):
 
 def _report_source_path():
     """Return a stable repository-relative catalog path when possible."""
+    from tools.lib.motion_dataset import published_url
+
+    url = published_url(load_dataset_info())
+    if url:
+        return url
     try:
         return core.DATASET_INFO.relative_to(core.REPO_ROOT).as_posix()
     except ValueError:
@@ -576,7 +588,7 @@ def _report_evaluation_view_is_current(chip_filter=None):
 
 
 def _md_file_link(text, label, filename):
-    """Markdown link with a short readable label pointing at one dataset NPZ."""
+    """Markdown link to one Parquet capture."""
     return f"[{text}]({_dataset_file_href(label, filename)})"
 
 
@@ -598,7 +610,10 @@ def _pair_files_cell(
 
 
 def _entry_display_date(entry, filename=None):
-    """Return a compact capture date for quiet-test table display."""
+    """Use public recording IDs in place of anonymized timestamps."""
+    name = filename or (entry.get("filename") if isinstance(entry, dict) else None)
+    if isinstance(entry, dict) and entry.get("sha256") and name:
+        return Path(name).stem
     collected_at = entry.get("collected_at") if isinstance(entry, dict) else None
     if not _is_missing_metadata_value(collected_at):
         try:
@@ -608,9 +623,8 @@ def _entry_display_date(entry, filename=None):
         except ValueError:
             pass
 
-    name = filename or (entry.get("filename") if isinstance(entry, dict) else None)
     if name:
-        match = re.search(r"_(\d{8})_(\d{6})(?:_\d+)*\.npz$", str(name))
+        match = re.search(r"_(\d{8})_(\d{6})(?:_\d+)*\.parquet$", str(name))
         if match:
             day = datetime.datetime.strptime(match.group(1), "%Y%m%d")
             clock = datetime.datetime.strptime(match.group(2), "%H%M%S")

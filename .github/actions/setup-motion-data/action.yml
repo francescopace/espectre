@@ -1,0 +1,18 @@
+name: Set up motion data
+description: Restore and verify the Parquet files pinned by this checkout
+runs:
+  using: composite
+  steps:
+    - name: Restore the motion snapshot
+      id: motion
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: .cache/motion
+        key: motion-v1-${{ hashFiles('tools/lib/motion_dataset.py') }}
+    - name: Verify the recording index and every capture
+      shell: bash
+      env:
+        HF_HUB_CACHE: ${{ github.workspace }}/.cache/motion
+        HF_HUB_OFFLINE: ${{ steps.motion.outputs.cache-hit == 'true' && '1' || '0' }}
+        HF_HUB_DISABLE_TELEMETRY: '1'
+      run: python -m tools.lib.motion_dataset

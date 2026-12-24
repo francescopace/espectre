@@ -4,9 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - work in progress
 
+### Motion dataset and host tools
+
+- **Breaking change.** The collector, training tools, emulator, and host tests now use Parquet. Run `python -m tools.lib.motion_dataset` after installing the updated requirements to prepare the [motion dataset](https://huggingface.co/datasets/espectre-dev/motion). New captures and the local catalog stay outside Git.
+- C++ tests read Parquet directly with Carquet. Install the [host codec dependencies](../test/cpp/README.md#quick-start) before building the tests.
+
 ### Experimental stationary presence on ESP32-C5
 
-- Published the [C5, C6, and S3 presence dataset](https://huggingface.co/datasets/espectre-dev/presence) as GPLv3 Parquet files on Hugging Face. The [replay tools](../tools/README.md#frozen-c5-replay) download verified recordings on demand and reuse cached files. The motion dataset stays in Git.
+- Published the [C5, C6, and S3 presence dataset](https://huggingface.co/datasets/espectre-dev/presence) as GPLv3 Parquet files on Hugging Face. The [replay tools](../tools/README.md#frozen-c5-replay) download verified recordings on demand and reuse cached files.
 - Native ESP32-C5 now uses one [B/BOTH detector with Clocked](ALGORITHMS.md#experimental-stationary-presence) and a matching [Python replay](../tools/README.md#clocked-c5-replay). It reuses packet admission, amplitudes, and motion decisions. Detection can start in an occupied room and runs with the monitor closed.
 - The [Direct monitor](../src/cpp/frontend/native/README.md#experimental-stationary-presence) shows a single occupancy verdict. Movement can trigger it during the 30-second signal countdown. Insufficient data can leave the result unknown. Nearby activity outside the room can trigger a response. Home Assistant motion entities are unchanged.
 - The [presence event](API.md#events) can report `ON` with a null score. The monitor shows the amplitude ratio, a filtered waveform, and up to two candidate frequencies when available. No single score threshold determines occupancy.

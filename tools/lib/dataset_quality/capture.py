@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""NPZ integrity, signal, occupancy, and continuity validation."""
+"""Parquet integrity, signal, occupancy, and continuity validation."""
 
 from . import core
 import numpy as np
 
 from tools.lib.csi_analysis import extract_amplitudes_matrix
 from tools.lib.csi_io import (
-    filter_npz_arrays_sensing,
-    load_npz_arrays,
-    load_npz_packet_view,
+    filter_parquet_arrays_sensing,
+    load_parquet_arrays,
+    load_parquet_packet_view,
 )
 from tools.lib.timing_quality import (
     MAX_INTER_PACKET_GAP_FAIL_MS,
@@ -37,37 +37,9 @@ from .severity import (
     MIN_PACKETS,
 )
 
-class _MaterializedNpz(dict):
-    """Materialized NPZ contents; indexing does not re-read the archive.
-
-    ``NpzFile`` decompresses an array on every ``data[key]`` access, so caching
-    the raw handle would re-decompress CSI matrices in every validation phase.
-    Materializing once also releases the underlying file handle immediately.
-    """
-
-    @property
-    def files(self):
-        return list(self.keys())
-
-
-def _load_npz_materialized(filepath):
-    """Load one NPZ file into a fully materialized key/array mapping."""
-    return _MaterializedNpz(load_npz_arrays(filepath).items())
-
-
-def _sensing_view_npz(data):
-    """Return the sensing view used by continuity and Lightweight/High Accuracy quality."""
-    filtered = filter_npz_arrays_sensing(dict(data))
-    if filtered is data or (
-        len(filtered) == len(data)
-        and all(filtered[key] is data[key] for key in data)
-    ):
-        return data
-    return _MaterializedNpz(filtered.items())
-
 
 def _get_csi_key(data):
-    """Return the key for CSI data inside an NPZ mapping."""
+    """Return the key for CSI data inside a Parquet mapping."""
     keys = list(data.keys())
     if 'csi_data' in keys:
         return 'csi_data'
@@ -87,7 +59,7 @@ def validate_file_integrity(filepath):
     results = []
 
     try:
-        raw_data = _load_npz_materialized(filepath)
+        raw_data = load_parquet_arrays(filepath)
     except Exception as e:
         results.append(ValidationResult("file_load", "FAIL", f"Cannot load: {e}"))
         return results, None
@@ -156,7 +128,7 @@ def validate_file_integrity(filepath):
     )
     mismatched = [
         key for key in packet_metadata_keys
-        if key in raw_data.files and np.asarray(raw_data[key]).ndim > 0
+        if key in raw_data and np.asarray(raw_data[key]).ndim > 0
         and len(raw_data[key]) != csi.shape[0]
     ]
     if mismatched:
@@ -187,7 +159,7 @@ def validate_file_integrity(filepath):
             "embedded_label", "PASS", f"Embedded label is {embedded_label!r}"
         ))
 
-    sensing_view = _sensing_view_npz(raw_data)
+    sensing_view = filter_parquet_arrays_sensing(dict(raw_data))
     sensing_key = _get_csi_key(sensing_view)
     sensing_rows = 0 if sensing_key is None else int(np.asarray(sensing_view[sensing_key]).shape[0])
     if sensing_rows == 0:
@@ -208,7 +180,7 @@ def validate_file_integrity(filepath):
 
 def _load_validation_packet_view(filepath):
     """Load the packet view selected for report diagnostics."""
-    return load_npz_packet_view(filepath, keep_all_phy=core.DIAGNOSTIC_ALL_PHY)
+    return load_parquet_packet_view(filepath, keep_all_phy=core.DIAGNOSTIC_ALL_PHY)
 
 
 def validate_signal_quality(csi_data):
@@ -251,8 +223,8 @@ def validate_signal_quality(csi_data):
 
 
 def _read_scalar_metadata(data, key):
-    """Return a scalar NPZ metadata value, or None when unavailable."""
-    if key not in data.files:
+    """Return a scalar Parquet metadata value, or None when unavailable."""
+    if key not in data:
         return None
     value = data[key]
     if np.shape(value) == ():
@@ -342,7 +314,7 @@ def validate_capture_continuity(
                 round(packet_rate, 1),
             ))
 
-    if 'stream_seq_num' not in data.files:
+    if 'stream_seq_num' not in data:
         return results
 
     stream_seq = np.asarray(data['stream_seq_num'], dtype=np.int64)
@@ -440,9 +412,9 @@ def validate_capture_continuity(
     ))
 
     timestamp_key = None
-    if 'device_ticks_us' in data.files:
+    if 'device_ticks_us' in data:
         timestamp_key = 'device_ticks_us'
-    elif 'wifi_rx_ts_us' in data.files:
+    elif 'wifi_rx_ts_us' in data:
         timestamp_key = 'wifi_rx_ts_us'
 
     if timestamp_key is None:

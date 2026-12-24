@@ -26,11 +26,11 @@ def configure(work):
     paths = subprocess.check_output([
         "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
         "src/cpp", "test/cpp", "src/python/micro_espectre/firmware/native_components",
-        "data/auto_generated/ml_test_data.npz",
+        "data/auto_generated/ml_test_data.parquet",
     ], cwd=ROOT, timeout=30)
     for name in os.fsdecode(paths).split("\0"):
         source = ROOT / name
-        if source.suffix in {".cpp", ".h", ".c", ".hpp", ".cmake", ".txt", ".npz"} and source.is_file():
+        if source.suffix in {".cpp", ".h", ".c", ".hpp", ".cmake", ".txt", ".parquet"} and source.is_file():
             (work / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, work / name)
 
@@ -43,6 +43,7 @@ def configure(work):
         args.extend(["-G", "Ninja"])
     # Reuse fetched dependencies when available. Otherwise let CMake fetch its pinned versions.
     for dep, key, required in (("arduinojson", "ARDUINOJSON_INCLUDE_DIR", "ArduinoJson.h"),
+                               ("carquet", "FETCHCONTENT_SOURCE_DIR_CARQUET", "include/carquet/carquet.h"),
                                ("improvwifisdk", "FETCHCONTENT_SOURCE_DIR_IMPROVWIFISDK", "src/improv.cpp")):
         for build in ("build-coverage", "build"):
             source = ROOT / "test/cpp" / build / "_deps" / f"{dep}-src"
