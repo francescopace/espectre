@@ -36,4 +36,10 @@ def setup_paths() -> None:
         sys.path.insert(0, root_path)
 
 
+def use_report_defaults() -> None:
+    """Block both optional device override imports before loading config.py."""
+    sys.modules["src.config_local"] = None
+    sys.modules["config_local"] = None
+
+
 setup_paths()

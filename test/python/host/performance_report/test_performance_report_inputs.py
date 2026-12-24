@@ -492,6 +492,48 @@ def test_report_cache_tracks_replay_implementation():
     assert {performance_report.__file__, csi_io.__file__} <= inputs
 
 
+def test_report_revisions_ignore_device_overrides_and_build_trees(tmp_path, monkeypatch):
+    from tools.lib.dataset_metadata import generated_input_revision
+    from tools.lib.dataset_quality import core
+
+    root = tmp_path / ".worktrees" / "repo"
+    micro = root / "src/python/micro_espectre"
+    defaults = micro / "config.py"
+    nested = micro / "firmware/manifest.py"
+    header = root / "src/cpp/core/detector.h"
+    for path in (defaults, nested, header):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original")
+    for module in (core, generate_performance_report):
+        monkeypatch.setattr(module, "REPO_ROOT", root)
+    monkeypatch.setattr(core, "DATA_DIR", root / "data")
+    monkeypatch.setattr(generate_performance_report, "_report_dataset_paths", lambda: ())
+
+    def revisions():
+        return tuple(generated_input_revision(inputs()) for inputs in (
+            core._report_input_paths,
+            generate_performance_report._report_input_paths,
+            generate_performance_report._replay_input_paths,
+        ))
+
+    initial = revisions()
+    (micro / "config_local.py").write_text("MOTION_ON_HITS = 99")
+    build = micro / ".firmware/build"
+    build.mkdir(parents=True)
+    (build / "manifest.py").write_text("generated")
+    (build / "detector.cpp").write_text("generated")
+    assert revisions() == initial
+
+    nested.write_text("changed")
+    updated = revisions()
+    assert [a != b for a, b in zip(initial, updated, strict=True)] == [True, True, False]
+    header.write_text("changed")
+    compiled = revisions()
+    assert [a != b for a, b in zip(updated, compiled, strict=True)] == [False, True, True]
+    defaults.write_text("changed")
+    assert all(a != b for a, b in zip(compiled, revisions(), strict=True))
+
+
 def test_report_pair_filter_keeps_only_selection_and_holdout():
     all_pairs = performance_report.get_available_paired_datasets(synthetic=False)
     reserved_pairs = performance_report.get_available_paired_datasets(

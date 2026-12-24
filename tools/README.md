@@ -99,6 +99,8 @@ python tools/validate_dataset_quality.py --data-dir data/untracked/example --dia
 
 The validator checks the catalog, file integrity, CSI shape, timing, continuity, pairs, quiet recordings, and ML readiness. It updates the pair fields and writes `data/auto_generated/DATASET_QUALITY_CHECK.md`, which explains every table.
 
+The quality and performance commands use the project defaults from `config.py`. Device overrides in `config_local.py` and local builds under `.firmware/` do not affect either report or its `--check-current` result.
+
 If a collector updates the catalog during pair analysis, the validator stops before overwriting the new entries. Run validation again after collection finishes.
 
 - Occupancy below 85% gives a warning, below 70% a failure. Review scores are informative; failures are what block training.

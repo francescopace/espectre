@@ -11,7 +11,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.lib.bootstrap import setup_paths  # noqa: E402,F401
-from tools.lib.repo_paths import generated_data_dir
+from tools.lib.repo_paths import generated_data_dir, report_source_paths
 from tools.lib import dataset_metadata, performance_report
 from tools.lib.temporal_csi_sampler import (  # noqa: E402
     MINIMUM_COVERAGE_DENOMINATOR,
@@ -81,12 +81,7 @@ def _report_input_paths():
         REPO_ROOT / "tools" / "lib",
         REPO_ROOT / "src" / "python" / "micro_espectre",
     )
-    paths = {
-        path
-        for root in roots
-        for path in root.rglob("*.py")
-        if path.is_file()
-    }
+    paths = report_source_paths(*roots)
     paths.add(REPO_ROOT / "tools" / "validate_dataset_quality.py")
     paths.add(REPO_ROOT / "tools" / "train_ml_model.py")
     paths.update(DATA_DIR.glob("*/*.npz"))

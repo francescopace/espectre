@@ -11,6 +11,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.lib.bootstrap import use_report_defaults
+
+if __name__ == "__main__":
+    use_report_defaults()
+
 from tools.lib import dataset_metadata  # noqa: E402
 from tools.lib.dataset_quality import core
 from tools.lib.dataset_quality.rendering import (

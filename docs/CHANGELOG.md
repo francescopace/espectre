@@ -23,7 +23,7 @@ All notable changes to this project will be documented in this file.
 ### Host tools
 
 - CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
-- Changes to CSI decoding now invalidate cached replays.
+- Changes to CSI decoding now invalidate cached replays. Performance and dataset quality reports use project defaults, so local device settings and firmware builds no longer make them appear out of date.
 
 ---
 

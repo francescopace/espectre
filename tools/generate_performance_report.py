@@ -25,7 +25,11 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools.lib.bootstrap import setup_paths  # noqa: F401
+from tools.lib.bootstrap import use_report_defaults
+from tools.lib.repo_paths import report_source_paths
+
+if __name__ == "__main__":
+    use_report_defaults()
 
 from tools.lib import performance_report
 from tools.lib.performance_report import (
@@ -92,13 +96,7 @@ def _report_input_paths() -> tuple[Path, ...]:
         REPO_ROOT / "src" / "python" / "micro_espectre",
         REPO_ROOT / "src" / "cpp" / "core",
     )
-    paths = {
-        path
-        for root in roots
-        for pattern in ("*.py", "*.h", "*.cpp")
-        for path in root.rglob(pattern)
-        if path.is_file()
-    }
+    paths = report_source_paths(*roots, suffixes=(".py", ".h", ".cpp"))
     paths.add(Path(__file__).resolve())
     paths.add(
         REPO_ROOT / "test" / "cpp" / "support" / "benchmark_detector_resources.cpp"
@@ -114,13 +112,7 @@ def _replay_input_paths() -> tuple[Path, ...]:
         REPO_ROOT / "src" / "python" / "micro_espectre",
         REPO_ROOT / "src" / "cpp" / "core",
     )
-    paths = {
-        path
-        for root in roots
-        for pattern in ("*.py", "*.h", "*.cpp")
-        for path in root.glob(pattern)
-        if path.is_file()
-    }
+    paths = report_source_paths(*roots, suffixes=(".py", ".h", ".cpp"), recursive=False)
     paths.update(_report_dataset_paths())
     paths.add(_dataset_info_path())
     paths.add(REPO_ROOT / "tools" / "lib" / "performance_report_audit.py")

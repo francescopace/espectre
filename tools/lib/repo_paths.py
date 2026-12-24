@@ -8,6 +8,7 @@ Repository path helpers for ESPectre host-side tooling.
 Author: Francesco Pace <francesco.pace@gmail.com>
 """
 
+import os
 from pathlib import Path
 
 
@@ -41,6 +42,29 @@ def python_src_dir() -> Path:
 def tools_lib_dir() -> Path:
     """Return the host-side tools library directory."""
     return tools_dir() / "lib"
+
+
+def report_source_paths(
+    *roots: Path,
+    suffixes: tuple[str, ...] = (".py",),
+    recursive: bool = True,
+) -> set[Path]:
+    """Find report dependencies without traversing private build trees."""
+    paths = set()
+    for root in roots:
+        for directory, subdirs, files in os.walk(root):
+            subdirs[:] = [name for name in subdirs if not name.startswith(".")]
+            for name in files:
+                if name.startswith(".") or not name.endswith(suffixes):
+                    continue
+                path = Path(directory) / name
+                if path == root / "config_local.py" and root.name == "micro_espectre":
+                    continue
+                if path.is_file():
+                    paths.add(path)
+            if not recursive:
+                break
+    return paths
 
 
 def python_tests_dir() -> Path:
