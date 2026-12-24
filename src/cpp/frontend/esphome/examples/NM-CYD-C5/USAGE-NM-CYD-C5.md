@@ -95,13 +95,14 @@ external_components:
   - source:
       type: git
       url: https://github.com/francescopace/espectre
-      ref: "3.2.3"
+      ref: main
       path: src/cpp/frontend/esphome/components
     components: [espectre_direct]
-    refresh: never
 
 espectre_direct:
 ```
+
+If your YAML still has `ref: "3.2.3"`, `refresh: never`, or `sdk.version`, replace the first block with this one and remove `sdk.version`. Release 3.2.3 does not build Direct with ESPHome 2026.12.2 or later, and `refresh: never` keeps an old copy of `main`. To stay on a fixed version, set `ref` to the full SHA of a `main` commit that supports mDNS 1.16.1.
 
 Validate and reinstall the configuration. This option downloads the add-on and its matching SDK from GitHub. ESPHome may report that a registry version was `replaced by None` when it selects the SDK directory from the checkout. See the [ESPHome guide](../../README.md#the-component-built-into-esphome) for SDK selection and supported controls.
 
