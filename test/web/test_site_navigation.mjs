@@ -1579,7 +1579,7 @@ describe('website application lifecycle', () => {
         expireTimers();
         assert.ok(callout.hidden && toast.hidden);
         context.conn.mode = 'demo';
-        for (const route of ['tool-monitor', 'tool-theremin', 'tool-game']) {
+        for (const route of ['tool-monitor', 'tool-breathing', 'tool-theremin', 'tool-game']) {
             context.route = route;
             context.syncConnectionCallout();
             assert.equal(callout.hidden, false);
@@ -1744,12 +1744,26 @@ describe('website application lifecycle', () => {
         assert.deepEqual(clicks.slice(-2), ['stop', 'guides']);
     });
 
+    it('leaves Breathing when its script loaded but the page fragment is missing', () => {
+        const { context, document, window } = shell();
+        let exits = 0;
+        document.querySelector = () => null;
+        document.fullscreenElement = document.webkitFullscreenElement = null;
+        document.exitFullscreen = () => exits++;
+        runSiteScript('docs/web/assets/js/breathing-tool.js', context);
+        window.breathingStop = context.breathingStop;
+        Object.assign(context, { route: 'tool-breathing', applyRoute() {} });
+        context.setRoute('tool-monitor');
+        assert.equal(context.route, 'tool-monitor');
+        assert.equal(exits, 0);
+    });
+
     it('drops symbol parameters and invalidates only snapshots that lack live updates on route exit', () => {
         const { context, window } = shell();
         const snapshots = new Map([['wifi', {}], ['sensing', {}]]);
         const client = { capabilities: { events: ['sensing'] } };
         Object.assign(context, {
-            route: 'sdk-api', directClient: client, directResourceSessions: new Map([[client, { snapshots }]]),
+            route: 'sdk-api', directClient: client, directResourceSessions: new Map([[client, { snapshots, pending: new Map() }]]),
             applyRoute() {},
         });
         window.location.search = '?api=controller&member=setup&ref=guide';
@@ -1867,7 +1881,7 @@ describe('website application lifecycle', () => {
             return link;
         });
         document.querySelectorAll = selector => selector === '[data-route-link]' ? links : [];
-        const pages = ['tool-game', 'tool-monitor', 'tool-raw-csi', 'tool-theremin', 'tool-configure', 'tool-flash'];
+        const pages = ['tool-game', 'tool-monitor', 'tool-breathing', 'tool-raw-csi', 'tool-theremin', 'tool-configure', 'tool-flash'];
         for (const name of pages) get(`[data-page="${name}"]`);
         const record = name => () => actions.push(name);
         Object.assign(context, {
@@ -1881,6 +1895,7 @@ describe('website application lifecycle', () => {
             gameSetFlight: enabled => actions.push(enabled), gameSensingActive: () => true,
             gameStartPreview: record('preview'), gameExitFullscreen: record('fullscreen exit'),
             reportGameAbandon: reason => actions.push(reason), monitorResizeChart: record('chart'),
+            breathingResize: record('breathing'), breathingStop: record('stop breathing'),
             cancelRawTrafficDiscovery: record('stop discovery'), rawCsiUseConnection: record('raw'),
             rawCsiStop: reason => actions.push(reason), getRouteTitle: name => name,
         });
@@ -1908,7 +1923,7 @@ describe('website application lifecycle', () => {
         }
         assert.equal(context.pendingLiveDestination, '');
         assert.deepEqual(actions, ['reset', 'image', 'resize', true, 'preview', 'fullscreen exit', 'route_change',
-            'chart', 'stop discovery', 'raw', 'route_change', 'settings', 'flash']);
+            'chart', 'stop discovery', 'breathing', 'stop breathing', 'raw', 'route_change', 'settings', 'flash']);
     });
 
     it('defers navigation while a flash is active and only refreshes a live page on analytics consent', async () => {

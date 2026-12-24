@@ -24,17 +24,17 @@
 <link rel="icon" type="image/svg+xml" href="/assets/images/brand/espectre-logo.svg?v=5c234009f6c5">
 <link rel="alternate icon" type="image/png" href="/assets/images/brand/favicon.png">
 <style>html[data-frame-guard] { visibility: hidden; }</style>
-<link rel="stylesheet" href="/assets/css/styles.css?v=2e9fffff8b20">
+<link rel="stylesheet" href="/assets/css/styles.css?v=1dd7b407627d">
 <noscript><style>html[data-frame-guard] { visibility: visible; }</style></noscript>
 <script src="/assets/js/route-bootstrap.js?v=58f6de142a63"></script>
 <script src="/assets/js/espectre-direct.js?v=90e9ff22d612" defer></script>
 <script src="/assets/js/browser-support.js?v=291f3503d77f" defer></script>
 <script src="/assets/js/route-registry.js?v=9031c8877a5c" defer></script>
 <script src="/assets/js/navigation.js?v=299dac82069a" defer></script>
-<script src="/assets/js/analytics.js?v=bca21784b3fb" defer></script>
-<script src="/assets/js/device-session.js?v=6a0b34cb5495" defer></script>
-<script src="/assets/js/direct-discovery.js?v=ce697cf2b866" defer></script>
-<script src="/assets/js/app.js?v=00888bd4466e" defer></script>
+<script src="/assets/js/analytics.js?v=723b8c190e6a" defer></script>
+<script src="/assets/js/device-session.js?v=4ec06a82bb0f" defer></script>
+<script src="/assets/js/direct-discovery.js?v=bf76a05125b6" defer></script>
+<script src="/assets/js/app.js?v=209ae659a07b" defer></script>
 </head>
 <body>
 
@@ -323,9 +323,9 @@
 
 <!-- ============================== Tools ============================== -->
 <template id="device-tool-scripts">
-  <script src="/assets/js/configure-tool.js?v=9d32fd087007"></script>
+  <script src="/assets/js/configure-tool.js?v=b21bbb8abac9"></script>
   <script src="/assets/js/motion-hit-limits.js?v=d87f6cd90567"></script>
-  <script src="/assets/js/monitor-tool.js?v=aee40c48e6ed"></script>
+  <script src="/assets/js/monitor-tool.js?v=83fe7d2ef184"></script>
 </template>
 
 <main class="js-page page-narrow" data-page="tools" hidden>
@@ -351,12 +351,21 @@
   </div>
 </main>
 
-<!-- ============================== Motion detection ============================== -->
+<!-- ============================== Motion and presence ============================== -->
 <main class="js-page page-narrow page-tool" data-page="tool-monitor" data-page-path="tools"
   data-script-src="/assets/js/occupancy-comparison.js?v=288a1fac9465" hidden>
-  <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Motion detection</span></div>
+  <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Motion &amp; presence</span></div>
   <div class="js-static-content">
-    <p class="guide-loading">Loading motion detection…</p>
+    <p class="guide-loading">Loading motion and presence…</p>
+  </div>
+</main>
+
+<!-- ============================== Breathing ============================== -->
+<main class="js-page page-narrow page-tool" data-page="tool-breathing" data-page-path="tools"
+  data-script-src="/assets/js/breathing-tool.js?v=6814440f6917" hidden>
+  <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Breathing</span></div>
+  <div class="js-static-content">
+    <p class="guide-loading">Loading breathing…</p>
   </div>
 </main>
 
@@ -618,11 +627,11 @@
   <section class="device-connect-card connection-card demo-connect-card empty-state" data-connection-panel="demo" data-transport="demo" hidden>
     <span class="connection-card-eyebrow">Demo</span>
     <h2>Try it without a device</h2>
-    <p>Try the browser tools with simulated motion. <br>The demo does not connect to a device.</p>
+    <p>Try the browser tools with a simulated ESP32-C5. <br>The demo does not connect to a device.</p>
     <div class="demo-connect-summary">
       <ul class="demo-connect-list">
         <li>Move the pointer to generate simulated motion.</li>
-        <li>Try motion settings, signal views, and diagnostics.</li>
+        <li>Try stationary presence in the motion monitor.</li>
         <li>The demo does not read data from a device or local network.</li>
       </ul>
     </div>

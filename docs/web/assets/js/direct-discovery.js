@@ -164,9 +164,14 @@
             mqtt_username_configured: mqtt.username_configured
         });
         applySensingSnapshot(runtime, options);
+        if (config.wifi && route === 'tool-breathing') window.breathingRenderBand?.();
     }
 
     function ingestDirectEvent(name, data) {
+        if (name === 'presence') {
+            syncMonitorPresence(data);
+            return;
+        }
         if (name === 'motion') {
             if (directClient?.connected && Number.isFinite(data.score)) {
                 directResourceSession(directClient).motion = {
@@ -181,7 +186,7 @@
                 Number(conn.threshold),
                 data.state
             );
-            monitorFeed(conn.movement, conn.threshold, data.state);
+            monitorFeed(conn.movement, conn.threshold, data.state, data.timestamp_ms);
             monitorResizeChart();
             return;
         }
@@ -412,6 +417,7 @@
         client.on('close', ({ expected }) => {
             forgetDirectResources(client);
             if (expected || directClient !== client) return;
+            if (monitor.presence) resetMonitorPresence(true);
             if (monitor.calibrating) setCalibrationBusy(false);
             if (conn.mode === 'direct') {
                 syncOtaUpdateButton();
@@ -858,8 +864,10 @@
         const resources = ['device', 'health', 'sensing'];
         // OTA state feeds the shared firmware notice, even outside Device settings.
         if (client.capabilities?.resources?.includes('ota')) resources.push('ota');
+        const needsWifi = () => activeToolName() === 'configure'
+            || (route === 'tool-breathing' && window.breathingSupportsBand?.());
+        if (needsWifi()) resources.push('wifi');
         if (activeToolName() === 'configure') {
-            resources.push('wifi');
             if (client.capabilities?.resources?.includes('mqtt')) resources.push('mqtt');
             if (directSupportsCommand('read_diagnostics')) resources.push('diagnostics');
         }
@@ -868,15 +876,16 @@
         // just completed, and rejects a concurrent fan-out before CORS runs.
         for (const resource of resources) {
             if (!current()) return false;
-            const settingsResource = ['wifi', 'mqtt', 'diagnostics'].includes(resource);
-            if (settingsResource && activeToolName() !== 'configure') continue;
+            const needed = () => resource === 'wifi' ? needsWifi()
+                : !['mqtt', 'diagnostics'].includes(resource) || activeToolName() === 'configure';
+            if (!needed()) continue;
             if (session.snapshots.has(resource)) continue;
             if (!session.pending.has(resource)) {
                 const read = resource === 'sensing' ? readSensing(client)
                     : client.request('get', resource, resource === 'diagnostics' ? { fields: ['wifi_channel'] } : {});
                 const request = read.then((snapshot) => {
                     if (resource === 'sensing') return;
-                    if (settingsResource && activeToolName() !== 'configure') return;
+                    if (!needed()) return;
                     // A write can invalidate this read, and a live event can supersede it.
                     if (current() && session.pending.get(resource) === request && !session.snapshots.has(resource)) {
                         session.snapshots.set(resource, snapshot);
@@ -890,6 +899,8 @@
                 await session.pending.get(resource);
             } catch (error) {
                 if (!current()) return false;
+                // A missing optional band control must not interrupt the presence stream.
+                if (resource === 'wifi' && activeToolName() !== 'configure') continue;
                 throw error;
             }
         }
@@ -909,6 +920,7 @@
         });
         applyDirectConfig({ device: info, runtime: sensing, wifi, mqtt });
         trackDeviceProfile({ device: info, sensing, capabilities: client.capabilities });
+        if (typeof syncMonitorPresence === 'function') syncMonitorPresence();
         // The OTA dialog lives in the shared shell. Seed it once, then let live events drive it.
         if (otaStatus && !session.ota) applyOtaStatus(otaStatus);
         return true;

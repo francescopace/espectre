@@ -85,9 +85,23 @@ If you save new settings while a confirmed removal is pending, Device settings w
 
 After you change the OTA channel or reconnect to the device, Device settings checks the selected channel again before allowing installation. If an installation fails, the firmware dialog keeps the device’s error visible. If another channel replaces the installation check or the check times out before download, the dialog reports that it could not confirm the update. Verify the installed version, then select **Check again** to check the same channel, or choose another channel.
 
-In Demo mode, select **Simulate motion** in the Monitor or Theremin to generate a short burst of movement. You can also move the pointer or drag on the chart or pitch display. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight. The sound control mutes both music and movement sounds, including during the countdown and flight.
+In Demo mode, move the pointer or drag on the Monitor chart or Theremin pitch display to simulate motion. For a short burst, focus the Monitor chart and press Space or Enter, or select **Simulate motion** in Theremin. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight. The sound control mutes both music and movement sounds, including during the countdown and flight.
 
 The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.
+
+### Presence and breathing in the browser
+
+[Motion & presence](https://espectre.dev/tools/monitor/) plots the motion score and threshold over the last 60 seconds. In Demo or when a Direct device advertises the `presence` event, the Monitor shows separate **Motion** and **Presence** states. A green band below the time axis marks intervals when the detector reported `ON`. Gaps can mean missing data, so they do not establish that the room was empty. The presence `score` remains available over Direct. The Monitor draws the band from `state` alone.
+
+Open [Breathing](https://espectre.dev/tools/breathing/) from the Tools page. Both tools share the connection, signal history, and warm-up countdown when available. Motion can trigger presence during warm-up. In Demo, wait 30 seconds or select **Skip warm-up**. **Simulate empty room** and **Simulate presence** change the simulated signal independently of motion.
+
+On compatible Direct devices, **Wi-Fi band** shows the confirmed selection alongside the actual band and channel. If the device is on 2.4 GHz, try 5 GHz where coverage allows. Results depend on the radio path. **Apply** requests a temporary band change and interrupts sensing while Wi-Fi reconnects. The browser checks the result on the device. Native restores the previous selection if it cannot reconnect within 60 seconds. A reboot restores the configured startup policy. A pinned access point can restrict the choices. Keep any Wi-Fi Raw peer on the same channel.
+
+The sphere follows the latest filtered sample. The chart shows 60 seconds of CSI filtered at 8–36 cycles/min. It preserves gaps and marks isolated samples. If the device omits `wave_filtered`, the tool can display candidate rates without drawing a waveform. A stale stream, an unknown verdict, or a disconnect clears the readings. **Full screen** is available in supported browsers. Reduced motion keeps the sphere still.
+
+The C5 can report up to two candidate rates. Neither the sign of a sample nor the direction of the sphere indicates inhalation or exhalation. Other movement can produce similar oscillations, and multiple peaks can come from the same source. The tool cannot count people or measure vital signs.
+
+### Device settings and live connections
 
 The confirmation dialogs for clearing Wi-Fi settings, removing MQTT settings, and erasing device data focus **Cancel** when they open. Select the destructive action explicitly to proceed.
 

@@ -10,6 +10,7 @@
     "tool-flash": "flash",
     "tool-configure": "configure",
     "tool-monitor": "monitor",
+    "tool-breathing": "breathing",
     "tool-raw-csi": "raw-csi",
     "tool-game": "game",
     "tool-theremin": "theremin",
@@ -151,11 +152,20 @@
     {
       "name": "tool-monitor",
       "group": "tools",
-      "pathLabel": "Motion detection",
-      "title": "Motion detection | ESPectre",
-      "description": "View ESPectre motion live, adjust detection settings, recalibrate the room, and inspect device diagnostics.",
+      "pathLabel": "Motion & presence",
+      "title": "Motion & presence | ESPectre",
+      "description": "Monitor motion, adjust sensitivity, and check diagnostics. Try experimental presence detection in Demo or with the Native 3.3 preview on ESP32-C5.",
       "staticPath": "/tools/monitor/",
       "analyticsName": "monitor"
+    },
+    {
+      "name": "tool-breathing",
+      "group": "tools",
+      "pathLabel": "Breathing",
+      "title": "Breathing | ESPectre",
+      "description": "Explore a filtered Wi-Fi waveform and estimated breathing rhythms in Demo or with an ESP32-C5 running the Native 3.3 preview.",
+      "staticPath": "/tools/breathing/",
+      "analyticsName": "breathing"
     },
     {
       "name": "tool-raw-csi",

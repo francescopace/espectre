@@ -28,6 +28,7 @@ export const app = [
     'configure-tool.js',
     'occupancy-comparison.js',
     'monitor-tool.js',
+    'breathing-tool.js',
     'csi-tool.js',
     'game-tool.js',
     'theremin-tool.js',
@@ -59,7 +60,7 @@ export const styles = read('docs/web/assets/css/styles.css');
 export const security = read('docs/web/content/security.html');
 export const toolsContent = read('docs/web/content/tools.html');
 export const toolContent = Object.fromEntries(
-    ['flash', 'configure', 'monitor', 'raw-csi', 'theremin', 'game']
+    ['flash', 'configure', 'monitor', 'breathing', 'raw-csi', 'theremin', 'game']
         .map((slug) => [
             slug,
             read(`docs/web/content/tools/${{

@@ -127,7 +127,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
     action: new Set([
         'clear_mqtt', 'clear_wifi', 'clear_wifi_bssid', 'recalibrate',
         'update_device', 'update_sensing', 'update_mqtt',
-        'set_traffic_generator_mode', 'set_wifi_bssid'
+        'set_traffic_generator_mode', 'set_wifi_band', 'set_wifi_bssid'
     ]),
     licensing_topic: new Set([
         'project', 'feasibility', 'evaluation', 'integration', 'startup', 'product', 'family', 'enterprise'
@@ -141,7 +141,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
     control: new Set(['playback', 'waveform']),
     csi_sample_spacing: ANALYTICS_SAMPLE_SPACING,
     detector: new Set(['high_accuracy', 'lightweight', 'unknown']),
-    entry_point: new Set(['configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
+    entry_point: new Set(['breathing', 'configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
     format: new Set(['tar.gz', 'zip']),
     flow: new Set(['flash', 'wifi']),
     frontend: new Set(['custom', 'esphome', 'matter', 'micro', 'native']),
@@ -174,7 +174,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
         'erase', 'write', 'reset', 'provision', 'script', 'content', 'initialization',
         'test', 'confirm', 'restore'
     ]),
-    tool_name: new Set(['configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
+    tool_name: new Set(['breathing', 'configure', 'flash', 'game', 'monitor', 'raw-csi', 'theremin']),
     traffic_generator_mode: ANALYTICS_TRAFFIC_MODES,
     transport: new Set(['direct_http', 'simulation', 'serial'])
 });

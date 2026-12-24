@@ -144,7 +144,7 @@
     const DIRECT_CALLOUT_DURATION_MS = 4000;
     const demoPointer = { id: null, x: null, y: null, t: 0 };
     let route = 'home';
-    const LIVE_EXPERIENCE_ROUTES = new Set(['tool-game', 'tool-theremin']);
+    const LIVE_EXPERIENCE_ROUTES = new Set(['tool-game', 'tool-theremin', 'tool-breathing']);
     let pendingLiveDestination = '';
     const deviceNameEditorState = {
         configure: { editing: false, savePending: false },
@@ -190,6 +190,9 @@
     }
 
     function setStatus(status) {
+        if (route === 'tool-breathing' && conn.status === 'connected' && status !== 'connected') {
+            window.breathingStop?.();
+        }
         const enteringDirectConnection = status === 'connected'
             && conn.status !== 'connected'
             && conn.mode === 'direct';
@@ -197,6 +200,7 @@
         conn.status = status;
         if (enteringDirectConnection) showDirectConnectionCallout();
         renderConnection();
+        if (route === 'tool-breathing' && status === 'connected') window.breathingResize?.();
     }
 
     function connectionIntentRoute() {
@@ -1337,7 +1341,7 @@
                 chip: 'esp32-c5',
                 frontend: 'native',
                 proto_version: '1.0',
-                firmware_version: '3.0.0-dev',
+                firmware_version: '3.3.0-dev',
                 supports_wifi_bssid: 'true',
                 supports_wifi_clear: 'true',
                 supports_mqtt_config: 'true',
@@ -1380,6 +1384,7 @@
             applySysinfo(demoSysinfoSnapshot);
             if (openView === 'live') completeLiveConnectionNavigation();
             monitorResetChart();
+            updateDemoPresence();
             let t = 0;
             const demoTickSec = evaluationIntervalMs() / 1000;
             demoTimer = setInterval(() => {
@@ -1400,6 +1405,7 @@
                 if (demoInputEnergy < 0.01) demoInputEnergy = 0;
                 const motionState = demoMotionState(conn.movement);
                 monitorFeed(conn.movement, conn.threshold, motionState);
+                if (route === 'tool-monitor' || route === 'tool-breathing') updateDemoPresence();
                 applyLiveTelemetry(conn.movement, conn.threshold, motionState);
             }, evaluationIntervalMs());
         }, 600);

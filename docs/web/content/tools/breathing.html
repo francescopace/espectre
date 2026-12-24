@@ -1,0 +1,98 @@
+<!--
+  SPDX-License-Identifier: GPL-3.0-only
+  Commercial licensing available under separate agreement; see LICENSING.md.
+-->
+<h1 class="page-title">Breathing <span class="chip">EXPERIMENTAL</span></h1>
+<p class="page-sub">Explore rhythms in the Wi-Fi signal. Try Demo or connect an ESP32-C5 running the Native 3.3 preview.</p>
+
+<section class="tool-static-entry" aria-labelledby="breathing-static-title">
+  <h2 id="breathing-static-title">Watch the signal change</h2>
+  <p>The sphere follows small changes in the Wi-Fi signal. The chart shows the last minute of filtered readings, with up to two candidate rates from the device.</p>
+  <div class="tool-static-actions">
+    <a href="/#tool-breathing" class="btn-primary">Open breathing</a>
+    <a href="/guides/detection/" class="btn-secondary">How Wi-Fi sensing works</a>
+  </div>
+</section>
+
+<div class="tool-interactive">
+  <espectre-connection-picker class="js-needs-live" data-surface="breathing" data-open-view="live"></espectre-connection-picker>
+  <div class="js-has-live" hidden>
+    <div class="empty-state js-breathing-unavailable" hidden>
+      <h2>Breathing is unavailable on this device</h2>
+      <p>Live readings require a Native ESP32-C5 with presence support. Disconnect to try Demo, or keep this connection and open the monitor.</p>
+      <a class="btn-secondary" href="/tools/monitor/">Open the monitor</a>
+    </div>
+    <div class="breathing-band js-breathing-band" hidden>
+      <div class="field field-inline">
+        <label for="breathing-band">Wi-Fi band</label>
+        <select id="breathing-band" class="js-breathing-policy" aria-describedby="breathing-link breathing-band-note">
+          <option value="auto">Auto</option>
+          <option value="2g">2.4 GHz</option>
+          <option value="5g">5 GHz</option>
+        </select>
+        <button type="button" class="btn-primary btn-sm js-breathing-apply" disabled>Apply</button>
+      </div>
+      <div>
+        <strong id="breathing-link" class="js-breathing-link"></strong>
+        <p id="breathing-band-note" class="js-breathing-band-note" role="status"></p>
+        <a class="js-breathing-pin" href="/tools/device-settings/" hidden>Review the pinned access point</a>
+      </div>
+    </div>
+    <section class="breathing-stage js-breathing-stage" aria-label="Breathing signal" hidden>
+      <div class="breathing-bar">
+        <span class="breathing-source js-breathing-source"></span>
+        <div class="breathing-actions">
+          <button type="button" class="js-breathing-demo" hidden>Skip warm-up</button>
+          <button type="button" class="js-breathing-fullscreen" aria-pressed="false" hidden>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 6V2h4m4 0h4v4M2 10v4h4m4 0h4v-4"/>
+            </svg>
+            <span class="js-breathing-fullscreen-label">Full screen</span>
+          </button>
+        </div>
+      </div>
+      <div class="breathing-display">
+        <div class="breathing-orb js-breathing-orb" aria-hidden="true">
+          <svg viewBox="-128 -128 256 256" fill="none" stroke="currentColor">
+            <defs>
+              <g id="breathing-ripples" stroke-width=".55">
+                <ellipse rx="101" ry="76"/>
+                <ellipse rx="101" ry="77" transform="rotate(5)"/>
+                <ellipse rx="101" ry="78" transform="rotate(10)"/>
+                <ellipse rx="101" ry="79" transform="rotate(15)"/>
+                <ellipse rx="101" ry="80" transform="rotate(20)"/>
+                <ellipse rx="101" ry="81" transform="rotate(25)"/>
+                <ellipse rx="101" ry="82" transform="rotate(30)"/>
+                <ellipse rx="101" ry="83" transform="rotate(35)"/>
+                <ellipse rx="101" ry="84" transform="rotate(40)"/>
+              </g>
+            </defs>
+            <circle r="117" stroke-dasharray=".65 3.45" opacity=".55" stroke-width="3"/>
+            <circle r="107" stroke-width=".45" opacity=".5"/>
+            <g opacity=".63">
+              <use href="#breathing-ripples"/>
+              <use href="#breathing-ripples" transform="rotate(45)"/>
+              <use href="#breathing-ripples" transform="rotate(90)"/>
+              <use href="#breathing-ripples" transform="rotate(135)"/>
+            </g>
+          </svg>
+        </div>
+        <div class="breathing-readout">
+          <span class="js-breathing-caption" role="status"></span>
+          <strong class="js-breathing-value"></strong>
+          <span class="js-breathing-unit"></span>
+        </div>
+      </div>
+      <div class="breathing-signal">
+        <div class="breathing-key">
+          <span>Filtered CSI</span>
+          <span>Last 60 s</span>
+        </div>
+        <canvas class="breathing-chart js-breathing-chart" height="112" role="img" aria-label="Filtered Wi-Fi signal over the last 60 seconds" aria-describedby="breathing-note"></canvas>
+        <p class="js-breathing-hint" hidden></p>
+      </div>
+      <p id="breathing-note">The sphere follows the signal. Its direction does not tell you when to inhale or exhale.</p>
+    </section>
+  </div>
+</div>
+<p class="tool-note">Movement can produce several peaks from one source. These estimates cannot measure vital signs or count people. <a href="/guides/detection/">How Wi-Fi sensing works</a></p>

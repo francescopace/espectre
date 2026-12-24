@@ -2,15 +2,15 @@
   SPDX-License-Identifier: GPL-3.0-only
   Commercial licensing available under separate agreement; see LICENSING.md.
 -->
-<h1 class="page-title">Motion detection</h1>
-<p class="page-sub">See motion as it happens, adjust detection, and check that the device is working.</p>
+<h1 class="page-title">Motion &amp; presence</h1>
+<p class="page-sub">Watch motion live and adjust sensitivity. Try experimental presence detection in Demo or on an ESP32-C5 running the Native 3.3 preview.</p>
 
 <section class="tool-static-entry" aria-labelledby="monitor-static-title">
   <h2 id="monitor-static-title">Check motion and sensing health</h2>
-  <p>Motion detection plots the movement score against the threshold and shows whether motion is detected. Connect a device to adjust the threshold, choose a detection profile, recalibrate, and check diagnostics.</p>
-  <p>Demo mode simulates movement. Calibration, Auto-tune, and diagnostic reports require a connected device. With a device, events come straight from it over your local network.</p>
+  <p>The monitor plots the motion score against the threshold. On supported devices, a green band below the time axis marks detected presence. Connect a device to adjust the threshold, choose a detection profile, recalibrate, and check diagnostics.</p>
+  <p>Calibration, Auto-tune, and diagnostic reports require a connected device. With a device, events come straight from it over your local network.</p>
   <div class="tool-static-actions">
-    <a href="/#tool-monitor" class="btn-primary">Open motion detection</a>
+    <a href="/#tool-monitor" class="btn-primary">Open the monitor</a>
     <a href="/guides/detectors/" class="btn-secondary">Compare detection profiles</a>
   </div>
 </section>
@@ -49,17 +49,33 @@
 
     <section class="device-view" data-device-view="live">
       <div class="config-grid device-live-grid">
-        <section class="panel device-motion-panel">
-          <div class="device-motion-head">
-            <div><span class="stat-label">Current state</span><div class="device-motion-state js-mon-state">—</div></div>
-            <div class="device-motion-score"><span class="stat-label">Movement score</span><strong class="js-mon-move">—</strong></div>
+        <section class="panel mon-signals" aria-labelledby="activity-heading">
+          <header class="mon-heading">
+            <h2 id="activity-heading">Live activity</h2>
+            <span>Last 60 s</span>
+          </header>
+          <dl class="mon-readings">
+            <div><dt class="stat-label" id="motion-heading">Motion</dt><dd class="mon-state"><span class="js-mon-state" role="status" aria-labelledby="motion-heading">—</span></dd></div>
+            <div class="js-mon-presence" hidden><dt class="stat-label" id="presence-heading">Presence</dt><dd class="mon-state"><span class="js-mon-presence-state" role="status" aria-labelledby="presence-heading">Unknown</span></dd></div>
+            <div><dt class="stat-label">Motion score</dt><dd class="js-mon-move">—</dd></div>
+          </dl>
+          <canvas class="mon-chart js-mon-chart" height="180" role="img" aria-label="Live activity over the last 60 seconds" aria-describedby="motion-chart-note" data-demo-motion></canvas>
+          <div class="js-mon-presence-details" hidden>
+            <div class="mon-legend">
+              <span>Presence history</span>
+            </div>
+            <div class="mon-presence-warmup js-mon-presence-warmup" hidden>
+              <span>Collecting CSI</span>
+              <strong class="js-mon-presence-countdown" role="timer" aria-label="Time remaining"></strong>
+              <progress class="diag-report-track js-mon-presence-progress" aria-label="CSI collection progress"></progress>
+            </div>
+            <p class="tool-note js-mon-presence-note" hidden>Waiting for a usable CSI window.</p>
           </div>
-          <canvas class="mon-chart js-mon-chart" height="210" data-demo-motion></canvas>
+          <p class="tool-note" id="motion-chart-note">Motion starts when the blue line exceeds the dashed threshold for the configured number of consecutive readings. <span class="js-mon-presence-caption" hidden>Green marks detected presence. Gaps can also mean missing data.</span></p>
           <p class="tool-note demo-motion-hint">
-            <button type="button" class="btn-secondary btn-sm js-simulate-motion">Simulate motion</button>
-            Move the mouse pointer or drag on the chart.
+            <button type="button" class="btn-secondary btn-sm js-simulate-presence" hidden>Skip warm-up</button>
+            <span id="monitor-demo-hint">Move the pointer, drag on the chart, or focus it and press Space or Enter.</span>
           </p>
-          <p class="tool-note">The chart shows the last 60 seconds. Motion starts after the configured number of consecutive readings above the threshold.</p>
         </section>
         <section class="panel">
           <div class="live-sensing-controls">

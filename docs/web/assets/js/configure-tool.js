@@ -131,6 +131,9 @@
             device_label: device.label ?? '',
             wifi_ssid: wifi.ssid || '',
             wifi_band: wifi.band || '',
+            wifi_band_policy: wifi.band_policy,
+            wifi_band_change_id: wifi.band_change_id,
+            wifi_band_change_result: wifi.band_change_result,
             wifi_pinned_bssid: wifi.pinned_bssid,
             wifi_bssid: wifi.bssid || '',
             wifi_connected: wifi.connected === true,
@@ -147,6 +150,7 @@
         clearTimeout(pendingConfigVerification.timer);
         const action = pendingConfigVerification.action;
         pendingConfigVerification = null;
+        if (route === 'tool-breathing') window.breathingRenderBand?.();
         if (message) toast(message);
         track('configure_change', {
             action,
@@ -197,8 +201,11 @@
         try {
             const snapshot = await (sensing ? readConfirmedSensing(client, { refreshControls: true })
                 : client.request('get', pending.resource));
-            if (pendingConfigVerification !== pending || directClient !== client
-                    || directResourceSessions.get(client) !== session) return;
+            if (pendingConfigVerification !== pending || directClient !== client) return;
+            if (directResourceSessions.get(client) !== session) {
+                if (pending.waitForReconnect) scheduleConfigVerification(pending);
+                return;
+            }
             const config = { [pending.resource]: snapshot };
             if (!sensing) {
                 rememberDirectResource(client, pending.resource, snapshot);
@@ -252,9 +259,8 @@
     function evaluateConfigVerification(snapshot, request = null) {
         const pending = pendingConfigVerification;
         if (!pending) return;
-        // A delayed sensing event can match a previous destination. Only the
-        // verification request can confirm the saved target or count a mismatch.
-        if (pending.resource === 'sensing' && request !== pending) return;
+        // A delayed event can match a previous target or Wi-Fi band attempt.
+        if ((pending.resource === 'sensing' || pending.action === 'set_wifi_band') && request !== pending) return;
         const field = { device: 'device_label', wifi: 'wifi_bssid', mqtt: 'mqtt_host' }[pending.resource];
         if (field && snapshot[field] === undefined) return;
         clearTimeout(pending.timer);
@@ -306,8 +312,14 @@
             return true;
         } catch (error) {
             if (!current()) return false;
+            // Restarting the radio can interrupt the acknowledgement. Verify
+            // the attempt through a fresh Wi-Fi read without repeating the PUT.
+            if (action === 'set_wifi_band' && ['timeout', 'not_connected', 'connection_failed'].includes(error.code)) {
+                beginConfigVerification(action, verification, {}, 'wifi');
+                return false;
+            }
             console.warn('Device setting update failed:', error);
-            toast('The setting could not be saved. Check the values and try again.');
+            toast(verification?.failureMessage || 'The setting could not be saved. Check the values and try again.');
             track('configure_change', { action, result: 'failure', error_type: errorType(error) });
             return false;
         }
@@ -410,6 +422,37 @@
         wifiScanActive = false;
         if (clear) currentWifiBssid = '';
         renderWifiAccessPoints(clear ? { access_points: [] } : {});
+    }
+
+    function cfgSetWifiBand(wifi, policy) {
+        const client = directClient;
+        const rollback = wifi.band_rollback === true && Number.isInteger(wifi.band_rollback_seconds)
+            ? wifi.band_rollback_seconds : 0;
+        return cfgApply('set_wifi_band', 'Wi-Fi band request accepted. Checking the connection…',
+            'put', 'wifi/band', { band_policy: policy }, {
+                waitForReconnect: true,
+                timeoutMs: (rollback || 60) * 1000 + 15000,
+                initialDelayMs: CONFIG_VERIFICATION_RETRY_MS,
+                timeoutMessage: 'Band change unconfirmed. Reconnect and check the active Wi-Fi band.',
+                failureMessage: 'Band change rejected. Check the access point and channel, and wait for any active Wi-Fi operation to finish.',
+                evaluate(snapshot) {
+                    const id = snapshot.wifi_band_change_id;
+                    if (!Number.isInteger(id) || id <= 0 || id > 0xffffffff || id === wifi.band_change_id) return null;
+                    const result = snapshot.wifi_band_change_result;
+                    if (result === 'failed') {
+                        return { result: 'failure', errorType: 'WifiRecoveryRequired', message: 'Wi-Fi band change failed. Check the device connection.' };
+                    }
+                    const restored = result === 'rolled_back';
+                    const expected = restored ? wifi.band_policy : policy;
+                    const band = snapshot.wifi_band;
+                    if ((!restored && result !== 'applied') || !snapshot.wifi_connected
+                            || snapshot.wifi_band_policy !== expected || !['2g', '5g'].includes(band)
+                            || (expected !== 'auto' && band !== expected)) return null;
+                    return restored
+                        ? { result: 'failure', errorType: 'WifiRolledBack', message: 'The device restored the previous Wi-Fi band setting.' }
+                        : { result: 'success', message: 'Wi-Fi band change confirmed.' };
+                }
+            }, () => directClient === client && conn.mode === 'direct');
     }
 
     async function cfgSaveWifi() {

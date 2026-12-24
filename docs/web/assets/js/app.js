@@ -321,10 +321,12 @@
             renderDirectBrowserGuidance();
             renderConnection();
             consumeDirectHandoff();
-            if (routeAtStart === 'tool-configure' && conn.status === 'connected') {
+            if ((routeAtStart === 'tool-configure' || (routeAtStart === 'tool-breathing' && window.breathingSupportsBand?.()))
+                    && conn.status === 'connected') {
                 void cfgRefreshDevice();
             }
             if (routeAtStart === 'tool-monitor') window.monitorResizeChart();
+            if (routeAtStart === 'tool-breathing') window.breathingResize();
             if (routeAtStart === 'tool-raw-csi') window.rawCsiUseConnection();
             if (routeAtStart === 'tool-game') {
                 void window.gameLoadFactoryImage();
@@ -356,6 +358,23 @@
         history.replaceState(history.state, '', url.pathname + url.search + url.hash);
     }
 
+    function invalidateToolSnapshots(previousRoute) {
+        const session = directClient && directResourceSessions.get(directClient);
+        if (!session) return;
+        const events = directClient.capabilities?.events;
+        const live = resource => Array.isArray(events) && events.includes(resource);
+        // Both pages read Wi-Fi. A late GET from the old page must not seed the next one.
+        if (!live('wifi')) {
+            session.snapshots.delete('wifi');
+            session.pending.delete('wifi');
+        }
+        if (previousRoute === 'tool-configure') {
+            for (const resource of session.snapshots.keys()) {
+                if (!live(resource)) session.snapshots.delete(resource);
+            }
+        }
+    }
+
     /**
      * Single entry point for navigation. `force` applies the current route on
      * startup; without it a repeated route is ignored so one navigation never
@@ -374,14 +393,13 @@
         cancelDirectDiscovery({ clear: true });
         const previousRoute = route;
         if (previousRoute === 'tool-monitor' && target !== previousRoute) window.cancelRawTrafficDiscovery?.();
-        if (previousRoute === 'tool-configure' && target !== previousRoute && deviceToolsReady) {
-            if (configClearResolve) closeConfigClearDialog(false);
-            cancelWifiScan();
-            // Re-read resources without SSE updates on the next settings visit.
-            const session = directClient && directResourceSessions.get(directClient);
-            for (const resource of session?.snapshots.keys() || []) {
-                if (!directClient.capabilities?.events?.includes(resource)) session.snapshots.delete(resource);
+        if (target !== previousRoute && (previousRoute === 'tool-breathing' || previousRoute === 'tool-configure')) {
+            if (previousRoute === 'tool-breathing') window.breathingStop?.();
+            if (previousRoute === 'tool-configure' && deviceToolsReady) {
+                if (configClearResolve) closeConfigClearDialog(false);
+                cancelWifiScan();
             }
+            if (deviceToolsReady) invalidateToolSnapshots(previousRoute);
         }
         clearApiReferenceLocation(previousRoute, target);
         if (previousRoute === 'tool-raw-csi' && target !== 'tool-raw-csi'
@@ -422,6 +440,7 @@
         'tool-flash': 'flashInit',
         'tool-configure': 'configureInit',
         'tool-monitor': 'monitorInit',
+        'tool-breathing': 'breathingInit',
         'tool-raw-csi': 'rawCsiInit',
         'tool-theremin': 'thereminInit',
         'tool-game': 'gameInit'
@@ -623,9 +642,10 @@
         if (details) details.hidden = !calibrating;
         if (title) title.textContent = calibrating ? 'Calibrating' : demo ? 'Demo mode' : 'Device connected';
         if (message) {
-            const canSimulate = route === 'tool-monitor' || route === 'tool-theremin';
             message.textContent = calibrating ? 'Please stay still.' : !demo ? 'ESPectre is ready to use.'
-                : canSimulate ? 'Select Simulate motion, move the pointer, or drag on the display.'
+                : route === 'tool-breathing' ? 'The waveform and rates are simulated.'
+                : route === 'tool-monitor' ? 'Move the pointer or drag on the chart to simulate motion.'
+                : route === 'tool-theremin' ? 'Select Simulate motion, move the pointer, or drag on the display.'
                     : 'Move the pointer to simulate motion.';
         }
         el.hidden = (!demo && !direct && !calibrating) || dropdownOpen;
