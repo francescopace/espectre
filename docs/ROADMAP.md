@@ -13,15 +13,15 @@
 
 ## v3.3.0 - Stationary presence detection
 
-The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-stationary-presence) can start in an occupied room without empty-room calibration. It reports stationary presence separately from motion. It cannot identify, count, or locate people.
+The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-stationary-presence) combines motion and stationary evidence in one presence detector. It can start in an occupied room without empty-room calibration. Motion remains a separate output. A single link cannot identify, count, or locate people.
 
-**Next priority** — Record a continuous transition from an occupied room to an empty room and test the detector on independent links in other rooms. The [overnight C5 replays](FEATURES.md#stationary-presence-without-an-empty-room-reference) cover one bedroom. The separate empty-room controls on channels 3 and 40 support false-alarm checks, but they cannot establish how quickly presence clears after the last person leaves.
+**Next priority** — Record a continuous transition from an occupied room to an empty room and test the detector on independent links in other rooms. The [overnight C5 replays](FEATURES.md#clocked-occupancy-comparison) cover one bedroom. The separate empty-room controls on channels 3 and 40 support false-alarm checks, but they cannot establish how quickly presence clears after the last person leaves.
 
 Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only.
 
 ### Remaining work
 
-- [ ] Validate the primary and adaptive presence checks on C5 hardware. Measure occupied cold starts, sustained false positives in empty rooms, and time to clear after the last exit on independent links. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
+- [ ] Validate B/BOTH with Clocked on independent C5 links. Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline and capture decisions](#research-pipeline). Ship any capture profile, CSI rate, or window changes the detector needs, with C++/Python parity.
 - [ ] Validate the scale-invariant detector on paired, same-session recordings across representative hardware, packet rates, and environments. The detector must meet the limits for both false and missed presence.
 - [ ] Expose the validated result consistently in the shared runtime, protocol, and maintained frontends. Update privacy guidance and preserve the existing motion state, Matter occupancy attribute, and Home Assistant motion entity.
@@ -40,19 +40,17 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 ### Completed for v3.3.0
 
-- [x] Publish the [C5 and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
-- [x] Preserve [B/BOTH with Clocked](../tools/README.md#clocked-c5-replay) as a Python research comparator. Check the original empty-room decisions in CI and the occupied night in the full replay.
-- [x] Run the [experimental SDK detector](ALGORITHMS.md#experimental-stationary-presence) alongside both motion profiles at any supported CSI target rate, even without connected clients. Show presence separately in the web monitor over Direct.
-- [x] Replay the amplitude shares and spectral check on the [C5 recordings](FEATURES.md#stationary-presence-without-an-empty-room-reference). Verify that the two motion profiles supply identical shares and that C++ and Python agree on presence decisions and both spectral peaks.
-- [x] Add an [adaptive check for weak signals](ALGORITHMS.md#experimental-stationary-presence) to the SDK and Native C5 trial. Reuse the initial 30-second window and preserve positive decisions from the primary check.
-- [x] Show the C5's presence score and filtered waveform in one live chart. Align the original and filtered samples in the SDK when the dominant share changes and verify [waveform parity on the C5 recordings](FEATURES.md#stationary-presence-without-an-empty-room-reference).
-- [x] Verify the warm-up countdown and first verdict on C5 hardware with Wi-Fi Raw (LLTF) using the earlier CV detector. The new amplitude shares still need hardware validation.
 - [x] Verify [official signatures](RELEASING.md#release-validation) for Native and ESPHome on all six targets and confirm that the release branch build leaves all three OTA catalogs unchanged.
 - [x] Restrict creation, updates, and deletion of single-level `release/*` branches to repository administrators.
 - [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
 - [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
 - [x] Suppress VHT multi-user feedback on 5 GHz capable stations and include the Wi-Fi association wrapper in host coverage. Keep the existing single-user and HE settings.
 - [x] Reduce the cost of full Direct diagnostics reads, preserve the shared response format, and verify simultaneous motion event delivery over Direct and MQTT on Native C5.
+- [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
+- [x] Preserve the [Python reference](../tools/README.md#clocked-c5-replay) for B/BOTH with Clocked. Check the original empty-room decisions in CI and both occupied validation nights in the [session replays](../tools/README.md#clocked-c5-replay).
+- [x] Run [one presence detector](ALGORITHMS.md#experimental-stationary-presence) on Native C5 with either motion profile at any supported CSI target rate, even without connected clients. Reuse packet selection, amplitudes, and motion evaluations. Verify [C++ and Python decision parity](FEATURES.md#clocked-occupancy-comparison).
+- [x] Reuse the [amplitude shares and adaptive contrasts](FEATURES.md#stationary-presence-without-an-empty-room-reference) for stationary evidence. Show the presence verdict, available score, and polarity-aligned filtered waveform in the Direct web monitor.
+- [x] Verify [early occupancy, the warm-up countdown, and waveform delivery](FEATURES.md#clocked-occupancy-comparison) on Native C5 with External HT20. The earlier Wi-Fi Raw LLTF check used the previous detector.
 - [x] [Migrate all six official configurations](../src/cpp/frontend/esphome/README.md#moving-from-the-external-component) to the built-in `espectre` component with `espectre_direct` for Direct. Remove the external sensing component.
 - [x] Verify all eight sensing fields and manual calibration in the Monitor and CLI on an emulated ESP32-S3. The [comparison with the official 3.2.3 image](../tools/README.md#firmware-integration-checks) confirmed the same controls and motion hit range (1–255) on 3.3.0-dev.
 - [x] Add four playable levels and boss fights to [Spectre & Rose](https://espectre.dev/tools/game/), with a browser demo and motion controls that adapt to the sensor's reporting interval.
@@ -77,8 +75,8 @@ ESPectre will estimate whether a room is occupied as someone enters, sits still,
 
 ### Room occupancy and sensor fusion
 
-- [ ] Test [room specificity](review/2026-12-22-presence-cross-review.md#next-study-and-decision-rules) in 18 prospective RSP1 trials. Resolve the 115 s false occupancy during activity downstairs and measure release after a confirmed exit before considering a firmware port.
-- [ ] Combine motion and stationary presence over time to estimate room occupancy. Expose `occupancy` alongside `motion` and `presence` without changing the meaning of either signal.
+- [ ] Test [room specificity](review/2026-12-22-presence-cross-review.md#next-study-and-decision-rules) in 18 prospective RSP1 trials. Measure how often movement outside the room triggers presence and how long it persists after a confirmed exit.
+- [ ] Validate room occupancy separately from presence on the radio path. Expose `occupancy` alongside `motion` and `presence` without changing the meaning of either signal.
 - [ ] Accept optional motion, stationary presence, and occupancy observations in the shared SDK. Account for source availability, age, and sensor delays. Treat multiple outputs from one radar as related observations.
 - [ ] Let the existing ESPHome `espectre` component reference binary sensor IDs from configured radar and PIR components in YAML. Keep hardware drivers in ESPHome and fusion logic in the SDK.
 - [ ] Keep estimating occupancy from the remaining sensors when a source becomes unavailable. Report unknown when there is too little evidence to tell whether the room is occupied.
@@ -197,7 +195,7 @@ The HT20 baseline (R0) and stationary presence validation (R4) are required for 
 
 ### R4 — Stationary presence
 
-The [Native C5 trial](#native-esp32-c5-trial) covers one setup. Promote a detector only when independent recordings meet the [stationary presence criteria](#stationary-presence). If it misses a limit, document the result and evaluate the next candidate. The release waits for a passing detector.
+The [Native C5 trial](FEATURES.md#clocked-occupancy-comparison) covers one setup. Promote a detector only when independent recordings meet the [stationary presence criteria](#remaining-work). If it misses a limit, document the result and evaluate the next candidate. The release waits for a passing detector.
 
 ### Exploratory work
 

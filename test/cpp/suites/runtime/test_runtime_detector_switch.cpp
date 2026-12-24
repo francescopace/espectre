@@ -374,7 +374,7 @@ void deliver_lltf_ack(uint32_t packet) {
 }
 }  // namespace
 
-void test_c5_presence_receives_full_profile_from_both_motion_detectors(void) {
+void test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors(void) {
   for (auto profile : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
     esp_timer_mock::reset(10000000, 0);
     esp_wifi_mock_reset();
@@ -387,16 +387,66 @@ void test_c5_presence_receives_full_profile_from_both_motion_detectors(void) {
     EspIdfRuntime runtime(config, generator, ingress);
     TEST_ASSERT_TRUE(runtime.setup());
     connect_c5(runtime);
-    for (uint32_t slot = 1; slot <= 3010; ++slot) {
+    for (uint32_t slot = 1; slot <= 4010; ++slot) {
       esp_timer_mock::advance(10000);
       deliver_vht_peer(1U, slot, PeerSignal::CONTRAST);
       runtime.loop();
     }
     const auto result = runtime.get_snapshot();
     TEST_ASSERT_TRUE(result.presence_known && result.presence);
+    TEST_ASSERT_TRUE(result.presence_score_valid);
     TEST_ASSERT_TRUE(result.presence_score > 2.0f);
     TEST_ASSERT_TRUE(result.presence_wave_valid && result.presence_wave_filtered_valid);
     TEST_ASSERT_EQUAL_FLOAT(12.0f, result.presence_rates[0]);
+    runtime.shutdown();
+  }
+}
+
+void test_c5_presence_restarts_grid_only_after_a_full_second_of_silence(void) {
+  for (const uint32_t gap_slots : {90U, 110U, 500U}) {
+    esp_timer_mock::reset(10000000, 0);
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.experimental_presence = true;
+    config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+    config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    TEST_ASSERT_TRUE(runtime.setup());
+    connect_c5(runtime);
+    uint32_t slot = 0;
+    const auto feed = [&](uint32_t count) {
+      while (count--) {
+        esp_timer_mock::advance(10000);
+        deliver_vht_peer(1U, ++slot, PeerSignal::CONTRAST);
+        runtime.loop();
+      }
+    };
+    feed(4010U);
+    const auto before = runtime.get_snapshot();
+    TEST_ASSERT_TRUE(before.presence_known && before.presence_score_valid);
+    TEST_ASSERT_EQUAL(80U, before.presence_sequence);
+
+    // Advance the MAC and arrival clocks together while no packet is delivered.
+    slot += gap_slots;
+    esp_timer_mock::advance(10000 * gap_slots);
+    runtime.loop();
+    const bool restarted = gap_slots >= 100U;
+    TEST_ASSERT_EQUAL(!restarted, runtime.get_snapshot().presence_known);
+    feed(10U);
+    const auto resumed = runtime.get_snapshot();
+    TEST_ASSERT_FALSE(resumed.presence_known || resumed.presence_score_valid || resumed.presence_wave_valid);
+    TEST_ASSERT_EQUAL(restarted ? 0U : 82U, resumed.presence_sequence);
+    TEST_ASSERT_EQUAL_UINT8(30U, resumed.presence_warmup_s);
+
+    // A subsecond gap discards the damaged group but keeps the original grid.
+    feed(3000U);
+    const auto recovered = runtime.get_snapshot();
+    TEST_ASSERT_EQUAL(restarted, recovered.presence_score_valid);
+    TEST_ASSERT_EQUAL_UINT8(restarted ? 0U : 4U, recovered.presence_warmup_s);
+    feed(500U);
+    TEST_ASSERT_TRUE(runtime.get_snapshot().presence_score_valid);
     runtime.shutdown();
   }
 }
@@ -419,14 +469,15 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
         esp_timer_mock::advance(10000);
         deliver_vht_peer(1U, first_slot + i);
         runtime.loop();
-        if (i <= 3000U) TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+        if (i <= 3000U) TEST_ASSERT_FALSE(runtime.get_snapshot().presence_score_valid);
       }
     };
-    feed(0U, 3010U);
+    feed(0U, 4010U);
     const auto result = runtime.get_snapshot();
     TEST_ASSERT_TRUE(result.presence_enabled);
     TEST_ASSERT_TRUE(result.presence_known);
     TEST_ASSERT_TRUE(result.presence);
+    TEST_ASSERT_TRUE(result.presence_score_valid);
     TEST_ASSERT_TRUE(result.presence_score > 2.0f);
     TEST_ASSERT_TRUE(result.presence_wave_valid);
     TEST_ASSERT_TRUE(result.presence_wave_filtered_valid);
@@ -439,24 +490,25 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_filtered_valid);
     TEST_ASSERT_EQUAL_FLOAT(0.0f, runtime.get_snapshot().presence_rates[0]);
     // Keep the MAC clock advancing through the same one-second gap.
-    feed(3110U, 3010U);
+    feed(4110U, 3010U);
     TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_TRUE(runtime.set_csi_sample_spacing(TemporalCsiSpacing::HALF_SLOT));
     TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_TRUE(runtime.set_csi_sample_spacing(TemporalCsiSpacing::DISTINCT));
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
-    feed(6120U, 3010U);
+    feed(7120U, 3010U);
     TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
 
     // Packets keep arriving but no usable amplitude profile reaches presence.
     for (uint32_t i = 1U; i <= 110U; ++i) {
       esp_timer_mock::advance(10000);
-      deliver_vht_peer(1U, 9130U + i, PeerSignal::ZERO);
+      deliver_vht_peer(1U, 10130U + i, PeerSignal::ZERO);
       runtime.loop();
     }
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_valid);
-    feed(9240U, 3010U);
+    // The bad group ends at 35 s. Six complete groups rebuild spectral readiness.
+    feed(10240U, 3390U);
     TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::WIFI_RAW));
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
@@ -464,18 +516,19 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_wave_filtered_valid);
     TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);
     TEST_ASSERT_EQUAL(CsiCaptureProfile::LLTF20, runtime.get_snapshot().csi_capture_profile);
-    for (uint32_t i = 1; i <= 3010U; ++i) {
+    for (uint32_t i = 1; i <= 4010U; ++i) {
       esp_timer_mock::advance(10000);
-      deliver_lltf_ack(12250U + i);
+      deliver_lltf_ack(13630U + i);
       runtime.loop();
       if (i == 10U) TEST_ASSERT_EQUAL_UINT8(30U, runtime.get_snapshot().presence_warmup_s);
       if (i == 1510U) TEST_ASSERT_EQUAL_UINT8(15U, runtime.get_snapshot().presence_warmup_s);
-      if (i <= 3000U) TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+      if (i <= 3000U) TEST_ASSERT_FALSE(runtime.get_snapshot().presence_score_valid);
     }
     const auto ack = runtime.get_snapshot();
     TEST_ASSERT_EQUAL_UINT8(0U, ack.presence_warmup_s);
     TEST_ASSERT_TRUE(ack.presence_known);
     TEST_ASSERT_TRUE(ack.presence);
+    TEST_ASSERT_TRUE(ack.presence_score_valid);
     TEST_ASSERT_TRUE(ack.presence_wave_valid);
     TEST_ASSERT_TRUE(ack.presence_wave_filtered_valid);
     TEST_ASSERT_EQUAL_FLOAT(12.0f, ack.presence_rates[0]);
@@ -1170,7 +1223,7 @@ void test_c5_presence_at_50_pps_without_live_telemetry_rejects_sparse_input(void
   unsigned packet = 0U;
   for (; packet < 30U * config.csi_target_pps; ++packet) {
     feed_motion_frame(runtime, true, packet, spacing_us);
-    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
+    TEST_ASSERT_FALSE(runtime.get_snapshot().presence_score_valid);
   }
   for (unsigned i = 0; i < 5U; ++i) feed_motion_frame(runtime, true, packet++, spacing_us);
   TEST_ASSERT_TRUE(runtime.get_snapshot().presence_known);
@@ -3981,8 +4034,9 @@ int main(int argc, char **argv) {
   RUN_TEST(test_presence_requires_a_c5_and_accepts_all_supported_rates);
 #if CONFIG_IDF_TARGET_ESP32C5
   RUN_TEST(test_c5_presence_at_50_pps_without_live_telemetry_rejects_sparse_input);
+  RUN_TEST(test_c5_presence_restarts_grid_only_after_a_full_second_of_silence);
   RUN_TEST(test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss);
-  RUN_TEST(test_c5_presence_receives_full_profile_from_both_motion_detectors);
+  RUN_TEST(test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors);
   RUN_TEST(test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples);
   RUN_TEST(test_c5_external_requires_markers_and_rearms_after_mode_change);
   RUN_TEST(test_c5_one_accepted_vht_sample_does_not_hide_a_stalled_receiver);

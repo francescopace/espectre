@@ -597,11 +597,11 @@ std::string espectre_motion_payload(const EspectreDeviceConfig &config,
                                     uint32_t uptime_s,
                                     const char *frontend);
 /**
- * Non-retained experimental presence event. Unknown evaluations carry null
- * state and score. While collecting the first window, warmup_s reports the
- * remaining seconds. Only a positive verdict can include an oscillation sample,
- * its filtered counterpart, or anonymous candidate frequencies. They do not
- * identify or count people.
+ * Non-retained experimental occupancy event. Unknown evaluations carry null
+ * state and score. An early ON can carry a null score and warmup_s while the
+ * signal window fills. Only positive verdicts with amplitude evidence can
+ * include an oscillation sample, its filtered counterpart, or anonymous
+ * candidate frequencies. They do not identify or count people.
  */
 std::string espectre_presence_payload(const RuntimeSnapshot &snapshot, uint32_t timestamp_ms);
 /**

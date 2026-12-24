@@ -730,6 +730,7 @@ void test_native_presence_warmup_follows_usable_csi_and_clears_during_raw_collec
   auto &backend = frontend_runtime_shim::state;
   backend.snapshot = make_ready_snapshot();
   backend.snapshot.presence_enabled = true;
+  backend.snapshot.presence_score_valid = false;
   backend.capabilities.supports_raw_csi = true;
   MockDirectHttpService direct;
   NativeFrontend frontend(nullptr, nullptr, &direct);
@@ -744,7 +745,7 @@ void test_native_presence_warmup_follows_usable_csi_and_clears_during_raw_collec
   direct.emit_client_count(1U);
 
   enum class Expected { SILENT, WARMING, UNAVAILABLE };
-  const auto check = [&](uint8_t seconds, Expected expected) {
+  const auto check = [&](uint8_t seconds, Expected expected, bool occupied = false) {
     auto &events = direct_http_service_mock::state.published_events;
     events.clear();
     backend.snapshot.presence_warmup_s = seconds;
@@ -759,7 +760,13 @@ void test_native_presence_warmup_follows_usable_csi_and_clears_during_raw_collec
     std::vector<JsonObjectField> fields;
     TEST_ASSERT_TRUE(parse_json_object_fields(live->data_json, &fields));
     const auto *state = find_json_object_field(fields, "state");
-    TEST_ASSERT_TRUE(state && state->type == JsonValueType::NULL_VALUE);
+    if (occupied) {
+      TEST_ASSERT_TRUE(state && state->type == JsonValueType::STRING && state->value == "ON");
+    } else {
+      TEST_ASSERT_TRUE(state && state->type == JsonValueType::NULL_VALUE);
+    }
+    const auto *score = find_json_object_field(fields, "score");
+    TEST_ASSERT_TRUE(score && score->type == JsonValueType::NULL_VALUE);
     const auto *progress = find_json_object_field(fields, "warmup_s");
     TEST_ASSERT_EQUAL(expected == Expected::WARMING, progress != nullptr);
     if (progress) {
@@ -776,11 +783,21 @@ void test_native_presence_warmup_follows_usable_csi_and_clears_during_raw_collec
   check(29U, Expected::SILENT);
   esp_timer_mock::advance(1000);
   check(29U, Expected::WARMING);
+  // Early motion publishes immediately and does not interrupt the signal countdown.
+  backend.snapshot.presence_known = backend.snapshot.presence = true;
+  check(29U, Expected::WARMING, true);
+  ++backend.snapshot.presence_sequence;
+  check(29U, Expected::SILENT);
+  check(28U, Expected::WARMING, true);
+  backend.snapshot.presence_known = false;
+  check(28U, Expected::WARMING);
   check(0U, Expected::UNAVAILABLE);
-  check(30U, Expected::WARMING);
+  backend.snapshot.presence_known = true;
+  check(30U, Expected::WARMING, true);
   std::string message;
   TEST_ASSERT_TRUE(direct.emit_raw_session_request(&message));
   check(30U, Expected::UNAVAILABLE);
+  backend.snapshot.presence = false;
   check(29U, Expected::SILENT);
   TEST_ASSERT_TRUE(direct.stop_raw_session(RawCsiStopReason::REQUESTED));
   esp_timer_mock::reset();

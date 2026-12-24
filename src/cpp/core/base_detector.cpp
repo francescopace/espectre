@@ -118,8 +118,7 @@ BaseDetector& BaseDetector::operator=(BaseDetector&& other) noexcept {
         total_packets_ = other.total_packets_;
         packet_timestamp_us_ = other.packet_timestamp_us_;
         has_packet_timestamp_ = other.has_packet_timestamp_;
-        presence_profile_ = {};
-        shares_state_ = SharesState::NONE;
+        amplitude_output_ = nullptr;
         lowpass_state_ = other.lowpass_state_;
         hampel_state_ = other.hampel_state_;
 
@@ -168,6 +167,7 @@ void BaseDetector::process_packet(const int8_t* csi_data, size_t csi_len,
                                    const uint8_t* selected_subcarriers,
                                    uint8_t num_subcarriers,
                                    int8_t rssi_dbm) {
+    amplitude_output_ = nullptr;
     if (!csi_data) {
         ESPECTRE_LOGE(TAG, "process_packet: null CSI data");
         return;
@@ -188,17 +188,30 @@ void BaseDetector::process_amplitudes(const float* amplitudes, uint8_t count) {
     add_turbulence_to_buffer(calculate_spatial_turbulence_from_amplitudes(amplitudes, count));
 }
 
-void BaseDetector::record_presence_shares(const float *amplitudes, uint8_t count) {
-    if (shares_state_ != SharesState::REQUESTED) return;
-    shares_state_ = PresenceDetector::amplitude_profile(amplitudes, count, presence_profile_)
-        ? SharesState::READY : SharesState::NONE;
+PacketAmplitudes *BaseDetector::take_amplitude_request_(size_t length, const uint8_t *tones, uint8_t count) {
+    auto *out = amplitude_output_;
+    amplitude_output_ = nullptr;
+    if (!out || length != HT20_CSI_LEN) return nullptr;
+    if (tones && count && (count != HT20_SELECTED_BAND_SIZE ||
+        (tones != DEFAULT_SUBCARRIERS && !std::equal(tones, tones + count, DEFAULT_SUBCARRIERS)))) return nullptr;
+    return out;
+}
+
+void BaseDetector::prepare_shared_amplitudes_(PacketAmplitudes &out) {
+    float energy = 0;
+    for (unsigned i = HT20_GUARD_BAND_LOW; i <= HT20_GUARD_BAND_HIGH; ++i) {
+        if (i == HT20_DC_SUBCARRIER) continue;
+        energy += out.tones[i];
+        out.tones[i] = std::sqrt(out.tones[i]);
+    }
+    out.energy = energy;
 }
 
 void BaseDetector::reset() {
     clear_evaluation_state_();
     total_packets_ = 0;
     has_packet_timestamp_ = false;
-    shares_state_ = SharesState::NONE;
+    amplitude_output_ = nullptr;
 
     // Don't clear buffer - preserve "warm" state
 }
@@ -226,7 +239,7 @@ void BaseDetector::clear_buffer() {
     buffer_count_ = 0;
     valid_buffer_count_ = 0;
     has_packet_timestamp_ = false;
-    shares_state_ = SharesState::NONE;
+    amplitude_output_ = nullptr;
     clear_evaluation_state_();
 
     // Reset filters

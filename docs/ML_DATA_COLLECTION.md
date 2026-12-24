@@ -100,11 +100,13 @@ Do not add pair fields yourself: the validator creates them.
 
 ### Presence experiments
 
-Use [espectre-dev/presence](https://huggingface.co/datasets/espectre-dev/presence) for the published C5 and S3 sessions. The [presence tools](../tools/README.md#frozen-c5-replay) fetch Parquet files from a fixed revision. The motion catalog and its training, selection, and holdout sets stay in Git. Its `static_presence` samples are quiet controls for motion detection.
+Use [espectre-dev/presence](https://huggingface.co/datasets/espectre-dev/presence) for the published C5, C6, and S3 sessions. The [presence tools](../tools/README.md#frozen-c5-replay) fetch Parquet files from a fixed revision. The motion catalog and its training, selection, and holdout sets stay in Git. Its `static_presence` samples are quiet controls for motion detection.
 
 The collector writes NPZ files and local catalog entries. For a new presence study, a separate local checkout can help keep these files apart from the motion corpus. Record one entry per file with `experiment: breathing`, `dataset_role: exclude`, a session ID, and a trial ID. Use `block` for consecutive files on the same link. Start a new block after a band or path change. Preserve the private catalog and captures together under an ignored directory such as `data/untracked/presence-sources/`. Keep the raw files and their entries out of Git. The replay reads the published snapshot independently of the collector.
 
 Before publishing another revision, confirm redistribution rights and participant consent. Replace personal identifiers, source names, free text, and wall-clock timestamps in both tables and embedded metadata. Preserve packet order, both device clocks, and the original signed I/Q bytes. Express host times in microseconds from the first host receipt across all receivers in a session. Leave unavailable times null. Compare packet arrays and detector decisions against the originals before updating the [revision and manifest digest](../tools/lib/presence_dataset.py).
+
+For paired recordings such as `session-09`, keep both receiver streams in the same split. Compare overlapping host-time intervals within a session. The devices have independent clocks, and host timestamps include transport delay. The C6 comparison covers one occupied night and has no empty-room control.
 
 Record confirmed room occupancy, sensor placement, and relevant environmental observations in `description`. Identify uncertain observations explicitly. If someone left during the session but the time is unknown, describe the change at session level and omit counts for segments whose occupancy is uncertain. Keep possible interference sources separate from measured CSI events. A detector alarm alone cannot establish when an appliance was running.
 

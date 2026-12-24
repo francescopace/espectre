@@ -161,7 +161,7 @@ void CsiPipeline::process_capture() {
     const int64_t now_us = esp_timer_get_time();
     if (now_us - last_detector_input_us_ >= window_us &&
         candidate_covers_deadline_(now_us, window_us) && sampler_.flush()) {
-      process_admitted_candidate_();
+      process_admitted_candidate_(now_us);
     }
   }
   // Idle time can invalidate a result even when no further packet arrives.
@@ -250,7 +250,7 @@ bool CsiPipeline::flush_pending_candidate() {
   if (!pending_candidate_valid_ || !sampler_.flush()) {
     return false;
   }
-  process_admitted_candidate_();
+  process_admitted_candidate_(esp_timer_get_time());
   loop();
   return true;
 }
@@ -278,7 +278,7 @@ void CsiPipeline::process_pending_frame_(const PendingCsiFrame &frame) {
   const bool emitted = sampler_.admit(
       frame.rx_ctrl.timestamp, true, sampler_now_us, true);
   if (emitted && pending_candidate_valid_) {
-    process_admitted_candidate_();
+    process_admitted_candidate_(processing_time_us - queue_age_us);
   }
   if (sampler_.gap_reset_required()) {
     apply_gap_history_reset_();
@@ -289,6 +289,7 @@ void CsiPipeline::process_pending_frame_(const PendingCsiFrame &frame) {
     pending_candidate_.callback_time_us = processing_time_us - queue_age_us;
     pending_candidate_.timestamp_us = frame.rx_ctrl.timestamp;
     pending_candidate_.rssi_dbm = rssi_dbm;
+    pending_candidate_.channel = frame.rx_ctrl.channel;
     pending_candidate_.len = frame.len;
     std::copy_n(frame.csi.begin(), frame.len, pending_candidate_.csi.begin());
     pending_candidate_valid_ = true;
@@ -322,7 +323,7 @@ void CsiPipeline::apply_gap_history_reset_() {
   request_motion_state_callback_(previous_state, effective_motion_state_);
 }
 
-void CsiPipeline::process_admitted_candidate_() {
+void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_us) {
   if (!pending_candidate_valid_ || detector_ == nullptr) {
     return;
   }
@@ -353,7 +354,10 @@ void CsiPipeline::process_admitted_candidate_() {
   const bool cadence_due = cadence_.observe(timestamp_us);
 
   // The startup interceptor also processes the packet during calibration.
-  if (presence_ != nullptr) detector_->request_presence_shares();
+#if CONFIG_IDF_TARGET_ESP32C5
+  PacketAmplitudes frame;
+  if (presence_) detector_->request_packet_amplitudes(frame);
+#endif
   const bool intercepted = packet_interceptor_ &&
       packet_interceptor_(packet_interceptor_context_, csi_data, csi_len, rssi_dbm,
                           cadence_due, cadence_.packets_since_evaluation(),
@@ -361,16 +365,11 @@ void CsiPipeline::process_admitted_candidate_() {
   if (!intercepted) {
     detector_->process_packet(csi_data, csi_len, DEFAULT_SUBCARRIERS, NUM_SUBCARRIERS, rssi_dbm);
   }
-  if (presence_ != nullptr) {
-    const auto arrival_us = static_cast<uint32_t>(last_detector_input_us_);
-    PresenceDetector::Profile profile;
-    if (detector_->take_presence_profile(profile)) {
-      presence_->process_profile(arrival_us, profile);
-    } else {
-      // Invalid profiles still advance time. Traffic alone cannot keep a verdict fresh.
-      presence_->advance(arrival_us);
-    }
+#if CONFIG_IDF_TARGET_ESP32C5
+  if (presence_) {
+    presence_->process_packet(last_detector_input_us_, csi_data, csi_len, pending_candidate_.channel, frame);
   }
+#endif
   if (intercepted) {
     if (cadence_due) cadence_.after_evaluation();
     return;
@@ -389,6 +388,13 @@ void CsiPipeline::process_admitted_candidate_() {
                                     ? update_effective_motion_state_(detector_->get_state())
                                     : effective_motion_state_;
     heartbeat_motion_state_.store(current_state, std::memory_order_relaxed);
+#if CONFIG_IDF_TARGET_ESP32C5
+    // A later frame releases the selected sample. Its motion evaluation
+    // belongs to the release group, even across a five-second boundary.
+    if (presence_ != nullptr) {
+      presence_->observe_motion(release_us, detector_->is_ready(), current_state == MotionState::MOTION);
+    }
+#endif
     request_motion_state_callback_(previous_state, current_state);
     cadence_.after_evaluation();
 

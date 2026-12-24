@@ -494,17 +494,18 @@ void test_high_accuracy_detector_honours_shared_state_contract(void) {
     test_support::assert_window_readiness(idle_target);
 }
 
-void test_presence_shares_are_independent_of_motion_model_features(void) {
+void test_amplitude_output_is_independent_of_motion_model_features(void) {
     HighAccuracyDetector detector;
     detector.uses_aggregated_turbulence_ = false;
     std::array<int8_t, HT20_NUM_SUBCARRIERS * 2> packet{};
     packet.fill(12);
-    detector.request_presence_shares();
+    PacketAmplitudes output;
+    detector.request_packet_amplitudes(output);
     detector.process_packet(packet.data(), packet.size());
-    float low, high;
-    TEST_ASSERT_TRUE(detector.take_presence_shares(low, high));
-    TEST_ASSERT_EQUAL_FLOAT(1.0f / 3.0f, low);
-    TEST_ASSERT_EQUAL_FLOAT(1.0f / 3.0f, high);
+    TEST_ASSERT_EQUAL_FLOAT(56 * 288.0f, output.energy);
+    for (float a : output.neighborhoods) TEST_ASSERT_EQUAL_FLOAT(std::sqrt(288.0f), a);
+    TEST_ASSERT_EQUAL_FLOAT(std::sqrt(288.0f), output.tones[31]);
+    TEST_ASSERT_EQUAL_FLOAT(std::sqrt(288.0f), output.tones[33]);
     TEST_ASSERT_EQUAL(0U, detector.aggregated_turbulence_.count());
 }
 
@@ -512,7 +513,7 @@ int main(int argc, char **argv) {
     UNITY_BEGIN();
     
     // Initialization tests
-    RUN_TEST(test_presence_shares_are_independent_of_motion_model_features);
+    RUN_TEST(test_amplitude_output_is_independent_of_motion_model_features);
     RUN_TEST(test_high_accuracy_detector_default_constructor);
     RUN_TEST(test_high_accuracy_detector_custom_constructor);
     RUN_TEST(test_high_accuracy_detector_get_name);

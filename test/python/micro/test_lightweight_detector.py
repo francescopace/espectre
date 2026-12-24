@@ -22,6 +22,7 @@ from detector_interface import (
 )
 from csi_features import TURB_IQR_AGGREGATION_WIDTH, calc_autocorrelation
 from segmentation import SegmentationContext
+from tools.lib.clocked_presence import Clocked
 from tools.lib.presence_detector import PresenceDetector
 
 
@@ -517,6 +518,27 @@ def test_reset_preserves_threshold_and_clears_feature_state() -> None:
     assert detector.get_motion_metric() == 0.0
     assert detector._startup_logits == []
     assert detector.get_state() == MotionState.IDLE
+
+
+@pytest.mark.parametrize("band", ["2g", "5g"])
+def test_clocked_absence_needs_a_full_window_with_measurable_noise(band: str) -> None:
+    detector = Clocked(band)
+    signal = [1 / 12] * 12 + [0.0] * 5
+
+    def group(level: float, *, missing: bool = False, motion: bool = False):
+        for i in range(10):
+            delta = level if i % 2 else -level
+            noise = [delta] + [0.0] * 3 + [-delta] + [0.0] * 12
+            pair = (None, None) if missing and i == 5 else (signal, noise)
+            tick = detector.push(*pair, motion=motion and i == 0)
+            if i < 9:
+                assert tick is None
+        return tick.on
+
+    assert [group(0.0) for _ in range(6)] == [None] * 6
+    assert group(0.0, missing=True, motion=True) is True
+    assert [group(0.001) for _ in range(6)] == [None] * 5 + [False]
+    assert group(0.001, missing=True) is None
 
 
 def _presence_bin(detector: PresenceDetector, index: int, origin: int = 0, count: int | None = None) -> None:

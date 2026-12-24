@@ -50,6 +50,7 @@ void LightweightDetector::process_packet(const int8_t* csi_data, size_t csi_len,
                                      const uint8_t* selected_subcarriers,
                                      uint8_t num_subcarriers,
                                      int8_t rssi_dbm) {
+  auto *shared = take_amplitude_request_(csi_len, selected_subcarriers, num_subcarriers);
   if (csi_data == nullptr) {
     ESPECTRE_LOGE(TAG, "process_packet: null CSI data");
     return;
@@ -62,18 +63,24 @@ void LightweightDetector::process_packet(const int8_t* csi_data, size_t csi_len,
     resolved_subcarriers = DEFAULT_SUBCARRIERS;
     resolved_count = HT20_SELECTED_BAND_SIZE;
   }
-  float packet_amplitudes[HT20_NUM_SUBCARRIERS]{};
+  float local_amplitudes[HT20_NUM_SUBCARRIERS];
+  float *packet_amplitudes = shared ? shared->tones : local_amplitudes;
   const uint8_t packet_count = fill_packet_subcarrier_energies(
       csi_data, csi_len, packet_amplitudes, HT20_NUM_SUBCARRIERS);
-  detail::required_energies_to_amplitudes<TURB_IQR_AGGREGATION_WIDTH>(
-      packet_amplitudes, packet_count, resolved_subcarriers, resolved_count, true);
+  if (shared) {
+    prepare_shared_amplitudes_(*shared);
+  } else {
+    detail::required_energies_to_amplitudes<TURB_IQR_AGGREGATION_WIDTH>(
+        packet_amplitudes, packet_count, resolved_subcarriers, resolved_count, true);
+  }
   float amplitudes[HT20_SELECTED_BAND_SIZE]{};
   const uint8_t amplitude_count = select_subcarrier_amplitudes(
       packet_amplitudes, packet_count, resolved_subcarriers, resolved_count,
       amplitudes, HT20_SELECTED_BAND_SIZE);
   const float direct = calculate_spatial_turbulence_from_amplitudes(amplitudes, amplitude_count);
   add_turbulence_to_buffer(direct);
-  float aggregated_amplitudes[HT20_SELECTED_BAND_SIZE]{};
+  float local_averages[HT20_SELECTED_BAND_SIZE];
+  float *aggregated_amplitudes = shared ? shared->neighborhoods : local_averages;
   const uint8_t aggregated_count =
       select_adjacent_aggregated_subcarrier_amplitudes(
           packet_amplitudes, packet_count, resolved_subcarriers, resolved_count,
@@ -81,7 +88,6 @@ void LightweightDetector::process_packet(const int8_t* csi_data, size_t csi_len,
           HT20_SELECTED_BAND_SIZE);
   const float aggregated = calculate_spatial_turbulence_from_amplitudes(
       aggregated_amplitudes, aggregated_count);
-  record_presence_shares(aggregated_amplitudes, aggregated_count);
   add_aggregated_turbulence_(aggregated);
 }
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Compare weak external motion and breathing-like periodicity in recorded CSI.
+"""Replay C5 occupancy or compare weak motion and periodicity in recorded CSI.
 
-Replay the reference detector unmodified. Keep ordered updates within each
-continuous segment. No fitting, empty-room calibration, or model export.
+Use --clocked-c5 for the SDK occupancy algorithm. Separate experiments
+replay the historical stationary detector and the frozen weak-motion rule.
+No fitting, empty-room calibration, or model export.
 """
 
 import argparse
@@ -44,12 +45,13 @@ METHODS = (
 WINDOW_S = PresenceDetector.WINDOW_BINS * PresenceDetector.BIN_US / 1e6
 DEVELOPMENT_SESSIONS = frozenset(f"session-{n:02}" for n in range(1, 8))
 SMOKE_SESSIONS = frozenset({"session-01", "session-04"})
-# Round 5 controls and the later occupied night, from the original C5 traces.
+# Round 5 controls and subsequent occupied nights, from the original C5 traces.
 # Hash ordered [block, tick, state, motion, valid_bins], including startup.
 CLOCKED_TRACES = {
     "session-04": "ba531898efa74a851854f17704b4a47d65124fa6ab6da9abd8d0b9cc6c0e8171",
     "session-05": "efe9eee6a413e2d9ce2b25d7969a02ca6c47a2777ee1562fb896b354a4c943ab",
     "session-08": "fce73c6e4669e0d9b921227421fa088aa798515f16d74975728f19061fb4cfbc",
+    "session-09": "416b81164de6e85d8f6881decf462a203f707d1314a0682c6ddb49d4da3922dd",
 }
 # Input identities bind each ordered replay group to the public file and digest.
 # Decision digests come from the original NPZ traces with public session IDs.
@@ -389,7 +391,7 @@ def frozen_report(dataset, directory, cohort):
 
 
 def clocked_report(dataset, directory, sessions):
-    """Keep empty controls separate from the occupied night and other replays."""
+    """Keep room labels separate from movement on the radio path."""
     if directory.exists() and any(directory.iterdir()):
         raise ValueError("Use a new output directory for each Clocked replay")
     groups, files = c5_inputs(dataset, sessions)
@@ -507,7 +509,7 @@ def main():
     mode.add_argument(
         "--clocked-c5",
         action="store_true",
-        help="Replay B/BOTH with Clocked on the C5 empty controls or a selected session.",
+        help="Replay C5 occupancy on the empty-room controls or a selected session.",
     )
     parser.add_argument(
         "--session-id",

@@ -189,9 +189,9 @@ struct RuntimeConfig {
    */
   uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
   /**
-   * Request the experimental ESP32-C5 presence estimator at any supported CSI rate.
+   * Request experimental occupancy detection on ESP32-C5 at any supported CSI rate.
    * Other targets ignore the request. Native requests it even without a client.
-   * It uses the same normalized detector inputs as motion. Each half-second
+   * It shares motion amplitudes and evaluation results. Each half-second
    * bin needs at least ten admitted packets for the window to advance.
    * This setting does not affect motion calibration or stored settings.
    */

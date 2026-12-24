@@ -237,6 +237,7 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
                                 const uint8_t* selected_subcarriers,
                                 uint8_t num_subcarriers,
                                 int8_t rssi_dbm) {
+    auto *shared = take_amplitude_request_(csi_len, selected_subcarriers, num_subcarriers);
     if (csi_data == nullptr) {
         ESPECTRE_LOGE(TAG, "process_packet: null CSI data");
         return;
@@ -250,9 +251,9 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
         resolved_count = HT20_SELECTED_BAND_SIZE;
     }
 
-    float local_packet_values[HT20_NUM_SUBCARRIERS]{};
-    float* packet_values = feature_scratch_ != nullptr
-        ? feature_scratch_ : local_packet_values;
+    float local_packet_values[HT20_NUM_SUBCARRIERS];
+    float* packet_values = shared ? shared->tones :
+        (feature_scratch_ ? feature_scratch_ : local_packet_values);
     const uint8_t packet_value_count = fill_packet_subcarrier_energies(
         csi_data, csi_len, packet_values, HT20_NUM_SUBCARRIERS);
 
@@ -264,10 +265,14 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
             packet_values, packet_value_count);
     }
 
-    const bool need_averages = uses_aggregated_turbulence_ || presence_shares_requested();
-    detail::required_energies_to_amplitudes<TURB_IQR_AGGREGATION_WIDTH>(
-        packet_values, packet_value_count, resolved_subcarriers, resolved_count,
-        need_averages);
+    const bool need_averages = uses_aggregated_turbulence_ || shared;
+    if (shared) {
+        prepare_shared_amplitudes_(*shared);
+    } else {
+        detail::required_energies_to_amplitudes<TURB_IQR_AGGREGATION_WIDTH>(
+            packet_values, packet_value_count, resolved_subcarriers, resolved_count,
+            need_averages);
+    }
 
     float amplitudes[HT20_SELECTED_BAND_SIZE]{};
     const uint8_t amplitude_count = select_subcarrier_amplitudes(
@@ -280,14 +285,14 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
     add_turbulence_to_buffer(direct);
 
     if (need_averages) {
-        float aggregated_amplitudes[HT20_SELECTED_BAND_SIZE]{};
+        float local_averages[HT20_SELECTED_BAND_SIZE];
+        float *aggregated_amplitudes = shared ? shared->neighborhoods : local_averages;
         const uint8_t aggregated_count =
             select_adjacent_aggregated_subcarrier_amplitudes(
                 packet_values, packet_value_count,
                 resolved_subcarriers, resolved_count,
                 TURB_IQR_AGGREGATION_WIDTH, aggregated_amplitudes,
                 HT20_SELECTED_BAND_SIZE);
-        record_presence_shares(aggregated_amplitudes, aggregated_count);
         if (uses_aggregated_turbulence_) {
             add_aggregated_turbulence_(calculate_spatial_turbulence_from_amplitudes(
                 aggregated_amplitudes, aggregated_count));

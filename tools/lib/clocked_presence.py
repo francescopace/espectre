@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Commercial licensing available under separate agreement; see LICENSING.md.
-"""Frozen B/BOTH with Clocked for offline ESP32-C5 occupancy research.
+"""B/BOTH with Clocked, the ESP32-C5 occupancy detector reference.
 
 Each normalized signal and matched noise vector contains twelve neighborhood
 amplitude shares, three cosine projections, and a complex phase closure.
@@ -71,9 +71,9 @@ def _tables():
     return d
 
 
-def project_shares(shares):
-    """Project unaggregated shares or their matched noise onto the five Native axes."""
-    return shares @ _tables()["basis"]
+def project_shares(shares, out=None):
+    """Project amplitude shares or their matched noise onto the five spatial axes."""
+    return np.matmul(shares, _tables()["basis"], out=out)
 
 
 def _tail(ring, pos, out):
@@ -197,8 +197,8 @@ class _Detector:
         self.aux[self.aux_pos, :5] = x[12:]
         self.aux[self.aux_pos, 5:] = y[15:]
         self.short[self.short_pos, :3] = y[12:15]
-        np.matmul(x[:12], self.tab["basis"], out=self.short[self.short_pos, 3:8])
-        np.matmul(y[:12], self.tab["basis"], out=self.short[self.short_pos, 8:])
+        project_shares(x[:12], out=self.short[self.short_pos, 3:8])
+        project_shares(y[:12], out=self.short[self.short_pos, 8:])
         self.aux_pos = (self.aux_pos + 1) % 110
         self.short_pos = (self.short_pos + 1) % 60
         self.used = min(self.used + 1, 110)
@@ -319,7 +319,16 @@ class _Detector:
         ap = h[peak, 2] / f
         near = h[peak - 1 : peak + 2, 2].sum() / f
         adaptive = bool(_qualifies(ar, ab, ap, near))
-        return bool((pr > 2 and pb > 2 / 3) or adaptive), bool(pr > 8)
+        # A negative verdict needs measurable noise. Use the same detrended
+        # projections and require spectral support for the adaptive fallback.
+        defined = (pn > 1e-15 and np.isfinite(pn) and np.isfinite(pr)) or (
+            adaptive
+            and an > 1e-15
+            and np.isfinite(an)
+            and np.isfinite(ar)
+            and energy[2] > 1e-15
+        )
+        return bool((pr > 2 and pb > 2 / 3) or adaptive), bool(pr > 8), bool(defined)
 
     def _line(self, n):
         """Test separated amplitude peaks and joint amplitude/phase fits."""
@@ -404,9 +413,9 @@ class _Detector:
         """Combine evidence after a complete group of ten consecutive bins."""
         small = self._small()
         entry = self.band == "2g" and not self.memory.on and not motion
-        hit = periodic = temporal = False
+        hit = periodic = temporal = defined = False
         if self.used >= 60:
-            ordinary, strong = self._spatial()
+            ordinary, strong, defined = self._spatial()
             line = common = False
             if self.used >= 70:
                 line, common = self._line(110 if self.used == 110 else 70)
@@ -423,7 +432,7 @@ class _Detector:
         uncertainty = max(self.m2 / 90, self.noise / 100)
         on = self.memory.update(self.profile, uncertainty, motion, periodic, hit, small)
         self._reset_group()
-        return on
+        return on if on or defined else None
 
 
 class Tick(NamedTuple):
@@ -435,12 +444,12 @@ class Tick(NamedTuple):
 
 
 class Clocked:
-    """Frozen B/BOTH comparator on a fixed 5 s clock, one instance per link.
+    """B/BOTH occupancy on a fixed 5 s clock, one instance per link.
 
     Push one signal/noise pair every 500 ms or (None, None) for a gap.
     A gap discards the entire ten-bin group and clears the detector state.
-    Motion can still emit ON independently. The caller handles startup
-    availability for negative decisions before 30 s of continuous evidence.
+    Motion can still emit ON independently. A negative decision needs 30 s
+    of valid bins with defined power. The caller also checks motion readiness.
     """
 
     def __init__(self, band: str):

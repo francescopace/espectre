@@ -1,0 +1,305 @@
+/*
+ * ESPectre - B/BOTH with Clocked streaming contracts
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Commercial licensing available under separate agreement; see LICENSING.md.
+ */
+#include "test_harness.h"
+#include "espectre_core_sdk.h"
+
+#include <array>
+#include <cmath>
+
+using namespace espectre;
+
+void setUp() {}
+void tearDown() {}
+
+namespace {
+using Packet = std::array<int8_t, HT20_CSI_LEN>;
+constexpr uint64_t ORIGIN = 0xFFFF1234ULL;  // Cross the low-word wrap in the first bin.
+constexpr uint32_t PER_BIN = PresenceDetector::MIN_PACKETS;
+constexpr uint64_t STEP = PresenceDetector::BIN_US / PER_BIN;
+constexpr uint32_t TICK = PresenceDetector::STRIDE_BINS * PER_BIN;
+constexpr uint32_t WINDOW = PresenceDetector::WINDOW_BINS;
+constexpr double PHASE = 6.283185307179586 / 120;  // 2 Hz sample clock, cycles per minute.
+
+// Drive the same shared-amplitude handoff as Native. Motion votes are
+// explicit so the tests can separate CSI evidence from the release clock.
+struct Stream {
+  LightweightDetector motion;
+  PresenceDetector d;
+
+  void packet(uint64_t t, const Packet &iq, uint8_t channel = 48, size_t length = HT20_CSI_LEN) {
+    PacketAmplitudes frame{};
+    motion.set_packet_timestamp_us(t);
+    motion.request_packet_amplitudes(frame);
+    motion.process_packet(iq.data(), length);
+    d.process_packet(t, iq.data(), length, channel, frame);
+  }
+
+  // Move amplitude between two neighborhoods within one quarter
+  // (primary) or within one third (adaptive). Each transfer preserves gain
+  // and leaves the other projection unchanged. The first packet closes i-1.
+  void bin(unsigned i, int low, int high, int contrast = 0) {
+    for (unsigned j = 0; j < PER_BIN; ++j) {
+      Packet iq{};
+      for (unsigned k = 1; k < iq.size(); k += 2) iq[k] = 40;
+      const int noise = (j % 2 ? 1 : -1) * static_cast<int>(1 + i % 5);
+      const auto shift = [&](unsigned a, unsigned b, int amount) {
+        iq[2 * a + 1] += amount;
+        iq[2 * b + 1] -= amount;
+      };
+      shift(18, 23, low + noise);
+      shift(46, 41, high - noise);
+      shift(9, 18, contrast + noise);
+      const auto now = ORIGIN + (i * PER_BIN + j) * STEP;
+      packet(now, iq);
+      d.observe_motion(now, true, true);
+    }
+  }
+};
+
+int tone(unsigned i, int rate, int scale = 20) {
+  return static_cast<int>(std::lround(scale * std::sin(i * rate * PHASE)));
+}
+
+Packet sample(unsigned i, bool oscillate, bool phase, int gain = 1) {
+  constexpr int WAVE[] = {0, 5, 8, 8, 5, 0, -5, -8, -8, -5};
+  const int change = oscillate ? WAVE[i / PER_BIN % 10] : 0;
+  const int noise = (i % 2 ? 1 : -1) * (1 + static_cast<int>(i / PER_BIN % 3));
+  Packet iq{};
+  for (int j = 0; j < 64; ++j) {
+    const bool active = j >= 5 && j < 16;
+    iq[2 * j + 1] = static_cast<int8_t>(gain * (32 + (active ? change + noise : 0)));
+    if (active) iq[2 * j] = static_cast<int8_t>(gain * ((phase ? change : 0) - noise));
+  }
+  return iq;
+}
+
+char verdict(const PresenceDetector &d) {
+  return d.known() ? (d.presence() ? '1' : '0') : '?';
+}
+
+void check_stream(uint8_t channel, bool oscillate, bool phase, const char *expected) {
+  Stream stream;
+  auto &d = stream.d;
+  for (uint32_t i = 0; i <= 16 * TICK; ++i) {
+    const auto iq = sample(i, oscillate, phase, (i % 3 == 0) ? 2 : 1);
+    const auto now = ORIGIN + i * STEP;
+    stream.packet(now, iq, channel);
+    d.observe_motion(now, true, false);
+    TEST_ASSERT_EQUAL(i / PER_BIN, d.sequence());
+    if (i / PER_BIN < WINDOW) {
+      TEST_ASSERT_EQUAL((WINDOW - i / PER_BIN + 1) / 2, d.warmup_s());
+      TEST_ASSERT_FALSE(d.score_valid() || d.wave_valid());
+    }
+    if (i && i % TICK == 0) TEST_ASSERT_EQUAL(expected[i / TICK - 1], verdict(d));
+  }
+}
+
+void test_stream_matches_python_decisions_and_rejects_common_gain() {
+  // Golden decisions from presence_replay._bins and clocked_presence.Clocked
+  // at constant gain. Vary packet gain here, without clipping any component.
+  for (const uint8_t channel : {3, 48}) {
+    check_stream(channel, false, false, "?????00000000000");
+    check_stream(channel, true, false, "?????00111111111");
+  }
+  check_stream(3, true, true, "?????00111111111");
+  check_stream(48, true, true, "??11111111111111");
+}
+
+void test_release_clock_missing_intervals_and_link_boundaries() {
+  Stream stream;
+  auto &d = stream.d;
+  const auto iq = sample(1, false, false);
+  auto packet = [&](uint64_t t, uint8_t channel = 48) {
+    stream.packet(ORIGIN + t, iq, channel);
+  };
+  TEST_ASSERT_FALSE(d.known());
+  TEST_ASSERT_EQUAL(0, d.warmup_s());
+  packet(0);
+  packet(4999999);
+  d.observe_motion(ORIGIN + 5000000, true, true);
+  packet(5000000);
+  TEST_ASSERT_EQUAL('?', verdict(d));
+  packet(10000000);
+  TEST_ASSERT_EQUAL('1', verdict(d));
+  TEST_ASSERT_FALSE(d.score_valid() || d.wave_valid());
+  packet(15000000);
+  TEST_ASSERT_EQUAL('?', verdict(d));
+  // Skip idle time in bounded work, including a motion vote on late release.
+  constexpr uint64_t hour = 3600000000ULL;
+  d.observe_motion(ORIGIN + hour, true, true);
+  packet(hour);
+  TEST_ASSERT_EQUAL(hour / PresenceDetector::BIN_US, d.sequence());
+  TEST_ASSERT_FALSE(d.known());
+  packet(hour + 5000000);
+  TEST_ASSERT_TRUE(d.presence());
+  packet(hour + 5000001, 36);
+  TEST_ASSERT_FALSE(d.known());
+  TEST_ASSERT_EQUAL(0, d.sequence());
+  d.observe_motion(ORIGIN + hour + 5000002, true, true);
+  d.reset();
+  packet(hour + 5000003, 3);
+  packet(hour + 10000003, 3);
+  TEST_ASSERT_FALSE(d.known());
+}
+
+void test_negative_requires_motion_and_a_complete_window_after_invalid_input() {
+  Stream stream;
+  auto &d = stream.d;
+  for (uint32_t i = 0; i <= 18 * TICK; ++i) {
+    const auto time = ORIGIN + i * STEP;
+    auto iq = sample(i, false, false);
+    if (i == 9 * TICK + 1) {
+      // Neither a duplicate nor an older packet supplies the tenth admission.
+      stream.packet(time - STEP, iq);
+      stream.packet(time - STEP - 1, iq);
+      continue;
+    }
+    if (i == 10 * TICK + 1) iq.fill(0);
+    const size_t length = i == 11 * TICK + 1 ? iq.size() - 1 : iq.size();
+    stream.packet(time, iq, 48, length);
+    d.observe_motion(time, i >= 6 * TICK, false);
+    if (i >= 9 * TICK && i < 12 * TICK && i % TICK == PER_BIN) {
+      TEST_ASSERT_EQUAL('?', verdict(d));
+      TEST_ASSERT_EQUAL(PresenceDetector::WINDOW_SECONDS, d.warmup_s());
+    }
+    if (i % TICK == 0) {
+      const bool available = (i >= 7 * TICK && i <= 9 * TICK) || i == 18 * TICK;
+      TEST_ASSERT_EQUAL(available ? '0' : '?', verdict(d));
+      TEST_ASSERT_EQUAL(available, d.score_valid());
+    }
+    if (i >= 12 * TICK) TEST_ASSERT_EQUAL((18 * TICK - i + 2 * PER_BIN - 1) / (2 * PER_BIN), d.warmup_s());
+  }
+}
+
+void test_zero_noise_cannot_establish_absence_or_suppress_motion() {
+  Stream stream;
+  auto &d = stream.d;
+  for (uint32_t i = 0; i <= 13 * TICK; ++i) {
+    const auto time = ORIGIN + i * STEP;
+    stream.packet(time, sample(i < 6 * TICK ? i : 0, false, false));
+    d.observe_motion(time, i < 12 * TICK, i >= 12 * TICK);
+    if (i == 6 * TICK) TEST_ASSERT_EQUAL('0', verdict(d));
+    if (i == 12 * TICK) TEST_ASSERT_EQUAL('?', verdict(d));
+  }
+  TEST_ASSERT_EQUAL('1', verdict(d));
+  TEST_ASSERT_FALSE(d.score_valid() || d.wave_valid());
+  TEST_ASSERT_EQUAL_FLOAT(0, d.score());
+  TEST_ASSERT_EQUAL_FLOAT(0, d.rate(0));
+}
+
+void test_display_peaks_require_local_support_and_reject_harmonics() {
+  // Resolve the band edges, separation, and harmonics in both orders.
+  const int cases[][4] = {
+      {12, 0, 12, 0}, {8, 0, 8, 0}, {0, 36, 36, 0}, {6, 0, 0, 0}, {38, 0, 0, 0},
+      {12, 16, 12, 0}, {12, 18, 12, 18}, {12, 20, 12, 20},
+      {12, 22, 12, 0}, {12, 24, 12, 0}, {12, 26, 12, 0}, {12, 28, 12, 28},
+      {26, 10, 26, 10}, {28, 10, 10, 0}, {30, 10, 10, 0}, {32, 10, 10, 0}, {34, 10, 34, 10},
+      {8, 28, 8, 28}, {8, 30, 8, 0}, {8, 32, 8, 0}, {8, 34, 8, 0}, {8, 36, 8, 36}};
+  for (const auto &test : cases) {
+    Stream stream;
+    for (unsigned i = 0; i <= WINDOW; ++i) stream.bin(i, tone(i, test[0]), tone(i, test[1], 16));
+    const auto &d = stream.d;
+    TEST_ASSERT_TRUE(d.presence() && d.score_valid() && d.wave_valid());
+    TEST_ASSERT_EQUAL_FLOAT(test[2], d.rate(0));
+    TEST_ASSERT_EQUAL_FLOAT(test[3], d.rate(1));
+    TEST_ASSERT_EQUAL_FLOAT(0, d.rate(2));
+  }
+}
+
+void test_wave_updates_between_decisions_and_clears_on_loss_or_reset() {
+  Stream stream;
+  auto &d = stream.d;
+  for (unsigned i = 0; i <= WINDOW; ++i) stream.bin(i, tone(i, 12), tone(i, 18, 16));
+  TEST_ASSERT_TRUE(d.wave_valid());
+  const float score = d.score();
+  // Independent linear detrend and SciPy SOS reference on the quantized tone.
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, -.21161087f, d.wave());
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, .05556556f, d.wave_filtered());
+  stream.bin(WINDOW + 1, 0, 0);
+  TEST_ASSERT_EQUAL_FLOAT(score, d.score());
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, .07208722f, d.wave());
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, .31026359f, d.wave_filtered());
+  Stream interrupted = {};
+  for (unsigned i = 0; i <= WINDOW; ++i) interrupted.bin(i, tone(i, 12), 0);
+  TEST_ASSERT_TRUE(interrupted.d.wave_valid());
+  interrupted.bin(WINDOW + 2, 0, 0);
+  TEST_ASSERT_FALSE(interrupted.d.known() || interrupted.d.score_valid() || interrupted.d.wave_valid());
+  TEST_ASSERT_EQUAL_FLOAT(0, interrupted.d.rate(0));
+  TEST_ASSERT_EQUAL_FLOAT(0, interrupted.d.wave_filtered());
+
+  d.reset();
+  TEST_ASSERT_EQUAL(0, d.sequence());
+  TEST_ASSERT_FALSE(d.known() || d.score_valid() || d.wave_valid());
+  TEST_ASSERT_EQUAL_FLOAT(0, d.score());
+  TEST_ASSERT_EQUAL_FLOAT(0, d.wave());
+  TEST_ASSERT_EQUAL_FLOAT(0, d.wave_filtered());
+  TEST_ASSERT_EQUAL_FLOAT(0, d.rate(0));
+  TEST_ASSERT_EQUAL_FLOAT(0, d.rate(1));
+}
+
+void test_wave_filters_the_selected_signal_before_display_scaling() {
+  for (const int rate : {2, 12, 18, 52}) {
+    Stream stream;
+    float raw = 0, filtered = 0;
+    for (unsigned i = 0; i <= 2 * WINDOW; ++i) {
+      stream.bin(i, tone(i, rate), 0);
+      if (i <= WINDOW) continue;
+      TEST_ASSERT_TRUE(stream.d.wave_valid());
+      raw += stream.d.wave() * stream.d.wave();
+      filtered += stream.d.wave_filtered() * stream.d.wave_filtered();
+    }
+    const float ratio = std::sqrt(filtered / raw);
+    if (rate == 12 || rate == 18) TEST_ASSERT_FLOAT_WITHIN(.1f, 1.f, ratio);
+    else TEST_ASSERT_TRUE(ratio < .1f);
+  }
+}
+
+void test_alignment_across_primary_and_projected_wave_sources() {
+  Stream reference, mirrored;
+  for (unsigned i = 0; i <= 4 * WINDOW; ++i) {
+    // Keep an overlap for the polarity test. First the stronger share
+    // changes, then both shares become too weak and the projection wins.
+    const unsigned section = i / WINDOW;
+    const int low = tone(i, 12, section == 2 ? 1 : section == 1 ? 12 : 20);
+    const int high = tone(i, 12, section == 2 ? 2 : section == 1 ? 20 : 11);
+    const int contrast = tone(i, 12);
+    reference.bin(i, low, high, contrast);
+    mirrored.bin(i, low, -high, -contrast);
+    if (i < WINDOW) continue;
+    TEST_ASSERT_TRUE(reference.d.wave_valid() && mirrored.d.wave_valid());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, reference.d.wave(), mirrored.d.wave());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, reference.d.wave_filtered(), mirrored.d.wave_filtered());
+    if (i % WINDOW == 0) {
+      // Detrended energy ratios of the primary pair, except for the third
+      // window where the adaptive contrast is the only supported source.
+      constexpr float expected[] = {63.50906f, 66.87483f, 100.06517f, 63.50906f};
+      TEST_ASSERT_FLOAT_WITHIN(.002f, expected[section - 1], mirrored.d.score());
+      TEST_ASSERT_EQUAL_FLOAT(12, mirrored.d.rate(0));
+    }
+  }
+}
+
+}  // namespace
+
+int process() {
+  UNITY_BEGIN();
+  RUN_TEST(test_stream_matches_python_decisions_and_rejects_common_gain);
+  RUN_TEST(test_release_clock_missing_intervals_and_link_boundaries);
+  RUN_TEST(test_negative_requires_motion_and_a_complete_window_after_invalid_input);
+  RUN_TEST(test_zero_noise_cannot_establish_absence_or_suppress_motion);
+  RUN_TEST(test_display_peaks_require_local_support_and_reject_harmonics);
+  RUN_TEST(test_wave_updates_between_decisions_and_clears_on_loss_or_reset);
+  RUN_TEST(test_wave_filters_the_selected_signal_before_display_scaling);
+  RUN_TEST(test_alignment_across_primary_and_projected_wave_sources);
+  return UNITY_END();
+}
+
+#if defined(ESP_PLATFORM)
+extern "C" void app_main() { process(); }
+#else
+int main() { return process(); }
+#endif

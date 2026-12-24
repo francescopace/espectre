@@ -230,7 +230,7 @@ struct RuntimeSnapshot {
   /**
    * The runtime is calibrated, linked, and its output is safe to act on.
    *
-   * Gate motion publications on this. Use presence_known separately for presence.
+   * Gate motion publications on this. Check presence_known independently for occupancy.
    * Motion readiness clears on link loss, during calibration, or when input is one window
    * old. Window coverage under the valid-slot floor clears it only after it
    * lasts one detector window.
@@ -262,11 +262,11 @@ struct RuntimeSnapshot {
   CalibrationResult calibration_result{CalibrationResult::NONE};
   /** The presence estimator is active, even while collecting its first window. */
   bool presence_enabled{false};
-  /** Presence has a complete, fresh window and a usable noise estimate. */
+  /** A fresh occupancy verdict is available, possibly before the signal window fills. */
   bool presence_known{false};
-  /** Experimental stationary presence, meaningful only when presence_known. */
+  /** Experimental occupancy, meaningful only when presence_known. */
   bool presence{false};
-  /** Raw energy ratio while presence_known. Use presence for the spectrally checked decision. */
+  /** Amplitude energy ratio when presence_known and presence_score_valid. Use presence for occupancy. */
   float presence_score{0.0f};
   /** Sequence of half-second bins, used to sample the live trace once per bin. */
   uint32_t presence_sequence{0U};
@@ -276,12 +276,14 @@ struct RuntimeSnapshot {
   float presence_wave{0.0f};
   /** Anonymous spectral peaks in cycles/minute. Zero means absent. Never a person count. */
   float presence_rates[2]{};
-  /** Whole seconds needed to complete the initial presence window. Zero outside warmup. */
+  /** Whole seconds left in signal warmup, including during early occupancy. Zero outside warmup. */
   uint8_t presence_warmup_s{0U};
   /** The backend supplied the filtered counterpart of the current wave sample. */
   bool presence_wave_filtered_valid{false};
   /** Signed band-pass sample in [-1, 1], meaningful only when presence_wave_filtered_valid. */
   float presence_wave_filtered{0.0f};
+  /** Clear when a known verdict has no amplitude evidence. Defaults to true for existing producers. */
+  bool presence_score_valid{true};
 };
 
 }  // namespace espectre

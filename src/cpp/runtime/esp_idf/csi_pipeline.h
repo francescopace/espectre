@@ -122,7 +122,11 @@ class CsiPipeline {
   void set_detector(BaseDetector *detector);
   // Optional estimator owned by the runtime. Never touched by the Wi-Fi callback.
   void set_presence_detector(PresenceDetector *detector) { presence_ = detector; }
-  void reset_presence() { if (presence_ != nullptr) presence_->reset(); }
+  void reset_presence() {
+#if CONFIG_IDF_TARGET_ESP32C5
+    if (presence_) presence_->reset();
+#endif
+  }
   void set_evaluation_interval_ms(uint32_t interval_ms) { cadence_.set_interval_ms(interval_ms); }
   bool set_segmentation_window_size_ms(uint32_t window_size_ms) {
     if (!sampler_.configure(sampler_.target_pps(), window_size_ms)) {
@@ -337,6 +341,7 @@ class CsiPipeline {
     uint32_t timestamp_us{0U};
     uint16_t len{0U};
     int8_t rssi_dbm{INT8_MIN};
+    uint8_t channel{0};
   };
 
   void process_pending_frame_(const PendingCsiFrame &frame);
@@ -349,7 +354,7 @@ class CsiPipeline {
     return arrival_us - last_detector_input_us_ < window_us &&
            now_us >= arrival_us && now_us - arrival_us < window_us;
   }
-  void process_admitted_candidate_();
+  void process_admitted_candidate_(int64_t release_us);
   void apply_gap_history_reset_();
   static void capture_packet_callback_(void *context,
                                        const wifi_csi_info_t *data,

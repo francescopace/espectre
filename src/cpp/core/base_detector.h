@@ -17,7 +17,7 @@
 #include "detector_types.h"
 #include "detector_limits.h"
 #include "filters.h"
-#include "presence_detector.h"
+#include "csi_types.h"
 #include "utils.h"
 
 namespace espectre {
@@ -82,33 +82,19 @@ public:
                                 int8_t rssi_dbm = INT8_MIN);
 
     /**
-     * Request the gain-invariant presence profile for one packet. Call
-     * after set_packet_timestamp_us() and before process_packet() with the
-     * default frequency-ordered subcarriers. Motion-only callers skip this work.
+     * Share the next packet's amplitudes with another consumer. Call after
+     * set_packet_timestamp_us() and keep the output alive through process_packet().
+     * Only the default HT20 band provides a usable frame. A timestamp change,
+     * reset, or another request cancels an outstanding request.
      */
-    void request_presence_shares() { shares_state_ = SharesState::REQUESTED; }
-
-    /** Consume the requested profile once. Returns false if no usable profile was produced. */
-    bool take_presence_profile(PresenceDetector::Profile &profile) {
-        const bool ready = shares_state_ == SharesState::READY;
-        shares_state_ = SharesState::NONE;
-        if (!ready) return false;
-        profile = presence_profile_;
-        return true;
-    }
-
-    /** Consume only the primary pair instead of the full profile. */
-    bool take_presence_shares(float &low, float &high) {
-        PresenceDetector::Profile profile;
-        if (!take_presence_profile(profile)) return false;
-        low = profile.low;
-        high = profile.high;
-        return true;
+    void request_packet_amplitudes(PacketAmplitudes &out) {
+        out.energy = 0;
+        amplitude_output_ = &out;
     }
 
     /** Supply the monotonic arrival timestamp consumed by time-binned features. */
     void set_packet_timestamp_us(uint64_t timestamp_us) {
-        shares_state_ = SharesState::NONE;
+        amplitude_output_ = nullptr;
         packet_timestamp_us_ = timestamp_us;
         has_packet_timestamp_ = true;
     }
@@ -338,11 +324,11 @@ protected:
     /** Add the spatial turbulence of one amplitude frame to the ring. */
     void process_amplitudes(const float* amplitudes, uint8_t count);
 
-    /** Whether this packet needs five-tone averages independently of the motion model. */
-    bool presence_shares_requested() const { return shares_state_ == SharesState::REQUESTED; }
+    /** Consume the optional output request before processing this packet. */
+    PacketAmplitudes *take_amplitude_request_(size_t length, const uint8_t *tones, uint8_t count);
 
-    /** Reuse the motion detector's five-tone averages for a pending presence request. */
-    void record_presence_shares(const float *amplitudes, uint8_t count);
+    /** Convert the default active tones once for both motion and presence. */
+    static void prepare_shared_amplitudes_(PacketAmplitudes &out);
 
     /** Timestamp set by set_packet_timestamp_us() for this packet, or `fallback`. */
     uint64_t packet_timestamp_us_or(uint64_t fallback) const {
@@ -414,10 +400,7 @@ protected:
     lowpass_filter_state_t lowpass_state_;
 
 private:
-    enum class SharesState : uint8_t { NONE, REQUESTED, READY };
-    PresenceDetector::Profile presence_profile_{};
-    SharesState shares_state_{SharesState::NONE};
-    
+    PacketAmplitudes *amplitude_output_{nullptr};
 };
 
 }  // namespace espectre
