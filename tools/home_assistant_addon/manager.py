@@ -20,14 +20,14 @@ if __package__:
     from .traffic import target_address
     from .network_discovery import consistent_hardware, device_id
     from .ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
-    from .ha_client import SENSING_OPTIONS, mac_address, supports_control
+    from .ha_client import SENSING_OPTIONS, band_from_channel, mac_address, supports_control, wifi_channel
 else:
     from espectre_traffic_generator import PORT as DEFAULT_UDP_PORT
     from map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, read_state, write_state
     from traffic import target_address
     from network_discovery import consistent_hardware, device_id
     from ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
-    from ha_client import SENSING_OPTIONS, mac_address, supports_control
+    from ha_client import SENSING_OPTIONS, band_from_channel, mac_address, supports_control, wifi_channel
 
 
 GENERATOR = "ha"
@@ -118,13 +118,17 @@ async def refresh_neighbor(ip):
 
 def radio_metadata(attributes):
     bssid = mac_address(attributes.get("bssid") or attributes.get("ap_mac"))
-    channel = attributes.get("channel")
     ssid = attributes.get("ssid")
     band = str(attributes.get("band") or "").lower().replace(" ", "").removesuffix("ghz")
     band = {"2g": "2.4", "5g": "5", "6g": "6"}.get(band, band)
-    return {"bssid": bssid, "channel": int(channel) if str(channel).isdigit() and 0 < int(channel) < 197 else None,
+    return {"bssid": bssid, "channel": wifi_channel(attributes.get("channel")),
             "ssid": ssid if isinstance(ssid, str) and ssid else None,
             "band": band + " GHz" if band in {"2.4", "5", "6"} else None}
+
+
+def conflicting_association(sensor, tracker):
+    """A tracker can still report the old AP after the sensor roams."""
+    return any(sensor.get(k) and tracker.get(k) and sensor[k] != tracker[k] for k in ("bssid", "channel"))
 
 
 def station_associations(states):
@@ -212,7 +216,10 @@ def registry_devices(inventory):
             if port is not None and port.is_integer() and 1 <= port <= 65535:
                 row["udp_port"] = int(port)
             entity_radio = radio_metadata({key: row["fields"][key]["value"] for key in ("channel", "ssid", "bssid")})
-            radio.update({k: v for k, v in entity_radio.items() if v and not radio.get(k)})
+            if conflicting_association(entity_radio, radio):
+                radio.clear()
+            radio.update({k: v for k, v in entity_radio.items() if v})
+            radio["band"] = band_from_channel(entity_radio["channel"]) or radio.get("band")
         nodes.append({**(row or {}), "id": key, "kind": "sensor" if row else "device",
                       "name": device.get("name_by_user") or device.get("name") or key,
                       "mac": mac, "ip_address": ip, "bssid": radio.get("bssid"),
@@ -328,7 +335,11 @@ def apply_native_snapshot(node, snapshot):
 
 
 def incompatible_channels(source, peer):
-    return any(source.get(k) and peer.get(k) and source[k] != peer[k] for k in ("channel", "band"))
+    # Non-ESP peers can report an explicit 6 GHz band with overlapping channel numbers.
+    first = source.get("band") or band_from_channel(source.get("channel"))
+    second = peer.get("band") or band_from_channel(peer.get("channel"))
+    return bool((first and second and first != second) or (
+        source.get("channel") and peer.get("channel") and source["channel"] != peer["channel"]))
 
 
 def route_options(source, peer):
@@ -628,6 +639,8 @@ class Manager:
                 if len(addresses) == 1:
                     node["ip_address"] = addresses[0]
             radio = stations.get(node["mac"], {})
+            if node["kind"] == "sensor" and conflicting_association(node, radio):
+                continue
             for key in ("channel", "bssid", "ssid", "band"):
                 node[key] = node.get(key) or radio.get(key)
         if known != self.known_addresses:

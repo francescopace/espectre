@@ -2623,6 +2623,66 @@ def test_ha_panel_manager_recovers_sensor_ip_from_unique_arp_match(monkeypatch):
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize(("reported", "expected"), [
+    ("36.0", 36), (6.0, 6), ("11", 11), ("36.5", None), (True, None),
+    (0, None), ("197", None), ("unknown", None), (None, None),
+])
+def test_ha_panel_normalizes_wifi_channel(reported, expected):
+    from tools.home_assistant_addon import manager
+
+    assert manager.radio_metadata({"channel": reported})["channel"] == expected
+
+
+@pytest.mark.parametrize(("source", "peer", "mismatch"), [
+    ({"channel": 36}, {"band": "2.4 GHz"}, True),
+    ({"band": "2.4 GHz"}, {"channel": 36}, True),
+    ({"channel": 36}, {"band": "5 GHz"}, False),
+    ({"channel": 1}, {"channel": 1, "band": "6 GHz"}, True),
+    ({"channel": 6}, {"channel": 11}, True),
+    ({"channel": 6}, {}, False),
+    ({}, {"band": "5 GHz"}, False),
+])
+def test_ha_panel_checks_partial_wifi_raw_radio_metadata(source, peer, mismatch):
+    from tools.home_assistant_addon import manager
+
+    assert manager.incompatible_channels(source, peer) is mismatch
+
+
+@pytest.mark.parametrize("platform", ["esphome", "mqtt"])
+def test_ha_panel_wifi_raw_follows_the_sensor_when_the_tracker_lags(monkeypatch, platform):
+    from tools.home_assistant_addon import manager
+
+    ha = _MapHA(platform)
+    _, entities, states = ha.registry
+    entities.append({"entity_id": "device_tracker.bed", "device_id": "bed", "platform": "router"})
+    states.append({"entity_id": "device_tracker.bed", "state": "home", "attributes": {
+        "mac": "02:00:00:00:00:02", "ap_mac": "02:00:00:00:01:01", "band": "2g", "channel": 6}})
+    by_id = {s["entity_id"]: s for s in states}
+    monkeypatch.setattr(manager, "arp_cache", dict)
+    app = manager.Manager(ha, _MapGenerator())
+
+    async def exercise():
+        await app.apply({"action": "path", "id": "bed", "peer": "study", "mode": "wifi_raw"})
+        previous = ha.sensor_state["bed"]["traffic_generator_target_mac"]
+        by_id["sensor.renamed_bssid_bed"]["state"] = "02:00:00:00:01:02"
+        by_id["sensor.renamed_channel_bed"]["state"] = "unknown"
+        topo = await app.topology()
+        sender = next(n for n in topo["nodes"] if n["id"] == "bed")
+        assert sender["ap"] == "ap:02:00:00:00:01:02"
+        assert sender["channel"] is None and sender["band"] is None
+        by_id["sensor.renamed_channel_bed"]["state"] = "36.0"
+        topo = await app.topology()
+        sender = next(n for n in topo["nodes"] if n["id"] == "bed")
+        assert (sender["channel"], sender["band"]) == (36, "5 GHz")
+        assert "study" not in topo["choices"]["bed"]
+        assert next(e for e in topo["edges"] if e["from"] == "bed")["channel_mismatch"]
+        assert ha.sensor_state["bed"]["traffic_generator_target_mac"] == previous
+        await app.apply({"action": "path", "id": "bed", "peer": sender["ap"], "mode": "wifi_raw"})
+        assert ha.sensor_state["bed"]["traffic_generator_target_mac"] == "auto"
+
+    asyncio.run(exercise())
+
+
 def test_ha_panel_manager_unknown_peer_channel_and_registry_links(monkeypatch):
     from tools.home_assistant_addon import manager
     ha = _MapHA()

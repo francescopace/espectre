@@ -55,7 +55,7 @@ If a device's channel is unknown, you can still try the path. Check **Accepted C
 
 ### Wi-Fi Raw after roaming
 
-A sensor that roams to another access point can end up on a different channel or band from its Wi-Fi Raw peer. Select the sender to see a warning, then choose **Use Wi-Fi Raw with AP** to switch to its new access point. If Home Assistant reports an unknown traffic source while the destination still holds a fixed MAC, choose **Reset Wi-Fi Raw destination to AP**.
+A sensor that roams to another access point can end up on a different channel or band from its Wi-Fi Raw peer. Select either device to see a warning when the manager detects a mismatch. The fixed destination stays in place. To follow the sender’s current access point instead, select the sender and choose **Use Wi-Fi Raw with AP**. You can do this even when both devices still share a channel. If Home Assistant reports an unknown traffic source while the destination still holds a fixed MAC, choose **Reset Wi-Fi Raw destination to AP**.
 
 ### Fixed Wi-Fi Raw destinations
 
@@ -100,7 +100,7 @@ Select a sensor to see its traffic mode, addresses, firmware, uptime, Wi-Fi netw
 - **Received** counts incoming packets per second, and **Accepted CSI** counts those with valid CSI.
 - **Sensing** on the card shows how well usable samples cover the sensing window. The card flags values below 70%. In Wi-Fi Raw mode, it shows **⚠ Below 10%** when coverage falls below 10%, or when coverage is unknown and no CSI is accepted. Check that both radios use the same band and channel.
 - **Movement** shows the live movement score, and the path arrow vibrates with it. With reduced motion enabled, the arrow bends without moving.
-- **Detector** and **Packet spacing** change the sensing settings when the sensor offers them. With **Lightweight**, select **Calibrate** and keep the room still while calibration runs. **High Accuracy** uses a trained threshold.
+- **Detector** and **Packet spacing** change the sensing settings when the sensor offers them. With **Lightweight**, select **Calibrate** and keep the room still while calibration runs. The button stays disabled while Home Assistant reports that calibration is active. **High Accuracy** uses a trained threshold.
 
 For Native sensors, the manager fills in details Home Assistant lacks from the sensor's retained MQTT messages. Uptime from those messages is labeled **Last reported uptime**.
 

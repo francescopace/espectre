@@ -207,6 +207,25 @@ def device_chip(device):
     return "ESP32" if chips and not variants else None
 
 
+def wifi_channel(value):
+    """HA sensor states can report an integer channel as a decimal string."""
+    if isinstance(value, bool):
+        return None
+    try:
+        channel = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return int(channel) if channel.is_integer() and 1 <= channel <= 196 else None
+
+
+def band_from_channel(value):
+    """Infer an ESP32 station's band only when a channel is known."""
+    channel = wifi_channel(value)
+    if channel is None:
+        return None
+    return "2.4 GHz" if channel <= 14 else "5 GHz"
+
+
 def build_inventory(devices, entities, state_list):
     """Return only ESPectre devices, with fail-closed control eligibility."""
     states = {state["entity_id"]: state for state in state_list}
