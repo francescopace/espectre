@@ -17,7 +17,7 @@
 
 It also moves official ESPHome images to the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API, and removes the external component.
 
-**Commitment**: stationary presence is planned work, not an open research question. The detector still ships only after it passes the gates below and in the [research pipeline](#research-pipeline).
+The [Monitor](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) previews are available in Demo mode and with compatible firmware. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
 
 **Items**:
 
@@ -32,10 +32,10 @@ It also moves official ESPHome images to the `espectre` component built into ESP
 - [ ] On ESP32-S2 with the built-in component, verify that Improv Serial over USB CDC returns complete device information and provisioning URLs in responses longer than 64 bytes.
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
 - [ ] Replace the development MicroPython pin with the first stable upstream release whose tag contains commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six Micro-ESPectre targets with ESP-IDF 6.1.1 before releasing ESPectre v3.3.0
-- [ ] Apply boundary value analysis to shared detector, calibration, sampler, and configuration limits. Test the value at each limit and the nearest values on both sides in C++ and Python.
-- [ ] Add host-side fuzzing for operations shared by MQTT and Direct HTTP. Verify that both transports accept or reject the same generated inputs and return matching application result codes.
-- [ ] Run full C++ and Python parity checks on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
-- [ ] Run an end-to-end test in a real browser against the firmware emulator over Direct HTTP. Verify that a settings change persists and that live detector state reaches the browser.
+- [x] Test shared motion detector, calibration, sampler, and configuration limits in C++ and Python at each boundary and on both sides.
+- [x] Compare [MQTT and Direct HTTP command results](../test/cpp/README.md#mqtt-and-direct-http-parity) for all six shared commands. Verify acceptance and application result codes for valid and invalid requests across all 127 nonempty combinations of sensing controls.
+- [x] Run the full [C++/Python parity check](../test/cpp/README.md#performance-report-parity-gate) on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
+- [x] Compare the [Monitor and CLI on an emulated ESP32-S3](../tools/README.md#firmware-integration-checks) with the official ESPHome 3.2.3 image. Verify all eight sensing fields and manual calibration, settings persistence across reconnects and restarts, and live motion and idle states in Chromium.
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
 
 **Exit criteria**: the detector passes its data and performance gates, C++ and Python agree, all frontends report presence the same way, and the documentation says clearly what presence cannot tell. If a candidate misses a gate, record why in the [feature analysis](FEATURES.md) and move to the next one; the release waits until one passes. Official ESPHome images use the built-in component, and the browser tools and the CLI work with them as they do with 3.2 images.

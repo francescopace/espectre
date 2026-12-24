@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.3.0] - work in progress
+
+### Browser tools and USB installation
+
+- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart when the firmware reports it. Try the [Breathing preview](https://espectre.dev/tools/breathing/) in Demo mode or with compatible firmware. Devices running 3.2.3 retain their motion controls.
+- The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
+- Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
+
+### ESPectre Manager
+
+- Version 0.5.1 encrypts the saved map and device address cache. [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the files and their key together.
+- The map refreshes calibration status and warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
+
+### ESPHome and SDK
+
+- Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
+- Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
+
+### Host tools
+
+- CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
+- Changes to CSI decoding now invalidate cached replays.
+
+---
+
 ## [3.2.3] - 2026-12-19 - ESPectre Manager and diagnostics
 
 ESPectre 3.2.3 fixes issues with CSI reception, motion detection, Wi-Fi recovery, device discovery, and firmware updates. New diagnostics help you trace missing CSI samples from the Wi-Fi link to the detector.
@@ -239,293 +264,38 @@ The additions are source-compatible, except as listed under Upgrading from 3.0.0
 
 ## [3.0.0] - 2026-10-07 - Wi-Fi sensing SDK, standalone firmware, and browser tools
 
-ESPectre 3.0 splits the sensing engine, runtime, and frontend so Wi-Fi motion detection can run inside other firmware. It turns the three release candidates into one stable release.
+ESPectre 3.0 separates the sensing engine, runtime, and firmware frontends. You can embed motion detection in an existing product or install a standalone image.
 
-Coming from 2.x? Read up to "Upgrading from 2.x". Tested a release candidate? Jump to "For release candidate testers".
+### Firmware and SDK
 
-### Highlights
-
-- C++ source SDK on the ESP Component Registry as `francescopace/espectre`, for C++17 or later and ESP-IDF 5.5.3 or later. ESP-IDF 6.x is build-validated only. See the [SDK guide](https://github.com/francescopace/espectre/blob/3.0.0/docs/SDK.md).
-- Standalone Native firmware with Direct HTTP, MQTT, Home Assistant discovery, and HTTPS OTA.
-- Matter occupancy-sensor frontend that reports motion. Images are uncertified development builds without Matter OTA. See the [Matter guide](https://github.com/francescopace/espectre/blob/3.0.0/src/cpp/frontend/matter/README.md).
-- Browser tools for installation, provisioning, configuration, and tuning, plus one `./espectre` CLI.
-- Two detectors on a `0.0–1.0` probability scale: Lightweight, the default, calibrates at startup; High Accuracy is a neural model that needs no calibration.
+- The [C++ SDK](https://github.com/francescopace/espectre/blob/3.0.0/docs/SDK.md) is available as `francescopace/espectre` on the ESP Component Registry. Use `espectre_sdk.h` for the runtime or `espectre_core_sdk.h` for the detectors and temporal sampler. It requires C++17 and ESP-IDF 5.5.3 or later. ESP-IDF 6.x support was verified by compilation only.
+- The SDK, application, and protocol have separate [version numbers](https://github.com/francescopace/espectre/blob/3.0.0/docs/SDK.md#versioning). The SDK is available under GPLv3 or a [commercial license](https://github.com/francescopace/espectre/blob/3.0.0/LICENSING.md). The ESPHome frontend remains GPLv3-only.
+- Native adds Direct HTTP, optional MQTT with Home Assistant discovery, and HTTPS OTA. Official Native and ESPHome images require [signed updates](https://github.com/francescopace/espectre/blob/3.0.0/docs/SETUP.md#official-images-and-personal-builds).
+- [Matter](https://github.com/francescopace/espectre/blob/3.0.0/src/cpp/frontend/matter/README.md) reports motion through an occupancy sensor. These development images are uncertified and have no Matter OTA.
 
 ### Sensing and CSI
 
-- Timestamp-based temporal sampling replaces packet-count windows. Missing slots stay explicit.
-- Both detectors use gain-invariant features, so AGC stays on. See the [algorithm reference](https://github.com/francescopace/espectre/blob/3.0.0/docs/ALGORITHMS.md).
-- `traffic_generator_mode` selects `ping` (default), `dns`, `dns_tcp`, `wifi_raw` (experimental), or `external`.
-- Build-time capture policies `auto`, `lltf`, and `ht-vht`. ESP32-C5 adds 2.4/5 GHz selection; 5 GHz detection is uncharacterized. See [CSI acquisition](https://github.com/francescopace/espectre/blob/3.0.0/docs/CSI.md).
-- Retransmitted frames and stray ACKs no longer add CSI samples.
-- Sensing resumes after roaming, and ESPHome skips periodic roaming scans.
-- Raw CSI collection streams V8 records over HTTP, and `collect` validates every capture.
+- Both [detectors](https://github.com/francescopace/espectre/blob/3.0.0/docs/ALGORITHMS.md) use gain-invariant features with AGC enabled. Lightweight calibrates at startup. High Accuracy uses a neural model and starts without calibration, with a default threshold of `0.5` (#186).
+- Timestamped slots replace packet-count windows. The sampler uses nearby free slots, preserves gaps, and filters out retransmissions and stray ACKs. Sensing recovers after roaming, reconnecting, or changing traffic sources.
+- `traffic_generator_mode` selects `ping` (default), `dns`, `dns_tcp`, experimental `wifi_raw`, or `external`. [CSI capture](https://github.com/francescopace/espectre/blob/3.0.0/docs/CSI.md) supports `auto`, `lltf`, and `ht-vht`. ESP32-C5 adds band selection. Detection at 5 GHz was still uncharacterized in this release.
+- The retrained High Accuracy model improves worst-pair recall from 97.1% to 98.3% at the same peak false-positive rate of 0.14%. Re-export custom weights with `ML_FEATURE_LOG_SCALE`.
 
-### SDK, integrations, and tools
+### Integrations and tools
 
-- Modular SDK: use the full runtime or only the detectors through `espectre_core_sdk.h`. MQTT, Direct, and provisioning are optional.
-- Dual license: GPLv3 or commercial. The ESPHome frontend stays GPLv3-only. See [licensing](https://github.com/francescopace/espectre/blob/3.0.0/LICENSING.md).
-- Separate SDK, application, and protocol versions with a documented compatibility contract. See [SDK versioning](https://github.com/francescopace/espectre/blob/3.0.0/docs/SDK.md#versioning).
-- Direct HTTP and MQTT share one JSON contract. Direct uses `/espectre/v1` on port `62587`, and discovery uses `_espectre._tcp`. See the [API reference](https://github.com/francescopace/espectre/blob/3.0.0/docs/API.md) and [discovery reference](https://github.com/francescopace/espectre/blob/3.0.0/docs/DISCOVERY.md).
-- Official images accept only signed OTA updates. See [official images and personal builds](https://github.com/francescopace/espectre/blob/3.0.0/docs/SETUP.md#official-images-and-personal-builds).
-- Home Assistant [Traffic Generator add-on](https://github.com/francescopace/espectre/blob/3.0.0/tools/ha_traffic_generator_addon/DOCS.md) (#168), with generator and station traffic reported separately (#182).
-- Micro-ESPectre runs native Lightweight detection with HTTP delivery. High Accuracy stays host-side.
-- Browser [troubleshooting guide](https://espectre.dev/guides/troubleshooting/) and an NM-CYD-C5 touch-display example by @RockBase-iot (#166).
-- Dataset validation pairs recordings up to three hours apart with matching role and RSSI class.
+- Direct HTTP and MQTT share a [JSON API](https://github.com/francescopace/espectre/blob/3.0.0/docs/API.md). Direct uses `/espectre/v1` on port `62587` and advertises [`_espectre._tcp`](https://github.com/francescopace/espectre/blob/3.0.0/docs/DISCOVERY.md). Request diagnostic values with `fields`.
+- The Home Assistant [Traffic Generator add-on](https://github.com/francescopace/espectre/blob/3.0.0/tools/ha_traffic_generator_addon/DOCS.md) sends traffic and reports generator and station rates separately (#168, #182).
+- Browser tools install, provision, and tune sensors. The release includes a [troubleshooting guide](https://espectre.dev/guides/troubleshooting/) and an NM-CYD-C5 touchscreen example by @RockBase-iot (#166).
+- `collect` streams V8 CSI records over HTTP, validates each capture, and closes the stream on interruption. Dataset validation pairs recordings up to three hours apart with matching role and RSSI class.
 
 ### Upgrading from 2.x
 
-- Detectors: `mvs` → `lightweight`, `ml` → `high_accuracy`, `MVSDetector` → `LightweightDetector`, `MLDetector` → `HighAccuracyDetector`. Scores and thresholds use `0.0–1.0`.
-- ESPHome YAML: `segmentation_window_size` → `segmentation_window_size_ms`, `evaluation_interval` → `evaluation_interval_ms`, `traffic_generator_rate` → `csi_target_pps`. Remove `segmentation_threshold`, `gain_lock`, `selected_subcarriers`, publish-interval overrides, and `ble_*`. Provision over Improv Serial. See the [ESPHome guide](https://github.com/francescopace/espectre/blob/3.0.0/src/cpp/frontend/esphome/README.md).
-- Hostnames and entity IDs gain a MAC suffix, such as `espectre-a1b2c3.local` (#179). Update OTA addresses and dashboards, and reapply any BSSID pin. Example YAML lives in `src/cpp/frontend/esphome/examples/`.
-- CLI: use `./espectre`, with MicroPython commands under `./espectre micro`. Browser tools, `mqtt`, and `collect` replace the old `me` workflows. See the [CLI guide](https://github.com/francescopace/espectre/blob/3.0.0/docs/CLI.md).
-- Micro-ESPectre: reflash and redeploy. Device-side High Accuracy, MQTT, and UDP streaming are gone. See the [Micro-ESPectre guide](https://github.com/francescopace/espectre/blob/3.0.0/src/python/micro_espectre/README.md).
-- Requirements: Python 3.14, ESPHome 2026.7.0 or later, and ESP-IDF 5.5.3 or later. PlatformIO and the old `components/espectre/` layout are gone.
-- Leaving unsigned personal builds needs one USB flash of signed official firmware. Migrate dataset metadata to format `1.2`.
+- Replace `mvs` and `ml` with `lightweight` and `high_accuracy`, and use `LightweightDetector` and `HighAccuracyDetector` in code. Scores and thresholds now use a 0.0–1.0 scale.
+- In [ESPHome YAML](https://github.com/francescopace/espectre/blob/3.0.0/src/cpp/frontend/esphome/README.md), replace `segmentation_window_size`, `evaluation_interval`, and `traffic_generator_rate` with `segmentation_window_size_ms`, `evaluation_interval_ms`, and `csi_target_pps`. Remove `segmentation_threshold`, `gain_lock`, `selected_subcarriers`, publish-interval overrides, and `ble_*`. Provision over Improv Serial.
+- Hostnames and entity IDs now include a MAC suffix, such as `espectre-a1b2c3.local` (#179). Update OTA addresses and dashboards, and reapply any BSSID pin. Use USB to switch between unsigned personal builds and signed official firmware.
+- Use [`./espectre`](https://github.com/francescopace/espectre/blob/3.0.0/docs/CLI.md) instead of `me`. Reflash and redeploy [Micro-ESPectre](https://github.com/francescopace/espectre/blob/3.0.0/src/python/micro_espectre/README.md) with `./espectre micro`. It runs Lightweight with read-only HTTP access. High Accuracy stays on the host. Device-side MQTT and UDP streaming were removed.
+- Use Python 3.14 and ESPHome 2026.7.0 or later. Examples moved to `src/cpp/frontend/esphome/examples/`. The old PlatformIO workflow and `components/espectre/` layout were removed. Migrate dataset metadata to format `1.2`.
 
-### For release candidate testers
-
-#### Changed since 3.0.0-rc3
-
-- Temporal admission fills free neighbouring slots: median occupancy 92.3% → 93.9%.
-- High Accuracy retrained with `log1p` inputs: worst paired recall 97.1% → 98.3% at the same 0.14% peak false-positive rate.
-- New `wifi_scan_allowed()` for firmware that runs its own Wi-Fi scans.
-- `CsiCaptureProfile` and `CsiCapturePolicy` are open enums, and the core-only detector interface sits outside the compatibility promise.
-- Dataset pairs can span three hours instead of 30 minutes.
-- New browser troubleshooting guide.
-
-#### Fixed since 3.0.0-rc3
-
-- High Accuracy starting with the Lightweight threshold instead of `0.5` (#186).
-- Lightweight calibration ignoring a traffic-source change, such as `ping` → `dns`.
-- ESP32-S3 staying in calibration after a Wi-Fi reconnect.
-- CSI runaway on weak links: retransmissions and ACKs pushed a 100 pps source to 217 records/s.
-- `collect` skipping its quality checks since rc1 and passing captures with long gaps.
-- `collect` hanging on Ctrl+C, and failed sends leaving the CSI stream open.
-- Arduino source builds failing to link.
-- Web flasher corrupting commands after a metadata read; it now uses esptool-js 0.7.0.
-
-#### Upgrading from 3.0.0 release candidates
-
-- ESPHome: `csi_traffic_mode` → `traffic_generator_mode`, also for `_select`. Saved rc1/rc2 `csi_traffic` settings no longer migrate. Delete retired Native Home Assistant entities manually, and update firmware before using the add-on.
-- C++: apply the [rc3 SDK migration table](https://github.com/francescopace/espectre/blob/3.0.0-rc3/docs/CHANGELOG.md#sdk-source-migration), then `TrafficGeneratorMode::EXTERNAL` → `EXTERNAL_HOST`.
-- `ESPECTRE_SDK_VERSION_NUMBER` → `ESPECTRE_SDK_VERSION_AT_LEAST()`. `espectre_device_id_from_mac()` is gone.
-- API clients: resource methods replace `POST /request`, `motion` replaces telemetry, and `GET /csi` replaces raw-session commands. Diagnostics need explicit `fields`, and V7 records are gone. See the [API reference](https://github.com/francescopace/espectre/blob/3.0.0/docs/API.md).
-- Re-export custom High Accuracy weights; inference requires `ML_FEATURE_LOG_SCALE`.
-- `TrafficGeneratorManager` → `TrafficGeneratorService` in `traffic_generator_service.h`. Keep calling `loop()` on it and on `CsiTrafficService` after `stop()`.
-- `on_live_telemetry()` takes a `RuntimeSnapshot`, and `set_config()` returns `false` after setup.
-- `persist_runtime_overrides` defaults to `false`; first-party firmware enables it. `clear_persisted_overrides()` erases saved controls.
-- `RuntimeConfig::threshold` defaults to the selected detector's value. Setup faults without `CONFIG_ESP_WIFI_CSI_ENABLED`.
-
----
-
-## [3.0.0-rc3] - 2026-09-26 - SDK on the ESP Component Registry and ESP-IDF 6 support
-
-### Highlights
-
-- Published the SDK as the `francescopace/espectre` component on the [ESP Component Registry](https://components.espressif.com/components/francescopace/espectre).
-- Added ESP-IDF 6.x support to the SDK, alongside 5.5.3 and later.
-- Added the Home Assistant [Traffic Generator add-on](https://github.com/francescopace/espectre/blob/3.0.0-rc3/tools/ha_traffic_generator_addon/DOCS.md) (#168).
-- Improved device discovery and sensing recovery after Wi-Fi roaming.
-
-### Added
-
-- ESP-IDF 6.x support in the SDK. Official firmware stays on 5.5.5; see [SDK.md](https://github.com/francescopace/espectre/blob/3.0.0-rc3/docs/SDK.md#esp-idf-compatibility-validation).
-- Registry packages with a Wi-Fi sensing example, validated by consumer builds before and after publication.
-- The SDK API reference on the website, covering every public type.
-- A [troubleshooting guide](https://espectre.dev/guides/troubleshooting/) on the website, organized by symptom, including the traffic source fix for calibration that never finishes (#188).
-- The Traffic Generator add-on for 64-bit Home Assistant OS, with an Ingress panel for traffic control and live diagnostics, including ESPHome devices (#168).
-- Generator Rate and Traffic RX Rate sensors in Home Assistant (#182).
-- Warnings when a runtime loop iteration or a traffic generator send stalls for 100 ms or more, naming the slow steps.
-- An NM-CYD-C5 ESPHome example with a touch display, contributed by @RockBase-iot (#166).
-- `BaseDetector` calibration hooks `on_startup_calibration_abandoned()`, `startup_calibration_conclusive()`, and `calibration_motion_ceiling()`. Defaults keep the previous behavior.
-- `RuntimeConfig::persist_runtime_overrides`: set it to false when your firmware owns configuration, so live control changes are neither restored nor saved.
-
-### Changed
-
-- **Breaking:** Official ESPHome images use MAC-suffixed hostnames such as `espectre-a1b2c3.local`. After the first update, use the new hostname for OTA and update dashboard entity IDs (#179).
-- **Breaking:** The SDK exports only its root include directory; use layer-prefixed includes such as `#include "runtime/runtime_config.h"`.
-- **Breaking:** `IEspectreRuntime` is internal. `RuntimeConfig` and `WifiBandPolicy` moved to `runtime/runtime_config.h`, which replaces `runtime/runtime_interface.h`.
-- **Breaking:** `espectre_sdk.h` no longer includes the ESPectre Protocol; include `espectre_protocol_sdk.h`. Diagnostic JSON helpers moved to `runtime/runtime_diagnostics_protocol.h`, and diagnostic profiles have named constants.
-- **Breaking:** `RuntimeDiagnosticsSnapshot` groups its fields as `link`, `traffic`, `csi`, `platform`, and `performance`, for example `csi.accepted_total`. Wire names are unchanged.
-- **Breaking:** Renamed SDK symbols so each name says what it controls, such as `TrafficGeneratorMode`, `RuntimeConfig::threshold`, and `set_threshold()`. Wire names, ESPHome YAML keys, and saved settings are unchanged.
-- **Breaking:** `traffic_generator_mode: external` replaces `csi_traffic_mode` in the protocol, ESPHome YAML, Kconfig, and the SDK. The Home Assistant "CSI Traffic Ownership" select is gone; "CSI Traffic Source" gains `external`. Saved settings migrate; update clients and firmware together.
-- **Breaking:** `kNativeLoopPriority` left the SDK; the Native frontend defines its own.
-- **Breaking:** Removed unused SDK API, including `parse_json_array_objects()`, two `RawCsiStopReason` values, and `RawCsiPacketView::wifi_rx_start_ts_ns`. `publish_frontend_mqtt_message()` drops its `config` argument.
-- **Breaking:** `wifi_band_policy` defaults to `AUTO` on every target. A hand-built `RuntimeConfig{}` on ESP32-C5 now selects the band automatically.
-- Traffic diagnostics report internal generation (`generator_pps`) and station traffic (`traffic_tx_pps`, `traffic_rx_pps`) separately, so the generator rate reads zero when no generator runs (#182).
-- The SDK requires MQTT and mDNS only when enabled, and no longer requires the HTTP server.
-- ESPHome devices no longer run periodic roaming scans, which took the radio off-channel for up to 12 seconds every 5 minutes.
-- `update_sensing` returns `unsupported` for a threshold the device cannot change.
-- CLI discovery waits six seconds by default and asks devices to reply directly.
-- One `cd.yml` workflow publishes releases to the production registry and `main` and `develop` snapshots to the [staging registry](https://components-staging.espressif.com/components/francescopace/espectre) (#178).
-
-### Fixed
-
-- Fixed runtime loop stalls from taking the lwIP core lock and from stopping the traffic generator. Firmware that drives `TrafficGeneratorManager` or `CsiTrafficService` directly must keep calling `loop()` after `stop()`.
-- Fixed sensing not resuming after roaming with a retained IPv4 address, and startup waiting on a Wi-Fi scan.
-- Fixed CSI staying silent on S3 and C5 after switching from `wifi_raw` to another traffic source.
-- Fixed Lightweight calibration: movement no longer pushes the threshold close to 1.0, and quiet rooms no longer drive it to about 0.01. It now stays between 0.095 and 0.987.
-- Fixed MOTION and availability flickering during brief CSI coverage dips.
-- Fixed `update_sensing` applying some fields before rejecting another. Custom frontends should pass the new optional validator to `FrontendCommandEngine::execute()`.
-- Fixed a failed startup calibration dropping the active detector, an unchanged detector losing its threshold, and `shutdown()` leaving availability ready.
-- Fixed `espectre collect` ignoring its own startup calibration.
-- Fixed mDNS replies to common query types and browser discovery running out of HTTP connections. See [DISCOVERY.md](https://github.com/francescopace/espectre/blob/3.0.0-rc3/docs/DISCOVERY.md#limits).
-- Fixed Native rebooting while checking for OTA updates.
-- Fixed `matter qr` and `monitor --reset` leaving the device in the firmware loader, and Matter reporting its version as `unknown`.
-- Fixed standalone Wi-Fi leaking resources, truncating full-length credentials, and giving up on reconnection.
-- Fixed source-list builds of the Direct sources missing the mDNS link wrapper; use `ESPECTRE_RUNTIME_ESP_IDF_DIRECT_LINK_OPTIONS`.
-- Fixed the WiFi Channel sensor showing decimals (#181).
-
-### Removed
-
-- **Breaking:** Removed the `traffic_packets_total` diagnostic; use `get_generator_packets_total()` or `get_packets_received()` (#182).
-- **Breaking:** Removed `initialize_primary_console()`; integrations set up their own console.
-- **Breaking:** Removed `wifi_tx_rate.h` from the services facade; call `apply_station_tx_rate()` from `network_traffic.h`.
-- **Breaking:** Removed `ESPECTRE_CORE_INCLUDE_DIRS` and `ESPECTRE_RUNTIME_INCLUDE_DIRS`.
-- **Breaking:** Removed CSI V7 binary record support. Existing NPZ datasets still load.
-- **Breaking:** Removed `RuntimeProfile` and its helpers; set `traffic_generator_mode` instead.
-- **Breaking:** Removed `RuntimeSubcarrierSource` and the subcarrier snapshot fields; read `RuntimeFrontendController::subcarriers()`.
-- **Breaking:** Removed `csi_traffic_mode` helpers, `make_runtime_sensing_config()`, and `visit_runtime_diagnostics()`. The `validate_runtime_*()` helpers are now internal.
-- **Breaking:** Removed the unused raw stream command path, including the last `FrontendCommandEngine::execute()` argument. Raw CSI collection opens with `GET /csi`.
-- **Breaking:** Removed `handle_device_config_command()` and its types; use `parse_espectre_config_command()` and `parse_espectre_mqtt_config_command()`.
-- **Breaking:** Removed `ESPECTRE_DIRECT_MAX_REQUEST_ID_SIZE` and `ESPECTRE_DIRECT_MAX_METHOD_SIZE`; use `ESPECTRE_COMMAND_ID_MAX_LENGTH`.
-- **Breaking:** Removed `BaseDetector::packet_index_`; read `total_packets_`.
-
-### SDK source migration
-
-Updating C++ code from rc2 is a compile-and-replace pass. Behavior changes only where noted. The external traffic setting also changes on the wire, in Kconfig, and in ESPHome YAML; saved settings migrate on their own.
-
-| rc2 | rc3 |
-|-----|-----|
-| `#include "runtime/runtime_interface.h"` | `#include "runtime/runtime_config.h"` |
-| `IEspectreRuntime` | Internal; use `RuntimeFrontendController` |
-| Protocol, JSON, and transport contracts from `espectre_sdk.h` | `#include "espectre_protocol_sdk.h"`; the services and MQTT headers include it |
-| Diagnostic JSON and field helpers in `runtime/runtime_diagnostics.h` | `runtime/runtime_diagnostics_protocol.h` |
-| Profile masks `1U`, `2U`, `4U`, `7U` | `ESPECTRE_DIAGNOSTIC_PROFILE_NATIVE`, `_BRIDGE`, `_MICRO`, `_ALL` |
-| `CsiTrafficMode`, `config.csi_traffic_mode = EXTERNAL` | `config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL` |
-| `RuntimeTrafficMode` | `TrafficGeneratorMode` |
-| `config.csi_capture_profile` | `config.csi_capture_policy` |
-| `config.segmentation_threshold` | `config.threshold` |
-| `config.segmentation_window_size_ms` | `config.window_size_ms` |
-| `RUNTIME_SEGMENTATION_THRESHOLD_DEFAULT` | `RUNTIME_THRESHOLD_DEFAULT` |
-| `RUNTIME_SEGMENTATION_WINDOW_SIZE_MS_*` | `RUNTIME_WINDOW_SIZE_MS_*` |
-| `set_threshold_runtime()`, `set_motion_hits_runtime()`, `set_detection_algorithm_runtime()` | `set_threshold()`, `set_motion_hits()`, `set_detection_algorithm()` |
-| `set_csi_traffic_mode_runtime(EXTERNAL)` | `set_traffic_generator_mode(TrafficGeneratorMode::EXTERNAL)` |
-| `set_traffic_generator_mode_runtime()` | `set_traffic_generator_mode()` |
-| `traffic_mode_name()`, `parse_traffic_mode()` | `traffic_generator_mode_name()`, `parse_traffic_generator_mode()` |
-| `runtime_traffic_mode_valid()`, `runtime_traffic_mode_supported()` | `runtime_traffic_generator_mode_valid()`, `runtime_traffic_generator_mode_supported()` |
-| `csi_traffic_mode_name()`, `parse_csi_traffic_mode()`, `runtime_csi_traffic_mode_valid()`, `csi_traffic_mode_is_sensing_control()` | Removed; `traffic_generator_mode_name()` returns `external` |
-| `csi_traffic_mode:` (ESPHome YAML), `CONFIG_ESPECTRE_CSI_TRAFFIC_MODE_EXTERNAL`, `csi_traffic_mode` (protocol) | `traffic_generator_mode: external`, `CONFIG_ESPECTRE_TRAFFIC_GENERATOR_MODE_EXTERNAL`, `traffic_generator_mode: "external"` |
-| `make_runtime_sensing_config()` | `RuntimeConfig{}` |
-| `snapshot.fixed_subcarriers` | `controller.subcarriers()` |
-| `diagnostics.csi_accepted_total`, `diagnostics.wifi_rssi_dbm` | `diagnostics.csi.accepted_total`, `diagnostics.link.rssi_dbm`; see the grouping entry above |
-| `on_periodic_update(snapshot, packets_received)` | `on_periodic_update(snapshot, csi_accepted)`; same signature |
-| `RuntimeProfile`, `RuntimeSubcarrierSource`, `visit_runtime_diagnostics()` | Removed |
-| `FrontendCommandEngine::execute(..., raw_stream_callback)` | Drop the last argument; raw CSI collection opens with `GET /csi` |
-| `handle_device_config_command()` | `parse_espectre_config_command()`, `parse_espectre_mqtt_config_command()` |
-| `ESPECTRE_DIRECT_MAX_REQUEST_ID_SIZE` | `ESPECTRE_COMMAND_ID_MAX_LENGTH` |
-| `ESPECTRE_DIRECT_MAX_METHOD_SIZE` | Removed; command names use the canonical registry |
-| `BaseDetector::packet_index_` | `total_packets_` |
-
-Two behavior changes need a decision:
-
-- A hand-built `RuntimeConfig{}` on ESP32-C5 now uses `AUTO` band selection. Set `wifi_band_policy = WifiBandPolicy::BAND_2G` to keep 2.4 GHz.
-- If your firmware owns configuration, set `persist_runtime_overrides = false` so saved controls no longer override it.
-
----
-
-## [3.0.0-rc2] - 2026-09-16 - Signed firmware, CSI capture controls, and standalone SDK builds
-
-### Highlights
-
-- Verify browser downloads with signed catalogs; Native and ESPHome require signed OTA updates.
-- Build all first-party frontends against extracted SDK bundles through `ESPECTRE_SDK_ROOT`.
-- Select CSI capture profiles at build time and try experimental `wifi_raw` traffic on supported chips.
-- Read selected diagnostics over Direct HTTP and MQTT, including frontend loop timing.
-
-### Firmware and sensing
-
-- Native OTA uses the shared firmware catalog; rolling firmware and SDK manifests use channel names.
-- Reject invalid CSI and report stale sensing as unavailable, preserving raw CSI framing.
-- Add `auto`, `lltf`, and `ht-vht` capture profiles; 5 GHz detection remains uncharacterized. See [CSI.md](CSI.md#capture-profiles).
-- `wifi_raw` requires `auto` or `lltf` and is disabled on ESP32-C6; `ping` remains the default.
-- Allow custom IPv4 destinations for internal traffic generators. See [SDK.md](SDK.md#traffic-destination).
-- Default station TX rates to 6.5 Mbps on classic ESP32 and Auto elsewhere, independently of sensing.
-- Resume CSI after reassociation or roaming with retained IPv4 state, without requiring another `GOT_IP` event.
-- Pin CPU clocks per target, reclaim Native IRAM, and save 6 KiB in the C++ raw CSI queue.
-
-### SDK and diagnostics
-
-- Derive SDK versions from packaged metadata or integrator overrides, independently of firmware versions; missing or incomplete metadata uses `0.0.0`.
-- Move Improv Serial support outside the SDK and share command validators with ESPHome controls.
-- Micro-ESPectre Direct validates JSON and parameters; non-empty bodies require the JSON media type.
-- Share `csi_hw_error_pps` across C++ and MicroPython, and expose C++ frontend loop duration as `loop_time_ms`.
-
-### Web tools, builds, and maintenance
-
-- Show the newest Release or Preview firmware on the home badge, and suggest replacement routes on 404 pages.
-- Reduce benchmark HTTP traffic, recover stale SSE readiness, and report setup failures with diagnostic evidence.
-- Update ESPHome to `2026.9.0`, host dependencies, and website packages, including the Rollup security fix.
-- Add dependency audits and quality reports; block releases on license violations, scanner failures, and applicable high, critical, or unscored CVEs.
-- Store build packages, caches, and audit output under `.cache/`.
-
-### Breaking changes and migration
-
-- Diagnostics without `fields` return a catalog; use explicit fields or `["*"]` for values. Upgrade clients and firmware together. See [API.md](API.md#diagnostics).
-- OTA services, version comparison, release catalogs, and OTA types move from the SDK runtime to shared frontend code.
-- Replace `RuntimeFrontendController::quiesce_for_ota()` with `quiesce()`; replace `espectre_firmware_version()` calls by supplying the application version through runtime interfaces.
-- Remove `RuntimeDiagnosticsSample::csi_classified_pps` and `csi_provenance_rejected_pps`, plus diagnostics `csi_classified_total` and `csi_estimate_length_mismatch_total`.
-- Remove `TemporalCsiSampler` counters `duplicate_packets`, `missing_timestamp_packets`, and `gap_resets`.
-- Convert `CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS` overrides to strings `"0"`, `"6"`, or `"6.5"`, or remove them to adopt target defaults.
-- Update saved `CONFIG_ESPECTRE_DIRECT_HTTPD_TASK_PRIORITY` overrides to adopt the new default of `1`.
-- Rebuild and flash Micro-ESPectre firmware before deploying the application, which now requires `espectre_native_wifi`.
-- Use USB when switching between unsigned personal builds and signed official firmware. Matter still has no OTA. See [SETUP.md](SETUP.md#official-images-and-personal-builds).
-
----
-
-## [3.0.0-rc1] - 2026-09-05 - Wi-Fi sensing SDK, multi-frontend support, ready for new runtimes
-
-ESPectre 3.0 makes Wi-Fi sensing a building block for your own products. This first release candidate introduces a C++ SDK and separates the sensing engine from the runtime and frontend, so developers can bring it into their own firmware and extend it to new integrations.
-
-Install, configure, and tune a sensor from the browser, or use one CLI from the first firmware build through deployment, diagnostics, and CSI collection. ESPHome is joined by standalone Native and Matter firmware, all built on the shared sensing engine. Matter controller validation remains limited in this release candidate.
-
-### Highlights
-
-- Embed ESPectre in your own product: the public C++ source SDK offers the sensing runtime or direct access to the detectors. Commercial licenses are available for proprietary firmware, alongside GPLv3 for open-source use.
-- Add runtimes and frontends around the same sensing engine. Portable runtime contracts separate detection from platform services and product integrations. ESP-IDF is the supplied full runtime backend, with ESPHome, Native, and Matter reference frontends.
-- Install and tune from the browser: the web suite at [espectre.dev](https://espectre.dev/tools/) covers firmware flashing, Wi-Fi provisioning, device configuration, live monitoring, and detection tuning. Controls adapt to each device's supported capabilities.
-- Use one CLI throughout the device lifecycle. `./espectre` builds, flashes, provisions, deploys, discovers devices, and sends control requests. It also provides serial monitoring, diagnostics, raw CSI collection, and an interactive MQTT client.
-- Choose the detector for your product: Lightweight keeps CPU and memory costs low; High Accuracy uses a neural model and starts without quiet-room calibration. Both report motion on the same `0.0-1.0` probability scale.
-
-### SDK, firmware, and tools
-
-- The SDK has two public entry points. `espectre_core_sdk.h` exposes the detectors and temporal sampler for products that already own CSI capture. `espectre_sdk.h` adds sensing, calibration, events, and the ESP-IDF runtime backend. The documented contract covers source compatibility, capabilities, ownership, threading, errors, optional components, and versioned release bundles. Logging is optional and frontend-owned, so the shared SDK does not depend on `esp_log` and remains silent unless the integration registers a sink.
-- Lightweight is the default detection profile, with a two-feature weighted model and startup calibration. High Accuracy uses an eight-feature phaseless neural model and starts from a trained threshold. Both use gain- and scale-invariant production features, so maintained firmware keeps AGC enabled.
-- One versioned application API spans Direct HTTP, SSE, and optional MQTT. HTTP and MQTT share resource payloads, operation names, validation, and result codes. Direct resources live below `/espectre/v1` on port `62587`, and `GET /events` carries resource snapshots and per-evaluation motion events. Native publishes its supported resource snapshots and control operations over MQTT; `health` provides retained availability and Last Will, while motion events remain unretained. Capability profiles declare the resources, operations, events, and features supported by each frontend.
-- Local discovery now uses one first-party DNS-SD service across every networked frontend. Devices advertise `_espectre._tcp.local.` with their Direct endpoint and protocol metadata, and `./espectre devices` validates that record instead of relying on ESPHome or Matter service schemas. The hosted portal can discover devices without an extension, cloud relay, or address-range scan: it resolves a fresh nonce-scoped `.local` hostname, then an eligible Native, ESPHome, or Matter device performs the bounded browse and returns validated endpoints. Browser discovery requires IPv4, working mDNS, and Local Network Access.
-- Native is standalone ESP-IDF firmware with Direct HTTP sensing and HTTPS OTA updates. MQTT and Home Assistant MQTT Discovery are optional. It uses standard Improv Serial for provisioning and has no BLE dependency.
-- Matter adds a firmware frontend for the standard occupancy sensor device type. Each device generates its own onboarding data, and its QR code remains available from serial output, Improv Serial, the web flasher, or `./espectre matter qr`. Sensing starts only after commissioning. Direct stores a BSSID preference for the commissioned SSID without changing Matter-owned credentials. The hardware benchmark commissions the device with a CHIP Tool build that matches the firmware, scores both detectors, and does not retain onboarding data or fabric secrets. Current images use development VID/PID and example device attestation credentials, do not support Matter OTA, and have limited controller validation.
-- Micro-ESPectre is a micropython, read-only sensing frontend. The deployed application uses Lightweight Detector, the shared managed traffic generator with deployment-time `ping`, `dns`, or `dns_tcp` selection, six read-only HTTP resources plus session-only recalibration, one motion SSE stream, mDNS discovery, and serial logging. Its profile enforces production Origin validation, a 10-second SSE heartbeat, a 512-byte request limit, a 4,096-byte event limit, one client, and one frame in flight. The High Accuracy ML model remains available in Python for host research and C++/Python validation but is not copied to the device.
-- Temporal CSI sampling replaces packet-count windows. Packet timestamps define a stable slot grid that retains the candidate nearest each slot and leaves missing slots empty. Traffic generators avoid catch-up bursts, detector resets do not rephase the sampling grid, and ESP-IDF frontends expose explicit `ping`, DNS/UDP `dns`, and persistent `dns_tcp` sources. Ping remains the shared schema default and the published product configuration default.
-- The runtime selects the CSI capture profile for each chip and band. ESP32-C5 defaults to automatic 2.4/5 GHz selection and can be pinned to either band, using HT20 on 2.4 GHz and VHT20 on 5 GHz while excluding HE capture. Detection quality on 5 GHz has not yet been characterized. ESP32 and ESP32-S2 select LLTF20 to admit legacy OFDM traffic while preserving the canonical centered 64-bin raw and detector views; other 2.4 GHz targets continue to use HT20.
-- CSI collection runs over a single HTTP response across supported ESPectre frontends. `GET /espectre/v1/csi` starts the exclusive collection and TCP close ends it, without a bearer or explicit start/stop commands. `./espectre collect` starts the shared external UDP marker generator before opening the response and saves CSI V8 records with PHY and device provenance. Derived sensing events pause during collection and resume only after sensing is ready. HTTP does not pace or decimate records, and bounded firmware queues report drops explicitly.
-- ML corpus curation and promotion keep selection and holdout distinct. New captures require explicit environment and dataset-role metadata before validation. `train_ml_model.py --evaluate-selection` runs candidate deployment gates without opening holdout, while `--evaluate-gates` remains the final read-only check for a fixed candidate.
-- The web tools provision Native and ESPHome over standard Improv Serial, configure and monitor supported C++ frontends, manage Native MQTT and OTA settings, and read Matter onboarding data. The suite also includes a motion game and Wi-Fi Theremin. USB flashing, provisioning, and Matter QR reading require a Chromium-based browser. ESPHome images retain their fallback access point but no longer include BLE provisioning.
-- Release downloads include factory and OTA images for ESPHome and Native, factory images for Matter, SDK bundles, and `firmware-compliance-<channel-or-version>.zip`. Commercial licensing covers the shared engine and eligible integrations; the ESPHome frontend remains GPLv3-only. Contributions are subject to CLA and DCO checks. Native OTA accepts only a strictly newer release, prerelease, or rolling `git describe` identity.
-
-### Breaking changes and migration
-
-- The unreleased Direct RPC contract is replaced without aliases. Replace `POST /espectre/v1/request` with the resource methods documented in `API.md`; replace telemetry with `motion`; replace explicit raw-session start, bearer-bound `/csi`, and stop with a single `GET /csi` response lifetime; and update mDNS consumers to use `path=/espectre/v1` without an `events` TXT field. MQTT clients must use the retained resource topics and consolidated `update_device`, `update_sensing`, `recalibrate`, `read_diagnostics`, `check_ota`, and `start_ota` commands.
-- Detector identifiers, C++ names, and the metric scale changed without compatibility aliases. Replace `mvs` with `lightweight`, `ml` with `high_accuracy`, `MVSDetector` with `LightweightDetector`, `MLDetector` with `HighAccuracyDetector`, and the corresponding `DetectionAlgorithm::MVS` / `ML` values with `LIGHTWEIGHT` / `HIGH_ACCURACY`. Update movement and threshold integrations from the former `0–10` assumptions to the shared `0.0–1.0` probability scale.
-- The repository command wrapper is now `./espectre`. Run MicroPython commands under `./espectre micro`, and run `collect` and `mqtt` from the repository root. Replace the former `micro-espectre/me` `ui`, `detect`, `stream`, and collection workflows with the browser tools, the MQTT client, or `./espectre collect` as appropriate. Raw collection now uses HTTP, and `--pps` controls the external generator.
-- ESPHome configuration now follows the temporal sampler. Replace `segmentation_window_size`, `evaluation_interval`, and `traffic_generator_rate` with `segmentation_window_size_ms`, `evaluation_interval_ms`, a positive `csi_target_pps`, and an explicit `csi_traffic_mode`. Drop `segmentation_threshold`, `gain_lock`, `selected_subcarriers`, the configurable publish interval, and the legacy BLE channel settings `ble_channel_enabled`, `ble_server_id`, `ble_control_char_id`, `ble_sysinfo_char_id`, `ble_telemetry_char_id`, and `ble_telemetry_interval_ms`. Use Improv Serial for USB provisioning.
-- Micro-ESPectre is now read-only at runtime. MQTT transport and commands, device-side High Accuracy deployment, and the UDP CSI streamer are removed. Flash the matching project firmware once, keep Wi-Fi settings in `config_local.py`, use `micro deploy` for `.mpy -O3` application updates, and monitor through Direct HTTP, SSE, or serial output.
-- Micro-ESPectre now uses `espectre-<device_id>.local`. Update manually saved endpoints or rediscover the device; the former `espectre-micro-<suffix>.local` hostname has no compatibility alias. Its `device` resource and mDNS TXT record now use the ESP-IDF application version and target chip.
-- The supported build baseline changed. ESPHome requires at least `2026.7.0`, host and ML workflows require Python `3.14`, ESP-IDF integrations require ESP-IDF `>= 5.5`, and PlatformIO-backed builds are no longer supported.
-- Dataset metadata moved from format `1.0` to `1.2`. Consumers of 2.8.0 `.npz` captures must migrate to the versioned metadata schema.
-- C++ integrations must move to the supported SDK facade. Include `espectre_sdk.h`, keep dependencies flowing from frontend to runtime to core, and update code that depends on the former `components/espectre/` layout or namespace.
-- ESPHome examples and firmware names changed. Replace repository paths beginning with `examples/` with `src/cpp/frontend/esphome/examples/`, including package URLs that reference an example YAML file. Full-flash images now use `espectre-esphome-<channel-or-version>-<chip>.bin`, and OTA images use `espectre-esphome-<channel-or-version>-<chip>-ota.bin`.
+For earlier SDK or API previews, see the [source migration table](https://github.com/francescopace/espectre/blob/3.0.0/docs/CHANGELOG.md#sdk-source-migration) and [final API changes](https://github.com/francescopace/espectre/blob/3.0.0/docs/CHANGELOG.md#upgrading-from-300-release-candidates).
 
 ---
 
