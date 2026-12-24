@@ -13521,6 +13521,20 @@ describe('website tool contracts', () => {
         }
     });
 
+    it('reads erased flash over a USB link that loses bytes in larger blocks', async () => {
+        const context = loadFlashRuntime({ console: { info() {}, warn() {} } });
+        const fixture = flashReadFixture((_address, length) => new Uint8Array(length).fill(0xff));
+        const readPacket = fixture.transport.read;
+        // Native USB in Chrome on macOS lost bytes in 1024-byte blocks, and none in 128-byte blocks.
+        fixture.transport.read = async () => {
+            const packet = await readPacket();
+            return packet.length > 128 ? packet.slice(1) : packet;
+        };
+        const bytes = await context.flashReadFirmwareBytes(fixture.loader, 0x8000, 0xC00, 'test');
+        assert.equal(bytes.length, 0xC00);
+        assert.ok(bytes.every(byte => byte === 0xff));
+    });
+
     it('reads metadata in bounded blocks with cumulative ACKs and rejects truncated frames before ACK', async () => {
         const context = loadFlashRuntime({ console: { info() {}, warn() {} } });
         const blockSize = vm.runInContext('FLASH_METADATA_BLOCK_SIZE', context);
