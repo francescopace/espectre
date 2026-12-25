@@ -321,6 +321,39 @@ python tools/replay_lightweight_candidates.py \
 
 `fit_lightweight_detector.py --apply` and ML export change production. Run the real-data, long-recording, packet-rate, and C++/Python parity gates first.
 
+### C5 LLTF precision trial
+
+Use two ESP32-C5 boards on one 20 MHz channel. The remote board keeps Native and sends direct Wi-Fi Raw frames to the USB board at 100 packets/s. It measures the returning ACKs at 8 bits. The [USB receiver](c5_lltf/firmware/main/receiver.cpp) requests the legacy training field of those HT20 (2.4 GHz) or VHT20 (5 GHz) frames with `acquire_csi_force_lltf`. It alternates 12-bit and 8-bit capture on the same board. [ESP-IDF documents this selection](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c5/api-guides/wifi-driver/wifi-vendor-features.html). Verify the received format and cadence separately on each band before relying on overnight data.
+
+1. While both boards run Native, use `./espectre devices --frontend native --chip c5 --json` to identify their station MACs. Set the remote board's Wi-Fi Raw destination to the USB board's station MAC. Keep that board on the chosen band. The collector reads the remote settings and opens its Direct CSI stream without changing the generator. Motion and presence outputs pause during streaming.
+2. The USB board needs saved Native credentials for the same network and its native USB Serial/JTAG connector. The collector reads the sender's current BSSID and channel and sends both over USB. The receiver uses them in RAM and leaves its saved Native pin intact. The experimental firmware has no provisioning, OTA, Direct server, or detector.
+3. Build from the repository root with `.venv/bin/python -m tools.c5_lltf.build`. Check the USB identity, partition table, and active OTA slot first. Use a development board with the Native layout, secure boot disabled, and flash encryption disabled. Set `PORT` to the verified USB serial device and `SLOT` to the active application offset. The [Native partition table](../src/cpp/frontend/native/app/partitions.csv) allocates `0x1E0000` bytes at `0x20000` for app0 and `0x200000` for app1. Choose a new private file for `BACKUP`. Save the original image, then write only the application.
+
+```bash
+umask 077
+usb=(.venv/bin/python -m esptool --chip esp32c5 --port "$PORT")
+test ! -e "$BACKUP" &&
+  "${usb[@]}" read-flash "$SLOT" 0x1E0000 "$BACKUP" &&
+  "${usb[@]}" write-flash "$SLOT" .tmp/c5_lltf/build/c5-lltf.bin
+```
+
+Set `SENDER` to the remote Native host and `SENDER_MAC` to its station MAC. Run the short check first. Use `2g` in place of `5g` for a separate session at 2.4 GHz. On macOS, `caffeinate` keeps the Mac awake while collecting. Keep the lid open and allow about 1 GB for eight hours at 100 packets/s.
+
+```bash
+pair=(--external "$PORT" --wifi-raw "$SENDER" --sender-mac "$SENDER_MAC" --band 5g)
+.venv/bin/python -m tools.c5_lltf.collect "${pair[@]}" --check-only
+caffeinate -i .venv/bin/python -m tools.c5_lltf.collect "${pair[@]}" --duration 28800
+.venv/bin/python -m tools.c5_lltf.inspect_capture "$SESSION_DIR"
+```
+
+The collector checks both precision settings for ten seconds each. It verifies the destination, channel, sample format, and at least 50 usable packets/s per stream. It saves the raw bytes even if a format check fails. The main run switches the USB board every 30 minutes, starting at 12 bits. Use `--fixed-12` to keep it at 12 bits after the checks. To restore Native, close the collector, verify the USB identity and slot again, and run `"${usb[@]}" write-flash "$SLOT" "$BACKUP"` with the original image for that board.
+
+Set `SESSION_DIR` to the private directory printed by the collector under `.tmp/experiments/`. Each segment has two binary files and an entry in `summary.json`. The [reader](c5_lltf/inspect_capture.py) decodes signed 12-bit values from the low bits of little-endian 16-bit words, following [Espressif's format clarification](https://github.com/espressif/esp-idf/issues/18982#issuecomment-5420118269). It preserves trailing bytes and reports the 8-bit profile on all 52 active tones and on the 26 even tones for comparison. These files are private experiment data outside the V8 collection format.
+
+Short checks on two C5 boards with the USB receiver running ESP-IDF 6.1.1 succeeded on channels 3 and 40. Both settings returned 106 bytes. The 12-bit stream contained 26 active pairs in 104 bytes and two trailing zero bytes. The 8-bit stream contained 52 active pairs and a DC pair. The packet length alone cannot identify the precision.
+
+Compare overlapping host-time windows within each segment. Each segment maps the host's monotonic `start_ns` to `start_unix_ns` for aligning notes. Device clocks and sequence numbers are independent. Compare the USB board's 8-bit and 12-bit blocks using the remote stream as a reference. The two directions differ in hardware and frame type. Profile variation alone cannot establish breathing or occupancy. Keep a separate record of known empty and occupied intervals and use an independent synchronized reference for breathing accuracy.
+
 ### Daytime C5 trials
 
 After installing the [replay requirements](#frozen-c5-replay), use the same public daytime recordings for the amplitude and phase studies.

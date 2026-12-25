@@ -201,7 +201,7 @@ Verify the received CSI format and measure processing, memory, and transport cos
 
 - [ ] **HT40 at 5 GHz on C5.** Compare with VHT20. Check whether using the full 40 MHz reduces missed presence compared with either half of the same capture.
 - [ ] **HT40 at 2.4 GHz on C5 and C6.** Compare with HT20 on each chip, including on weak links.
-- [ ] **12-bit LLTF on C5.** Verify the packed sample format and compare sensitivity to small movements with the current 8-bit capture.
+- [ ] **12-bit LLTF on C5.** The [paired capture trial](../tools/README.md#c5-lltf-precision-trial) verified the sample format at 2.4 and 5 GHz. Compare sensitivity to small movements with 8-bit capture on the same receiver, including a comparison on the 26 shared tones.
 - [ ] **Space-time block coding (STBC) on C5 and C6.** With a compatible transmitter, verify which channel estimates the receiver exposes and whether combining them reduces missed presence.
 
 **Optional research**
