@@ -10,6 +10,12 @@ All notable changes to this project will be documented in this file.
 - The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
 - Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
 
+### Spectre & Rose
+
+- [Spectre & Rose](https://espectre.dev/tools/game/) replaces the endless run with four levels you can play in any order. Spectre and Rose start side by side until the Glitch carries Rose away. Help Spectre rescue her in the ruins. You can skip the opening scene and the tutorial independently.
+- Each level has three lives, a score multiplier, up to three stars, and its own animated scenery and soundtrack. The music speeds up during boss fights. The Router takes 4 hits to defeat, the Guardian takes 6, the Microwave takes 8, and the Glitch takes 12. A bar above each boss shows how many hits remain.
+- The browser saves the best scores and stars, with separate records for Demo and sensors. The game slows down for sensors that report less frequently and pauses if readings stop.
+
 ### ESPectre Manager
 
 - Version 0.5.1 encrypts the saved map and device address cache. [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the files and their key together.

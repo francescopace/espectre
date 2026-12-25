@@ -1891,7 +1891,7 @@ describe('website application lifecycle', () => {
             pendingLiveDestination: 'tool-theremin',
         });
         Object.assign(window, {
-            gameLoadFactoryImage: record('image'), gameResizeCanvas: record('resize'),
+            gameLoadBackdrop: record('image'), gameResizeCanvas: record('resize'),
             gameSetFlight: enabled => actions.push(enabled), gameSensingActive: () => true,
             gameStartPreview: record('preview'), gameExitFullscreen: record('fullscreen exit'),
             reportGameAbandon: reason => actions.push(reason), monitorResizeChart: record('chart'),

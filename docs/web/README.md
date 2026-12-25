@@ -87,9 +87,34 @@ If you save new settings while a confirmed removal is pending, Device settings w
 
 After you change the OTA channel or reconnect to the device, Device settings checks the selected channel again before allowing installation. If an installation fails, the firmware dialog keeps the device’s error visible. If another channel replaces the installation check or the check times out before download, the dialog reports that it could not confirm the update. Verify the installed version, then select **Check again** to check the same channel, or choose another channel.
 
-In Demo mode, move the pointer or drag on the Monitor chart or Theremin pitch display to simulate motion. For a short burst, focus the Monitor chart and press Space or Enter, or select **Simulate motion** in Theremin. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight. The sound control mutes both music and movement sounds, including during the countdown and flight.
+In Demo mode, move the pointer or drag on the Monitor chart or Theremin pitch display to simulate motion. For a short burst, focus the Monitor chart and press Space or Enter, or select **Simulate motion** in Theremin.
 
 The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.
+
+### Spectre & Rose
+
+Rose, the pink ghost, starts beside Spectre. The first time you press **Start game** on the page, the Glitch swoops in and carries Rose away. Choose **Skip intro** to go straight to the flying lesson. You can also choose **Skip tutorial** to start the level.
+
+Move to make Spectre fly and stay still to land. In Demo mode, press and hold the game, or focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight. The sound control mutes both music and movement sounds.
+
+All four levels are open from the start. When you defeat the Glitch in the fourth level, Rose flies out of the cage to Spectre's right and the heart reappears above them. Your score and stars appear without covering the pair. The browser saves your result immediately, so you can select **Results** to skip the flight.
+
+Each level gives you three lives and up to three stars on a fixed course that ends with a boss. The browser saves the best score and stars for each level and keeps Demo and sensor records separate. Clearing the site's data also clears the records in other open tabs.
+
+Each level has its own pixel art backdrop and instrumental loop. The selected level's music starts when you press **Start game** and continues without restarting when you finish or skip the tutorial. When the boss arrives, the scenery stops scrolling and the music speeds up. Pausing or muting the game preserves your place in the track. The browser loads the selected backdrop on demand and requests the music only when sound is on. If a download fails, the game can continue with simpler graphics or without music.
+
+The movement threshold stays fixed during a level. If a sensor reports movement less often than every 300 ms, the course and boss attacks slow down to give you time to react. The game pauses during reconnection or when the sensor stops sending readings. The timeout is 1.5 seconds or two sensor evaluation intervals, whichever is longer. If the device omits the interval, the browser estimates it from consecutive motion timestamps on the current connection. Play resumes after at least one second of steady readings since the last interruption.
+
+| Level | Setting | How to play | Boss | Hits to win |
+| --- | --- | --- | --- | --- |
+| 1. The factory | Foundry at sunset | Fly over spikes and gates, and stay below hanging spikes | The Router sends high and low waves, and Spectre throws back each one you dodge | 4 |
+| 2. The patrol | City at night | Land when a drone's lens turns red, and wait below its beam | The Guardian sends waves while its eye is closed, then searches with its light | 6 |
+| 3. The storm | Mountain power lines | Keep flying over a live floor, and stay down under a storm cloud | The Microwave fills up as you move, then releases discharges to dodge and throw back | 8 |
+| 4. The lost signal | Digital ruins | Watch for all three hazards, one at a time | The Glitch copies the other three bosses | 12 (5 + 4 + 3) |
+
+The bar above each boss shows its remaining health. Each red cell represents one hit point. A returned wave takes one point from the Router or the Guardian when it lands. Dodge all four waves in the Router's opening volley to beat it in a single round. The Microwave absorbs returned waves as heat and takes damage only from its own discharges. The Glitch shares one continuous health bar across all three forms.
+
+Level hazards and boss attacks are scheduled in seconds, so every screen size gives the same warning. The movement score needs about a second to notice that a person stopped. No hazard may require flight during a watch or shortly before it. When you change a level in [game-tool.js](assets/js/game-tool.js), leave more time before a descent than before a climb. The site tests play every level with a slow sensor on narrow, portrait, and wide screens.
 
 ### Presence and breathing in the browser
 
@@ -195,6 +220,8 @@ Run the web tests from the repository root with Node.js 22. The coverage check a
 ./test/web/run_tests.sh
 ./test/web/run_coverage.sh
 ```
+
+To include the game layout check, set `ESPECTRE_TEST_CHROME` to the path of a Chrome or Chromium executable. The check renders the game fragment and stylesheet offline with a temporary browser profile.
 
 The web badge reports line coverage across every JavaScript module under `docs/web/assets/js/`. The coverage check fails if any module is missing from the report or has no executed lines. When loading scripts in a test VM, run the full source with its real filename so Node can attribute coverage to the correct file.
 

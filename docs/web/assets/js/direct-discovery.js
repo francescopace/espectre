@@ -167,6 +167,19 @@
         if (config.wifi && route === 'tool-breathing') window.breathingRenderBand?.();
     }
 
+    // Direct motion events carry device timestamps even when the evaluation interval
+    // is absent. Require two similar intervals so a single lost reading or stall
+    // cannot extend the timeout. A faster confirmed cadence supersedes missed events.
+    function observeMotionInterval(session, timestamp) {
+        const previous = session.motion?.timestamp_ms;
+        const gap = Number.isFinite(timestamp) && Number.isFinite(previous) ? timestamp - previous : 0;
+        const last = session.motionGapMs;
+        if (gap > 0 && last > 0 && Math.abs(gap - last) <= 0.1 * last) {
+            session.motionIntervalMs = Math.min(session.motionIntervalMs ?? Infinity, Math.max(gap, last));
+        }
+        session.motionGapMs = gap;
+    }
+
     function ingestDirectEvent(name, data) {
         if (name === 'presence') {
             syncMonitorPresence(data);
@@ -174,7 +187,9 @@
         }
         if (name === 'motion') {
             if (directClient?.connected && Number.isFinite(data.score)) {
-                directResourceSession(directClient).motion = {
+                const session = directResourceSession(directClient);
+                observeMotionInterval(session, data.timestamp_ms);
+                session.motion = {
                     score: data.score,
                     state: data.state,
                     timestamp_ms: data.timestamp_ms ?? null

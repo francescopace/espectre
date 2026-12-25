@@ -57,7 +57,7 @@
     {
       "path": "/game/",
       "href": "/tools/game/",
-      "title": "Play the motion game"
+      "title": "Play Spectre & Rose"
     },
     {
       "path": "/documentation/",
@@ -180,8 +180,8 @@
       "name": "tool-game",
       "group": "tools",
       "pathLabel": "Game",
-      "title": "Game | ESPectre",
-      "description": "Control an endless flight game with ESPectre motion sensing or a pointer-driven browser demo.",
+      "title": "Spectre & Rose | ESPectre",
+      "description": "Guide Spectre through four levels and defeat the Glitch to rescue Rose. Play with an ESPectre motion sensor or try the browser demo.",
       "staticPath": "/tools/game/",
       "analyticsName": "game"
     },

@@ -8,6 +8,11 @@
 
 import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { crc32 } from 'node:zlib';
 import { createHash, generateKeyPairSync, sign, constants } from 'node:crypto';
@@ -623,7 +628,149 @@ describe('Live tool playback', () => {
 });
 
 describe('Demo game controls', () => {
-    function loadGame({ monitorFirst = false, random = () => 0.1 } = {}) {
+    // The Node canvas fixture cannot measure CSS layout. Use a single offline browser
+    // process and one frame per viewport when a Chrome executable is supplied.
+    if (process.env.ESPECTRE_TEST_CHROME) {
+        it('keeps the result and both actions visible and leaves the flight lanes clear at different screen sizes', (t) => {
+            const dir = mkdtempSync(join(tmpdir(), 'espectre-game-'));
+            t.after(() => rmSync(dir, { recursive: true, force: true }));
+            const file = join(dir, 'game.html');
+            const { context, $ } = startFight(3, { input: 'demo' });
+            context.gameDefeatBoss();
+            writeFileSync(file, `<!doctype html><meta charset="utf-8"><body>
+                <template><style>${read('docs/web/assets/css/styles.css')}</style>
+                    <main class="page-narrow page-tool">${toolContent.game}</main>
+                </template>
+                <script>
+                ${read('docs/web/assets/js/game-tool.js')}
+                let $;
+                const conn = { mode: 'demo' };
+                const failures = [];
+                for (const width of [220, 240, 280, 320, 360, 375, 480, 481, 600, 768, 800, 850, 930, 1280]) {
+                    const frame = document.createElement('iframe');
+                    frame.width = width;
+                    frame.height = 1000;
+                    document.body.append(frame);
+                    const doc = frame.contentDocument;
+                    doc.open();
+                    doc.write('<!doctype html><body>');
+                    doc.close();
+                    doc.body.append(document.querySelector('template').content.cloneNode(true));
+                    const get = selector => doc.querySelector(selector);
+                    const rect = selector => get(selector).getBoundingClientRect();
+                    $ = get;
+                    get('.js-has-live').hidden = false;
+                    gameSetPhase('idle', 'READY');
+                    gameResizeCanvas();
+                    const preview = rect('.game-canvas');
+                    const actions = rect('.game-actions');
+                    // Rose follows Spectre from the ground to the flight lane in the opening preview.
+                    const roseRight = preview.left + gameRoseX() + gameRoseSize() / 2;
+                    if (!actions.height || actions.left < preview.left || actions.right > preview.right || actions.bottom > preview.bottom ||
+                        (actions.left < roseRight && actions.right > preview.left + game.player.x &&
+                            actions.top < preview.top + gameGroundY() && actions.bottom > preview.top + gameFlightY())) {
+                        failures.push([width, 'preview', actions.left - preview.left, actions.top - preview.top]);
+                    }
+                    get('.game-screen').dataset.phase = 'done';
+                    get('.js-game-levels').hidden = true;
+                    get('.js-game-secondary').hidden = false;
+                    get('.js-game-badge').textContent = ${JSON.stringify($('.js-game-badge').textContent)};
+                    get('.js-game-start').textContent = ${JSON.stringify($('.js-game-start').textContent)};
+                    get('.js-game-stars').textContent = '★★★';
+                    get('.js-game-score').textContent = '45000';
+                    const screen = rect('.game-screen');
+                    const resultCanvas = rect('.game-canvas');
+                    const result = rect('.game-status');
+                    if (!result.height || result.top < rect('.game-screen-controls').bottom) failures.push([width, 'result']);
+                    for (const action of ['.js-game-start', '.js-game-secondary']) {
+                        const button = rect(action);
+                        if (!button.height || button.top < result.bottom || button.bottom > screen.bottom ||
+                            button.left < screen.left || button.right > screen.right) failures.push([width, action]);
+                    }
+                    const touch = () => frame.contentWindow.getComputedStyle(get('.game-canvas')).touchAction;
+                    conn.mode = 'direct';
+                    gameSetPhase('running');
+                    if (touch() === 'pinch-zoom' || touch() === 'none') failures.push([width, 'sensor scroll']);
+                    conn.mode = 'demo';
+                    gameSetPhase('running');
+                    if (!['pinch-zoom', 'none'].includes(touch())) failures.push([width, 'demo hold', touch()]);
+                    const replay = rect('.game-canvas');
+                    if (replay.width !== resultCanvas.width || replay.height !== resultCanvas.height) {
+                        failures.push([width, 'replay canvas', resultCanvas.height, replay.height]);
+                    }
+                    if (rect('.js-game-badge').width) failures.push([width, 'flight badge']);
+                    get('.js-game-best').textContent = '45000';
+                    gameResizeCanvas();
+                    const canvas = rect('.game-canvas');
+                    const controls = rect('.game-screen-controls');
+                    const status = rect('.game-status');
+                    if ((controls.right > status.left && controls.bottom > status.top) || status.right > canvas.right || status.left < canvas.left ||
+                        Math.max(controls.bottom, status.bottom) > canvas.top + gameFlightY()) {
+                        failures.push([width, 'flight', canvas.width, controls.right, status.left, status.bottom - canvas.top]);
+                    }
+                    for (let level = 1; level <= GAME_LEVELS.length; level++) {
+                        game.level = level;
+                        gameStartCourse();
+                        for (const { text, action } of game.cues) {
+                            gameSetCue(text, action);
+                            if (rect('.game-cue').top < canvas.top + gameGroundY()) {
+                                failures.push([width, 'ground', level, canvas.width, rect('.game-cue').height]);
+                                break;
+                            }
+                        }
+                        gameStartBoss();
+                        game.boss.entered = 1;
+                        const headroom = Math.max(controls.bottom, status.bottom) - canvas.top;
+                        for (const sprites of [false, true]) {
+                            gameBossImage = sprites ? { complete: true, naturalWidth: 1024 } : null;
+                            const box = gameBossBox();
+                            const bar = [];
+                            gameDrawBossHealth({
+                                save() {}, restore() {}, fillText() {},
+                                fillRect: (x, y, w, h) => bar.push({ x, y, w, h }),
+                            }, box, 1);
+                            const playerRight = game.player.x + game.player.size;
+                            if (!bar.length || bar.some(({ x, y, w, h }) =>
+                                x < 0 || x + w > canvas.width || y < headroom || y + h > box.y ||
+                                (x < playerRight && y + h > gameFlightY()))) {
+                                failures.push([width, 'boss health', level, sprites, headroom, box.y, bar[0]]);
+                            }
+                        }
+                        gameBossImage = null;
+                    }
+                    // The last victory keeps the field in place, even after the score is shown.
+                    game.won = true;
+                    game.player.y = gameFlightY();
+                    gameSetPhase('done');
+                    const hearts = [];
+                    const drawHeart = gameDrawHeart;
+                    gameDrawHeart = (ctx, x, y) => hearts.push(y);
+                    gameDrawSharedHeart(game.ctx);
+                    gameShowRescueResult();
+                    gameDrawSharedHeart(game.ctx);
+                    gameDrawHeart = drawHeart;
+                    if (hearts.length !== 2 || hearts[0] !== hearts[1]) failures.push([width, 'heart', ...hearts]);
+                    const field = rect('.game-canvas');
+                    if (field.width !== canvas.width || field.height !== canvas.height || !rect('.js-game-stars').width ||
+                        rect('.game-status').bottom > field.top + gameFlightY()) failures.push([width, 'reunion']);
+                    for (const action of ['.js-game-start', '.js-game-secondary']) {
+                        const button = rect(action);
+                        if (!button.height || button.top < field.top + gameGroundY() || button.bottom > field.bottom ||
+                            button.left < field.left || button.right > field.right) failures.push([width, 'reunion', action]);
+                    }
+                    gameClearRun();
+                }
+                document.body.textContent = JSON.stringify(failures);
+                </script>`);
+            const html = execFileSync(process.env.ESPECTRE_TEST_CHROME, [
+                '--headless', '--no-first-run', '--disable-background-networking', '--disable-extensions',
+                '--user-data-dir=' + join(dir, 'profile'), '--dump-dom', pathToFileURL(file).href,
+            ], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+            assert.deepEqual(JSON.parse(html.match(/<body>(.+?)<\/body>/)[1]), []);
+        });
+    }
+
+    function loadGame({ monitorFirst = false, intro = false, tutorial = false, level = 1, saved = new Map(), beforeMount } = {}) {
         const element = () => Object.assign(new EventTarget(), {
             dataset: {}, style: {}, classList: { toggle() {} },
             setAttribute(name, value) { this[name] = value; },
@@ -643,8 +790,11 @@ describe('Demo game controls', () => {
         const gradient = () => ({ addColorStop() {} });
         const drawing = {
             setTransform() {}, clearRect() {}, fillRect() {}, createLinearGradient: gradient,
-            createRadialGradient: gradient, save() {}, restore() {}, rotate() {}, translate() {},
-            moveTo() {}, lineTo() {}, arc() {}, arcTo() {}, ellipse() {}, beginPath() {},
+            createRadialGradient: gradient, save() {}, restore() {}, rotate() {}, translate() {}, scale() {}, rect() {}, clip() {},
+            moveTo() {}, lineTo() {}, arc() {}, ellipse() {}, quadraticCurveTo() {}, beginPath() {},
+            arcTo(x1, y1, x2, y2, radius) {
+                assert.ok(radius >= 0, 'Canvas arcs need a nonnegative radius');
+            },
             closePath() {}, stroke() {}, fill() {}, fillText() {},
             drawImage(image, ...args) {
                 assert.ok(args.every(Number.isFinite));
@@ -653,7 +803,7 @@ describe('Demo game controls', () => {
         };
         canvas.getBoundingClientRect = () => bounds;
         canvas.getContext = () => drawing;
-        const slider = element();
+        const slider = $('.js-game-threshold');
         const fullscreen = $('.js-game-fullscreen-threshold');
         fullscreen.getBoundingClientRect = () => ({ bottom: 200, height: 100 });
         const frames = new Map();
@@ -671,7 +821,7 @@ describe('Demo game controls', () => {
             window: new EventTarget(), document: new EventTarget(),
             Image: class extends EventTarget { constructor() { super(); images.push(this); } },
             HTMLElement: class {}, customElements: { get: () => true },
-            $, $$: () => [], Math: Object.assign(Object.create(Math), { random }),
+            $, $$: () => [], Math: Object.assign(Object.create(Math), { random: () => 0.1 }),
             performance: { now: () => now },
             setTimeout(callback, ms) { timers.set(++id, { callback, due: now + ms }); return id; },
             clearTimeout: key => timers.delete(key),
@@ -684,22 +834,45 @@ describe('Demo game controls', () => {
         if (monitorFirst) context.bindThresholdControls();
         context.document.getElementById = id => id === 'game-threshold' ? slider : null;
         context.$$ = selector => selector === '.js-game-fullscreen-threshold' ? [fullscreen] : [];
-        vm.runInContext("route = 'tool-game'; conn.mode = 'demo'; conn.movement = 0.6", context);
+        vm.runInContext("route = 'tool-game'; conn.mode = 'demo'; conn.status = 'connected'; conn.movement = 0.6", context);
         runSiteScript('docs/web/assets/js/game-tool.js', context);
         Object.assign(context.window, {
             gameSetFlight: context.gameSetFlight, gameSensingActive: context.gameSensingActive,
-            gameStartPreview: context.gameStartPreview
+            gameStartPreview: context.gameStartPreview, gameThresholdLocked: context.gameThresholdLocked
         });
+        context.window.localStorage = {
+            getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value),
+        };
+        if (beforeMount) {
+            context.$ = () => null;
+            beforeMount(context);
+            context.$ = $;
+        }
         context.gameInit();
+        $(`.js-game-level${level}`).dispatchEvent(new Event('click'));
         const state = vm.runInContext(
-            '({ game, conn, delay: GAME_START_DELAY_MS, orbPoints: GAME_ORB_POINTS })', context);
-        return { ...state, canvas, context, slider, fullscreen, $, events, images, bounds, crops, advance, frames, timers };
+            '({ game, conn, delay: GAME_START_DELAY_MS, orbPoints: GAME_ORB_POINTS, levels: GAME_LEVELS, bosses: GAME_BOSSES })', context);
+        if (!intro) state.game.introSeen = true;
+        if (!tutorial) ['demo', 'direct'].forEach(input => state.game.tutorialDone.add(input));
+        return { ...state, boss: state.bosses.router.phases[0], canvas, context, slider, fullscreen, $, events, images, bounds, crops, advance, frames, timers };
     }
+
+    it('handles telemetry and a device reset while the game fragment is still loading', () => {
+        const { $, frames, game } = loadGame({
+            beforeMount(context) {
+                context.gameOnTelemetry();
+                context.gameReset();
+            },
+        });
+        assert.equal(frames.size, 0);
+        assert.equal($('.js-game-score').textContent, String(game.score));
+        assert.ok($('.js-game-lives-label').textContent);
+        assert.equal($('.game-screen').dataset.hurt, 'false');
+    });
 
     for (const monitorFirst of [false, true]) {
         it(`applies both flight sliders when opened ${monitorFirst ? 'after Monitor' : 'directly'}`, () => {
             const { game, slider, fullscreen } = loadGame({ monitorFirst });
-            game.phase = 'running';
             slider.value = '0.8';
             slider.dispatchEvent(new Event('input'));
             assert.equal(game.flightActive, false);
@@ -730,6 +903,16 @@ describe('Demo game controls', () => {
         assert.equal(game.flightActive, true);
         canvas.dispatchEvent(new Event('pointercancel'));
         assert.equal(game.flightActive, false);
+    });
+
+    it('keeps the focused sensor game in view without letting flight keys override the device', () => {
+        const { game, canvas } = startLevel();
+        for (const key of [' ', 'ArrowUp', 'Tab']) {
+            const event = Object.assign(new Event('keydown', { cancelable: true }), { key });
+            canvas.dispatchEvent(event);
+            assert.equal(event.defaultPrevented, key !== 'Tab');
+            assert.equal(game.flightActive, false);
+        }
     });
 
     it('uses device readings for preview and ignores demo controls outside demo mode', () => {
@@ -781,12 +964,16 @@ describe('Demo game controls', () => {
         context.window.devicePixelRatio = 3;
         context.gameResizeCanvas();
         assert.equal(canvas.width, 2 * bounds.width);
-        const pending = context.gameLoadFactoryImage();
-        assert.equal(context.gameLoadFactoryImage(), pending);
-        const [ghost, factory] = images;
-        const first = factory.src;
+        const pending = context.gameLoadBackdrop();
+        assert.equal(context.gameLoadBackdrop(), pending);
+        const [ghost] = images;
+        const factory = images.find(image => image.src.endsWith('/factory.avif'));
+        assert.ok(statSync(new URL('../../docs/web' + ghost.src, import.meta.url)).size > 0);
+        ghost.dispatchEvent(new Event('error'));
+        assert.equal(ghost.src, '/assets/images/brand/espectre-logo.svg');
+        assert.equal(factory.src, '/assets/images/game/factory.avif');
         factory.dispatchEvent(new Event('error'));
-        assert.notEqual(factory.src, first);
+        assert.equal(factory.src, '/assets/images/game/factory.webp');
         Object.assign(factory, { complete: true, naturalWidth: 1200, naturalHeight: 600 });
         factory.dispatchEvent(new Event('load'));
         assert.equal(await pending, factory);
@@ -798,6 +985,7 @@ describe('Demo game controls', () => {
         context.window.dispatchEvent(new Event('resize'));
         assert.ok(crops.at(-1)[0] > 0);
         assert.equal(crops.at(-1)[6], bounds.width);
+        assert.equal(crops.at(-1)[7], Math.round(context.gameGroundY()));
         for (const [x, y, width, height, , , w, h] of crops) {
             assert.ok(x >= 0 && x + width <= factory.naturalWidth);
             assert.ok(y >= 0 && y + height <= factory.naturalHeight);
@@ -805,12 +993,87 @@ describe('Demo game controls', () => {
         }
     });
 
+    it('retries an unavailable panorama on start and keeps the recovered image for replays', async () => {
+        const { context, images, canvas } = loadGame();
+        const pending = context.gameLoadBackdrop();
+        const original = images.at(-1);
+        const path = original.src;
+        original.dispatchEvent(new Event('error'));
+        original.dispatchEvent(new Event('error'));
+        assert.equal(await pending, null);
+
+        context.gameStart();
+        const retry = images.find(image => image.src === path && image !== original);
+        assert.ok(retry);
+        const drawn = [];
+        canvas.getContext('2d').drawImage = image => drawn.push(image);
+        Object.assign(retry, { complete: true, naturalWidth: 1400, naturalHeight: 500 });
+        retry.dispatchEvent(new Event('load'));
+        assert.ok(drawn.includes(retry));
+        context.gameStart();
+        assert.equal(images.filter(image => image.src === path).length, 1);
+    });
+
+    it('draws only the selected panorama when image loads finish out of order', () => {
+        const { context, canvas, images, $, levels } = loadGame();
+        const drawn = [];
+        canvas.getContext('2d').drawImage = image => drawn.push(image);
+        const finish = image => {
+            Object.assign(image, { complete: true, naturalWidth: 1400, naturalHeight: 500 });
+            image.dispatchEvent(new Event('load'));
+        };
+        context.gameResizeCanvas();
+        const first = images.find(image => image.src.endsWith('/' + levels[0].theme + '.avif'));
+        assert.deepEqual(images.map(image => image.src).sort(), [
+            '/assets/images/game/arcade-pink-spectre.webp',
+            '/assets/images/game/arcade-spectre.webp',
+            first.src,
+        ].sort());
+        $('.js-game-level2').dispatchEvent(new Event('click'));
+        const second = images.at(-1);
+        assert.equal(second.src, '/assets/images/game/' + levels[1].theme + '.avif');
+        finish(second);
+        finish(first);
+        context.gameResizeCanvas();
+        assert.ok(drawn.length && drawn.every(image => image === second));
+        $('.js-game-level1').dispatchEvent(new Event('click'));
+        assert.equal(drawn.at(-1), first);
+        assert.equal(images.length, 4, 'Switching back reuses the loaded panorama');
+    });
+
+    it('defers a stale fallback and loads the next level panorama on a win', async () => {
+        const { context, $, images, levels } = startFight(2, { input: 'demo' });
+        const pending = context.gameLoadBackdrop();
+        const prior = images.find(image => image.src.endsWith('/' + levels[1].theme + '.avif'));
+        assert.ok(prior);
+        context.gameDefeatBoss();
+        $('.js-game-start').dispatchEvent(new Event('click'));
+        assert.equal(images.at(-1).src, '/assets/images/game/' + levels[2].theme + '.avif');
+        prior.dispatchEvent(new Event('error'));
+        assert.equal(await pending, null);
+        assert.ok(prior.src.endsWith('.avif'));
+    });
+
+    it('starts and keeps running when zoom leaves little room for the progress bar', () => {
+        const { bounds, context, game, advance, delay } = loadGame();
+        bounds.width = 140;
+        context.gameStart();
+        advance(delay);
+        assert.equal(game.phase, 'running');
+        for (const width of [800, 120, 240]) {
+            bounds.width = width;
+            context.window.dispatchEvent(new Event('resize'));
+            const before = game.distance;
+            advance(50);
+            assert.ok(game.distance > before);
+        }
+    });
+
     it('cancels the countdown on departure, including when both image formats failed', async () => {
         const { context, images, advance, frames, timers, events, delay } = loadGame();
-        const pending = context.gameLoadFactoryImage();
-        for (const _ of vm.runInContext('GAME_FACTORY_IMAGE_SOURCES', context)) {
-            images.at(-1).dispatchEvent(new Event('error'));
-        }
+        const pending = context.gameLoadBackdrop();
+        images.at(-1).dispatchEvent(new Event('error'));
+        images.at(-1).dispatchEvent(new Event('error'));
         assert.equal(await pending, null);
         context.gameStart();
         vm.runInContext("route = 'home'", context);
@@ -822,12 +1085,9 @@ describe('Demo game controls', () => {
         assert.equal(events.at(-1).reason, 'navigation');
     });
 
-    it('awards each orb once, ends on a collision, and preserves the best score across retries', () => {
-        // A low obstacle followed by a hanging one, with the player flying the high lane.
-        let pattern = 0.1;
-        const { context, canvas, advance, delay, game, $, events, frames, images, orbPoints } = loadGame({
-            random: () => pattern,
-        });
+    it('ends the run after the last life and preserves the best score across retries', () => {
+        // Nothing lands in this run, so every high obstacle hits.
+        const { canvas, context, advance, delay, game, $, events, frames, images } = loadGame();
         const start = $('.js-game-start');
         const screen = $('.game-screen');
         start.dispatchEvent(new Event('click'));
@@ -839,16 +1099,12 @@ describe('Demo game controls', () => {
         advance(1);
         assert.equal(screen.dataset.phase, 'running');
         Object.assign(images[0], { complete: true, naturalWidth: 128 });
-        const collectibles = game.entities.filter(entity => entity.kind === 'orb');
-        assert.ok(collectibles.length > 0);
-        pattern = 0.5;
-        for (let step = 0; step < 200 && frames.size; step++) advance(50);
+        for (let step = 0; step < 800 && frames.size; step++) advance(50);
         assert.equal(screen.dataset.phase, 'done');
         assert.equal(frames.size, 0);
         assert.equal(start.hidden, false);
-        assert.equal(game.orbs, collectibles.length);
-        assert.equal(game.particles.length, 0);
-        const total = Math.floor(game.distance) + game.orbs * orbPoints;
+        assert.ok(game.orbs > 0);
+        const total = game.score;
         assert.equal(Number($('.js-game-score').textContent), total);
         assert.deepEqual(events.at(-1), {
             event: 'game_over', input_mode: 'demo', score: total, orbs: game.orbs,
@@ -864,32 +1120,1575 @@ describe('Demo game controls', () => {
         assert.deepEqual(events.map(entry => entry.event), ['game_start', 'game_over', 'game_start']);
     });
 
-    it('keeps one animation and one countdown when restarting on a new course', () => {
-        const rolls = [0.2, 0.9]; // Start with a gate, then switch to open lanes.
-        let pattern = 0.8;
-        const { context, game, conn, frames, timers, advance, delay, events } = loadGame({
-            random: () => rolls.shift() ?? pattern,
-        });
-        conn.movement = 0;
+    it('keeps one animation and one countdown when restarting', () => {
+        const { context, game, frames, timers, advance, delay, events } = loadGame();
+        const play = () => {
+            advance(delay);
+            for (let step = 0; step < 85; step++) advance(50);
+        };
         context.gameStart();
-        advance(delay);
-        assert.equal(game.flightActive, false);
-        assert.ok(game.entities.some(entity => entity.obstacleKind === 'gate'));
+        play();
+        const { orbs } = game;
+        assert.ok(orbs > 0);
         context.gameStart();
         assert.equal(events.at(-2).reason, 'restart');
         assert.equal(frames.size, 1);
         assert.equal(timers.size, 1);
-        assert.ok(game.entities.every(entity => entity.lane === 'low'));
-        pattern = 0.95;
-        advance(delay);
-        for (let step = 0; step < 85; step++) advance(50);
-        assert.ok(game.entities.some(entity => entity.lane === 'high'));
-        assert.ok(game.orbs > 0);
+        assert.equal(game.entities.length, 0);
+        play();
+        assert.equal(game.orbs, orbs);
         assert.equal(frames.size, 1);
+    });
+
+    // Keep the last action between prompts, when the player has no new instruction.
+    function followCue($, flying) {
+        const cue = $('.js-game-cue');
+        return cue.hidden || !cue.dataset.action ? flying : cue.dataset.action === 'fly';
+    }
+
+    // Plays the level through telemetry, like a person whose movements the sensor reports late.
+    function playLevel(loaded, {
+        takeoff = 0.9, release = 1.5, until = () => false, fly, obeyCues = false, offset = 0, maxSteps = 3000,
+    } = {}) {
+        const { context, conn, game, advance, $ } = loaded;
+        const stepsPerReading = Math.max(1, Math.round(context.evaluationIntervalMs() / 50));
+        const hazards = () => [
+            ...game.entities.filter(entity => entity.kind !== 'orb' && !entity.resolved),
+            ...(game.boss?.charge ? [game.boss.charge] : []),
+        ].sort((left, right) => left.at - right.at);
+        let wanted = false, since = 0, elapsed = 0;
+        for (let step = 0; step < maxSteps && game.phase !== 'done' && !until(); step++) {
+            let want;
+            if (obeyCues && !fly) {
+                want = followCue($, wanted);
+            } else {
+                const [next] = hazards();
+                const low = next && (next.lane ? next.lane === 'low' : next.obstacleKind !== 'aerial_spikes');
+                const lane = next && (low ? 'low' : 'high');
+                want = fly ? fly(lane) : next ? low : wanted;
+            }
+            if (want !== wanted) [wanted, since] = [want, elapsed];
+            if (elapsed - since >= (wanted ? takeoff : release)) conn.movement = wanted ? 1 : 0;
+            if (step % stepsPerReading === offset) context.gameOnTelemetry();
+            advance(50);
+            elapsed += 0.05;
+        }
+    }
+
+    function startLevel(options) {
+        const loaded = loadGame(options);
+        if (options?.width) loaded.bounds.width = options.width;
+        if (options?.height) loaded.bounds.height = options.height;
+        const { context, conn, $, advance, delay } = loaded;
+        conn.mode = options?.input ?? 'direct';
+        conn.movement = 0;
+        context.gameStart();
+        advance(delay);
+        return loaded;
+    }
+
+    // Starts the fight of a level directly.
+    function startFight(level, options) {
+        const loaded = startLevel({ level, ...options });
+        loaded.context.gameStartBoss();
+        return loaded;
+    }
+    const slow = { release: 1.9, obeyCues: true };
+
+    it('keeps the flight trail behind the Spectre and clear of the space underneath', () => {
+        const { context, canvas, game, advance } = startLevel({ input: 'demo' });
+        context.gameSetFlight(true);
+        for (let frame = 0; frame < 20; frame++) advance(50);
+        const { x, y, size } = game.player;
+        const ctx = canvas.getContext('2d');
+        const marks = [];
+        ctx.fillRect = (...rect) => marks.push(rect);
+        context.gameDrawPlayer(ctx);
+        assert.ok(!game.player.grounded && marks.some(([left]) => left < x));
+        const center = x + size / 2;
+        for (const [left, top, width, height] of marks) {
+            if (left > center || left + width < center || top >= context.gameGroundY()) continue;
+            assert.ok(top + height <= y + size, 'A flight effect sticks out below the sprite');
+        }
+    });
+
+    it('stops the panorama and platform at the boss while attacks continue, including on retry', () => {
+        const loaded = startLevel({ level: 2, width: 375, height: 812 });
+        const { context, images, canvas, game, advance, delay } = loaded;
+        const image = images.find(item => item.src.endsWith('/' + context.gameLevel().theme + '.avif'));
+        Object.assign(image, { complete: true, naturalWidth: 1400, naturalHeight: 500 });
+        image.dispatchEvent(new Event('load'));
+        const background = () => {
+            const rects = [];
+            context.gameDrawBackground({
+                ...canvas.getContext('2d'),
+                drawImage: (_, ...args) => rects.push(args),
+                fillRect: (...args) => rects.push(args),
+            });
+            return rects;
+        };
+        const start = background();
+        playLevel(loaded, { ...slow, until: () => game.stage === 'boss' });
+        const arena = background();
+        const { distance } = game;
+        assert.notDeepEqual(start[0], arena[0]);
+        assert.ok(distance > 0);
+        playLevel(loaded, { ...slow, until: () => game.strikes.length });
+        assert.ok(game.strikes.length);
+        assert.deepEqual(background(), arena);
+        assert.equal(game.distance, distance);
+        playLevel(loaded, { takeoff: 0, release: 0, fly: () => false });
+        assert.equal(game.won, false);
+        context.gameStart();
+        assert.deepEqual(background(), arena);
+        advance(delay);
+        assert.equal(game.stage, 'boss');
+        assert.deepEqual(background(), arena);
+    });
+
+    // The extended WebP header stores each dimension minus one in three little-endian bytes.
+    function loadSheet({ images }, name) {
+        const sheet = images.find(image => image.src.endsWith('/arcade-' + name + '.webp'));
+        assert.ok(sheet, name);
+        const bytes = readFileSync(new URL('../../docs/web' + sheet.src, import.meta.url));
+        assert.equal(bytes.toString('ascii', 12, 16), 'VP8X');
+        Object.assign(sheet, {
+            complete: true, naturalWidth: 1 + bytes.readUIntLE(24, 3), naturalHeight: 1 + bytes.readUIntLE(27, 3)
+        });
+        sheet.dispatchEvent(new Event('load'));
+        return sheet;
+    }
+
+    it('ships a panorama, fallback, and soundtrack for every playable theme', () => {
+        const { levels, context, $ } = loadGame();
+        const themes = new Set();
+        for (const [index, { theme }] of levels.entries()) {
+            context.gameSelectLevel(index + 1);
+            assert.equal($('.game-screen').dataset.theme, theme);
+            themes.add(theme);
+            for (const path of ['images/game/' + theme + '.avif', 'images/game/' + theme + '.webp', 'audio/game/' + theme + '.mp3']) {
+                assert.ok(statSync(new URL('../../docs/web/assets/' + path, import.meta.url)).size > 0, path);
+            }
+        }
+        assert.equal(themes.size, levels.length);
+    });
+
+    it('renders distinct boss tiles and plays through every course with the arcade sprites loaded', () => {
+        const { levels } = loadGame();
+        const bossTiles = new Set();
+        for (let level = 1; level <= levels.length; level++) {
+            const loaded = startLevel({ level });
+            const { game, canvas } = loaded;
+            const items = loadSheet(loaded, 'items');
+            const bosses = loadSheet(loaded, 'bosses');
+            const tiles = new Set();
+            let sawItems = false;
+            canvas.getContext('2d').drawImage = (image, sx, sy, sw, sh, x, y, w, h) => {
+                assert.ok(sx >= 0 && sy >= 0 && sw > 0 && sh > 0);
+                assert.ok(sx + sw <= image.naturalWidth && sy + sh <= image.naturalHeight);
+                assert.ok(Number.isFinite(x + y + w + h) && w > 0 && h > 0);
+                if (image === items) sawItems = true;
+                if (image === bosses) tiles.add([sx, sy, sw, sh].join(','));
+            };
+            playLevel(loaded, slow);
+            assert.ok(game.won && !game.hits);
+            assert.ok(sawItems);
+            assert.equal(tiles.size, 1, 'A boss keeps its identity across phases');
+            bossTiles.add([...tiles][0]);
+        }
+        assert.equal(bossTiles.size, new Set(levels.map(level => level.boss)).size);
+    });
+
+    it('retries failed sheets on the next run without reloading successful sprites', () => {
+        const loaded = startLevel({ level: 2 });
+        const { context, images } = loaded;
+        const bosses = loadSheet(loaded, 'bosses');
+        const items = images.find(image => image.src.endsWith('/arcade-items.webp'));
+        Object.assign(items, { complete: true, naturalWidth: 0 });
+        items.dispatchEvent(new Event('error'));
+        context.gameStart();
+        assert.equal(images.filter(image => image.src === items.src).length, 2);
+        assert.equal(images.filter(image => image.src === bosses.src).length, 1);
+    });
+
+    it('keeps sprite edges on the scheduled hazards and the searchlight on the drone', () => {
+        for (const width of [240, 800, 1920]) {
+            const loaded = startLevel({ level: 4, width });
+            const { context, canvas, crops, game, levels } = loaded;
+            loadSheet(loaded, 'items');
+            const ctx = canvas.getContext('2d');
+            const kinds = new Set(levels.flatMap(level => level.obstacles.map(([, kind]) => kind)));
+            const tiles = new Set();
+            for (const kind of kinds) {
+                context.gameAddObstacle(kind);
+                const obstacle = game.entities.at(-1);
+                context.gameDrawObstacle(ctx, obstacle);
+                const crop = crops.pop();
+                assert.deepEqual(crop.slice(4), [obstacle.x, obstacle.y, obstacle.w, obstacle.h]);
+                tiles.add(crop.slice(0, 4).join(','));
+            }
+            assert.equal(tiles.size, kinds.size);
+            for (const lane of ['low', 'high']) {
+                context.gameAddLasting('zone', { lane, at: 2, hold: 2 });
+                const zone = game.entities.at(-1);
+                zone.x = width * 0.1;
+                crops.length = 0;
+                context.gameDrawZone(ctx, zone);
+                assert.ok(crops.length);
+                assert.equal(crops[0][4], zone.x);
+                assert.ok(Math.abs(crops.at(-1)[4] + crops.at(-1)[6] - zone.x - zone.w) < 0.01);
+                for (const [, , , , , y, , h] of crops) assert.ok(y >= zone.y && y + h <= zone.y + zone.h + 0.01);
+            }
+            const watch = { at: 3, warnAt: 1, hold: 2 };
+            game.levelTime = 3.5;
+            const eye = context.gameDroneView(watch);
+            context.gameDrawWatch(ctx, watch);
+            const [, , , , x, y, w, h] = crops.at(-1);
+            assert.ok(eye.x > x && eye.x < x + w && eye.y > y && eye.y < y + h);
+            assert.ok(y > context.gameOrbY('high') && y + h < context.gameOrbY('low'));
+        }
+    });
+
+    it('keeps obstacle and drone details inside their sprite bounds', () => {
+        const loaded = startLevel({ level: 4 });
+        const { context, canvas, crops, game, levels } = loaded;
+        loadSheet(loaded, 'items');
+        const ctx = canvas.getContext('2d');
+        const points = [];
+        ctx.moveTo = ctx.lineTo = (x, y) => points.push([x, y]);
+        ctx.fillRect = (x, y, w, h) => points.push([x, y], [x + w, y + h]);
+        const checkBounds = () => {
+            const [, , , , left, top, width, height] = crops.pop();
+            for (const [x, y] of points) {
+                assert.ok(x >= left && x <= left + width && y >= top && y <= top + height,
+                    `Detail at (${x}, ${y}) lies outside the sprite`);
+            }
+            points.length = 0;
+        };
+        for (const kind of new Set(levels.flatMap(level => level.obstacles.map(([, kind]) => kind)))) {
+            context.gameAddObstacle(kind);
+            context.gameDrawObstacle(ctx, game.entities.at(-1));
+            checkBounds();
+        }
+        // The lens lights up during the warning, before the searchlight sweeps the lane.
+        game.levelTime = 2;
+        context.gameDrawWatch(ctx, { warnAt: 1, at: 3, hold: 2 });
+        checkBounds();
+    });
+
+    it('keeps a wave on schedule when the boss sprite finishes loading mid-flight', () => {
+        const loaded = startFight(1);
+        const { context, game } = loaded;
+        const wave = { kind: 'wave', lane: 'high', at: game.levelTime + 1, ...context.gameWaveBox('high') };
+        context.gameMoveLevelEntity(wave);
+        const before = context.gameCrossing(wave, context.gamePlayerHitbox());
+        loadSheet(loaded, 'bosses');
+        context.gameMoveLevelEntity(wave);
+        assert.deepEqual(context.gameCrossing(wave, context.gamePlayerHitbox()), before);
+    });
+
+    for (const [width, height, level] of [
+        [240, 250], [295, 250], [800, 320], [375, 812], [1920, 1080], [3440, 1080]
+    ].flatMap(size => [1, 2, 3, 4].map(number => [...size, number]))) {
+        it(`leaves enough time to clear level ${level} with a slow sensor at ${width} by ${height}`, () => {
+            const saved = new Map();
+            const loaded = loadGame({ level, saved });
+            Object.assign(loaded.bounds, { width, height });
+            loaded.context.gameResizeCanvas();
+            loaded.conn.mode = 'direct';
+            loaded.conn.movement = 0;
+            loaded.context.gameStart();
+            loaded.advance(loaded.delay);
+            // The slowest measured release, 1.6 s, plus a person's reaction time.
+            playLevel(loaded, { release: 1.9, obeyCues: true });
+            const { game, $, events } = loaded;
+            assert.equal(game.phase, 'done');
+            assert.equal(game.hits, 0);
+            assert.ok(game.won);
+            assert.ok(game.stars >= 2);
+            assert.ok(game.levelTime >= 60 && game.levelTime <= 105, `${game.levelTime} s`);
+            assert.equal($('.game-screen').dataset.result, 'won');
+            assert.deepEqual(events.map(entry => entry.event), ['game_start', 'game_over']);
+
+            const again = loadGame({ level, saved });
+            again.conn.mode = 'direct';
+            again.context.gameOnTelemetry();
+            assert.equal(Number(again.$('.js-game-best').textContent), game.score);
+            again.conn.mode = 'demo';
+            again.context.gameOnTelemetry();
+            assert.equal(Number(again.$('.js-game-best').textContent), 0);
+        });
+    }
+
+    it('leaves the same time wherever the sensor readings fall', () => {
+        for (const level of [1, 2, 3, 4]) {
+            for (let offset = 1; offset < 5; offset++) {
+                const loaded = startLevel({ width: 240, height: 250, level });
+                playLevel(loaded, { release: 1.9, obeyCues: true, offset });
+                assert.equal(loaded.game.hits, 0);
+                assert.ok(loaded.game.won);
+            }
+        }
+    });
+
+    for (const interval of [1000, 2000]) {
+        it(`allows a full sensor reading after reacting to each cue at ${interval} ms intervals`, () => {
+            const { levels } = loadGame();
+            for (const index of levels.keys()) {
+                const loaded = startLevel({ level: index + 1 });
+                loaded.conn.evaluationIntervalMs = interval;
+                playLevel(loaded, { ...slow, maxSteps: 6000 });
+                assert.equal(loaded.game.hits, 0, levels[index].name);
+                assert.ok(loaded.game.won, levels[index].name);
+            }
+        });
+    }
+
+    it('lets a Demo player act immediately on course prompts without entering a previous hazard', () => {
+        const { levels } = loadGame();
+        for (const index of levels.keys()) {
+            const { game, $, context, advance } = startLevel({ level: index + 1, input: 'demo' });
+            const frames = Math.ceil(levels[index].bossAt * 100) + 1;
+            for (let frame = 0; frame < frames && game.stage === 'course' && game.phase === 'running'; frame++) {
+                const fly = followCue($, game.manualFlight);
+                if (fly !== game.manualFlight) context.gameDemoFlight(fly);
+                advance(10);
+            }
+            assert.equal(game.stage, 'boss');
+            assert.equal(game.hits, 0, levels[index].name);
+        }
+    });
+
+    it('protects the player for two seconds after a hit, and no longer', () => {
+        const loaded = startLevel();
+        const { context, game } = loaded;
+        const still = { fly: () => false };
+        playLevel(loaded, { ...still, until: () => game.hits === 1 });
+        const hitAt = game.levelTime;
+        Object.assign(game, { timeline: [], entities: [] });
+        for (const delay of [1.5, 2.6]) {
+            context.gameAddObstacle('spikes');
+            game.entities.at(-1).at = hitAt + delay;
+        }
+        playLevel(loaded, { ...still, until: () => game.levelTime > hitAt + 2 });
+        assert.equal(game.hits, 1);
+        playLevel(loaded, { ...still, until: () => game.levelTime > hitAt + 3 });
+        assert.equal(game.hits, 2);
+    });
+
+    it('takes one life per hit, breaks the chain, and ends the level after the last life', () => {
+        const loaded = startLevel();
+        const { game, $ } = loaded;
+        assert.ok($('.js-game-threshold').disabled);
+        const crash = { takeoff: 0, release: 0, fly: lane => lane === 'high' };
+        const lives = game.lives;
+        playLevel(loaded, { ...crash, until: () => game.hits === 1 });
+        assert.equal(game.lives, lives - 1);
+        assert.equal(game.chain, 0);
+        playLevel(loaded, { ...crash, until: () => game.hits === 2 });
+        playLevel(loaded, crash);
+        assert.equal(game.lives, 0);
+        assert.equal(game.won, false);
+        assert.equal(game.checkpoint, null);
+        assert.equal(game.stars, 0);
+        $('.js-game-secondary').dispatchEvent(new Event('click'));
+        assert.equal(game.phase, 'idle');
+        assert.equal($('.js-game-threshold').disabled, false);
+        assert.equal(game.lives, lives);
+    });
+
+    it('raises the multiplier with consecutive orbs and drops it when one is missed', () => {
+        const loaded = startLevel();
+        const { game, orbPoints } = loaded;
+        const perfect = { takeoff: 0, release: 0 };
+        playLevel(loaded, { ...perfect, until: () => game.chain === 5 });
+        assert.equal(game.score, 5 * orbPoints);
+        playLevel(loaded, { ...perfect, until: () => game.chain === 6 });
+        assert.equal(game.score, 7 * orbPoints);
+        playLevel(loaded, { ...perfect, until: () => game.chain === 0 });
+        assert.equal(game.hits, 0);
+        assert.ok(game.orbsSeen > game.orbs);
+    });
+
+    it('awards the third star for collecting most orbs and caps the multiplier at four', () => {
+        const loaded = startLevel();
+        const { game, $ } = loaded;
+        // With no obstacle in sight, fly for the optional orbs.
+        let peak = 0;
+        playLevel(loaded, {
+            takeoff: 0, release: 0, fly: lane => lane !== 'high',
+            until: () => {
+                peak = Math.max(peak, Number($('.js-game-chain').textContent.slice(1)));
+                return false;
+            },
+        });
+        assert.equal(peak, 4);
+        assert.equal(game.stars, 3);
+        assert.equal(game.lives, 3);
+    });
+
+    it('lets the player beat the Router in its opening volley', () => {
+        const loaded = startFight(1);
+        const { game } = loaded;
+        const { nextRoundAt } = game.boss;
+        playLevel(loaded, slow);
+        assert.ok(game.won);
+        assert.ok(game.levelTime < nextRoundAt);
+    });
+
+    it('offers the Router bonus orbs only when another round is needed', () => {
+        for (const width of [120, 240, 800]) {
+            for (const missLast of [false, true]) {
+                const loaded = startFight(1, { width, height: 250 });
+                const { game } = loaded;
+                playLevel(loaded, {
+                    takeoff: 0, release: 0,
+                    // Fly for the bonus after catching the last wave, or early enough to miss it.
+                    fly: lane => lane === 'low' || (game.boss.health === 1 && (missLast || game.strikes.length > 0)),
+                });
+                assert.ok(game.won);
+                assert.equal(game.hits, missLast ? 1 : 0);
+                assert.equal(game.orbs, missLast ? 3 : 0);
+            }
+        }
+    });
+
+    it('damages the Router only for waves that never touched the player', () => {
+        for (const width of [800, 3440]) {
+            const loaded = startLevel({ width });
+            const { game, boss, bounds, context } = loaded;
+            playLevel(loaded, { until: () => game.stage === 'boss' });
+            const wave = () => game.entities.find(entity => entity.kind === 'wave');
+            playLevel(loaded, { until: () => game.boss.health < boss.health });
+            assert.equal(game.boss.health, boss.health - 1);
+            const { score } = game;
+            // The wave is still on screen. Leaving fullscreen must not bring it back.
+            Object.assign(bounds, { width: 480, height: 250 });
+            context.gameResizeCanvas();
+            loaded.advance(50);
+            assert.equal(game.hits, 0);
+            Object.assign(bounds, { width, height: 320 });
+            context.gameResizeCanvas();
+            const stayHigh = { takeoff: 0, release: 0, fly: () => true };
+            playLevel(loaded, { ...stayHigh, until: () => game.hits === 1 });
+            const hitAt = game.levelTime;
+            playLevel(loaded, { ...stayHigh, until: () => !wave() || wave().resolved });
+            assert.equal(game.boss.health, boss.health - 1);
+            assert.equal(game.score, score);
+            assert.ok(Math.abs(game.safeTime - (2 - (game.levelTime - hitAt))) < 0.06);
+        }
+    });
+
+    it('throws a dodged attack back, and the boss loses health when it lands', () => {
+        for (const [level, kind] of [[1, 'wave'], [3, 'beam']]) {
+            const loaded = startFight(level);
+            const { game } = loaded;
+            const { health } = game.boss;
+            let attack;
+            const watch = () => {
+                attack ??= game.entities.find(entity => entity.kind === kind);
+                return Boolean(attack?.resolved);
+            };
+            playLevel(loaded, { ...slow, until: watch });
+            assert.equal(attack.touched, undefined);
+            assert.equal(game.boss.health, health);
+            const dodgedAt = game.levelTime;
+            playLevel(loaded, { ...slow, until: () => game.boss.health < health });
+            assert.equal(game.boss.health, health - 1);
+            const flight = game.levelTime - dodgedAt;
+            assert.ok(flight > 0.7 && flight < 0.95, `${flight} s`);
+            // The bar shows the blow before it settles.
+            assert.ok(game.boss.shownHealth > game.boss.health);
+            playLevel(loaded, { ...slow, until: () => game.levelTime > dodgedAt + 1.6 });
+            assert.equal(game.boss.shownHealth, game.boss.health);
+        }
+    });
+
+    it('throws floor waves back in every fight, and they only heat the Microwave', () => {
+        for (const level of [2, 3]) {
+            const loaded = startFight(level);
+            const { game } = loaded;
+            const quick = { takeoff: 0, release: 0, fly: lane => lane === 'low' };
+            playLevel(loaded, { ...quick, until: () => game.strikes.length });
+            const { health, energy } = game.boss;
+            playLevel(loaded, { ...quick, fly: () => false, until: () => !game.strikes.length });
+            assert.equal(health - game.boss.health, level === 2 ? 1 : 0);
+            if (level === 3) assert.ok(game.boss.energy >= energy + 1);
+        }
+    });
+
+    it('keeps the red light above a Spectre that has landed and over one that flies', () => {
+        for (const [width, height] of [[240, 250], [295, 250], [800, 320], [375, 812], [1920, 1080], [3440, 1080]]) {
+            const { context, game } = startLevel({ level: 2, width, height });
+            const { size } = game.player;
+            const floor = context.gameLightFloor();
+            assert.ok(floor < context.gameGroundY() - size);
+            assert.ok(floor > context.gameFlightY() + size * 0.5, `${width} by ${height}`);
+        }
+    });
+
+    it('shows a lost life on the page and lets the Spectre fall after the last one', () => {
+        const loaded = startLevel();
+        const { game, $, advance, frames } = loaded;
+        const { dataset } = $('.game-screen');
+        const fly = { takeoff: 0, release: 0, fly: () => true };
+        playLevel(loaded, { ...fly, until: () => game.hits === 1 });
+        assert.equal(dataset.hurt, 'true');
+        assert.match($('.js-game-announcer').textContent, /2/);
+        const hitAt = game.levelTime;
+        playLevel(loaded, { ...fly, until: () => game.levelTime > hitAt + 1.5 });
+        assert.equal(dataset.hurt, 'false');
+        playLevel(loaded, fly);
+        const { y } = game.player;
+        assert.equal(frames.size, 1);
+        for (let step = 0; step < 50; step++) advance(50);
+        assert.equal(frames.size, 0);
+        assert.ok(game.player.y > y + game.player.size);
+    });
+
+    it('hits a still player with fast waves wherever the frames fall', () => {
+        for (let offset = 0; offset < 0.05; offset += 0.01) {
+            const loaded = startLevel({ width: 3440 });
+            const { game, boss } = loaded;
+            playLevel(loaded, { until: () => game.stage === 'boss' });
+            game.levelTime += offset;
+            playLevel(loaded, { fly: () => false, until: () => game.hits === 1 || game.boss.health < boss.health });
+            assert.equal(game.hits, 1);
+            assert.equal(game.boss.health, boss.health);
+        }
+    });
+
+    it('does not add hits from slow frames when the player lands behind a fast wave', () => {
+        const land = (frame, lead) => {
+            const { context, game, boss, advance, ...loaded } = startLevel({ width: 3440, height: 1080 });
+            playLevel({ context, game, advance, ...loaded }, { until: () => game.stage === 'boss' });
+            const [{ at }] = game.boss.waves;
+            Object.assign(game, { levelTime: at - 1.8, entities: [], timeline: [], lastTelemetryAt: Infinity });
+            context.gameSetFlight(true);
+            while (!game.hits && game.boss.health === boss.health) {
+                if (game.levelTime >= at - lead) context.gameSetFlight(false);
+                advance(frame);
+            }
+            return game.hits;
+        };
+        const hits = [];
+        for (let lead = 0.4; lead < 0.56; lead += 0.01) {
+            hits.push(land(10, lead));
+            assert.ok(land(50, lead) <= hits.at(-1), `${lead} s`);
+        }
+        assert.deepEqual([hits[0], hits.at(-1)], [0, 1]);
+    });
+
+    it('launches each wave from the Router and settles it in its lane before it arrives', () => {
+        for (const [width, height] of [[240, 250], [800, 320], [1920, 1080]]) {
+            const loaded = startLevel({ width, height });
+            const { context, game } = loaded;
+            const lanes = new Set();
+            const launched = new Set();
+            playLevel(loaded, {
+                until: () => {
+                    const router = context.gameBossBox();
+                    for (const wave of game.entities.filter(entity => entity.kind === 'wave')) {
+                        const view = context.gameWaveView(wave);
+                        if (!launched.has(wave)) {
+                            launched.add(wave);
+                            lanes.add(wave.lane);
+                            assert.ok(view.x > router.x - game.player.size && view.x < router.x + router.w);
+                            assert.ok(view.y > router.y - game.player.size && view.y < router.y + router.h);
+                        }
+                        if (wave.at - game.levelTime < 0.4) {
+                            assert.ok(Math.abs(view.y - (wave.y + wave.h / 2)) < 0.01);
+                            assert.equal(view.scale, 1);
+                        }
+                    }
+                    return false;
+                },
+            });
+            assert.equal(lanes.size, 2);
+        }
+    });
+
+    it('sends Glitch waves from the visible port toward the player on narrow screens', () => {
+        for (const [width, height] of [[140, 320], [240, 250], [375, 812]]) {
+            const loaded = startFight(4, { width, height });
+            loadSheet(loaded, 'bosses');
+            const { context, game } = loaded;
+            const travel = vm.runInContext('GAME_BOSS.travelSeconds', context);
+            for (const lane of ['low', 'high']) {
+                const wave = { kind: 'wave', lane, at: game.levelTime + travel, ...context.gameWaveBox(lane) };
+                const port = context.gameBossPort(context.gameBossBox(), lane);
+                let previous = port.x;
+                for (let frame = 0; frame <= 32; frame++) {
+                    game.levelTime = wave.at - travel * (1 - frame / 32);
+                    context.gameMoveLevelEntity(wave);
+                    const { x } = context.gameWaveView(wave);
+                    if (!frame) assert.ok(Math.abs(x - port.x) < 0.001);
+                    assert.ok(x <= previous + 0.001);
+                    previous = x;
+                }
+                assert.ok(Math.abs(previous - context.gameAnchorX()) < 0.001);
+            }
+        }
+    });
+
+    it('names the action for the wave that arrives first', () => {
+        const loaded = startLevel();
+        const { game } = loaded;
+        const actions = new Set();
+        playLevel(loaded, {
+            until: () => {
+                const waves = game.entities.filter(entity => entity.kind === 'wave' && !entity.resolved);
+                const [next] = [...waves, ...(game.boss?.charge ? [game.boss.charge] : [])]
+                    .sort((left, right) => left.at - right.at);
+                if (next && game.phase === 'running') {
+                    const action = loaded.$('.js-game-cue').dataset.action;
+                    assert.equal(action, next.lane === 'low' ? 'fly' : 'land');
+                    actions.add(action);
+                    assert.equal(loaded.$('.js-game-announcer').textContent, game.cue);
+                }
+                return false;
+            },
+        });
+        assert.equal(actions.size, 2);
+    });
+
+    for (const level of [1, 2, 3, 4]) {
+        it(`beats only the player who follows the rules of boss ${level}`, () => {
+            for (const flying of [false, true]) {
+                const { game, ...loaded } = startFight(level);
+                playLevel({ game, ...loaded }, { takeoff: 0, release: 0, fly: () => flying });
+                assert.equal(game.phase, 'done');
+                assert.equal(game.won, false);
+            }
+            const fair = startFight(level);
+            playLevel(fair, slow);
+            assert.ok(fair.game.won);
+            assert.equal(fair.game.hits, 0);
+        });
+    }
+
+    it('lets a patrol light catch movement, but not one wrong reading or a resting player', () => {
+        for (const [seconds, hits] of [[0, 0], [0.25, 0], [0.5, 1], [5, 1]]) {
+            const { context, game, advance } = startLevel({ input: 'demo', level: 2 });
+            Object.assign(game, { timeline: [], entities: [] });
+            context.gameAddLasting('watch', { at: game.levelTime + 1, hold: 4 });
+            const [watch] = game.entities;
+            while (!watch.resolved) {
+                const open = game.levelTime - watch.at;
+                context.gameSetFlight(open >= 0 && open < seconds);
+                advance(10);
+            }
+            assert.equal(game.hits, hits, `${seconds} s`);
+        }
+    });
+
+    it('detects repeated movement without landing during a patrol, even with alternating readings', () => {
+        const { context, conn, game, levels, advance } = startLevel({ level: 2 });
+        const [[at, hold]] = levels[game.level - 1].watches;
+        for (let reading = 0; reading * 0.25 < at + hold; reading++) {
+            conn.movement = reading * 0.25 < at || reading % 2 === 0 ? 1 : 0;
+            context.gameOnTelemetry();
+            for (let frame = 0; frame < 5; frame++) advance(50);
+        }
+        assert.equal(game.hits, 1);
+    });
+
+    it('takes one life for a long zone and forgives a short drop in the readings', () => {
+        const cross = (lane, flying) => {
+            const { context, game, advance } = startLevel({ input: 'demo', level: 3 });
+            Object.assign(game, { timeline: [], entities: [] });
+            context.gameAddLasting('zone', { at: game.levelTime + 1, hold: 4, lane });
+            const [zone] = game.entities;
+            while (!zone.resolved) {
+                context.gameSetFlight(flying(game.levelTime - zone.at));
+                advance(10);
+            }
+            return game.hits;
+        };
+        assert.equal(cross('low', () => true), 0);
+        assert.equal(cross('low', since => since < 2 || since > 2.25), 0);
+        assert.equal(cross('low', () => false), 1);
+        assert.equal(cross('high', () => false), 0);
+        assert.equal(cross('high', () => true), 1);
+    });
+
+    it('never asks for flight during a watch or before the player can take off again', () => {
+        const { levels } = loadGame();
+        for (const { watches, zones, obstacles, bossAt } of levels) {
+            const low = [
+                ...obstacles.filter(([, kind]) => kind !== 'aerial_spikes').map(([at]) => [at - 0.3, at + 0.3]),
+                ...zones.filter(([, lane]) => lane === 'low').map(([at, , hold]) => [at, at + hold]),
+            ];
+            const still = [
+                ...obstacles.filter(([, kind]) => kind === 'aerial_spikes').map(([at]) => [at - 0.3, at + 0.3]),
+                ...zones.filter(([, lane]) => lane === 'high').map(([at, , hold]) => [at, at + hold]),
+                ...watches.map(([at, hold]) => [at, at + hold]),
+            ];
+            for (const [start, end] of still) {
+                for (const [from, to] of low) {
+                    assert.ok(to <= start - 2.4 || from >= end + 1.5, `${start} s, ${from} s`);
+                }
+            }
+            assert.ok(Math.max(...[...low, ...still].map(([, end]) => end)) < bossAt);
+        }
+    });
+
+    it('keeps the phase badge out of flight and restores it for pauses and results', () => {
+        const { context, $ } = startFight(2);
+        const badge = $('.js-game-badge');
+        for (const active of [true, false]) {
+            context.gameSetFlight(active);
+            assert.equal(badge.hidden, true);
+        }
+        context.gamePause();
+        assert.equal(badge.hidden, false);
+        context.gameResume();
+        assert.equal(badge.hidden, true);
+        context.gameDefeatBoss();
+        assert.equal(badge.hidden, false);
+    });
+
+    it('centers health above each boss as it enters and hovers', () => {
+        const { levels } = loadGame();
+        for (const [index] of levels.entries()) {
+            const loaded = startFight(index + 1);
+            const { context, game, canvas } = loaded;
+            const ctx = canvas.getContext('2d');
+            loadSheet(loaded, 'bosses');
+            const positions = [];
+            ctx.fillText = (text, x, y) => {
+                if (/\d+\/\d+/.test(text)) positions.push({ x, y });
+            };
+            for (const entered of [0.8, 1, 1]) {
+                game.boss.entered = entered;
+                game.elapsed += 0.6;
+                context.gameDraw();
+                const box = context.gameBossBox();
+                const label = positions.at(-1);
+                assert.ok(label && label.y < box.y && label.y > box.y - 36);
+                if (entered === 1) assert.ok(Math.abs(label.x - (box.x + box.w / 2)) <= 1);
+            }
+            assert.ok(positions[0].x > positions[1].x);
+        }
+    });
+
+    for (const [index, hits] of [4, 6, 8, 12].entries()) {
+        it(`counts down from ${hits} to zero on impact in level ${index + 1}`, () => {
+            const loaded = startFight(index + 1);
+            const { context, canvas, game } = loaded;
+            loadSheet(loaded, 'bosses');
+            const { phases } = context.gameBoss();
+            const readings = [];
+            const ctx = canvas.getContext('2d');
+            ctx.fillText = text => {
+                const match = String(text).match(/(\d+)\/(\d+)/);
+                if (!match) return;
+                const future = phases.slice(game.boss.index + 1).reduce((sum, phase) => sum + phase.health, 0);
+                const remaining = game.boss.health + future;
+                assert.equal(Number(match[2]), hits);
+                assert.equal(Number(match[1]), remaining);
+                if (readings.at(-1) !== remaining) readings.push(remaining);
+            };
+            context.gameDraw();
+            playLevel(loaded, slow);
+            assert.ok(game.won);
+            assert.deepEqual(readings, Array.from({ length: hits + 1 }, (_, i) => hits - i));
+            assert.equal(game.boss.shownHealth, 0);
+        });
+    }
+
+    it('hurts the Guardian only with its own waves', () => {
+        const loaded = startFight(2);
+        const { game, bosses } = loaded;
+        const [{ health }] = bosses.guardian.phases;
+        const quick = { takeoff: 0, release: 0 };
+        // Movement alone does nothing.
+        playLevel(loaded, { ...quick, fly: () => true, until: () => game.strikes.length });
+        assert.equal(game.boss.health, health);
+        let watched = false;
+        playLevel(loaded, { ...slow, until: () => {
+            const watch = game.entities.some(entity => entity.kind === 'watch' && game.levelTime > entity.at);
+            watched ||= watch;
+            return watched && !watch;
+        } });
+        // The light passes over a still Spectre, and nothing goes back to the boss.
+        assert.equal(game.hits, 0);
+        assert.equal(game.strikes.length, 0);
+        assert.equal(game.boss.health, health - 2);
+    });
+
+    it('lets a drone fly away after its search', () => {
+        const loaded = startLevel({ level: 2 });
+        const { context, game } = loaded;
+        context.gameAddLasting('watch', { at: game.levelTime + 1, hold: 1 });
+        const [drone] = game.entities;
+        const { x } = context.gameDroneView(drone);
+        const { score } = game;
+        const still = { takeoff: 0, release: 0, fly: () => false };
+        playLevel(loaded, { ...still, until: () => game.levelTime > drone.at + 1.5 });
+        assert.ok(context.gameDroneView(drone).x > x);
+        assert.equal(game.strikes.length, 0);
+        playLevel(loaded, { ...still, until: () => game.levelTime > drone.at + 2 });
+        assert.equal(game.entities.includes(drone), false);
+        assert.equal(game.score, score);
+        assert.equal(game.hits, 0);
+    });
+
+    it('keeps the charge of the Microwave when the player rests, then clears its waves', () => {
+        const loaded = startFight(3);
+        const { game, context, advance } = loaded;
+        const quick = { takeoff: 0, release: 0 };
+        playLevel(loaded, { ...quick, fly: () => true, until: () => game.boss.energy > 1 });
+        const { energy } = game.boss;
+        playLevel(loaded, { ...quick, fly: lane => lane === 'low', until: () => game.boss.waves[0]?.at - game.levelTime > 4 });
+        assert.ok(game.boss.energy >= energy);
+        playLevel(loaded, { ...quick, fly: lane => lane === 'low', until: () => game.entities.some(entity => entity.kind === 'wave') });
+        const [wave] = game.entities.filter(entity => entity.kind === 'wave');
+        game.boss.energy = game.boss.current.seconds;
+        context.gameSetFlight(true);
+        loaded.conn.movement = 1;
+        advance(10);
+        assert.equal(game.entities.includes(wave), false);
+        const [beam] = game.entities.filter(entity => entity.kind === 'beam');
+        assert.equal(beam.lane, 'high');
+        assert.ok(beam.at - game.levelTime > 2.5);
+        const { hits } = game;
+        playLevel(loaded, { ...quick, fly: () => false, until: () => beam.resolved });
+        assert.equal(game.hits, hits);
+    });
+
+    for (const sprites of [false, true]) {
+        it('draws every attack from the boss that makes it with ' + (sprites ? 'sprites' : 'fallback art'), () => {
+            for (const level of [2, 3, 4]) {
+                for (const [width, height] of [[240, 250], [800, 320], [1920, 1080]]) {
+                    const loaded = startFight(level, { width, height });
+                    if (sprites) loadSheet(loaded, 'bosses');
+                    const { context, game } = loaded;
+                    const kinds = new Set();
+                    const inside = ({ x, y }) => {
+                        const box = context.gameBossBox();
+                        if (sprites) return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h;
+                        const { size } = game.player;
+                        return x > box.x - size && x < box.x + box.w && y > box.y - size && y < box.y + box.h;
+                    };
+                    playLevel(loaded, { ...slow, until: () => {
+                        for (const entity of game.entities) {
+                            if (entity.kind === 'beam') {
+                                const [[x, y]] = context.gameBeamPoints(entity);
+                                assert.ok(inside({ x, y }));
+                            } else if (entity.kind === 'watch') assert.ok(inside(context.gameEye()));
+                            else if (entity.kind !== 'wave' || entity.drawn) continue;
+                            else assert.ok(inside(context.gameWaveView(entity)));
+                            entity.drawn = true;
+                            kinds.add(entity.kind);
+                        }
+                        return false;
+                    } });
+                    assert.ok(kinds.has('wave') && kinds.size >= 2);
+                }
+            }
+        });
+    }
+
+    it('drains the Glitch health bar from the right in one evenly spaced row', () => {
+        const loaded = startFight(4);
+        const { context, game, canvas } = loaded;
+        const { health } = game.boss;
+        playLevel(loaded, { ...slow, until: () =>
+            game.boss.health < health && game.boss.shownHealth === game.boss.health });
+        const ctx = canvas.getContext('2d');
+        const rects = [];
+        ctx.fillRect = (x, y, w) => rects.push({ x, y, w, color: ctx.fillStyle });
+        context.gameDrawBossHealth(ctx, context.gameBossBox(), 1);
+        const cells = rects.slice(1);
+        assert.equal(cells.length, 12);
+        const gap = cells[1].x - cells[0].x - cells[0].w;
+        for (const [i, cell] of cells.entries()) {
+            assert.equal(cell.y, cells[0].y);
+            if (i) assert.equal(cell.x - cells[i - 1].x - cells[i - 1].w, gap);
+            assert.equal(cell.color === cells[0].color, i < cells.length - 1);
+        }
+    });
+
+    it('keeps the captive behind the Glitch through all three forms in order', () => {
+        const loaded = startFight(4);
+        const { game, canvas, context } = loaded;
+        const pink = loadSheet(loaded, 'pink-spectre');
+        const bosses = loadSheet(loaded, 'bosses');
+        const drawn = [];
+        const ctx = canvas.getContext('2d');
+        const drawImage = ctx.drawImage;
+        ctx.drawImage = (image, ...args) => {
+            drawn.push(image);
+            drawImage(image, ...args);
+        };
+        const forms = [];
+        playLevel(loaded, { ...slow, until: () => {
+            if (forms.at(-1) !== game.boss.phase.look && game.boss.entered === 1) {
+                forms.push(game.boss.phase.look);
+                drawn.length = 0;
+                context.gameDraw();
+                assert.ok(drawn.includes(pink) && drawn.indexOf(pink) < drawn.indexOf(bosses));
+            }
+            return false;
+        } });
+        assert.deepEqual(forms, ['router', 'guardian', 'microwave']);
+    });
+
+    it('saves a Glitch win immediately after a retry, then finishes the rescue without another result', () => {
+        const saved = new Map();
+        const loaded = startFight(4, { saved });
+        const { game, $, advance, delay, events } = loaded;
+        const { dataset } = $('.game-screen');
+        playLevel(loaded, { fly: () => false });
+        assert.equal(dataset.result, 'lost');
+        assert.notEqual(dataset.scene, 'rescue');
+        $('.js-game-start').dispatchEvent(new Event('click'));
+        advance(delay);
+        assert.equal(game.stage, 'boss');
+        assert.notEqual(dataset.scene, 'rescue');
+        playLevel(loaded, slow);
+        assert.equal(game.phase, 'done');
+        assert.equal(dataset.result, 'won');
+        assert.equal(dataset.scene, 'rescue');
+        const record = JSON.parse(saved.get('espectre.game.records.v1'))['level4.sensor'];
+        assert.deepEqual(record, { score: game.score, stars: game.stars });
+        assert.equal(events.at(-1).event, 'game_over');
+        for (let frame = 0; frame < 100; frame++) advance(50);
+        assert.equal(dataset.scene, '');
+        assert.equal(game.phase, 'done');
+        assert.equal($('.js-game-start').hidden, false);
+        assert.deepEqual(events.map(entry => entry.event), ['game_start', 'game_over', 'game_start', 'game_over']);
+    });
+
+    it('moves on to the next level after a win, and stays on the last one', () => {
+        const loaded = startFight(3);
+        const { game, $ } = loaded;
+        const next = $('.js-game-start');
+        for (const level of [4, 4]) {
+            playLevel(loaded, slow);
+            assert.ok(game.won);
+            const { dataset } = $('.game-screen');
+            if (game.level === 4) {
+                assert.equal(dataset.scene, 'rescue');
+                const skip = $('.js-game-secondary');
+                assert.equal(skip.hidden, false);
+                skip.dispatchEvent(new Event('click'));
+                assert.equal(game.phase, 'done');
+                assert.equal(dataset.scene, '');
+            } else assert.notEqual(dataset.scene, 'rescue');
+            assert.equal(next.hidden, false);
+            next.dispatchEvent(new Event('click'));
+            loaded.advance(loaded.delay);
+            assert.equal(game.level, level);
+            assert.equal(game.stage, 'course');
+            assert.equal($(`.js-game-level${level}`)['aria-pressed'], 'true');
+            loaded.conn.movement = 0;
+            loaded.context.gameStartBoss();
+        }
+    });
+
+    it('keeps long hazards in place when the screen changes size', () => {
+        const { context, game, bounds } = startLevel({ level: 3 });
+        context.gameAddLasting('zone', { at: game.levelTime + 1, hold: 2, lane: 'low' });
+        context.gameAddLasting('watch', { at: game.levelTime + 1, hold: 2 });
+        const zone = game.entities.at(-2);
+        const seconds = () => zone.w / context.gameLevelSpeed();
+        const before = seconds();
+        Object.assign(bounds, { width: 400, height: 600 });
+        context.gameResizeCanvas();
+        assert.ok(Math.abs(seconds() - before) < 1e-9);
+        assert.ok(Math.abs(zone.y + zone.h - context.gameGroundY()) < 1e-9);
+    });
+
+    it('saves a win at once, then finishes the Router animation', () => {
+        const saved = new Map();
+        const loaded = startLevel({ saved });
+        const { context, game, advance, frames, events } = loaded;
+        playLevel(loaded);
+        assert.ok(game.won);
+        assert.ok(JSON.parse(saved.get('espectre.game.records.v1'))['level1.sensor'].stars >= 2);
+        assert.equal(frames.size, 1);
+        for (let step = 0; step < 50; step++) advance(50);
+        assert.equal(frames.size, 0);
+        context.reportGameAbandon('navigation');
+        assert.equal(events.at(-1).event, 'game_over');
+    });
+
+    it('retries the Router from its checkpoint without restoring the lost stars', () => {
+        const loaded = startLevel();
+        const { context, game, $, advance, delay } = loaded;
+        playLevel(loaded, { until: () => game.stage === 'boss' });
+        const { score, orbs } = game;
+        playLevel(loaded, { takeoff: 0, release: 0, fly: lane => lane === 'high' });
+        assert.equal(game.won, false);
+        assert.ok(game.boss.health > 0);
+        $('.js-game-start').dispatchEvent(new Event('click'));
+        assert.equal(game.phase, 'ready');
+        assert.equal(game.score, score);
+        assert.equal(game.orbs, orbs);
+        assert.equal(game.lives, 3);
+        advance(delay);
+        assert.equal(game.stage, 'boss');
+        playLevel(loaded);
+        assert.ok(game.won);
+        assert.equal(game.hits, 3);
+        assert.ok(game.stars < 3);
+        assert.notEqual($('.game-screen').dataset.scene, 'rescue');
+        // A new run starts from the course again.
+        context.gameStart();
+        assert.equal(game.stage, 'course');
+        assert.equal(game.hits, 0);
+    });
+
+    it('freezes the run until a silent or reconnecting sensor is steady again', () => {
+        const loaded = startLevel();
+        const { context, conn, game, advance, frames, $ } = loaded;
+        const report = (count, every = 250) => {
+            for (let reading = 0; reading < count; reading++) {
+                context.gameOnTelemetry();
+                for (let elapsed = 0; elapsed < every; elapsed += 50) advance(50);
+            }
+        };
+        for (let step = 0; step < 40 && game.phase === 'running'; step++) advance(50);
+        assert.equal(game.phase, 'paused');
+        assert.equal(frames.size, 0);
+        assert.ok($('.js-game-start').hidden);
+        const { distance } = game;
+        // Sparse readings must neither move the course nor protect the player.
+        report(10, 1600);
+        assert.equal(game.phase, 'paused');
+        assert.equal(game.distance, distance);
+        report(6);
+        assert.equal(game.phase, 'running');
+        assert.equal(game.safeTime, 0);
+        assert.ok(game.distance > distance);
+
+        conn.status = 'connecting';
+        advance(50);
+        assert.equal(game.phase, 'paused');
+        report(8);
+        assert.equal(game.phase, 'paused');
+        conn.status = 'connected';
+        // Readings from before the reconnect finished do not count.
+        report(1);
+        assert.equal(game.phase, 'paused');
+        report(5);
+        assert.equal(game.phase, 'running');
+        const demo = startLevel({ input: 'demo' });
+        for (let step = 0; step < 40; step++) demo.advance(50);
+        assert.equal(demo.game.phase, 'running');
+    });
+
+    it('pauses when a late sensor reading arrives before the next animation frame', () => {
+        const { context, game, advance, frames } = startLevel();
+        context.gameOnTelemetry();
+        const { distance } = game;
+        context.setTimeout(context.gameOnTelemetry, 1512);
+        advance(1512);
+        assert.equal(game.phase, 'paused');
+        assert.equal(game.distance, distance);
+        assert.equal(frames.size, 0);
+        advance(1000);
+        context.gameOnTelemetry();
+        assert.equal(game.phase, 'running');
+        assert.equal(frames.size, 1);
+    });
+
+    it('uses the sensor cadence to detect silence and recover from it', () => {
+        const { context, conn, game, advance } = startLevel();
+        const interval = 2000;
+        conn.evaluationIntervalMs = interval;
+        context.gameOnTelemetry();
+        advance(interval);
+        assert.equal(game.phase, 'running');
+        context.gameOnTelemetry();
+        advance(2 * interval + 1);
+        assert.equal(game.phase, 'paused');
+        context.gameOnTelemetry();
+        advance(2 * interval + 1);
+        context.gameOnTelemetry();
+        assert.equal(game.phase, 'paused');
+        advance(interval);
+        context.gameOnTelemetry();
+        assert.equal(game.phase, 'running');
+    });
+
+    it('learns a slow Direct cadence from motion timestamps only for the current connection', () => {
+        const { context, game, advance } = startLevel();
+        runSiteScript('docs/web/assets/js/direct-discovery.js', context);
+        const client = vm.runInContext('directClient = { connected: true }', context);
+        context.window.gameOnTelemetry = context.gameOnTelemetry;
+        Object.assign(context, {
+            syncDiagnosticsPolling() {}, markToolReady() {}, renderTelemetry() {},
+            monitorFeed() {}, monitorResizeChart() {},
+        });
+        const report = timestamp => context.ingestDirectEvent('motion', {
+            timestamp_ms: timestamp, state: 'idle', score: 0.02,
+        });
+        report(5000);
+        advance(2000);
+        report(7000);
+        assert.equal(game.phase, 'paused');
+        advance(2000);
+        report(9010);
+        assert.equal(game.phase, 'running');
+        advance(2000);
+        assert.equal(game.phase, 'running');
+
+        context.forgetDirectResources(client);
+        report(40000);
+        advance(1550);
+        assert.equal(game.phase, 'paused');
+    });
+
+    function bindGameConnection(context) {
+        context.window.gamePause = context.gamePause;
+        context.clearDirectConnectionCallout = () => {};
+        context.showDirectConnectionCallout = () => {};
+        context.renderConnection = () => {};
+    }
+
+    it('does not start a course on the stale preview reading after a reconnect', () => {
+        const { context, conn, game, advance, delay } = loadGame();
+        bindGameConnection(context);
+        conn.mode = 'direct';
+        context.gameOnTelemetry();
+        context.setStatus('connecting');
+        context.setStatus('connected');
+        context.gameStart();
+        advance(delay);
+        assert.equal(game.phase, 'paused');
+        conn.movement = 0;
+        context.gameOnTelemetry();
+        advance(1000);
+        context.gameOnTelemetry();
+        assert.equal(game.phase, 'running');
+        assert.equal(game.flightActive, false);
+    });
+
+    for (const retry of [false, true]) {
+        it(`requires steady readings after a short disconnect during the ${retry ? 'boss retry' : 'course'} countdown`, () => {
+            const { context, conn, game, advance, delay, frames } = retry ? startFight(2) : loadGame();
+            bindGameConnection(context);
+            conn.mode = 'direct';
+            if (retry) context.gameFinish();
+            context.gameStart();
+            assert.equal(game.phase, 'ready');
+            const { distance } = game;
+            advance(50);
+            context.setStatus('connecting');
+            advance(100);
+            context.setStatus('connected');
+            context.gameOnTelemetry();
+            advance(delay);
+            context.gameOnTelemetry();
+            assert.equal(game.phase, 'paused');
+            assert.equal(game.distance, distance);
+            assert.equal(frames.size, 0);
+            advance(1000 - delay);
+            context.gameOnTelemetry();
+            assert.equal(game.phase, 'running');
+            assert.equal(game.stage, retry ? 'boss' : 'course');
+            assert.equal(frames.size, 1);
+        });
+    }
+
+    it('starts recovery over if the sensor disconnects again without sending readings', () => {
+        const { context, game, advance, frames } = startLevel();
+        bindGameConnection(context);
+        context.setStatus('connecting');
+        advance(50);
+        assert.equal(game.phase, 'paused');
+        assert.equal(frames.size, 0);
+        context.setStatus('connected');
+        context.gameOnTelemetry();
+        advance(500);
+        context.gameOnTelemetry();
+        context.setStatus('connecting');
+        advance(550);
+        context.setStatus('connected');
+        context.gameOnTelemetry();
+        assert.equal(game.phase, 'paused');
+        advance(1000);
+        context.gameOnTelemetry();
+        assert.equal(game.phase, 'running');
+        assert.equal(frames.size, 1);
+    });
+
+    it('restores the current instruction and flight sound after a pause', () => {
+        const loaded = loadGame();
+        const { context, conn, game, $, advance, delay } = loaded;
+        const { voices } = installGameAudio(context);
+        const sound = $('.js-game-sound');
+        sound.dispatchEvent(new Event('click'));
+        conn.mode = 'direct';
+        conn.movement = 0;
+        context.gameStart();
+        advance(delay);
+        playLevel(loaded, { until: () => Boolean(game.cue) });
+        const { cue } = game;
+        const { action } = $('.js-game-cue').dataset;
+        for (let step = 0; step < 40 && game.phase === 'running'; step++) advance(50);
+        assert.equal(game.phase, 'paused');
+        assert.notEqual(game.cue, cue);
+        assert.equal($('.js-game-cue').dataset.action, '');
+        sound.dispatchEvent(new Event('click'));
+        for (let step = 0; step < 30 && game.phase === 'paused'; step++) {
+            context.gameOnTelemetry();
+            advance(50);
+        }
+        assert.equal(game.phase, 'running');
+        assert.equal(game.cue, cue);
+        assert.equal($('.js-game-cue').dataset.action, action);
+        assert.ok(voices.some(voice => voice.stopAt === undefined));
+    });
+
+    it('keeps the threshold fixed during a level even if a drag is still active', () => {
+        const { context, game, fullscreen, slider, $ } = startLevel();
+        const drag = (type, clientY) => fullscreen.dispatchEvent(Object.assign(
+            new Event(type, { cancelable: true }), { pointerId: 7, clientY }));
+        fullscreen.capture = 7;
+        drag('pointermove', 130);
+        assert.equal(context.gameThreshold(), 0.5);
+        slider.value = '0.2';
+        slider.dispatchEvent(new Event('change'));
+        assert.equal(context.gameThreshold(), 0.5);
+        context.gameReset();
+        assert.equal(game.phase, 'idle');
+        assert.equal($('.js-game-threshold').disabled, false);
+        drag('pointermove', 130);
+        assert.equal(context.gameThreshold(), 0.7);
+    });
+
+    it('leaves unchanged scores, lives, and level controls alone during flight', () => {
+        const { game, $, advance, context, levels } = startLevel({ input: 'demo' });
+        const writes = new Set();
+        function observe(node, property, name) {
+            let value = node[property];
+            Object.defineProperty(node, property, {
+                get() { return value; },
+                set(next) { writes.add(name); value = next; },
+            });
+        }
+        for (const name of ['score', 'lives', 'lives-label', 'chain', 'best']) {
+            observe($('.js-game-' + name), 'textContent', name);
+        }
+        observe($('.game-screen').dataset, 'hurt', 'hurt');
+        levels.forEach((level, index) => {
+            const selector = '.js-game-level' + (index + 1);
+            observe($(selector), 'aria-label', selector);
+            observe($(selector + '-stars'), 'textContent', selector + '-stars');
+        });
+
+        context.gameSetFlight(true);
+        for (let frame = 0; frame < 60; frame++) advance(1000 / 60);
+        assert.deepEqual([...writes], []);
+        for (let frame = 0; frame < 100 && !game.orbs; frame++) advance(50);
+        assert.ok(game.score > 0);
+        assert.equal(Number($('.js-game-score').textContent), game.score);
+        assert.deepEqual([...writes], ['score']);
+    });
+
+    for (const operation of ['removeItem', 'clear']) {
+        it(`respects localStorage.${operation} in another tab when saving the next result`, () => {
+            const key = 'espectre.game.records.v1';
+            const best = { score: 90000, stars: 3 };
+            const saved = new Map([[key, JSON.stringify({
+                'level1.demo': best, 'level2.demo': best, 'level1.sensor': best,
+            })]]);
+            const { context, game, $, advance } = startLevel({ saved, level: 2, input: 'demo' });
+            const stars = $('.js-game-level1-stars').textContent;
+            assert.equal(Number($('.js-game-best').textContent), best.score);
+            if (operation === 'clear') saved.clear();
+            else saved.delete(key);
+            context.window.dispatchEvent(Object.assign(new Event('storage'), {
+                key: operation === 'clear' ? null : key, newValue: null, storageArea: context.window.localStorage,
+            }));
+            assert.equal(Number($('.js-game-best').textContent), 0);
+            assert.notEqual($('.js-game-level1-stars').textContent, stars);
+            assert.equal(game.phase, 'running');
+            for (let step = 0; step < 800 && game.phase !== 'done'; step++) advance(50);
+            assert.equal(game.phase, 'done');
+            assert.deepEqual(JSON.parse(saved.get(key)), {
+                'level2.demo': { score: game.score, stars: game.stars },
+            });
+        });
+    }
+
+    it('does not restore a deleted record if the run finishes before the storage event arrives', () => {
+        const key = 'espectre.game.records.v1';
+        const saved = new Map([[key, JSON.stringify({ 'level1.demo': { score: 90000, stars: 3 } })]]);
+        const { game, advance } = startLevel({ saved, input: 'demo' });
+        saved.clear();
+        for (let step = 0; step < 800 && game.phase !== 'done'; step++) advance(50);
+        assert.deepEqual(JSON.parse(saved.get(key)), {
+            'level1.demo': { score: game.score, stars: game.stars },
+        });
+    });
+
+    it('retains the in-memory best when browser storage rejects writes', () => {
+        const { context, game, $ } = startLevel({ input: 'demo' });
+        context.window.localStorage.setItem = () => { throw new Error('Storage unavailable'); };
+        game.score = 800;
+        context.gameFinish();
+        context.gameStart();
+        context.gameFinish();
+        assert.equal(Number($('.js-game-best').textContent), 800);
+    });
+
+    it('merges records saved by another tab', () => {
+        const key = 'espectre.game.records.v1';
+        const saved = new Map();
+        const { context, game, $, advance, delay } = loadGame({ saved, level: 2 });
+        const best = { score: 90000, stars: 2 };
+        saved.set(key, JSON.stringify({ 'level1.demo': best }));
+        context.window.dispatchEvent(Object.assign(new Event('storage'), { key }));
+        const badge = $('.js-game-level1-stars').textContent;
+        assert.notEqual(badge, $('.js-game-level2-stars').textContent);
+        const sensor = { score: 700, stars: 1 };
+        saved.set(key, JSON.stringify({ 'level2.sensor': sensor, 'level2.demo': { score: 1, stars: 1 } }));
+        context.gameStart();
+        advance(delay);
+        for (let step = 0; step < 800 && game.phase !== 'done'; step++) advance(50);
+        assert.ok(game.score > 1);
+        assert.deepEqual(JSON.parse(saved.get(key)), {
+            'level1.demo': best, 'level2.sensor': sensor, 'level2.demo': { score: game.score, stars: 1 },
+        });
+        assert.equal($('.js-game-level1-stars').textContent, badge);
+    });
+
+    // Track the sprites in field coordinates, including the scale and translation of Rose's cage.
+    function observeGamePair(loaded) {
+        const { context, canvas } = loaded;
+        const blue = loadSheet(loaded, 'spectre');
+        const rose = loadSheet(loaded, 'pink-spectre');
+        const ctx = canvas.getContext('2d');
+        const actors = new Map();
+        const stack = [];
+        let x = 0, y = 0, sx = 1, sy = 1;
+        ctx.clearRect = () => actors.clear();
+        ctx.save = () => stack.push([x, y, sx, sy]);
+        ctx.restore = () => { [x, y, sx, sy] = stack.pop(); };
+        ctx.translate = (dx, dy) => { x += sx * dx; y += sy * dy; };
+        ctx.scale = (dx, dy) => { sx *= dx; sy *= dy; };
+        ctx.drawImage = (image, left, top, w, h) => {
+            if (image === blue || image === rose) actors.set(image, {
+                x: x + sx * (left + w / 2), y: y + sy * (top + h / 2), w: sx * w, h: sy * h,
+            });
+        };
+        const drawHeart = context.gameDrawHeart;
+        context.gameDrawHeart = (drawing, left, top, size, apart = 0) => {
+            actors.set('heart', { x: left, y: top, size, apart });
+            drawHeart(drawing, left, top, size, apart);
+        };
+        return { blue, rose, actors };
+    }
+
+    it('keeps Spectre and Rose on the same field and at playing size when the Glitch arrives', () => {
+        const loaded = loadGame({ intro: true, tutorial: true });
+        const { context, advance, conn, game } = loaded;
+        conn.movement = 0;
+        context.gameResizeCanvas();
+        const { blue, rose, actors } = observeGamePair(loaded);
+        context.gameDraw();
+        const player = actors.get(blue);
+        const friend = actors.get(rose);
+        assert.equal(player.w, game.player.size);
+        assert.ok(friend.x > player.x + player.w * 0.9 && friend.x < player.x + player.w * 1.5);
+        assert.ok(Math.abs(friend.y - player.y) < player.h / 4);
+        context.gameStart();
+        for (let frame = 0; frame < 24; frame++) {
+            advance(50);
+            assert.equal(game.phase, 'intro');
+            for (const [image, before] of [[blue, player], [rose, friend]]) {
+                const current = actors.get(image);
+                assert.equal(current.w, before.w);
+                assert.equal(current.h, before.h);
+                assert.equal(current.x, before.x);
+                assert.ok(Math.abs(current.y - before.y) < 4);
+            }
+        }
+        for (let frame = 0; frame < 100 && game.phase === 'intro'; frame++) advance(50);
+        context.gameDraw();
+        assert.equal(game.phase, 'tutorial');
+        assert.equal(actors.has(rose), false);
+        assert.equal(actors.get(blue).x, player.x);
+        assert.equal(actors.get(blue).w, player.w);
+        assert.equal(game.levelTime, 0);
+    });
+
+    it('flies Rose back to Spectre at playing size and keeps their opening heart above the reunited pair', () => {
+        const loaded = loadGame({ intro: true, level: 4 });
+        const { context, game, $, advance, delay } = loaded;
+        context.gameResizeCanvas();
+        const { blue, rose, actors } = observeGamePair(loaded);
+        context.gameDraw();
+        const opening = actors.get(blue);
+        const spacing = actors.get(rose).x - opening.x;
+        const roseSize = actors.get(rose).w;
+        const heart = actors.get('heart');
+
+        context.gameStart();
+        $('.js-game-secondary').dispatchEvent(new Event('click'));
+        advance(delay);
+        context.gameStartBoss();
+        playLevel(loaded, { takeoff: 0, fly: () => true, until: () => game.boss.entered === 1 });
+        const { x, y, size } = game.player;
+        const captiveX = actors.get(rose).x;
+        const targetX = x + size / 2 + spacing;
+        const { dataset } = $('.game-screen');
+        context.gameDefeatBoss();
+        const duration = vm.runInContext('GAME_RESCUE_SECONDS', context);
+        let crossed = false, reunited = false;
+        for (let frame = 0; frame <= Math.ceil(duration * 1000 / 50); frame++) {
+            advance(50);
+            const player = actors.get(blue);
+            const friend = actors.get(rose);
+            assert.deepEqual(player, { x: x + size / 2, y: y + size / 2, w: size, h: size });
+            assert.ok(Math.abs(friend.w - roseSize) < 0.01 && Math.abs(friend.h - roseSize) < 0.01);
+            assert.ok(friend.x > player.x);
+            if (friend.x < captiveX - size && friend.x > targetX + size) {
+                crossed = true;
+                assert.equal(actors.has('heart'), false);
+            }
+            if (dataset.scene === 'rescue' && actors.has('heart')) {
+                assert.ok(Math.abs(friend.x - targetX) < size / 2);
+                reunited = true;
+            }
+        }
+        assert.ok(crossed && reunited);
+        assert.equal(dataset.scene, '');
+        context.gameDraw();
+        const player = actors.get(blue);
+        assert.ok(Math.abs(actors.get(rose).x - targetX) < 1);
+        assert.ok(Math.abs(actors.get(rose).y - player.y) < player.h / 4);
+        const restored = actors.get('heart');
+        assert.ok(restored.size > 0 && restored.apart === 0);
+        assert.ok(Math.abs(restored.x - player.x - (heart.x - opening.x)) < 1);
+        assert.ok(Math.abs(restored.y - player.y - (heart.y - opening.y)) < 1);
+    });
+
+    it('skips the intro and tutorial independently while keeping the selected music loop', async () => {
+        const { context, game, conn, $, levels, events } = loadGame({ intro: true, tutorial: true, level: 3 });
+        const { tracks } = installGameAudio(context);
+        const skip = $('.js-game-secondary');
+        assert.equal(game.introSeen, false);
+        $('.js-game-start').dispatchEvent(new Event('click'));
+        await new Promise(setImmediate);
+        assert.equal(game.phase, 'intro');
+        assert.equal(skip.hidden, false);
+        assert.equal(tracks[0].buffer.url, '/assets/audio/game/' + levels[2].theme + '.mp3');
+        skip.dispatchEvent(new Event('click'));
+        assert.equal(game.phase, 'tutorial');
+        assert.equal(skip.hidden, false);
+        assert.equal(events.length, 0);
+        skip.dispatchEvent(new Event('click'));
+        await new Promise(setImmediate);
+        assert.equal(game.phase, 'ready');
+        assert.deepEqual(events.map(entry => entry.event), ['game_start']);
+        assert.equal(tracks.length, 1);
+        assert.ok(!tracks[0].stopped);
+        context.gameReset();
+        context.gameSelectLevel(1);
+        conn.mode = 'direct';
+        context.gameStart();
+        assert.equal(game.phase, 'tutorial', 'Changing input repeats the tutorial, but not the intro');
+    });
+
+    it('shows the abduction without a tutorial and advances only while Direct is live', () => {
+        const loaded = loadGame({ intro: true });
+        const { context, conn, canvas, advance, delay, game, events } = loaded;
+        conn.mode = 'direct';
+        context.gameStart();
+        assert.equal(game.phase, 'intro');
+        const pink = loadSheet(loaded, 'pink-spectre');
+        let sawPink = false;
+        canvas.getContext('2d').drawImage = image => { sawPink ||= image === pink; };
+        context.gamePause();
+        conn.status = 'connecting';
+        const { elapsed } = game;
+        for (let frame = 0; frame < 120; frame++) advance(50);
+        assert.equal(game.phase, 'intro');
+        assert.equal(game.elapsed, elapsed);
+        assert.equal(events.length, 0);
+        conn.status = 'connected';
+        advance(50);
+        assert.equal(game.elapsed, elapsed);
+        context.gameOnTelemetry();
+        for (let frame = 0; frame < 120 && game.phase === 'intro'; frame++) advance(50);
+        assert.ok(sawPink);
+        assert.equal(game.phase, 'ready');
+        assert.deepEqual(events.map(entry => entry.event), ['game_start']);
+        // The intro loaded the captive, but the Router must not have a prisoner.
+        sawPink = false;
+        advance(delay);
+        context.gameStartBoss();
+        playLevel(loaded, { until: () => game.boss.entered === 1 });
+        assert.equal(sawPink, false);
+    });
+
+    it('stops intro music on departure without starting or abandoning a run', async () => {
+        const { context, game, advance, events } = loadGame({ intro: true });
+        const { tracks } = installGameAudio(context);
+        context.gameStart();
+        await new Promise(setImmediate);
+        context.reportGameAbandon('route_change');
+        for (let frame = 0; frame < 120; frame++) advance(50);
+        assert.ok(tracks[0].stopped);
+        assert.equal(game.phase, 'idle');
+        assert.equal(events.length, 0);
+    });
+
+    it('teaches flying and landing once per input before the first level', () => {
+        const { context, conn, game, $, advance, delay, events } = loadGame({ tutorial: true });
+        conn.mode = 'direct';
+        conn.movement = 0;
+        context.gameStart();
+        const [cue, skip] = [$('.js-game-cue'), $('.js-game-secondary')];
+        assert.equal(game.phase, 'tutorial');
+        assert.equal(skip.hidden, false);
+        const first = cue.textContent;
+        for (let step = 0; step < 170; step++) advance(50);
+        assert.notEqual(cue.textContent, first);
+        assert.equal(game.tutorial.step, 0);
+        context.reportGameAbandon('navigation');
+        assert.equal(game.phase, 'idle');
+        assert.equal(events.length, 0);
+
+        context.gameStart();
+        for (const movement of [1, 0]) {
+            assert.equal(game.phase, 'tutorial');
+            conn.movement = movement;
+            context.gameOnTelemetry();
+            for (let step = 0; step < 30; step++) advance(50);
+        }
+        advance(delay);
+        assert.equal(game.phase, 'running');
+        context.gameStart();
+        assert.equal(game.phase, 'ready');
+        context.gameReset();
+        conn.mode = 'demo';
+        context.gameStart();
+        assert.equal(game.phase, 'tutorial');
+    });
+
+    it('ignores damaged saved records', () => {
+        for (const value of ['{', '[]', 'null', '{"level1.demo":{"score":"x"}}', '{"level1.demo":{"score":-4}}']) {
+            const saved = new Map([['espectre.game.records.v1', value]]);
+            assert.equal(Number(loadGame({ saved }).$('.js-game-best').textContent), 0);
+        }
     });
 
     function installGameAudio(context) {
         const voices = [];
+        const tracks = [];
+        const requests = [];
+        const resumes = [];
+        context.fetch = async url => {
+            requests.push(url);
+            return { ok: true, arrayBuffer: async () => ({ url }) };
+        };
         class Parameter {
             setTargetAtTime(value) { this.value = value; }
             setValueAtTime(value) { this.value = value; }
@@ -899,9 +2698,23 @@ describe('Demo game controls', () => {
         context.window.AudioContext = class {
             get currentTime() { return context.performance.now() / 1000; }
             async resume() {
+                resumes.push(this.currentTime);
                 if (!voices.length) throw new Error('Audio playback temporarily blocked');
             }
             createGain() { return { gain: new Parameter(), connect() {} }; }
+            async decodeAudioData({ url }) { return { url, duration: 30 }; }
+            createBufferSource() {
+                return {
+                    playbackRate: new Parameter(),
+                    connect(output) { this.output = output; },
+                    disconnect() { this.output = null; },
+                    start(time, offset) {
+                        this.offset = offset;
+                        tracks.push(this);
+                    },
+                    stop() { this.stopped = true; },
+                };
+            }
             createOscillator() {
                 const voice = {
                     frequency: new Parameter(),
@@ -912,13 +2725,13 @@ describe('Demo game controls', () => {
                 return voice;
             }
         };
-        return voices;
+        return { voices, tracks, requests, resumes };
     }
 
     for (const phase of ['ready', 'running']) {
         it(`keeps flight audio muted across ${phase} frames until sound is enabled again`, () => {
             const { context, advance, delay, game, $, conn } = loadGame();
-            const voices = installGameAudio(context);
+            const { voices } = installGameAudio(context);
             const sound = $('.js-game-sound');
             context.gameStart();
             if (phase === 'running') advance(delay);
@@ -943,22 +2756,25 @@ describe('Demo game controls', () => {
         });
     }
 
-    it('schedules music once, maps stronger motion to higher pitch, and stops audio after a collision', () => {
-        let pattern = 0.1;
-        const { context, advance, delay, game, $, conn, timers } = loadGame({ random: () => pattern });
+    it('plays one music loop, maps stronger motion to higher pitch, and stops audio after a collision', async () => {
+        const { context, advance, delay, game, $, conn, timers } = loadGame();
         const sound = $('.js-game-sound');
-        const voices = installGameAudio(context);
+        const { voices, tracks, requests } = installGameAudio(context);
         sound.dispatchEvent(new Event('click'));
         context.gameStart();
         advance(20);
         assert.equal(voices.length, 0);
+        assert.equal(requests.length, 0);
         assert.equal(sound['aria-pressed'], 'false');
         sound.dispatchEvent(new Event('click'));
+        await new Promise(setImmediate);
         advance(20);
         const motion = voices.find(voice => voice.stopAt === undefined);
         const pitch = motion.frequency.value;
         const gain = motion.output.gain.value;
-        assert.ok(voices.length > 1);
+        assert.equal(tracks.length, 1);
+        assert.ok(tracks[0].loop);
+        assert.ok(tracks[0].output.gain.value > 0 && tracks[0].output.gain.value < 1);
         assert.equal(sound['aria-pressed'], 'true');
         context.gameSetFlight(false);
         advance(50);
@@ -970,20 +2786,216 @@ describe('Demo game controls', () => {
         advance(delay);
         sound.dispatchEvent(new Event('click'));
         assert.equal(timers.size, 0);
+        assert.ok(tracks[0].stopped);
         assert.ok(motion.output.gain.value < gain);
         sound.dispatchEvent(new Event('click'));
-        assert.equal(timers.size, 1);
+        await new Promise(setImmediate);
+        assert.equal(tracks.length, 2);
+        assert.ok(tracks[1].offset > 0);
         context.gameStart();
-        pattern = 0.5;
+        await new Promise(setImmediate);
+        assert.ok(tracks[1].stopped);
+        assert.equal(tracks.length, 3);
+        assert.equal(tracks[2].offset, 0);
+        assert.equal(requests.length, 1);
         advance(delay);
-        for (let step = 0; step < 200 && game.phase === 'running'; step++) advance(50);
+        for (let step = 0; step < 800 && game.phase === 'running'; step++) advance(50);
         assert.equal(game.phase, 'done');
         assert.ok(game.orbs > 0);
+        assert.ok(tracks.every(track => track.stopped));
         assert.equal(timers.size, 0);
         assert.ok(motion.output.gain.value < gain);
         assert.equal(voices.filter(voice => voice.stopAt === undefined).length, 1);
         assert.ok(voices.some(voice => voice.type === 'sawtooth'));
         assert.ok(voices.filter(voice => voice !== motion).every(voice => voice.stopAt > voice.startAt));
+    });
+
+    it('starts music in the tutorial, keeps it playing on skip, and speeds up the loop for each boss', async () => {
+        const { context, game, advance, delay, $, levels } = loadGame({ tutorial: true });
+        const { tracks, requests, resumes } = installGameAudio(context);
+        for (const [index, level] of levels.entries()) {
+            $('.js-game-start').dispatchEvent(new Event('click'));
+            if (index === 0) {
+                assert.ok(resumes.length);
+                await new Promise(setImmediate);
+                assert.equal(game.phase, 'tutorial');
+                assert.equal(tracks.length, 1);
+                assert.ok(tracks[0].loop);
+                $('.js-game-secondary').dispatchEvent(new Event('click'));
+            }
+            await new Promise(setImmediate);
+            assert.equal(requests.length, index + 1);
+            assert.equal(tracks.length, index + 1);
+            const loop = tracks.at(-1);
+            assert.ok(!loop.stopped);
+            assert.equal(loop.buffer.url, '/assets/audio/game/' + level.theme + '.mp3');
+            assert.equal(loop.playbackRate.value, 1);
+            advance(delay);
+            context.gameStartBoss();
+            await new Promise(setImmediate);
+            assert.equal(tracks.at(-1), loop);
+            assert.ok(loop.playbackRate.value > 1);
+            context.gameDefeatBoss();
+            assert.ok(loop.stopped);
+        }
+        assert.equal(new Set(requests).size, levels.length);
+    });
+
+    it('keeps the selected theme and playback position through mute and tutorial completion', async () => {
+        const { context, game, advance, delay, $, levels } = loadGame({ tutorial: true, level: 2 });
+        const { tracks, requests } = installGameAudio(context);
+        const toggle = () => $('.js-game-sound').dispatchEvent(new Event('click'));
+        toggle();
+        context.gameStart();
+        await new Promise(setImmediate);
+        assert.equal(requests.length, 0);
+        toggle();
+        await new Promise(setImmediate);
+        assert.equal(game.phase, 'tutorial');
+        assert.equal(tracks[0].buffer.url, '/assets/audio/game/' + levels[1].theme + '.mp3');
+        advance(500);
+        toggle();
+        assert.ok(tracks[0].stopped);
+        advance(250);
+        toggle();
+        await new Promise(setImmediate);
+        assert.equal(tracks[1].offset, 0.5);
+        for (const flying of [true, false]) {
+            context.gameDemoFlight(flying);
+            for (let frame = 0; frame < 30; frame++) advance(50);
+        }
+        advance(delay);
+        await new Promise(setImmediate);
+        assert.equal(game.phase, 'running');
+        assert.equal(tracks.length, 2);
+        assert.ok(!tracks[1].stopped);
+        toggle();
+        toggle();
+        await new Promise(setImmediate);
+        assert.ok(Math.abs(tracks[2].offset - (3.5 + delay / 1000)) < 0.001);
+        assert.equal(requests.length, 1);
+    });
+
+    it('silences a hidden tutorial and resumes the same theme when sensor readings return', async () => {
+        const { context, conn, advance, game } = loadGame({ tutorial: true });
+        const { tracks, requests } = installGameAudio(context);
+        conn.mode = 'direct';
+        bindGameConnection(context);
+        context.gameStart();
+        await new Promise(setImmediate);
+        advance(500);
+        const { elapsed } = game;
+        context.setStatus('connecting');
+        assert.ok(tracks[0].stopped);
+        for (let frame = 0; frame < 30; frame++) advance(50);
+        assert.equal(game.tutorial.step, 0);
+        context.setStatus('connected');
+        for (let frame = 0; frame < 30; frame++) advance(50);
+        assert.equal(game.elapsed, elapsed);
+        assert.equal(game.tutorial.step, 0);
+        conn.movement = 0;
+        context.gameOnTelemetry();
+        await new Promise(setImmediate);
+        advance(50);
+        assert.ok(game.elapsed > elapsed);
+        assert.equal(game.flightActive, false);
+        assert.equal(tracks[1].offset, 0.5);
+        assert.equal(requests.length, 1);
+        context.reportGameAbandon('route_change');
+        assert.ok(tracks[1].stopped);
+    });
+
+    it('waits for the sensor even if the tutorial is skipped during reconnection', () => {
+        const { context, conn, $, advance, delay, game } = loadGame({ tutorial: true });
+        conn.mode = 'direct';
+        bindGameConnection(context);
+        context.gameStart();
+        context.setStatus('connecting');
+        context.setStatus('connected');
+        $('.js-game-secondary').dispatchEvent(new Event('click'));
+        advance(delay);
+        assert.equal(game.phase, 'paused');
+        context.gameOnTelemetry();
+        advance(1000);
+        context.gameOnTelemetry();
+        assert.equal(game.phase, 'running');
+    });
+
+    it('resumes boss music at the paused position and stops it when leaving the game', async () => {
+        const { context, advance, delay, conn } = loadGame();
+        const { tracks, requests } = installGameAudio(context);
+        conn.mode = 'direct';
+        context.gameStart();
+        await new Promise(setImmediate);
+        advance(delay);
+        context.gameStartBoss();
+        const rate = tracks[0].playbackRate.value;
+        advance(1000);
+        assert.ok(tracks[0].stopped);
+        context.gameOnTelemetry();
+        advance(1000);
+        context.gameOnTelemetry();
+        await new Promise(setImmediate);
+        assert.equal(requests.length, 1);
+        assert.equal(tracks.length, 2);
+        assert.equal(tracks[1].playbackRate.value, rate);
+        assert.ok(Math.abs(tracks[1].offset - (delay / 1000 + rate)) < 0.001);
+        context.reportGameAbandon('route_change');
+        assert.ok(tracks[1].stopped);
+    });
+
+    it('ignores a previous level finishing its download while another level is playing', async () => {
+        const { context, advance, delay, levels } = loadGame();
+        const { tracks } = installGameAudio(context);
+        const pending = Promise.withResolvers();
+        const load = context.fetch;
+        context.fetch = url => pending.promise.then(() => load(url));
+        context.gameStart();
+        advance(delay);
+        context.reportGameAbandon('route_change');
+        context.fetch = load;
+        context.gameSelectLevel(2);
+        context.gameStart();
+        await new Promise(setImmediate);
+        assert.equal(tracks[0].buffer.url, '/assets/audio/game/' + levels[1].theme + '.mp3');
+        pending.resolve();
+        await new Promise(setImmediate);
+        assert.equal(tracks.length, 1);
+        assert.ok(!tracks[0].stopped);
+    });
+
+    it('plays through late or failed music loads without starting stale loops', async () => {
+        const { context, game, advance, delay, $ } = loadGame();
+        const { tracks, voices } = installGameAudio(context);
+        const first = Promise.withResolvers();
+        const load = context.fetch;
+        context.fetch = url => first.promise.then(() => load(url));
+        context.gameStart();
+        advance(delay);
+        advance(50);
+        assert.ok(game.distance > 0);
+        const sound = $('.js-game-sound');
+        sound.dispatchEvent(new Event('click'));
+        first.resolve();
+        await new Promise(setImmediate);
+        assert.equal(tracks.length, 0);
+        sound.dispatchEvent(new Event('click'));
+        await new Promise(setImmediate);
+        assert.equal(tracks.length, 1);
+        context.reportGameAbandon('route_change');
+        context.gameSelectLevel(2);
+        context.fetch = async () => { throw new Error('Offline'); };
+        context.gameStart();
+        await new Promise(setImmediate);
+        advance(delay);
+        assert.equal(game.phase, 'running');
+        assert.equal(tracks.length, 1);
+        assert.ok(voices.some(voice => voice.stopAt === undefined));
+        context.fetch = load;
+        context.gameStart();
+        await new Promise(setImmediate);
+        assert.equal(tracks.length, 2);
+        assert.notEqual(tracks[0].buffer.url, tracks[1].buffer.url);
     });
 
     for (const webkit of [false, true]) {
