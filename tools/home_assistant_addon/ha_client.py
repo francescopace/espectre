@@ -166,6 +166,18 @@ def uptime_seconds(field, states):
         return None
 
 
+def registry_values(device, field, *kinds):
+    """Yield values from complete registry pairs, optionally filtered by domain or connection type."""
+    entries = device.get(field)
+    if not isinstance(entries, (list, tuple)):
+        return
+    for entry in entries:
+        # A longer identifier may contain a config entry ID where we expect a device ID.
+        match entry:
+            case [str(kind), str(value)] if not kinds or kind in kinds:
+                yield value
+
+
 def discovery_key(value):
     """Use a full device UUID or hardware address, never a display name."""
     key = str(value or "").lower().removeprefix("uuid:").replace("-", "").replace(":", "")
@@ -188,9 +200,8 @@ def device_ip(device):
 def network_addresses(devices, addresses):
     """Join HA's DHCP cache to registry devices by MAC, never by display name."""
     for device in devices:
-        matches = {addresses[re.sub(r"[^0-9a-f]", "", value.lower())]
-                   for kind, value in device.get("connections", []) if kind == "mac"
-                   and re.sub(r"[^0-9a-f]", "", value.lower()) in addresses}
+        matches = {addresses[mac] for value in registry_values(device, "connections", "mac")
+                   if (mac := re.sub(r"[^0-9a-f]", "", value.lower())) in addresses}
         device["_network_ip"] = next(iter(matches)) if len(matches) == 1 else None
 
 
