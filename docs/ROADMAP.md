@@ -21,6 +21,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 ### Remaining work
 
+- [ ] Profile and subdivide [spatial preparation on the C5](FEATURES.md#clocked-occupancy-comparison). Check the 8 ms runtime and 10 ms active-cycle targets under sustained Direct and MQTT traffic on HT20 and VHT20. Measure preemption, publication jitter, and missed bins while preserving High Accuracy.
 - [ ] Validate B/BOTH with Clocked on independent C5 links. Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
 - [ ] Implement and validate [HT40 capture](#r1--csi-capture-options) on C5 (2.4 and 5 GHz) and C6 (2.4 GHz). Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.

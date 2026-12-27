@@ -25,6 +25,7 @@ class SensingLoopBudget {
     if (!retry_) {
       diagnostics_wait_ = 0;
       telemetry_wait_ = false;
+      heartbeat_wait_ = false;
     }
     start_us_ = now_us;
     active_ = motion_ = work_ = backlog_ = retry_ = false;
@@ -49,12 +50,20 @@ class SensingLoopBudget {
    */
   bool reserve_step(uint64_t now_us, uint64_t age_us, uint32_t estimate_us, bool queued) {
     if (!active_ || motion_) return false;
-    if (queued && age_us < 360000U) return false;
+    if ((queued || heartbeat_wait_) && age_us < 360000U) return false;
     if ((backlog_ || diagnostics_wait_ || telemetry_wait_) && age_us < 385000U) return false;
-    const uint32_t limit_us = age_us > 362000U ? 6850U : 5950U;
+    // Leave room for a full first step. Shorten only batches with slack.
+    const uint32_t limit_us = work_ && age_us < 320000U ? 4800U : (age_us > 362000U ? 6850U : 5950U);
     if (elapsed_(now_us) + estimate_us > limit_us) return false;
     work_ = true;
     return true;
+  }
+
+  /** Allow one early retry for a due periodic status callback on a loaded cycle. */
+  bool defer_heartbeat(uint64_t now_us) {
+    heartbeat_wait_ = active_ && !heartbeat_wait_ && (motion_ || work_ || elapsed_(now_us) >= 4200U);
+    if (heartbeat_wait_) retry_ = true;
+    return heartbeat_wait_;
   }
 
   /** Hold replaceable movement telemetry for at most one loaded cycle. */
@@ -91,6 +100,7 @@ class SensingLoopBudget {
   uint64_t start_us_ = 0;
   bool active_ = false, motion_ = false, work_ = false, backlog_ = false;
   bool telemetry_wait_ = false, retry_ = false;
+  bool heartbeat_wait_ = false;
   uint8_t diagnostics_wait_ = 0;
 };
 

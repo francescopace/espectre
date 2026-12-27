@@ -1016,7 +1016,23 @@ A separate ESP-IDF 6.1.1 build enabled FreeRTOS runtime statistics and timed `Pr
 
 **Shared processing budget.** Native C5 splits the spectral scans across loop cycles, with motion evaluations taking priority. Compared with the synchronous C++ filter, both the synchronous and incremental implementations reproduced the previous decisions, scores, rates, and waveform values bit for bit over the same 41 groups, 195,380 half-second bins, and 19,538 scheduled decisions. This checks execution order on the development corpus. The host detector fell from 10,248 to 9,864 bytes by reusing the short noise columns and mirroring the long window in place.
 
-An instrumented scheduling prototype ran High Accuracy, presence, and breathing on the same Native C5 with a Wi-Fi Raw peer targeting 100 packets/s. Each trial covered about 200 s with serial monitoring alone. On HT20 at 2.4 GHz the longest active cycle was 7.915 ms across 21,071 cycles. On VHT20 at 5 GHz it was 8.789 ms across 20,047 cycles. During the final 150 s the receiver accepted 99.96 and 98.80 packets/s, respectively. Neither trial added pending-frame drops after the first reading. On VHT20 the detector published all 300 waveform samples but no rate. These measurements exclude deliberate sleep, timing logs, and Wi-Fi initialization. The integrated implementation still needs device timing checks, including under simultaneous Direct and MQTT traffic.
+An instrumented scheduling prototype ran High Accuracy, presence, and breathing on the same Native C5 with a Wi-Fi Raw peer targeting 100 packets/s. Each trial covered about 200 s with serial monitoring alone. On HT20 at 2.4 GHz the longest active cycle was 7.915 ms across 21,071 cycles. On VHT20 at 5 GHz it was 8.789 ms across 20,047 cycles. During the final 150 s the receiver accepted 99.96 and 98.80 packets/s, respectively. Neither trial added pending-frame drops after the first reading. On VHT20 the detector published all 300 waveform samples but no rate. These measurements exclude deliberate sleep, timing logs, and Wi-Fi initialization. These initial runs did not exercise simultaneous Direct and MQTT traffic.
+
+**Runtime and frontend timing.** Two consecutive instrumented VHT20 trials on channel 48 used the same 240 MHz C5, External mode, a 100 packets/s peer, High Accuracy, presence, breathing, Direct events, full diagnostics every second, and MQTT. Both used the optimized Direct diagnostics path. Each covered 41 complete five-second intervals. The revised [loop budget](ALGORITHMS.md#clocked-occupancy-comparison) shortens early batches of spectral work and allows one retry for a due status callback.
+
+| Observed metric | Previous budget | Revised budget |
+| --- | ---: | ---: |
+| Active cycles | 20,809 | 20,819 |
+| Peak runtime | 8.805 ms | 7.754 ms |
+| Runtime at or above 8 ms | 3 | 0 |
+| Peak active cycle including frontend work | 10.911 ms | 9.659 ms |
+| Active cycles at or above 10 ms | 2 | 0 |
+| Mean runtime load | 22.39% | 23.19% |
+| Admitted packets/s | 97.74 | 98.27 |
+| High Accuracy evaluations | 804 | 804 |
+| Pending-frame drops | 0 | 0 |
+
+Both transports delivered the same 837 motion updates in order in each run. During the steady interval, the median gap between presence events stayed at 500 ms. The 95th percentile rose from 733 to 838 ms, and the maximum rose from 761 to 869 ms. The longest observed spatial preparation step with the revised budget took 5.712 ms against an estimate of 3.55 ms. Elapsed times include preemption. These short sequential runs cannot establish a worst-case bound or isolate a change in CPU cost. Longer runs on both bands and a finer split of spatial preparation remain [open](ROADMAP.md#remaining-work).
 
 **Native C5 check.** On one External HT20 link at 2.4 GHz with High Accuracy and a 100 packets/s target, Direct delivered 170 presence events over 90 seconds. Eleven reported ON during warm-up without a score. The next 159 included a score and waveform. This checks live reporting without an independent occupancy or breathing label.
 

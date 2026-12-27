@@ -405,6 +405,71 @@ void test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors(void
   }
 }
 
+void test_c5_budget_shortens_only_early_batches_and_prioritizes_a_due_heartbeat(void) {
+  SensingLoopBudget budget;
+  budget.begin(0U);
+  budget.activate();
+  TEST_ASSERT_FALSE(budget.defer_heartbeat(4199U));
+  TEST_ASSERT_TRUE(budget.defer_heartbeat(4200U));
+  TEST_ASSERT_EQUAL(1U, budget.delay_ms(4200U));
+
+  budget.begin(5200U);
+  budget.activate();
+  TEST_ASSERT_FALSE(budget.reserve_step(5200U, 100000U, 950U, false));
+  TEST_ASSERT_TRUE(budget.reserve_step(5200U, 360000U, 950U, false));
+  TEST_ASSERT_FALSE(budget.defer_heartbeat(6150U));
+
+  // A full first preparation can still use the original 5.95 ms budget.
+  budget.begin(10000U);
+  budget.activate();
+  TEST_ASSERT_TRUE(budget.reserve_step(12400U, 0U, 3550U, false));
+  TEST_ASSERT_TRUE(budget.defer_heartbeat(13000U));
+
+  // A service that disappears on its retry must not block later batches.
+  budget.begin(14000U);
+  budget.begin(24000U);
+  budget.activate();
+  TEST_ASSERT_TRUE(budget.reserve_step(24000U, 0U, 950U, false));
+  TEST_ASSERT_TRUE(budget.reserve_step(27850U, 0U, 950U, false));
+  TEST_ASSERT_FALSE(budget.reserve_step(28800U, 0U, 950U, false));
+  TEST_ASSERT_TRUE(budget.reserve_step(28800U, 320000U, 950U, false));
+
+  budget.begin(30000U);
+  TEST_ASSERT_FALSE(budget.defer_heartbeat(34200U));
+}
+
+void test_c5_heartbeat_retries_once_without_losing_packet_counts(void) {
+  esp_timer_mock::reset(10000000, 0);
+  SensingLoopBudget budget;
+  auto presence = std::make_unique<PresenceDetector>();
+  CsiPipeline pipeline;
+  pipeline.init(nullptr);
+  pipeline.set_loop_budget(budget);
+  pipeline.set_presence_detector(presence.get());
+  std::vector<uint32_t> reports;
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.enable([&](MotionState, uint32_t count) { reports.push_back(count); }));
+  const uint32_t start_ms = esp_timer_get_time() / 1000U;
+  pipeline.heartbeat_if_due(start_ms);
+  esp_timer_mock::advance(RUNTIME_HEARTBEAT_INTERVAL_MS * 1000U);
+  budget.begin(esp_timer_get_time());
+  budget.activate();
+  budget.note_motion();
+  pipeline.packets_processed_ = 99U;
+  pipeline.heartbeat_if_due(start_ms + RUNTIME_HEARTBEAT_INTERVAL_MS);
+  TEST_ASSERT_TRUE(reports.empty());
+  TEST_ASSERT_EQUAL(1U, budget.delay_ms(esp_timer_get_time()));
+
+  esp_timer_mock::advance(1000U);
+  budget.begin(esp_timer_get_time());
+  budget.activate();
+  budget.note_motion();
+  ++pipeline.packets_processed_;
+  pipeline.heartbeat_if_due(start_ms + RUNTIME_HEARTBEAT_INTERVAL_MS + 1U);
+  TEST_ASSERT_EQUAL(1U, reports.size());
+  TEST_ASSERT_EQUAL(100U, reports[0]);
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.disable());
+}
+
 void test_c5_shared_budget_preserves_high_accuracy_and_finishes_each_presence_bin(void) {
   struct Sample {
     uint64_t admissions;
@@ -4185,6 +4250,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_c5_presence_restarts_grid_only_after_a_full_second_of_silence);
   RUN_TEST(test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss);
   RUN_TEST(test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors);
+  RUN_TEST(test_c5_budget_shortens_only_early_batches_and_prioritizes_a_due_heartbeat);
+  RUN_TEST(test_c5_heartbeat_retries_once_without_losing_packet_counts);
   RUN_TEST(test_c5_shared_budget_preserves_high_accuracy_and_finishes_each_presence_bin);
   RUN_TEST(test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples);
   RUN_TEST(test_c5_external_requires_markers_and_rearms_after_mode_change);

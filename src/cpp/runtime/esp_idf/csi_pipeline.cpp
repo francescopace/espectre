@@ -222,6 +222,9 @@ void CsiPipeline::heartbeat_if_due(uint32_t now_ms) {
   if (now_ms - last_heartbeat_ms_ < RUNTIME_HEARTBEAT_INTERVAL_MS) {
     return;
   }
+#if CONFIG_IDF_TARGET_ESP32C5
+  if (loop_budget_ && presence_ && loop_budget_->defer_heartbeat(esp_timer_get_time())) return;
+#endif
   last_heartbeat_ms_ = now_ms;
   const uint32_t packets_received =
       packets_processed_.exchange(0U, std::memory_order_relaxed);

@@ -81,7 +81,8 @@ class IRuntimeListener {
    */
   virtual void on_motion_state_changed(const RuntimeSnapshot &snapshot) {}
   /**
-   * Heartbeat, emitted every fixed `RUNTIME_HEARTBEAT_INTERVAL_MS` milliseconds.
+   * Heartbeat, due every `RUNTIME_HEARTBEAT_INTERVAL_MS` milliseconds.
+   * A busy C5 sensing loop can defer a due callback to the next cycle.
    *
    * Use it for status logging and diagnostics sampling rather than sensing
    * telemetry. Movement and canonical MQTT telemetry follow detector evaluation
