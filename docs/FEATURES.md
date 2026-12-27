@@ -1138,6 +1138,21 @@ Using all 242 HE20 tones with phase differences adjusted for their frequency spa
 
 These diagnostics are outside the public replay. Without a positive control we cannot establish decoder sensitivity, assess combining or relative phase, or generalize to other access points or C6.
 
+#### Animal activity on two C5 links
+
+**Decision.** Keep animal activity as an uncertain interference control. A resting cat was found after the first two public intervals, with no independent arrival time or respiratory measurement. The links shared a rhythm in part of the recording. Neither its origin nor the occupant's species can be inferred from this result.
+
+**Screen.** The [paired analysis](../tools/c5_lltf/animal_control.py) uses 60-second windows every five seconds on `session-13`. Normalize each packet's magnitude vector by its L2 norm and average in 100 ms bins. Require at least 95% coverage and no gap over one second on both links. Sum detrended, Hann-windowed tone power across 8–60 cycles/min. Both peaks must exceed the band median by at least 6 dB, agree within one cycle/min, and stay within two cycles/min of each half-window peak. The coherence check requires absolute correlation of at least 0.5 between the leading amplitude components after 0.1–1.1 Hz filtering, robust clipping, and dropping 2.5 seconds at each end. These thresholds were explored on the same overlapping windows, without training, a random split, or independent validation.
+
+| Condition | Block and PHY | Valid / total | Peak matches | Coherent matches |
+| --- | --- | ---: | ---: | ---: |
+| Uncertain | 2, HT40 | 96/109 | 25 | 17 |
+| Uncertain | 3, VHT20 | 28/49 | 0 | 0 |
+| Cleared | 5, HT40 | 109/109 | 0 | 0 |
+| Cleared | 8, VHT20 | 35/35 | 0 | 0 |
+
+**Local observation.** In a separate, selected LLTF minute before the room check, both links peaked near 15.1 cycles/min on a finer frequency grid. Absolute correlation was 0.73. One of 549 nonzero circular shifts equaled or exceeded it. The shifts are dependent and the minute was selected retrospectively. This comparison cannot provide a significance level or establish a breathing rate.
+
 ### Delay/Doppler or CIR dynamics
 
 **Status:** Deferred

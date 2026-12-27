@@ -431,6 +431,16 @@ python -m tools.c5_lltf.stbc --station-ie bf0c00010000fcff000000000000
 
 The JSON groups AP unicast packets by band, channel, PHY, width, and LTF. It counts other sources separately. Missing or contradictory HT20/VHT20 evidence stays unknown, including double-length packets without a valid SIG. A forced LLTF can have one estimate even with STBC. Read the capture summary separately for transport losses. Advertised capabilities cannot establish [actual downlink STBC](../docs/FEATURES.md#stbc-on-c5-access-point-downlinks).
 
+### Animal activity control
+
+The [paired replay](c5_lltf/animal_control.py) compares the AP and ACK links during the [uncertain animal episode and empty controls](../docs/FEATURES.md#animal-activity-on-two-c5-links). It prints CSV with times relative to each block. Use the same offline dataset options as the profile comparison.
+
+```bash
+python -m tools.c5_lltf.animal_control
+```
+
+For a separate local LLTF trial, supply `--lltf-dir PATH --block N --start-s SECONDS`. Use a collector folder with both streams and a completed block. Select a 60-second interval relative to its start, rounded to the nearest 100 ms. The output labels the interval uncertain. The public dataset excludes the local LLTF minute. The two signals can share an environmental source.
+
 ### Daytime C5 trials
 
 After installing the [replay requirements](#frozen-c5-replay), use the same public daytime recordings for the amplitude and phase studies.
