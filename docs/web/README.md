@@ -118,6 +118,8 @@ Level hazards and boss attacks are scheduled in seconds, so every screen size gi
 
 ### Presence and breathing in the browser
 
+Live presence detection and breathing estimates require an ESP32-C5 running Native firmware from the Develop channel. Connect over Direct, or choose **Demo** to try both tools without a device.
+
 [Motion & presence](https://espectre.dev/tools/monitor/) plots the motion score and threshold over the last 60 seconds. In Demo or when a Direct device advertises the `presence` event, the Monitor shows separate **Motion** and **Presence** states. A green band below the time axis marks intervals when the detector reported `ON`. Gaps can mean missing data, so they do not establish that the room was empty. The presence `score` remains available over Direct. The Monitor draws the band from `state` alone.
 
 Open [Breathing](https://espectre.dev/tools/breathing/) from the Tools page. Both tools share the connection, signal history, and warm-up countdown when available. Motion can trigger presence during warm-up. In Demo, wait 30 seconds or select **Skip warm-up**. **Simulate empty room** and **Simulate presence** change the simulated signal independently of motion.

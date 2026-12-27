@@ -36,7 +36,8 @@
         <tr><td>Want raw CSI data for research</td><td><strong>Native, ESPHome, or Matter</strong></td><td>Raw CSI capture from the browser tool or with <code>./espectre collect</code></td></tr>
       </tbody>
     </table></div>
-    <div class="note">Not sure? Pick Native. It works on its own, supports Home Assistant through MQTT, and works with every tool on this website. The installer also picks it when it does not find ESPectre on the board. Pick ESPHome if you want YAML configuration and every control in Home Assistant.</div>
+    <p>For live <a href="/guides/detection/#detection-presence">presence detection and breathing estimates</a>, use an <strong>ESP32-C5</strong> and choose <strong>Native</strong> firmware from the <strong>Develop</strong> channel. On GitHub, look for the <a href="https://github.com/francescopace/espectre/releases/tag/snapshot-dev" target="_blank" rel="noopener">Development Build (<code>snapshot-dev</code>)</a>.</p>
+    <div class="note">Not sure? Pick Native. It works on its own and supports Home Assistant through MQTT. The installer also picks it when it does not find ESPectre on the board. Pick ESPHome if you want YAML configuration and every control in Home Assistant.</div>
 
     <h2 id="setup-flash">Step 2 — Install ESPectre</h2>
     <p>For an existing ESPHome device, check the <a href="/guides/esphome/#esphome-choose">Home Assistant version requirement</a> before updating the firmware.</p>
@@ -110,7 +111,7 @@ python -m pip install -r requirements.txt</code></pre>
         <ol class="steps-list">
           <li><h3>Set up Wi-Fi over USB</h3><p>After flashing, the installer checks the board. If it has no Wi-Fi settings yet, a Wi-Fi form opens in the page; otherwise the installer finishes directly.</p></li>
           <li><h3>Open Device settings</h3><p>Go to <a href="/tools/device-settings/">Device settings</a>. Enter the device IP address if the installer showed one, or use Auto-discovery. There you can rename the device, check its Wi-Fi connection, choose an access point, and set up MQTT.</p><p>To change the Wi-Fi network or password, use the installer over USB. Resetting Wi-Fi disconnects the device until you set it up again over USB. To reset Wi-Fi without a browser, hold BOOT for 3 seconds.</p></li>
-          <li><h3>Start sensing</h3><p>Open <a href="/tools/monitor/">Motion &amp; presence</a> and connect to the same device to see detection without a broker. Set up MQTT only if you need Home Assistant or another automation system.</p></li>
+          <li><h3>Start sensing</h3><p>Open <a href="/tools/monitor/">Motion &amp; presence</a> and connect to the same device to monitor motion without a broker. Set up MQTT only if you need Home Assistant or another automation system.</p></li>
         </ol>
         <section class="code-tab-subsection" aria-labelledby="setup-native-mqtt-shell">
           <h4 id="setup-native-mqtt-shell" class="subheading">Tune from the MQTT shell</h4>

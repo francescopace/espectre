@@ -32,7 +32,9 @@ Before updating an existing ESPHome device, check the [Home Assistant version re
 
 Use desktop Chrome or Edge. Firefox, Safari, and mobile browsers cannot flash over USB; use the [local workflow](CLI.md#local-build-prerequisites) instead.
 
-Pick a release channel: `Release` for official firmware, `Preview` for the latest build from `main`, or `Development` for the latest build from `develop`.
+Choose `Release` for official firmware, `Preview` for builds from `main` ([`snapshot`](https://github.com/francescopace/espectre/releases/tag/snapshot)), or `Develop` for builds from `develop` ([`snapshot-dev`](https://github.com/francescopace/espectre/releases/tag/snapshot-dev)).
+
+Live [presence detection and breathing estimates](https://espectre.dev/guides/detection/#detection-presence) require an ESP32-C5 running Native firmware from the Develop channel. Connect over Direct to see the readings, or try Demo without a device.
 
 1. Connect the board over USB.
 2. Open [espectre.dev/tools/flash](https://espectre.dev/tools/flash/), select **Connect USB device**, and choose the board.

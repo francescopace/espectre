@@ -17,7 +17,7 @@
 
 It also moves official ESPHome images to the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API, and removes the external component.
 
-The [Monitor](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) previews are available in Demo mode and with compatible firmware. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
+Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. Live presence detection and breathing estimates require an ESP32-C5 running Native firmware from the Develop channel. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
 
 **Items**:
 
