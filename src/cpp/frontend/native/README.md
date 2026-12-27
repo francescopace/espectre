@@ -84,7 +84,7 @@ Native runs [B/BOTH with Clocked](../../../../docs/ALGORITHMS.md#experimental-st
 
 The C5 [shares loop time](../../../../docs/ALGORITHMS.md#clocked-occupancy-comparison) between motion, presence, and breathing automatically. A reading can appear a fraction of a second after its measurement interval closes. The five-second decision grid stays fixed.
 
-1. Choose a sensing path. **Wi-Fi Raw** uses LLTF from acknowledgments returned by the access point or the selected peer. **External** measures traffic from another device.
+1. Choose a sensing path. **Wi-Fi Raw** uses LLTF from acknowledgments returned by the access point or the selected peer. **External** measures traffic from another device. Native automatically selects [Balance](../../../../docs/FEATURES.md#ht20-balance-on-c5) for HT20 at 2.4 GHz and accelerated entry for VHT20 at 5 GHz.
 2. Connect [Motion & presence](https://espectre.dev/tools/monitor/) to the board over Direct on a trusted network. When the device advertises the [presence event](../../../../docs/API.md#events), the Monitor shows separate **Motion** and **Presence** states. Only Direct clients receive presence readings.
 3. Check the verdict every five seconds. Motion can trigger **Detected** during the 30-second signal countdown. **Unknown** means there is too little evidence for a verdict. Each half-second needs at least ten admitted packets. A shortfall breaks the window. Low packet rates can prevent a negative verdict. Recording raw CSI pauses detection.
 4. The green band below the motion chart’s time axis marks when **Presence** was **Detected**. Gaps can reflect missing readings. They do not prove the room was empty.

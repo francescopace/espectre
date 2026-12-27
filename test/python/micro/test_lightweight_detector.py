@@ -542,30 +542,125 @@ def test_clocked_absence_needs_a_full_window_with_measurable_noise(band: str) ->
 
 
 def _clocked_group(
-    detector: Clocked, group: int, *, profile: str = "breathing", rate: float = 17.5, motion: bool = False
+    detector: Clocked,
+    group: int,
+    *,
+    profile: str = "breathing",
+    rate: float = 17.5,
+    motion: bool = False,
+    phase_noise: float = 0.001,
+    amplitudes: tuple[float, float] = (0.024, 0.020),
 ) -> bool | None:
     """Five seconds of normalized amplitude shares, DCT modes, and phase closure."""
     for i in range(10):
         t = 2 * math.pi * (group * 10 + i) / 120
         sign = 1 if i % 2 else -1
         noise = [0.0] * 17
-        noise[0] = noise[12] = noise[16] = sign * 0.001
+        noise[0] = noise[12] = sign * 0.001
+        noise[16] = sign * phase_noise
         noise[4] = -noise[0]
         signal = [1 / 12] * 12 + [0.0, 0.0, 0.0, 0.8, 0.0]
-        if profile == "breathing":
+        if profile in ("breathing", "diffuse"):
             # Two spatial peaks. The first is off the 2 cycles/min DFT grid.
-            low, high = 0.024 * math.sin(16.5 * t), 0.020 * math.sin(26 * t)
+            low, high = amplitudes[0] * math.sin(16.5 * t), amplitudes[1] * math.sin(26 * t)
             signal[0] += low
             signal[4] -= low
             signal[11] += high
             signal[6] -= high
             signal[12] = signal[16] = 0.1 * math.sin(rate * t)
+            if profile == "diffuse":
+                # The phase halves agree, but amplitude has no strong in-band peak.
+                signal[12] = sign * 0.1
         elif profile == "alternating":
             # Strong five-second variations with no in-band periodic cue.
             signal[12] = signal[16] = sign * 0.1
         pair = (None, None) if profile == "gap" and i == 5 else (signal, noise)
         tick = detector.push(*pair, motion=motion and i == 2)
     return tick.on
+
+
+def test_clocked_c5_ht20_balance_only_delays_diffuse_cold_entry() -> None:
+    strict = Clocked("2g")
+    balance = Clocked("2g", c5_ht20=True)
+    reference = [None] * 5 + [False] * 2 + [True]
+    assert [_clocked_group(strict, i, profile="diffuse") for i in range(8)] == reference
+    assert [_clocked_group(balance, i, profile="diffuse") for i in range(11)] == [None] * 5 + [False] * 6
+    assert balance.rates == (None, None)
+    assert [_clocked_group(balance, i) for i in range(11, 15)] == [False] * 3 + [True]
+    assert balance.rates == (16, 26)
+
+    balance.reset(c5_ht20=False)
+    assert [_clocked_group(balance, i, profile="diffuse") for i in range(8)] == reference
+    balance.reset("5g", c5_ht20=True)
+    assert [_clocked_group(balance, i, profile="diffuse") for i in range(3)] == [None, None, True]
+    for i in range(3, 10):
+        _clocked_group(balance, i)
+    assert balance.rates == (None, None)
+
+
+def test_clocked_c5_ht20_keeps_both_peaks_when_their_strengths_cross() -> None:
+    clock = Clocked("2g", c5_ht20=True)
+    for i in range(6):
+        _clocked_group(clock, i, motion=True)
+    assert clock.rates == (16, 26)
+    # The 26 cycles/min peak now dominates, but both are still present.
+    for i in range(6, 13):
+        _clocked_group(clock, i, motion=True, amplitudes=(0.016, 0.020))
+        assert clock.rates == (16, 26)
+    assert _clocked_group(clock, 13, profile="gap", motion=True) is True
+    assert clock.rates == (None, None)
+    for i in range(14, 20):
+        _clocked_group(clock, i, motion=True, amplitudes=(0.016, 0.020))
+    assert clock.rates == (26, 16)
+
+
+def test_clocked_c5_ht20_uses_only_current_evidence_for_continuity() -> None:
+    clock = Clocked("2g", c5_ht20=True)
+    # No spatial peaks. The shared spectrum needs a second observation.
+    for i in range(6):
+        _clocked_group(clock, i, motion=True, amplitudes=(0, 0))
+        assert clock.rates == (None, None)
+    _clocked_group(clock, 6, motion=True, amplitudes=(0, 0))
+    assert clock.rates == (17.5, None)
+    # Retain the confirmed estimate while the only spatial peak is far away.
+    for i in range(7, 14):
+        _clocked_group(clock, i, motion=True, amplitudes=(0, 0.020))
+        assert clock.rates == (17.5, None)
+    # Once that evidence vanishes, report the actual spatial peak immediately.
+    for i in range(14, 20):
+        _clocked_group(clock, i, motion=True, amplitudes=(0, 0.020), rate=0)
+    assert clock.rates == (26, None)
+    for i in range(20, 26):
+        _clocked_group(clock, i, motion=True, profile="quiet")
+    assert clock.rates == (None, None)
+
+
+def test_clocked_c5_ht20_diffuse_amplitude_alone_does_not_veto_entry() -> None:
+    # The phase halves still agree, but their energy is below four times noise.
+    clock = Clocked("2g", c5_ht20=True)
+    votes = [_clocked_group(clock, i, profile="diffuse", phase_noise=0.04) for i in range(11)]
+    assert votes == [None] * 5 + [False] * 5 + [True]
+
+
+@pytest.mark.parametrize(("quiet", "recovered"), [(11, True), (12, False)])
+def test_clocked_c5_ht20_recovery_lasts_twelve_groups_after_last_on(quiet: int, recovered: bool) -> None:
+    clock = Clocked("2g", c5_ht20=True)
+    for i in range(6):
+        _clocked_group(clock, i, profile="quiet")
+    assert _clocked_group(clock, 6, profile="quiet", motion=True) is True
+    # Two hold ticks refresh recovery. Three more votes must end by group 20.
+    assert [_clocked_group(clock, 7 + i, profile="quiet") for i in range(quiet)] == [True] * 2 + [False] * (quiet - 2)
+    votes = [_clocked_group(clock, 7 + quiet + i, profile="alternating") for i in range(3)]
+    assert votes == [False, False, recovered]
+
+
+def test_clocked_c5_ht20_motion_wins_but_a_gap_clears_recovery() -> None:
+    clock = Clocked("2g", c5_ht20=True)
+    for i in range(7):
+        _clocked_group(clock, i, profile="diffuse")
+    assert _clocked_group(clock, 7, profile="diffuse", motion=True) is True
+    assert _clocked_group(clock, 8, profile="gap", motion=True) is True
+    assert [_clocked_group(clock, 9 + i, profile="alternating") for i in range(6)] == [None] * 5 + [False]
 
 
 def test_clocked_c5_vht20_startup_requires_opt_in_and_5ghz() -> None:

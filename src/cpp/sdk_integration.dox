@@ -198,7 +198,7 @@ Core-only applications can opt in with `presence.set_deferred(true)`. After pack
 
 Use `presence_known` to distinguish a negative decision from insufficient data. Motion can establish `presence` before the first full signal window. A positive `presence_warmup_s` reports the remaining time in that window. Zero can also mean the detector is waiting for input. The verdict updates every five seconds. Check `presence_score_valid` separately before displaying the amplitude ratio.
 
-For core-only use, keep one `PresenceDetector` per link outside the task stack. When selecting a capture profile, call `presence.set_c5_vht20(true)` for C5 VHT20 on 5 GHz and pass `false` for other profiles. A change clears the history. The runtime does this automatically.
+For core-only use, keep one `PresenceDetector` per link outside the task stack. Call `presence.set_c5_ht20(true)` for Balance and hybrid rate estimation on C5 HT20 at 2.4 GHz or `presence.set_c5_vht20(true)` for accelerated entry and shared rate estimation on C5 VHT20 at 5 GHz. Each call replaces the previous selection. Pass `false` to either setter for LLTF or the default policy. Changing the selection clears history. The runtime selects the profile automatically.
 
 For each admitted, normalized HT20-layout packet, set the motion timestamp before requesting amplitudes. Keep the output alive through both processing calls. A zero energy value marks an unusable packet. Submit it anyway so the signal window cannot bridge a gap.
 

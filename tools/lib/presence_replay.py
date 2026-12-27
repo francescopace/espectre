@@ -123,16 +123,16 @@ def _verdict(tick, ready):
     return "off" if tick.on is False and ready else "unknown"
 
 
-def replay_clocked(t, rx, iq, band, *, c5_vht20=False):
+def replay_clocked(t, rx, iq, band, *, c5_vht20=False, c5_ht20=False):
     """Replay one continuous C5 link on its device clock, without labels.
 
     Use release times for High Accuracy motion and selected packet times for
     CSI. Do not shift the grid after a hole or pad the final partial group.
     """
     _validate(t, rx, iq)
-    detector = Clocked(band, c5_vht20=c5_vht20)
+    detector = Clocked(band, c5_vht20=c5_vht20, c5_ht20=c5_ht20)
     # Keep the frozen control on identical admissions and motion release times.
-    historical = Clocked(band) if c5_vht20 else None
+    historical = Clocked(band) if c5_vht20 or c5_ht20 else None
     t = t.astype(np.int64, copy=False)
     indices = []
     for item, release, ready, moving in motion_admissions(rx, iq):

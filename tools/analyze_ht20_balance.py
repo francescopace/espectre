@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 
 from tools.lib.presence_dataset import REVISION, PresenceDataset, read_packets
 from tools.lib import presence_replay as pr
-from tools.lib.clocked_presence import Clocked, _Detector
+from tools.lib.clocked_presence import Clocked
 from tools.lib.temporal_csi_sampler import SPACING_HALF_SLOT
 from tools.lib.temporal_replay import TemporalReplayController
 
@@ -28,69 +28,6 @@ def digest(values):
     return hashlib.sha256(
         json.dumps(values, separators=(",", ":")).encode()
     ).hexdigest()
-
-
-class _BalanceCore(_Detector):
-    """Historical entry experiment. Share the Clocked evidence and memory rules."""
-
-    def reset(self, band, *, gap=False, c5_vht20=None):
-        if band != "2g" or c5_vht20:
-            raise ValueError("Balance expects 2.4 GHz HT20")
-        # A hole also invalidates the minute of relaxed re-entry.
-        super().reset(band, gap=gap, c5_vht20=False)
-        self.recent = 0
-
-    def _veto(self):
-        """Reject strong phase changes with diffuse amplitude spectra."""
-        # Both views have been centered and detrended in the existing 30 s window.
-        sig, err = self._views(60)
-        if sig[:, 3] @ sig[:, 3] < 4 * max(err[:, 3] @ err[:, 3], 1e-16):
-            return False
-        # The existing 8–36 cycles/min DFT grid is shared with _energy().
-        left, right = sig[29::-1, :3], sig[30:, :3]
-        real = self.tab[60, "cos"] @ (left + right)
-        imag = self.tab[60, "sin"] @ (right - left)
-        strongest = (real * real + imag * imag).sum(1).max() / 30
-        total = (sig[:, :3] ** 2).sum()
-        return strongest < 0.25 * max(total, 1e-16)
-
-    def tick(self, motion):
-        if motion:
-            raise ValueError("This candidate expects CSI only")
-        mem = self.memory
-        small = self._small()
-        periodic = defined = hit = temporal = False
-        if self.used >= 60:
-            ordinary, strong, defined = self._spatial()
-            line = common = False
-            if self.used >= 70:
-                line, common = self._line(110 if self.used == 110 else 70)
-            energy, agreement = self._energy()
-            temporal = line or agreement
-            hit = ordinary or line or common or (strong and energy)
-            self.hits = ((self.hits << 1) | int(hit)) & 63
-            periodic = hit and (energy or self.hits.bit_count() >= 4)
-        # Outside the one-minute recovery interval, keep the 2.4 GHz
-        # temporal gate and check the spectrum just before confirmation.
-        if not (mem.on or self.recent):
-            if not temporal:
-                periodic = small = False
-            elif (
-                (periodic and mem.votes >= 2) or (small and mem.small >= 2)
-            ) and self._veto():
-                mem.votes = min(1, mem.votes)
-                mem.small = min(1, mem.small)
-        uncertainty = max(self.m2 / 90, self.noise / 100)
-        on = mem.update(self.profile, uncertainty, False, periodic, hit, small)
-        self.recent = 12 if on else max(0, self.recent - 1)
-        self._reset_group()
-        return on if on or defined else None
-
-
-class BalanceClock(Clocked):
-    def __init__(self):
-        self.core = _BalanceCore("2g")
-        self._start_group()
 
 
 def groups(dataset):
@@ -231,7 +168,7 @@ def replay(dataset, output, stress):
         label = rows[0]["label"]
         for name, factory in [
             ("strict", lambda: Clocked("2g")),
-            ("balance", BalanceClock),
+            ("balance", lambda: Clocked("2g", c5_ht20=True)),
         ]:
             info = dict(group=group, method=name, label=label)
             states = predict(values, factory)

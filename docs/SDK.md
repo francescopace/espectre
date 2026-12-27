@@ -263,7 +263,7 @@ For sketches built with the Arduino IDE, Arduino CLI, or [PlatformIO's Arduino f
 
 Check `presence_enabled` and `presence_known` before using `presence`. Motion can establish occupancy while the signal window is filling. A negative decision needs at least 30 seconds of usable CSI, a defined noise estimate, and a ready motion evaluation. Check `presence_score_valid` separately. The [presence event](API.md#events) describes the waveform, candidate rates, and timing.
 
-The C5 runtime selects accelerated entry and the shared rate estimator only for VHT20 at 5 GHz. Core-only applications can select that path with `PresenceDetector::set_c5_vht20(true)` and pass `false` when switching back to HT20 or LLTF. The default is off. Changing the selection clears history, and `reset()` retains the selection.
+The C5 runtime selects [Balance](ALGORITHMS.md#clocked-occupancy-comparison) with hybrid rate estimation for HT20 at 2.4 GHz and accelerated entry with shared rate estimation for VHT20 at 5 GHz. Core-only applications can select one profile with `PresenceDetector::set_c5_ht20(true)` or `PresenceDetector::set_c5_vht20(true)`. Each replaces the previous selection. Pass `false` to either setter to restore the default policy, including for LLTF. Changing the selection clears history, and `reset()` retains the selection.
 
 Native C5 shares a `SensingLoopBudget` across the frontend and runtime. SDK applications keep synchronous processing by default. To spread the analysis across loop cycles, use `RuntimeFrontendController::set_loop_budget()` before setup or `PresenceDetector::set_deferred(true)` in a core-only application. See the [integration guide](../src/cpp/sdk_integration.dox) for scheduling and lifetime requirements.
 

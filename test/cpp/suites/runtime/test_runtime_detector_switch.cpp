@@ -405,6 +405,24 @@ void test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors(void
   }
 }
 
+void test_c5_presence_tracks_ht20_vht20_and_lltf_profile_changes(void) {
+  esp_wifi_mock_reset();
+  CsiPipeline pipeline;
+  pipeline.init(nullptr);
+  auto detector = std::make_unique<PresenceDetector>();
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.enable({}, CsiCaptureProfile::LLTF20));
+  pipeline.set_presence_detector(detector.get());
+  for (auto profile : {CsiCaptureProfile::LLTF20, CsiCaptureProfile::HT20, CsiCaptureProfile::VHT20,
+                       CsiCaptureProfile::HT20, CsiCaptureProfile::LLTF20}) {
+    TEST_ASSERT_EQUAL(ESP_OK, pipeline.reconfigure_capture(profile));
+    TEST_ASSERT_EQUAL(profile == CsiCaptureProfile::HT20, detector->clock_.c5_ht20);
+    TEST_ASSERT_EQUAL(profile == CsiCaptureProfile::VHT20, detector->clock_.c5_vht20);
+    TEST_ASSERT_EQUAL(0U, detector->clock_.core.memory.recovery);
+    detector->clock_.core.memory.recovery = 12;
+  }
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.disable());
+}
+
 void test_c5_budget_shortens_only_early_batches_and_prioritizes_a_due_heartbeat(void) {
   SensingLoopBudget budget;
   budget.begin(0U);
@@ -4250,6 +4268,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_c5_presence_restarts_grid_only_after_a_full_second_of_silence);
   RUN_TEST(test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss);
   RUN_TEST(test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors);
+  RUN_TEST(test_c5_presence_tracks_ht20_vht20_and_lltf_profile_changes);
   RUN_TEST(test_c5_budget_shortens_only_early_batches_and_prioritizes_a_due_heartbeat);
   RUN_TEST(test_c5_heartbeat_retries_once_without_losing_packet_counts);
   RUN_TEST(test_c5_shared_budget_preserves_high_accuracy_and_finishes_each_presence_bin);

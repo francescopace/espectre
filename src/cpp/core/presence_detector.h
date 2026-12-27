@@ -33,16 +33,18 @@ class PresenceDetector {
   void reset();
 
   /**
-   * Select the C5 VHT20 entry and rate estimators for a 5 GHz link.
-   * Defaults to false. A profile change clears all history. A reset keeps
-   * this selection, and channels 1 through 14 always use the 2.4 GHz path.
+   * Select Balance entry and recovery for C5 HT20 on channels 1 through 14.
+   * This replaces any VHT20 selection. Pass false for the default policy.
+   * A profile change clears history, and a reset keeps the selected profile.
    */
-  void set_c5_vht20(bool active) {
-    if (clock_.c5_vht20 != active) {
-      clock_.c5_vht20 = active;
-      reset();
-    }
-  }
+  void set_c5_ht20(bool active) { set_c5_profile_(active, false); }
+
+  /**
+   * Select the C5 VHT20 entry and rate estimators for a 5 GHz link.
+   * This replaces any HT20 selection. Pass false for the default policy.
+   * A profile change clears history, and a reset keeps the selected profile.
+   */
+  void set_c5_vht20(bool active) { set_c5_profile_(false, active); }
 
   /**
    * Submit a selected packet and the amplitudes obtained from the same motion
@@ -98,6 +100,13 @@ class PresenceDetector {
   float rate(unsigned index) const { return index < 2 ? rates_[index] : 0.0f; }
 
  private:
+  void set_c5_profile_(bool ht20, bool vht20) {
+    if (clock_.c5_ht20 == ht20 && clock_.c5_vht20 == vht20) return;
+    clock_.c5_ht20 = ht20;
+    clock_.c5_vht20 = vht20;
+    reset();
+  }
+
   struct Vote {
     bool moving = false;
     bool ready = false;

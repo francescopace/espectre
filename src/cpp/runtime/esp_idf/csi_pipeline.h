@@ -126,12 +126,7 @@ class CsiPipeline {
   // Optional estimator owned by the runtime. Never touched by the Wi-Fi callback.
   void set_presence_detector(PresenceDetector *detector) {
     presence_ = detector;
-#if CONFIG_IDF_TARGET_ESP32C5
-    if (presence_) {
-      presence_->set_c5_vht20(capture_profile() == CsiCaptureProfile::VHT20);
-      presence_->set_deferred(loop_budget_ != nullptr);
-    }
-#endif
+    configure_presence_();
   }
   void reset_presence() {
 #if CONFIG_IDF_TARGET_ESP32C5
@@ -374,6 +369,7 @@ class CsiPipeline {
                                                uint8_t previous_channel,
                                                uint8_t current_channel);
   void clear_detector_state_(bool preserve_presence = false);
+  void configure_presence_();
   void request_motion_state_callback_(MotionState previous_state, MotionState current_state);
   void dispatch_motion_state_();
   MotionState update_effective_motion_state_(MotionState detector_state);

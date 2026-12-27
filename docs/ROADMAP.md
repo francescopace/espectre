@@ -22,7 +22,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 ### Remaining work
 
 - [ ] Profile and subdivide [spatial preparation on the C5](FEATURES.md#clocked-occupancy-comparison). Check the 8 ms runtime and 10 ms active-cycle targets under sustained Direct and MQTT traffic on HT20 and VHT20. Measure preemption, publication jitter, and missed bins while preserving High Accuracy.
-- [ ] Validate B/BOTH with Clocked on independent C5 links. Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
+- [ ] Validate B/BOTH with Clocked on independent C5 links with motion enabled, including [HT20 Balance](FEATURES.md#ht20-balance-on-c5). Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
 - [ ] Implement and validate [HT40 capture](#r1--csi-capture-options) on C5 (2.4 and 5 GHz) and C6 (2.4 GHz). Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.
 - [ ] Test 12-bit LLTF on C5 and space-time block coding (STBC) on C5 and C6. Record whether each improves stationary presence enough to justify adoption.
@@ -53,7 +53,8 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
 - [x] Preserve the [Python reference](../tools/README.md#clocked-c5-replay) for B/BOTH with Clocked. Check the original empty-room decisions in CI and both occupied validation nights in the [session replays](../tools/README.md#clocked-c5-replay).
 - [x] Run [one presence detector](ALGORITHMS.md#experimental-stationary-presence) on Native C5 with either motion profile at any supported CSI target rate, even without connected clients. Reuse packet selection, amplitudes, and motion evaluations. Verify [C++ and Python decision parity](FEATURES.md#clocked-occupancy-comparison).
-- [x] Optimize C5 VHT20 [entry confirmation and breathing rates](ALGORITHMS.md#experimental-stationary-presence) on the shared five-second clock. Preserve motion decisions and the HT20 and LLTF paths.
+- [x] Optimize C5 VHT20 [entry confirmation and breathing rates](ALGORITHMS.md#experimental-stationary-presence) on the shared five-second clock. Limit the VHT20 rules to 5 GHz and preserve motion decisions.
+- [x] Reuse the C5 spectral scan for [HT20 breathing estimates](FEATURES.md#ht20-balance-on-c5). Check coverage, continuity, and preservation of both candidate peaks against the previous detector.
 - [x] Share the [Native C5 loop budget](ALGORITHMS.md#clocked-occupancy-comparison) between motion, presence, and breathing. Preserve the High Accuracy model, compare the scheduled outputs against synchronous replay, and measure active cycles on both bands.
 - [x] Implement the experimental room occupancy estimate in [`presence`](API.md#events). Combine motion and stationary evidence every five seconds and report an unknown state when the evidence is insufficient.
 - [x] Reuse the [amplitude shares and adaptive contrasts](FEATURES.md#stationary-presence-without-an-empty-room-reference) for stationary evidence. Show separate motion and presence states on a shared timeline in [Motion & presence](https://espectre.dev/tools/monitor/).
@@ -190,7 +191,7 @@ v3.3.0 requires the HT20 baseline (R0), the scheduled capture trials (R1), and s
 ### R0 — HT20 baseline
 
 - [x] Analyze [existing paired HT20 recordings](FEATURES.md#narrowband-micro-motion-energy) and check whether changes within a session can mimic presence.
-- [x] Compare [HT20 Balance with Clocked](FEATURES.md#ht20-balance-on-c5) on existing C5 recordings. Keep the candidate offline pending independent validation with motion enabled.
+- [x] Adopt [HT20 Balance](FEATURES.md#ht20-balance-on-c5) for C5 HT20 presence at 2.4 GHz. Check the original CSI-only comparison and replay the C++ and Python policies with High Accuracy motion votes.
 - [ ] Define the corpus before collecting new sessions. Record empty → still presence → empty across rooms, chips, and link conditions, including a weak link. Use false and missed presence as the baseline for R4. This baseline is for evaluation only.
 
 ### R1–R3 — Capture and processing

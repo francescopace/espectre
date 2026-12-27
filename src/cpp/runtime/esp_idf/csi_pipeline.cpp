@@ -560,6 +560,20 @@ void CsiPipeline::capture_channel_change_callback_(void *context,
   }
 }
 
+void CsiPipeline::configure_presence_() {
+#if CONFIG_IDF_TARGET_ESP32C5
+  if (!presence_) return;
+  const auto profile = capture_profile();
+  if (profile == CsiCaptureProfile::HT20) {
+    presence_->set_c5_ht20(true);
+  } else {
+    // LLTF on the same channel must keep the default entry policy.
+    presence_->set_c5_vht20(profile == CsiCaptureProfile::VHT20);
+  }
+  presence_->set_deferred(loop_budget_ != nullptr);
+#endif
+}
+
 esp_err_t CsiPipeline::enable(csi_processed_callback_t packet_callback,
                               CsiCaptureProfile profile) {
   if (enabled_) {
@@ -571,9 +585,7 @@ esp_err_t CsiPipeline::enable(csi_processed_callback_t packet_callback,
 
   esp_err_t err = capture_service_.enable(profile);
   if (err == ESP_OK) {
-#if CONFIG_IDF_TARGET_ESP32C5
-    if (presence_) presence_->set_c5_vht20(capture_profile() == CsiCaptureProfile::VHT20);
-#endif
+    configure_presence_();
     enabled_ = true;
     last_heartbeat_ms_ = 0U;
     has_detector_input_ = false;

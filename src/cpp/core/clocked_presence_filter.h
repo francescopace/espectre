@@ -40,6 +40,8 @@ struct Tick {
   Decision on;
   // Amplitude evidence is independent of the motion and temporal votes.
   bool power_known;
+  bool diffuse;  // HT20 entry check on the three amplitude projections.
+  U8 spatial_cpm;  // Original primary bin before sub-bin interpolation.
   float score, rates[2];
   Evidence e;
   Features f;
@@ -66,7 +68,8 @@ struct Scratch {
   } line;
   struct Energy {
     float floor[4], power[4], best, strongest;
-    int winner;
+    U8 winner;
+    bool check_diffuse;
   } energy;
 };
 
@@ -89,6 +92,7 @@ struct Memory {
   float mean[12]{}, scatter = 0;
   bool on = false;
   U8 age = 12, n = 0, outside = 0, streak = 0, votes = 0, support = 0;
+  U8 recovery = 0;  // HT20 groups remaining after the last complete ON decision.
   EntryGate entry;
   bool checking_entry() const noexcept { return !on && entry.ticks < 11; }
   void prepare_entry(const Evidence &e, const Features &f, bool confirmed) noexcept;
@@ -101,7 +105,7 @@ struct State {
   float aux[110][7]{}, short_ring[60][13]{}, profile[12]{};
   float m2 = 0, noise = 0;
   Memory memory;
-  float rate_previous = 0, rate_older = 0;
+  float rate_previous = 0, rate_older = 0, displayed_primary = 0;
   U8 aux_pos = 0, short_pos = 0, used = 0, group_bins = 0, hits = 0;
   std::array<float, 3> projection{};
   WaveSource previous;
@@ -110,15 +114,16 @@ struct State {
   bool ingest(const Bin &bin) noexcept;
   void views(int n, Scratch &work) const noexcept;
   void prepare_spatial(Scratch &work, Tick &out) const noexcept;
-  bool scan_spatial(Scratch &work, Tick &out, bool vht20) noexcept;
+  bool scan_spatial(Scratch &work, Tick &out, bool refine) noexcept;
   float trace(const WaveSource &source, float *values) const noexcept;
   void prepare_line(Scratch &work) const noexcept;
   bool scan_line(Scratch &work, Tick &out) const noexcept;
-  void prepare_energy(Scratch &work) const noexcept;
-  bool scan_energy(Scratch &work, Features *features, bool vht20) noexcept;
-  void finish_rates(Tick &out, bool refine_primary) noexcept;
+  void prepare_energy(Scratch &work, bool check_entry) const noexcept;
+  bool scan_energy(Scratch &work, Tick *out, bool vht20, bool balance) noexcept;
+  float confirm_rate(float current) noexcept;
+  void finish_rates(Tick &out, bool vht20, bool balance) noexcept;
   void group_features(Scratch &work, Tick &out) const noexcept;
-  void decide(Tick &out, Band band, bool vht20) noexcept;
+  void decide(Tick &out, Band band, bool vht20, bool balance) noexcept;
 };
 
 // One instance per link. A band change starts a fresh ten-slot group. A
@@ -130,6 +135,7 @@ struct Clocked {
   U8 slot = 0;
   bool incomplete = false;
   bool c5_vht20 = false;
+  bool c5_ht20 = false;
   Stage stage = Stage::Idle;
   void reset(Band next) noexcept;
   // Start one bin. True marks a five-second decision. Finish pending work
