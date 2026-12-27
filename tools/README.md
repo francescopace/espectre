@@ -420,6 +420,17 @@ The [comparison tool](c5_lltf/compare_profiles.py) downloads the two indexes and
 - `on`, `off`, and `unknown` count five-second decisions without motion votes. `stable_on` and `stable_ticks` restrict the counts to full 55-second histories. `tuned_*` evaluates the alternative entry rule on VHT20 and paired HT40, including the HT40 phase change.
 - `reports` counts windows with a periodic signal. `two_rates` counts LLTF windows with two candidates. `reference` counts primary reports on the second link. `agree` and `conflict` require both links to report a primary rate and use a tolerance of 1.5 cycles/min. `unpooled_*` repeats selected spectral comparisons with individual tones. Blank cells mark experiments that do not apply. These overlapping windows provide no independent respiratory labels.
 
+### C5 STBC diagnostics
+
+Run the [offline audit](c5_lltf/stbc.py) on one or more distinct C5 Raw CSI V9 Parquet captures. Use the original local files since the public C5 payloads omit signaling. To inspect an association separately, pass a complete HT or VHT capabilities element in hexadecimal, including its ID and length. Repeat `--station-ie` for request elements and `--ap-ie` for response elements. The second example uses a synthetic VHT request.
+
+```bash
+python -m tools.c5_lltf.stbc path/to/capture-*.parquet
+python -m tools.c5_lltf.stbc --station-ie bf0c00010000fcff000000000000
+```
+
+The JSON groups AP unicast packets by band, channel, PHY, width, and LTF. It counts other sources separately. Missing or contradictory HT20/VHT20 evidence stays unknown, including double-length packets without a valid SIG. A forced LLTF can have one estimate even with STBC. Read the capture summary separately for transport losses. Advertised capabilities cannot establish [actual downlink STBC](../docs/FEATURES.md#stbc-on-c5-access-point-downlinks).
+
 ### Daytime C5 trials
 
 After installing the [replay requirements](#frozen-c5-replay), use the same public daytime recordings for the amplitude and phase studies.
