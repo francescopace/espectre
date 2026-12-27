@@ -204,12 +204,12 @@ Verify the received CSI format and measure processing, memory, and transport cos
 
 - [x] **HT40 at 5 GHz on C5.** [Compared VHT20, HT40, and both HT40 half-bands](FEATURES.md#c5-lltf-precision-and-channel-width). Keep VHT20 as the baseline pending independent validation.
 - [ ] **HT40 at 2.4 GHz on C5 and C6.** Compare with HT20 on each chip, including on weak links.
-- [ ] **12-bit LLTF on C5.** The [capture trial](../tools/README.md#c5-lltf-precision-trial) verified both bands. The [5 GHz comparison](FEATURES.md#c5-lltf-precision-and-channel-width) covered shared tones, occupancy, and periodic signals. Controlled small movements and 2.4 GHz sensitivity remain open.
-- [ ] **Space-time block coding (STBC) on C5 and C6.** With a compatible transmitter, verify which channel estimates the receiver exposes and whether combining them reduces missed presence.
+- [ ] **12-bit LLTF on C5.** The [capture trial](../tools/README.md#c5-lltf-precision-trial) verified both bands. Keep 8 bits as the [5 GHz baseline](FEATURES.md#c5-lltf-precision-and-channel-width). Test controlled small movements and 2.4 GHz sensitivity, and validate [entry confirmation](FEATURES.md#lltf-entry-and-outside-activity-on-c5) on independent visits and outside passages.
+- [ ] **Space-time block coding (STBC) on C5 and C6.** The [C5 downlink trials](FEATURES.md#stbc-on-c5-access-point-downlinks) yielded no confirmed STBC frames. Validate per-packet signaling against a known STBC transmission before testing whether combining two estimates reduces missed presence.
 
 **Optional research**
 
-- [ ] **HE20 on C5 and C6.** Test whether denser frequency sampling improves detection at 2.4 GHz on both chips and at 5 GHz on C5.
+- [ ] **HE20 on C5 and C6.** Defer further 5 GHz work after the [C5 comparison with HT40](FEATURES.md#he20-compared-with-ht40-on-c5). Revisit at 2.4 GHz on both chips if the expected presence gain justifies the larger CSI payload.
 - [ ] **Antenna diversity on C5 and C6 (low priority).** Use an external RF switch to alternate between two antennas. Keep separate signal histories and compare detection against each fixed antenna to check for fewer blind spots.
 
 #### R2 — CSI delivery

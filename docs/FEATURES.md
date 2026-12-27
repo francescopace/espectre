@@ -1107,6 +1107,37 @@ On the same 90 minutes of HT40 packets, the full and paired views each produced 
 
 **Empty controls.** In `session-13`, retain blocks 2 and 3 as uncertain because an animal was later found in the room. Paired HT40 in block 2 gave 109 ON and ten rate reports. The signal cannot establish the source of the rhythm. After the room was cleared, block 5 (HT40) and block 8 (VHT20) gave zero ON across 119 and 46 updates, respectively, including five unknown in each. Neither yielded a rate in 60 and 23 windows, respectively. These short controls cannot resolve rare false alarms. Repeat with balanced, independent occupied and empty intervals before changing the production profile.
 
+#### LLTF entry and outside activity on C5
+
+**Decision.** Prioritize confirmation of a new presence over removing tones or shortening the hold after detection. The evidence comes from two reported events in the same room. The rules were developed on these recordings, so they still need independent validation.
+
+**Tone selection.** In the five-minute window around a reported outside passage in 8-bit AP unicast block 5 of `session-11`, Clocked reported ON for 50/60 updates using all 52 tones, 40 with the even 26, 37 with the odd 26, and 42 with an adaptive 26. The adaptive view chose one tone per adjacent pair on each side of DC using the first 30 seconds. It favored stable, normalized half-second magnitudes and penalized weak or clipped signals. Across ten grid alignments the mean counts were 49.8, 47.0, 42.1, and 44.7, respectively. All four views retained 1,374/1,374 fully warmed occupied updates across the 8-bit receiver paths in `session-10`. Capping the hold at five seconds on all tones reduced the outside mean to 38.7 but also removed ten ON updates on the second link during a reported visit.
+
+**Entry timing.** A separate [entry replay](../tools/c5_lltf/profile_entry.py) used a sustained change in the channel profile and a second grid staggered by 2.5 seconds. We shifted the five-second grid in 100 ms steps. The revised rule detected the visit in 12-bit AP unicast block 2 at all 50 offsets, up from 46 with the previous confirmation rule. For those 46 paired detections, the first ON came 25–35 seconds earlier (median 30 seconds). All 60 updates during the outside passage were OFF at every offset with both the full and even 8-bit views. The offsets reuse the same packets. Event boundaries are approximate, and the two events used different precisions. This measures timing relative to the previous rule and cannot isolate a precision effect.
+
+#### HE20 compared with HT40 on C5
+
+**Decision.** Defer HE20. Its denser sampling cost 490 CSI bytes per packet versus 234 for HT40. The small increase in periodicity reports came with fewer occupied updates. Device CPU and peak RAM were unmeasured.
+
+**Local trial.** Three occupied 5 GHz AP unicast intervals on channel 40 at a target of 100 packets/s were matched to the nearest equal durations of HT40. The intervals were sequential. The deterministic CSI-only comparison used the same entry rule in both arms, without training or a random split. For HE20, we averaged the signed complex samples at absolute tone indices `4k − 1` through `4k + 2` for `k = 1…28` on each side of DC. This retains fractions and projects 224 of 242 active tones onto 56 values. HT40 used 56 rounded adjacent pairs. A common gain scales both projections before rounding. The detector normalizes the amplitude profile.
+
+| Projection | ON by interval | Total ON / 521 | Periodicity reports by interval | Total reports / 262 |
+| --- | --- | ---: | --- | ---: |
+| HE20 groups of four | 156/179, 141/179, 159/163 | 456 | 76/90, 47/90, 62/82 | 185 |
+| HT40 pairs | 163/179, 172/179, 156/163 | 491 | 62/90, 41/90, 78/82 | 181 |
+
+Using all 242 HE20 tones with phase differences adjusted for their frequency spacing yielded 189/262 reports. The last interval favored HT40 for periodicity. There was no respiratory reference or independent test room. These local HE20 captures are outside the public replay. Performance at 2.4 GHz and on C6 remains open.
+
+#### STBC on C5 access point downlinks
+
+**Decision.** Require a known space-time block coding (STBC) transmitter and validate the per-packet flags before testing two-estimate combining. Association showed that the AP advertised transmit STBC for HT at 2.4 GHz and HT/VHT at 5 GHz. The C5 advertised single-stream receive STBC and HT receive MCS 0–7 on both bands. The AP still chooses how to transmit each frame.
+
+**Local trial.** Eight associated-only trials used ESP-IDF 6.1.1 and Native ICMP Echo requests with an empty payload at a target of 100 packets/s to the gateway. Promiscuous mode stayed disabled. On each band we configured CSI before registering the callback, reversed those two calls, and repeated the first order with promiscuous mode explicitly kept off after association. These three variants used DSCP 46. The fourth repeated the last variant with DSCP 0. CSI was enabled last. The trials isolated selected settings from earlier firmware.
+
+**Results.** Per-packet signaling classified all 4,809 HT-LTF replies on channel 3 and all 4,704 VHT-LTF replies on channel 40 as STBC off. There were zero confirmed and zero unknown across the eight trials. Each selected AP unicast reply carried one 114-byte estimate. The first 5 GHz variant dropped 87 packets, excluded from these counts. MCS 3 accounted for 9,370 replies, MCS 2 for 120, and MCS 0 for 23. No reply used MCS 5 or 7. A double-length callback counter runs before source filtering and cannot establish the AP's STBC choice. Peer traffic, ACKs, and a separate DNS control are excluded.
+
+These diagnostics are outside the public replay. Without a positive control we cannot establish decoder sensitivity, assess combining or relative phase, or generalize to other access points or C6.
+
 ### Delay/Doppler or CIR dynamics
 
 **Status:** Deferred
