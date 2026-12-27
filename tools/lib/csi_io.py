@@ -30,6 +30,15 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 import numpy as np
 
 from .bootstrap import setup_paths
+from .csi_v9 import (
+    CSI_V9_HEADER_SIZE,
+    CSI_V9_METADATA_STRUCT,
+    RAW_CSI_RECORD_VERSION_V9,
+    V9Metadata,
+    V9ParquetWriter as V9ParquetWriter,
+    decode_v9,
+    iter_v9_rows,
+)
 from . import dataset_metadata
 from . import parquet_cache
 from .atomic_io import atomic_save_parquet
@@ -69,14 +78,22 @@ try:
         HT20_CENTERED_ONLY_NULL_BINS,
         HT20_CLASSIC_ONLY_NULL_BINS,
         HT20_CSI_LEN,
+        HT20_LLTF_DETECTOR_BIN_SOURCES,
         HT20_NUM_SUBCARRIERS,
+        LAYOUT_BINS_CENTERED,
+        LAYOUT_BINS_CLASSIC,
+        normalize_ht20_csi_payload,
     )
 except ImportError:
     from src.device_utils import (
         HT20_CENTERED_ONLY_NULL_BINS,
         HT20_CLASSIC_ONLY_NULL_BINS,
         HT20_CSI_LEN,
+        HT20_LLTF_DETECTOR_BIN_SOURCES,
         HT20_NUM_SUBCARRIERS,
+        LAYOUT_BINS_CENTERED,
+        LAYOUT_BINS_CLASSIC,
+        normalize_ht20_csi_payload,
     )
 
 try:
@@ -115,6 +132,19 @@ RAW_CSI_PROTOCOL_VERSION = 1
 RAW_CSI_RESPONSE_MAGIC = 0x52505345
 USB_CSI_MEDIA_TYPE = "application/vnd.espectre.csi-usb"
 RAW_CSI_HTTP_FRAME_STRUCT = struct.Struct("<IBBH16sQHHQQQ")
+
+
+def supports_v9(csi: object) -> bool:
+    """V9 is opt-in. The advertised default must remain V8."""
+    if not isinstance(csi, dict):
+        return False
+    versions = csi.get("record_versions")
+    return (
+        csi.get("record_version") == RAW_CSI_RECORD_VERSION_V8
+        and isinstance(versions, list)
+        and all(type(version) is int for version in versions)
+        and {RAW_CSI_RECORD_VERSION_V8, RAW_CSI_RECORD_VERSION_V9}.issubset(versions)
+    )
 
 
 def _valid_noise_floor(value: Optional[int]) -> Optional[int]:
@@ -307,6 +337,18 @@ class CSIPacket:
     _iq_complex: Optional[np.ndarray] = None
     _amplitudes: Optional[np.ndarray] = None
     _phases: Optional[np.ndarray] = None
+    v9: V9Metadata | None = None
+    raw_flags: int = 0
+    raw_record: bytes | None = None
+    raw_prefix: bytes | None = None
+    host_monotonic_ns: int | None = None
+
+    @property
+    def raw_payload(self) -> bytes:
+        """Return the entire driver buffer, including padding and all estimates."""
+        if self.v9 is None or self.raw_record is None:
+            raise ValueError("Driver bytes are only available for V9")
+        return self.raw_record[CSI_V9_HEADER_SIZE:]
 
     def _ensure_derived_arrays(self) -> None:
         if self._iq_complex is not None and self._amplitudes is not None and self._phases is not None:
@@ -341,7 +383,7 @@ def parse_csi_record(
     derive_complex: bool = True,
     timestamp: Optional[float] = None,
 ) -> Tuple[Optional[CSIPacket], int]:
-    """Parse one V8 CSI record without coupling it to a transport."""
+    """Parse one V8 or V9 record without coupling it to a transport."""
     if offset < 0 or len(data) - offset < CSI_HEADER_STRUCT.size:
         return None, offset
 
@@ -369,19 +411,35 @@ def parse_csi_record(
         channel_width_code,
     ) = CSI_HEADER_STRUCT.unpack_from(data, offset)
 
-    if magic != RAW_CSI_RECORD_MAGIC or version != RAW_CSI_RECORD_VERSION:
+    if magic != RAW_CSI_RECORD_MAGIC or version not in (RAW_CSI_RECORD_VERSION_V8, RAW_CSI_RECORD_VERSION_V9):
         return None, offset
     if header_len < CSI_HEADER_STRUCT.size:
-        return None, offset
-    if csi_len_bytes == 0 or csi_len_bytes != num_sc * 2:
         return None, offset
     record_len = header_len + csi_len_bytes
     if len(data) - offset < record_len:
         return None, offset
 
-    iq_raw = np.frombuffer(
-        data, dtype=np.int8, count=csi_len_bytes, offset=offset + header_len
-    ).copy()
+    metadata = raw_record = None
+    if version == RAW_CSI_RECORD_VERSION_V9:
+        if header_len != CSI_V9_HEADER_SIZE:
+            return None, offset
+        metadata = V9Metadata(*CSI_V9_METADATA_STRUCT.unpack_from(data, offset + CSI_HEADER_STRUCT.size))
+        if not metadata.valid(num_sc, csi_len_bytes, channel):
+            return None, offset
+        # The lab's two extra grids are raw-only, with different training fields.
+        if metadata.layout in (6, 7):
+            expected = ("ht", "ht-ltf", "40") if metadata.layout == 6 else ("he-su", "he-ltf", "20")
+            if (PHY_MODE_CODES.get(phy_mode_code), LTF_TYPE_CODES.get(ltf_type_code),
+                    CHANNEL_WIDTH_CODES.get(channel_width_code)) != expected:
+                return None, offset
+        raw_record = bytes(data[offset:offset + record_len])
+        iq_raw = metadata.components(raw_record[header_len:], 0)
+    else:
+        if csi_len_bytes == 0 or csi_len_bytes != num_sc * 2:
+            return None, offset
+        iq_raw = np.frombuffer(
+            data, dtype=np.int8, count=csi_len_bytes, offset=offset + header_len
+        ).copy()
     iq_complex: Optional[np.ndarray] = None
     amplitudes: Optional[np.ndarray] = None
     phases: Optional[np.ndarray] = None
@@ -398,6 +456,9 @@ def parse_csi_record(
         num_subcarriers=num_sc,
         iq_raw=iq_raw,
         record_version=version,
+        raw_record=raw_record,
+        raw_flags=flags,
+        v9=metadata,
         chip=CHIP_CODES.get(chip_code, "unknown"),
         device_id=device_id or None,
         device_ticks_us=device_ticks_us or None,
@@ -422,6 +483,49 @@ def parse_csi_record(
         _phases=phases,
     )
     return packet, offset + record_len
+
+
+def normalize_v9(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
+    """Build an isolated V8-style view without quantizing or inventing 12-bit tones."""
+    meta = packet.v9
+    if meta is None or meta.precision != 8 or packet.channel_width != "20" or meta.layout in (6, 7):
+        raise ValueError("Only 8-bit 20 MHz V9 estimates have a normalized detector grid")
+    raw = decode_v9(packet, estimate)
+    if not estimate and packet.raw_flags & RAW_CSI_FLAG_FIRST_WORD_INVALID:
+        if meta.layout not in (1, 2):
+            raise ValueError("Invalid first word on a compact V9 estimate")
+        raw[:4] = 0
+    layout = LAYOUT_BINS_CLASSIC if meta.layout == 2 else LAYOUT_BINS_CENTERED
+    normalized, _, _ = normalize_ht20_csi_payload(raw.tobytes(), bin_layout=layout)
+    if normalized is None:
+        raise ValueError("Cannot normalize this V9 layout")
+    centered = np.frombuffer(normalized, dtype=np.int8).copy()
+    if packet.ltf_type == "lltf":
+        for missing, _ in HT20_LLTF_DETECTOR_BIN_SOURCES:
+            centered[2 * missing:2 * missing + 2] = 0
+    return centered
+
+
+def iter_v9_packets(path: Path | str):
+    """Read V9 Parquet packets in capture order without applying sensing filters."""
+    for row in iter_v9_rows(path):
+        if not row["record_header"] or not row["payload"] or row["timestamp"] is None:
+            raise ValueError("Incomplete V9 row")
+        record = row["record_header"] + row["payload"]
+        packet, end = parse_csi_record(record, derive_complex=False, timestamp=row["timestamp"])
+        if packet is None or packet.v9 is None or end != len(record):
+            raise ValueError("Invalid V9 record in Parquet")
+        packet.raw_prefix = row["frame_prefix"]
+        packet.host_monotonic_ns = row["host_monotonic_ns"]
+        packet.transport = row["transport"]
+        packet.firmware_version = row["firmware"]
+        packet.frontend = row["frontend"]
+        packet.raw_stream_sequence = row["raw_stream_sequence"]
+        packet.raw_drop_total = row["raw_drop_total"]
+        packet.raw_send_backpressure_total = row["raw_send_backpressure_total"]
+        if packet.raw_prefix:
+            packet.raw_protocol_version = RAW_CSI_PROTOCOL_VERSION
+        yield packet
 
 
 @dataclass(frozen=True)
@@ -687,7 +791,7 @@ class CSIReceiver:
 
 
 class DirectRawCSIReceiver(CSIReceiver):
-    """Receive V8 records over HTTP or native USB in one Direct session."""
+    """Receive V8 by default or explicitly request V9 over HTTP or native USB."""
 
     def __init__(
         self,
@@ -701,7 +805,11 @@ class DirectRawCSIReceiver(CSIReceiver):
         raw_connection_factory: Optional[Callable[..., Any]] = None,
         usb_port: Optional[str] = None,
         expected_device_id: Optional[str] = None,
+        record_version: int = RAW_CSI_RECORD_VERSION,
     ) -> None:
+        if type(record_version) is not int or record_version not in (RAW_CSI_RECORD_VERSION_V8, RAW_CSI_RECORD_VERSION_V9):
+            raise ValueError(f"Unsupported CSI record version {record_version}")
+        self.record_version = record_version
         raw_target = str(target_host).strip()
         if not raw_target:
             raise ValueError("Direct target cannot be empty")
@@ -809,6 +917,8 @@ class DirectRawCSIReceiver(CSIReceiver):
             or raw_capability.get("frame_prefix_bytes") != RAW_CSI_HTTP_FRAME_STRUCT.size
         ):
             raise RuntimeError("target does not advertise compatible Direct raw CSI")
+        if self.record_version == RAW_CSI_RECORD_VERSION_V9 and not supports_v9(raw_capability):
+            raise RuntimeError("target does not advertise V9 driver records")
         info = control.request("get", "device")
         if self._expected_device_id is not None:
             verify_direct_device_id(info, self._expected_device_id)
@@ -836,14 +946,17 @@ class DirectRawCSIReceiver(CSIReceiver):
                 self.target_port,
                 timeout=self.timeout,
             )
+            headers = {
+                "Accept": USB_CSI_MEDIA_TYPE if self._usb_input else "application/octet-stream",
+                "Cache-Control": "no-store",
+                "Origin": self.origin,
+            }
+            if self.record_version == RAW_CSI_RECORD_VERSION_V9:
+                headers["X-ESPectre-CSI-Version"] = str(self.record_version)
             self._raw_connection.request(
                 "GET",
                 RAW_CSI_PATH,
-                headers={
-                    "Accept": USB_CSI_MEDIA_TYPE if self._usb_input else "application/octet-stream",
-                    "Cache-Control": "no-store",
-                    "Origin": self.origin,
-                },
+                headers=headers,
             )
             self._raw_response = self._raw_connection.getresponse()
         except Exception:
@@ -865,7 +978,7 @@ class DirectRawCSIReceiver(CSIReceiver):
                 raise RuntimeError("Missing USB CSI session identifier")
             self._session_id = session_id
             self._usb_prefix = struct.pack("<IBBH", RAW_CSI_RESPONSE_MAGIC, RAW_CSI_PROTOCOL_VERSION,
-                                           RAW_CSI_RECORD_VERSION_V8, RAW_CSI_HTTP_FRAME_STRUCT.size) + session_id
+                                           self.record_version, RAW_CSI_HTTP_FRAME_STRUCT.size) + session_id
             self._usb_deadline = time.monotonic() + self.timeout
         self._widen_raw_receive_window()
         self._raw_idle_check_at = time.monotonic() + self.timeout
@@ -968,9 +1081,16 @@ class DirectRawCSIReceiver(CSIReceiver):
             if self.packet_count % interval == 0:
                 callback(self.buffer)
 
+    def feed_raw(self, data: bytes) -> None:
+        """Parse a chunk from the current framed CSI session, retaining partial frames."""
+        self._raw_buffer.extend(data)
+        self._consume_raw_frames()
+
     def _consume_raw_frames(self) -> None:
         while len(self._raw_buffer) >= RAW_CSI_HTTP_FRAME_STRUCT.size:
             if self._usb_prefix and not self._raw_buffer.startswith(self._usb_prefix):
+                if self._raw_buffer[:5] == self._usb_prefix[:5] and self._raw_buffer[8:24] == self._session_id:
+                    raise RuntimeError("Direct USB returned an incompatible CSI frame for this session")
                 # Discard stale serial bytes and preserve a session prefix split across reads.
                 index = self._raw_buffer.find(self._usb_prefix)
                 if index < 0:
@@ -997,13 +1117,13 @@ class DirectRawCSIReceiver(CSIReceiver):
             if (
                 magic != RAW_CSI_RESPONSE_MAGIC
                 or version != RAW_CSI_PROTOCOL_VERSION
-                or record_version != RAW_CSI_RECORD_VERSION_V8
+                or record_version != self.record_version
                 or header_len != RAW_CSI_HTTP_FRAME_STRUCT.size
                 or session_id != self._session_id
                 or stream_sequence <= self._stream_sequence
                 or flags != 0
                 or record_len == 0
-                or record_len > CSI_HEADER_STRUCT.size + 512
+                or record_len > (CSI_V9_HEADER_SIZE if record_version == RAW_CSI_RECORD_VERSION_V9 else CSI_HEADER_STRUCT.size) + 512
                 or int(fresh_total) != self._fresh_record_total + 1
                 or int(raw_drop_total) < self.raw_drop_total
                 or int(backpressure_total) < self.raw_send_backpressure_total
@@ -1027,13 +1147,16 @@ class DirectRawCSIReceiver(CSIReceiver):
             if (
                 packet is None
                 or next_offset != len(frame)
-                or packet.record_version != RAW_CSI_RECORD_VERSION_V8
+                or packet.record_version != self.record_version
                 or packet.seq_num != min(int(stream_sequence), 0xFFFFFFFF)
                 or packet.request_accepted_total != min(int(stream_sequence), 0xFFFFFFFF)
                 or packet.fresh_record_total != min(int(fresh_total), 0xFFFFFFFF)
                 or packet.transport_backpressure_total != int(backpressure_total)
             ):
-                raise RuntimeError("Direct raw endpoint sent an invalid V8 record")
+                raise RuntimeError(f"Direct raw endpoint sent an invalid V{self.record_version} record")
+            if packet.v9 is not None:
+                packet.raw_prefix = frame[:header_len]
+                packet.host_monotonic_ns = time.monotonic_ns()
             if self._usb_input:
                 self._usb_deadline = time.monotonic() + self.timeout
             self._dispatch_direct_packet(packet)
@@ -1181,8 +1304,7 @@ class DirectRawCSIReceiver(CSIReceiver):
                     raise self._raw_session_ended_error(raw, stream_open=False) from error
                 raise error
             self._raw_idle_check_at = time.monotonic() + self.timeout
-            self._raw_buffer.extend(chunk)
-            self._consume_raw_frames()
+            self.feed_raw(chunk)
             # Let the reader thread drain the socket while this thread holds
             # the interpreter between chunks.
             time.sleep(0)
@@ -1538,6 +1660,8 @@ class CSICollector:
         return saved_files
 
     def _save_sample(self, packets: List[CSIPacket], device_id: int, info: Dict[str, Any]) -> Path:
+        if any(getattr(packet, "record_version", None) == RAW_CSI_RECORD_VERSION_V9 for packet in packets):
+            raise ValueError("Original V9 records require V9ParquetWriter")
         if packets[0].chip and packets[0].chip != "unknown":
             self.chip = packets[0].chip.lower()
 

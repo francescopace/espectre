@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Commercial licensing available under separate agreement; see LICENSING.md.
 """Build a USB-only C5 capture image without replacing Native artifacts."""
 
 import os

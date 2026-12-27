@@ -7,6 +7,7 @@
 #include "test_harness.h"
 #include "espectre_core_sdk.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -107,6 +108,95 @@ void test_stream_matches_python_decisions_and_rejects_common_gain() {
   }
   check_stream(3, true, true, "?????00111111111");
   check_stream(48, true, true, "??11111111111111");
+}
+
+// Same deterministic half-second profiles as _clocked_group in the Python suite.
+enum class Input { Breathing, Quiet, Alternating, Gap };
+
+struct Link {
+  clocked_detail::Clocked clock{};
+  clocked_detail::Scratch work{};
+
+  clocked_detail::Tick group(unsigned index, Input kind = Input::Breathing, float rate = 17.5f,
+                             bool moving = false) {
+    clocked_detail::Tick tick{};
+    for (unsigned i = 0; i < 10; ++i) {
+      float x[clocked_detail::WIDTH]{}, noise[clocked_detail::WIDTH]{};
+      const float sign = i % 2 ? 1.f : -1.f;
+      std::fill_n(x, 12, 1.f / 12);
+      x[15] = .8f;
+      noise[0] = noise[12] = noise[16] = sign * .001f;
+      noise[4] = -noise[0];
+      if (kind == Input::Breathing) {
+        const double t = (index * 10 + i) * PHASE;
+        const float low = .024 * std::sin(16.5 * t), high = .020 * std::sin(26 * t);
+        x[0] += low;
+        x[4] -= low;
+        x[11] += high;
+        x[6] -= high;
+        x[12] = x[16] = .1 * std::sin(rate * t);
+      } else if (kind == Input::Alternating) {
+        x[12] = x[16] = sign * .1f;
+      }
+      const bool valid = kind != Input::Gap || i != 5;
+      TEST_ASSERT_EQUAL(i == 9, clock.push({x, noise, valid}, moving, work, tick));
+    }
+    // Match the packet wrapper with motion ready. An OFF decision also
+    // requires a usable noise estimate from a complete signal window.
+    if (tick.on == clocked_detail::Decision::Empty && !tick.power_known)
+      tick.on = clocked_detail::Decision::Unknown;
+    return tick;
+  }
+};
+
+void test_c5_vht20_entry_requires_profile_band_and_current_support() {
+  using namespace clocked_detail;
+  Link link;
+  link.clock.reset(Band::GHz5);
+  link.group(0);
+  TEST_ASSERT_EQUAL(Decision::Unknown, link.group(1).on);
+  TEST_ASSERT_EQUAL(Decision::Occupied, link.group(2).on);
+  link.clock.c5_vht20 = true;
+  link.clock.reset(Band::GHz2);
+  link.group(0);
+  TEST_ASSERT_EQUAL(Decision::Unknown, link.group(1).on);
+  link.clock.reset(Band::GHz5);
+  TEST_ASSERT_EQUAL(Decision::Unknown, link.group(0).on);
+  TEST_ASSERT_EQUAL(Decision::Occupied, link.group(1).on);
+  for (const int gaps : {0, 1, 10, 11}) {
+    link.clock.reset(Band::GHz5);
+    for (unsigned i = 0; i < 11; ++i)
+      TEST_ASSERT_EQUAL(i < 5 ? Decision::Unknown : Decision::Empty, link.group(i, Input::Quiet).on);
+    for (int i = 0; i < gaps; ++i)
+      TEST_ASSERT_EQUAL(Decision::Unknown, link.group(i, Input::Gap).on);
+    for (unsigned i = 0; i < 3; ++i)
+      TEST_ASSERT_EQUAL(gaps == 11 && i > 0, link.group(i, Input::Alternating).on == Decision::Occupied);
+    TEST_ASSERT_EQUAL(Decision::Occupied, link.group(3, Input::Quiet, 0, true).on);
+    TEST_ASSERT_EQUAL(Decision::Occupied, link.group(4, Input::Gap, 0, true).on);
+    TEST_ASSERT_EQUAL(Decision::Unknown, link.group(5, Input::Quiet).on);
+  }
+}
+
+void test_c5_vht20_rates_confirm_recheck_secondary_and_reset() {
+  using namespace clocked_detail;
+  Link link;
+  link.clock.c5_vht20 = true;
+  link.clock.reset(Band::GHz5);
+  for (const float rate : {17.5f, 26.f, 0.f}) {
+    for (unsigned i = 0; i < 6; ++i) {
+      const auto tick = link.group(i, Input::Breathing, rate, rate == 0);
+      TEST_ASSERT_EQUAL_FLOAT(0, tick.rates[0]);
+      TEST_ASSERT_EQUAL_FLOAT(0, tick.rates[1]);
+    }
+    const auto tick = link.group(6, Input::Breathing, rate, rate == 0);
+    TEST_ASSERT_EQUAL(Decision::Occupied, tick.on);
+    TEST_ASSERT_FLOAT_WITHIN(.15f, rate == 0 ? 16.5f : rate, tick.rates[0]);
+    TEST_ASSERT_EQUAL_FLOAT(rate == 26 ? 0 : 26, tick.rates[1]);
+    const auto gap = link.group(7, Input::Gap);
+    TEST_ASSERT_EQUAL(Decision::Unknown, gap.on);
+    TEST_ASSERT_EQUAL_FLOAT(0, gap.rates[0]);
+    TEST_ASSERT_EQUAL_FLOAT(0, gap.rates[1]);
+  }
 }
 
 void test_release_clock_missing_intervals_and_link_boundaries() {
@@ -288,6 +378,8 @@ void test_alignment_across_primary_and_projected_wave_sources() {
 int process() {
   UNITY_BEGIN();
   RUN_TEST(test_stream_matches_python_decisions_and_rejects_common_gain);
+  RUN_TEST(test_c5_vht20_entry_requires_profile_band_and_current_support);
+  RUN_TEST(test_c5_vht20_rates_confirm_recheck_secondary_and_reset);
   RUN_TEST(test_release_clock_missing_intervals_and_link_boundaries);
   RUN_TEST(test_negative_requires_motion_and_a_complete_window_after_invalid_input);
   RUN_TEST(test_zero_noise_cannot_establish_absence_or_suppress_motion);

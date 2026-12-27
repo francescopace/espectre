@@ -44,9 +44,9 @@ enum class RawCsiStopReason : uint8_t {
 };
 
 /**
- * Callback-scoped view of one normalized raw CSI packet.
+ * Callback-scoped views of one accepted CSI packet.
  *
- * The struct and the bytes addressed by `csi` are valid only for the duration
+ * The struct and the bytes addressed by both pointers are valid only for the duration
  * of the capture callback. Copy them before returning if another task needs the
  * sample. The built-in capture pipeline supplies HT20_CSI_LEN bytes (64 complex
  * subcarriers) after LLTF, HT, or VHT normalization. This normalized capture
@@ -77,6 +77,12 @@ struct RawCsiPacketView {
   RawCsiLtfType ltf_type{RawCsiLtfType::UNKNOWN};
   /** Always 20 MHz from the built-in pipeline. */
   RawCsiChannelWidth channel_width{RawCsiChannelWidth::UNKNOWN};
+  /** Original driver bytes before rotation, padding, masking, or estimate selection. */
+  const int8_t *driver_csi{nullptr};
+  /** Length of `driver_csi` in bytes, or zero when unavailable. */
+  uint16_t driver_len{0U};
+  /** V9 metadata for `driver_csi` when available. */
+  RawCsiMetadataV9 driver_metadata{};
 };
 
 /**
@@ -89,7 +95,7 @@ struct RawCsiPacketView {
  * drop or backpressure accounting.
  *
  * `context` is the opaque caller-owned value supplied to
- * `start_raw_collection()`. `packet` is a normalized CSI view valid only
+ * `start_raw_collection()`. `packet` contains CSI views valid only
  * during the call. Return true when the consumer accepted the packet, or false
  * when it dropped it; the runtime does not stop collection on false.
  */
@@ -107,7 +113,7 @@ using raw_csi_packet_callback_t = bool (*)(void *context, const RawCsiPacketView
 constexpr char ESPECTRE_RAW_CSI_ENDPOINT[] = "/espectre/v1/csi";
 /** Version of the stream framing in `RawCsiHttpFramePrefix::version`. */
 constexpr uint8_t ESPECTRE_RAW_CSI_PROTOCOL_VERSION = 1U;
-/** Version of the record that follows each prefix. */
+/** Default version of the record that follows each prefix. */
 constexpr uint8_t ESPECTRE_RAW_CSI_RECORD_VERSION = RAW_CSI_RECORD_VERSION_V8;
 /** Size of a session identifier. */
 constexpr size_t ESPECTRE_RAW_CSI_SESSION_ID_BYTES = 16U;
@@ -121,7 +127,7 @@ constexpr uint32_t ESPECTRE_RAW_CSI_RESPONSE_MAGIC = 0x52505345U; // "ESPR"
 /**
  * Little-endian prefix before every record on the binary stream.
  *
- * A frame is this 60-byte prefix, a `RawCsiRecordHeaderV8`, and the CSI
+ * A frame is this 60-byte prefix, a V8 or V9 record header, and the CSI
  * payload. The counters let a client detect loss without a side channel.
  */
 #pragma pack(push, 1)
@@ -130,7 +136,7 @@ struct RawCsiHttpFramePrefix {
   uint32_t magic;
   /** `ESPECTRE_RAW_CSI_PROTOCOL_VERSION`. */
   uint8_t version;
-  /** `ESPECTRE_RAW_CSI_RECORD_VERSION`. */
+  /** Record version, 8 by default or 9 for driver payloads. */
   uint8_t record_version;
   /** Size of this prefix in bytes. */
   uint16_t header_len;

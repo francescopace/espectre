@@ -1328,6 +1328,9 @@ struct RawCaptureProbe {
     bool missing_lltf_bins_zero{false};
     uint8_t record_flags{0U};
     std::array<int8_t, HT20_CSI_LEN> payload{};
+    RawCsiMetadataV9 metadata{};
+    uint16_t driver_length{0U};
+    std::array<int8_t, HT20_CSI_LEN_DOUBLE> driver_bytes{};
 };
 
 bool raw_capture_probe_(void *context, const RawCsiPacketView &packet) {
@@ -1339,6 +1342,11 @@ bool raw_capture_probe_(void *context, const RawCsiPacketView &packet) {
     probe->phy_mode = packet.phy_mode;
     probe->ltf_type = packet.ltf_type;
     probe->record_flags = packet.record_flags;
+    probe->metadata = packet.driver_metadata;
+    if (packet.driver_csi != nullptr && packet.driver_len <= probe->driver_bytes.size()) {
+        probe->driver_length = packet.driver_len;
+        std::copy_n(packet.driver_csi, packet.driver_len, probe->driver_bytes.begin());
+    }
     std::copy_n(packet.csi, HT20_CSI_LEN, probe->payload.begin());
     probe->missing_lltf_bins_zero = packet.csi_len == HT20_CSI_LEN;
     for (uint8_t bin : HT20_LLTF_MISSING_BINS) {
@@ -1413,6 +1421,11 @@ void test_csi_pipeline_raw_branch_runs_before_sampler_and_resets_cleanly(void) {
     TEST_ASSERT_TRUE(probe.phy_mode == RawCsiPhyMode::LEGACY);
     TEST_ASSERT_TRUE(probe.ltf_type == RawCsiLtfType::LLTF);
     TEST_ASSERT_TRUE(probe.missing_lltf_bins_zero);
+    TEST_ASSERT_EQUAL(1U, probe.metadata.layout);
+    TEST_ASSERT_EQUAL(0U, probe.metadata.stbc);
+    TEST_ASSERT_EQUAL(255U, probe.metadata.stbc_raw);
+    TEST_ASSERT_EQUAL(csi_buf.size(), probe.driver_length);
+    TEST_ASSERT_TRUE(std::equal(csi_buf.begin(), csi_buf.end(), probe.driver_bytes.begin()));
     TEST_ASSERT_EQUAL(0U, detector.get_total_packets());
     TEST_ASSERT_EQUAL(0U, manager.detector_admitted_packets_total());
 
@@ -1427,6 +1440,63 @@ void test_csi_pipeline_raw_branch_runs_before_sampler_and_resets_cleanly(void) {
     TEST_ASSERT_EQUAL(1U, detector_probe.packets);
     TEST_ASSERT_TRUE(detector_probe.nearest_edge_tones_copied);
     TEST_ASSERT_EQUAL(1U, detector.get_total_packets());
+}
+
+void test_csi_pipeline_raw_driver_payload_keeps_both_estimates_and_compact_layouts(void) {
+    LightweightDetector detector(50, 1.0f);
+    CsiPipeline manager;
+    manager.init(&detector, &g_wifi_mock);
+    RawCaptureProbe probe;
+    TEST_ASSERT_TRUE(manager.start_raw_capture(&raw_capture_probe_, &probe));
+    TEST_ASSERT_EQUAL(ESP_OK, manager.enable(nullptr, CsiCaptureProfile::HT20));
+    uint32_t timestamp = 100000U;
+    std::array<int8_t, HT20_CSI_LEN_DOUBLE> source{};
+    wifi_csi_info_t info{};
+    fill_valid_csi_info_(&info, source.data());
+    info.rx_ctrl.mcs = 5U;
+    info.rx_ctrl.rate = 11U;
+    for (const uint16_t bytes : {HT20_CSI_LEN, HT20_CSI_LEN_SHORT}) {
+        source.fill(17);
+        std::fill_n(source.begin() + bytes, bytes, int8_t{-45});
+        for (const uint8_t count : {1U, 2U}) {
+            info.len = bytes * count;
+            info.rx_ctrl.stbc = count - 1U;
+            info.rx_ctrl.timestamp = timestamp;
+            timestamp += 10000U;
+            const auto original = source;
+            g_wifi_mock.trigger_callback(&info);
+            TEST_ASSERT_EQUAL(info.len, probe.driver_length);
+            TEST_ASSERT_TRUE(std::equal(original.begin(), original.begin() + info.len, probe.driver_bytes.begin()));
+            TEST_ASSERT_EQUAL(128U, probe.last_length);
+            TEST_ASSERT_EQUAL(17, probe.payload[32]);
+            TEST_ASSERT_EQUAL(bytes == HT20_CSI_LEN ? 1U : 3U, probe.metadata.layout);
+            TEST_ASSERT_EQUAL(2U, probe.metadata.band);
+            TEST_ASSERT_EQUAL(8U, probe.metadata.precision);
+            TEST_ASSERT_EQUAL(1U, probe.metadata.packing);
+            TEST_ASSERT_EQUAL(count, probe.metadata.estimate_count);
+            TEST_ASSERT_EQUAL(bytes, probe.metadata.estimate_bytes);
+            TEST_ASSERT_EQUAL(count == 1U ? 0U : bytes, probe.metadata.estimate2_offset);
+            TEST_ASSERT_EQUAL(8U, probe.metadata.rx_flags);
+            TEST_ASSERT_EQUAL(count, probe.metadata.stbc);
+            TEST_ASSERT_EQUAL(count - 1U, probe.metadata.stbc_raw);
+            TEST_ASSERT_EQUAL(5U, probe.metadata.mcs);
+            TEST_ASSERT_EQUAL(11U, probe.metadata.rate);
+        }
+    }
+    TEST_ASSERT_EQUAL(4U, probe.packets);
+    TEST_ASSERT_EQUAL(ESP_OK, manager.reconfigure_capture(CsiCaptureProfile::LLTF20));
+    TEST_ASSERT_TRUE(manager.start_raw_capture(&raw_capture_probe_, &probe));
+    info.len = LLTF20_CSI_LEN_SHORT;
+    info.rx_ctrl.sig_mode = 0U;
+    info.rx_ctrl.timestamp = timestamp;
+    g_wifi_mock.trigger_callback(&info);
+    TEST_ASSERT_EQUAL(5U, probe.packets);
+    TEST_ASSERT_EQUAL(4U, probe.metadata.layout);
+    TEST_ASSERT_EQUAL(106U, probe.driver_length);
+    TEST_ASSERT_EQUAL(0U, probe.metadata.stbc);
+    TEST_ASSERT_EQUAL(255U, probe.metadata.mcs);
+    TEST_ASSERT_EQUAL(0U, detector.get_total_packets());
+    manager.stop_raw_capture();
 }
 
 void test_csi_pipeline_raw_stop_finishes_in_flight_callback_before_returning(void) {
@@ -1571,6 +1641,9 @@ void test_csi_pipeline_imputes_invalid_classic_tone_only_for_detector(void) {
         g_wifi_mock.trigger_callback(&info);
         TEST_ASSERT_EQUAL(1U, raw.packets);
         TEST_ASSERT_TRUE(raw.record_flags & RAW_CSI_FLAG_FIRST_WORD_INVALID);
+        TEST_ASSERT_EQUAL(2U, raw.metadata.layout);
+        TEST_ASSERT_EQUAL(original.size(), raw.driver_length);
+        TEST_ASSERT_TRUE(std::equal(original.begin(), original.end(), raw.driver_bytes.begin()));
         TEST_ASSERT_EQUAL_INT8(0, raw.payload[66]);
         TEST_ASSERT_EQUAL_INT8(0, raw.payload[67]);
         manager.stop_raw_capture();
@@ -1585,7 +1658,7 @@ void test_csi_pipeline_imputes_invalid_classic_tone_only_for_detector(void) {
         TEST_ASSERT_EQUAL_INT8(-43, prepared.payload[67]);
         TEST_ASSERT_EQUAL_INT8(0, prepared.payload[64]);
         TEST_ASSERT_EQUAL_INT8(0, prepared.payload[65]);
-        TEST_ASSERT_TRUE(source == original);
+        TEST_ASSERT_TRUE(std::equal(original.begin(), original.end(), source.begin(), source.end()));
         TEST_ASSERT_EQUAL(ESP_OK, manager.disable());
     }
 }
@@ -1943,6 +2016,18 @@ void test_csi_pipeline_admits_external_radio_only_after_phy_and_identity_checks(
         manager.flush_pending_candidate();
         TEST_ASSERT_EQUAL(2U, manager.accepted_packets_total());
         TEST_ASSERT_EQUAL(1U, manager.traffic_rejected_packets_total());
+        RawCaptureProbe raw;
+        TEST_ASSERT_TRUE(manager.start_raw_capture(&raw_capture_probe_, &raw));
+        const auto lookups = g_esp_wifi_mock.get_ap_info_call_count;
+        info.rx_ctrl.timestamp += 10000U;
+        g_wifi_mock.trigger_callback(&info);
+        TEST_ASSERT_EQUAL(0U, raw.packets);
+        std::memcpy(info.dmac, local_mac, 6U);
+        info.rx_ctrl.timestamp += 10000U;
+        g_wifi_mock.trigger_callback(&info);
+        TEST_ASSERT_EQUAL(1U, raw.packets);
+        TEST_ASSERT_EQUAL(2U, raw.metadata.source);
+        TEST_ASSERT_EQUAL(lookups, g_esp_wifi_mock.get_ap_info_call_count);
         TEST_ASSERT_EQUAL(ESP_OK, manager.disable());
     }
 }
@@ -2045,6 +2130,7 @@ int process(void) {
     RUN_TEST(test_csi_pipeline_callback_wrapper_null_data);
     RUN_TEST(test_csi_pipeline_counts_callback_queue_overflow);
     RUN_TEST(test_csi_pipeline_raw_branch_runs_before_sampler_and_resets_cleanly);
+    RUN_TEST(test_csi_pipeline_raw_driver_payload_keeps_both_estimates_and_compact_layouts);
     RUN_TEST(test_csi_pipeline_raw_stop_finishes_in_flight_callback_before_returning);
     RUN_TEST(test_csi_pipeline_lltf20_normalizes_all_ht_layouts_before_detector);
     RUN_TEST(test_csi_pipeline_imputes_invalid_classic_tone_only_for_detector);

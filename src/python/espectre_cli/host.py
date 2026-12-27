@@ -11,11 +11,14 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import signal
 import socket
 import sys
 import time
+from collections import Counter
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from .common import Fore, Style, cli_command, print_box_banner
@@ -148,7 +151,7 @@ def _wait_before_collection(delay_seconds: float) -> None:
 
 
 def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generator_cls):
-    """Persist external traffic mode and construct the unpaced HTTP data plane."""
+    """Verify support before changing traffic mode, then construct the selected data plane."""
     traffic_target = str(args.traffic_target)
     # Pin control, raw packets, and the sender to the same resolved address.
     # A normalized HTTP endpoint omits :80, whereas a bare CSI host defaults
@@ -160,7 +163,9 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
     requested_pps = float(args.pps)
     if not math.isfinite(requested_pps) or requested_pps <= 0:
         raise ValueError(f"external traffic rate must be > 0 pps, got {requested_pps:g}")
-    no_udp = getattr(args, "no_udp", False)
+    preserve = getattr(args, "preserve_traffic", False)
+    v9 = getattr(args, "record_version", 8) == 9
+    no_udp = getattr(args, "no_udp", False) or preserve
     source_ip = getattr(args, "source_ip", None) or None
     if source_ip is not None and not no_udp:
         from tools.home_assistant_addon.espectre_traffic_generator import source_address
@@ -172,6 +177,11 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
         raw_capability = capabilities.get("csi", {})
         if not isinstance(raw_capability, dict) or raw_capability.get("protocol_version") != 1:
             raise RuntimeError("target does not advertise raw HTTP v1")
+        if v9:
+            from tools.lib.csi_io import supports_v9
+
+            if not supports_v9(raw_capability):
+                raise RuntimeError("target does not advertise V9 CSI records")
         if raw_capability.get("marker") != generator_cls.TRAFFIC_MARKER:
             raise RuntimeError("target does not advertise the canonical external traffic marker")
         usb_port = getattr(args, "usb_port", None)
@@ -179,15 +189,18 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
             raise RuntimeError("firmware does not advertise native USB CSI output")
         if expected_id_text is not None:
             verify_direct_device_id(control.request("get", "device"), expected_id_text)
-        control.request("patch", "sensing", {"traffic_generator_mode": "external"})
+        if not preserve:
+            control.request("patch", "sensing", {"traffic_generator_mode": "external"})
         runtime_config = control.request("get", "sensing")
-    if not isinstance(runtime_config, dict) or runtime_config.get("traffic_generator_mode") != "external":
+    if not isinstance(runtime_config, dict) or (not preserve and runtime_config.get("traffic_generator_mode") != "external"):
         raise RuntimeError("device did not persist the external traffic generator mode")
     traffic_port = int(raw_capability.get("traffic_udp_port", runtime_config.get("csi_traffic_udp_port", 5555)))
     options = {"usb_port": usb_port} if usb_port else {}
     if expected_id_text is not None:
         options["expected_device_id"] = expected_id_text
-    receiver = receiver_cls(direct_endpoint, buffer_size=4000, derive_complex=False, **options)
+    if v9:
+        options["record_version"] = 9
+    receiver = receiver_cls(direct_endpoint, buffer_size=1 if v9 else 4000, derive_complex=False, **options)
     receiver.requested_pps = requested_pps
     if no_udp:
         return receiver, None, traffic_port
@@ -200,14 +213,15 @@ def _prepare_raw_http_collection(args, direct_client_cls, receiver_cls, generato
     return receiver, generator, traffic_port
 
 
-def _start_raw_http_collection(receiver, traffic_generator) -> None:
-    """Start external traffic before opening the automatic CSI stream."""
+def _start_raw_http_collection(receiver, traffic_generator, *, wait_for_sensing=True) -> None:
+    """Start any external traffic before opening the automatic CSI stream."""
     try:
         receiver.start_session()
         if traffic_generator is not None:
             traffic_generator.start()
-        print("  Waiting for the device to accept CSI from external traffic...", flush=True)
-        receiver.wait_for_valid_csi()
+        if wait_for_sensing:
+            print("  Waiting for the device to accept CSI from external traffic...", flush=True)
+            receiver.wait_for_valid_csi()
         receiver.bind_stream()
     except BaseException:
         if traffic_generator is not None:
@@ -362,8 +376,137 @@ def _show_dataset_info() -> None:
     _print_dataset_catalog_stats(get_dataset_catalog_stats())
 
 
+def _validate_v9_options(args) -> None:
+    if args.info or any(getattr(args, name, None) is not None
+                        for name in ("label", "contributor", "description", "detector", "ready_stable_seconds")):
+        raise ValueError("V9 saves every raw packet without dataset labels, a detector, or a readiness gate")
+    if args.source_ip and (args.no_udp or args.preserve_traffic):
+        raise ValueError("--source-ip requires host UDP traffic")
+    if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
+        raise ValueError("--duration must be positive and finite")
+    if not math.isfinite(args.start_delay) or args.start_delay < 0:
+        raise ValueError("--start-delay must be nonnegative and finite")
+    if args.start_delay and args.duration is None:
+        raise ValueError("--start-delay requires --duration")
+    if args.chunk_seconds is None:
+        args.chunk_seconds = 300
+    if not math.isfinite(args.chunk_seconds) or args.chunk_seconds <= 0:
+        raise ValueError("--chunk-seconds must be positive and finite")
+    if args.output_dir is None:
+        args.output_dir = Path(".tmp/experiments") / f"csi-v9-{time.time_ns()}"
+    if args.output_dir.exists():
+        raise ValueError("--output-dir must be a new directory")
+
+
+def _run_v9_collect(args) -> None:
+    """Write all V9 records without loading the motion or dataset pipelines."""
+    from tools.lib.collect_traffic import CollectTrafficGenerator
+    from tools.lib.csi_io import DirectRawCSIReceiver, V9ParquetWriter
+    from .device_transport import DirectClient
+
+    output = args.output_dir
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    print(f"Saving V9 CSI to {output}", flush=True)
+    if not args.preserve_traffic:
+        print("External traffic mode will persist on the device.", flush=True)
+    _wait_before_collection(args.start_delay)
+    receiver, generator, _ = _prepare_raw_http_collection(
+        args, DirectClient, DirectRawCSIReceiver, CollectTrafficGenerator,
+    )
+    writer = None
+    rotate_at = 0.0
+    chunks = []
+    counts = Counter()
+
+    def report(status):
+        groups = []
+        for source, band, phy in sorted({key[:3] for key in counts}):
+            stbc = {state: counts[source, band, phy, state] for state in ("yes", "no", "unknown")}
+            groups.append(dict(source=source, band=band, phy=phy, total=sum(stbc.values()), **stbc))
+        summary = {
+            "status": status, "record_version": 9, "transport": args.transport,
+            "records": sum(counts.values()), "chunks": chunks, "groups": groups,
+            "sequence_gaps": receiver.dropped_count, "out_of_order": receiver.out_of_order_count,
+            "device_drops": receiver.raw_drop_total, "send_backpressure": receiver.raw_send_backpressure_total,
+            "final_stream_sequence": receiver.raw_final_stream_sequence,
+            "final_fresh_record_total": receiver.raw_final_fresh_record_total,
+        }
+        if generator is not None:
+            summary.update(udp_sent=generator.sent_packets, udp_errors=generator.send_errors)
+        tmp = output / ".summary.tmp"
+        tmp.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(output / "summary.json")
+        print(f"V9 {status}: {summary['records']} records, {summary['sequence_gaps']} gaps, "
+              f"{summary['device_drops']} device drops, {summary['send_backpressure']} backpressure events",
+              flush=True)
+        if status != "capturing":
+            for group in groups:
+                print("{source} {band} {phy}: {total} records, STBC yes={yes} no={no} unknown={unknown}".format(**group))
+
+    def save(packet):
+        nonlocal writer, rotate_at
+        meta = packet.v9
+        if packet.record_version != 9 or meta is None:
+            raise ValueError("Expected V9 CSI metadata")
+        now = time.monotonic()
+        if writer is not None and now >= rotate_at:
+            writer.close()
+            writer = None
+            report("capturing")
+        if writer is None:
+            name = f"capture-{len(chunks) + 1:05d}.parquet"
+            writer = V9ParquetWriter(output / name)
+            chunks.append({"file": name, "records": 0})
+            rotate_at = now + args.chunk_seconds
+        writer.write(packet)
+        chunks[-1]["records"] += 1
+        counts[meta.source_name, meta.band_name, packet.phy_mode, meta.stbc_name] += 1
+
+    receiver.add_callback(save)
+    status = "failed"
+    try:
+        _start_raw_http_collection(receiver, generator, wait_for_sensing=False)
+        try:
+            deadline = time.monotonic() + args.duration if args.duration is not None else math.inf
+            while (remaining := deadline - time.monotonic()) > 0:
+                receiver.run(timeout=min(remaining, 1.0), quiet=True)
+        finally:
+            try:
+                if generator is not None:
+                    generator.stop()
+            finally:
+                receiver.stop()
+        if not counts:
+            raise RuntimeError("No V9 records received")
+        status = "complete"
+    except KeyboardInterrupt:
+        status = "interrupted"
+        raise
+    finally:
+        if writer is not None:
+            writer.close()
+        report(status)
+
+
 def collect_csi_data(args) -> None:
     """Run the unified host-side collect command."""
+    if getattr(args, "record_version", 8) == 9:
+        try:
+            _validate_v9_options(args)
+            if (args.transport == "usb") != bool(args.usb_port):
+                raise ValueError("--transport usb and --usb-port must be used together")
+            _resolve_collect_target_via_discovery(args)
+            _run_v9_collect(args)
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+        except Exception as exc:
+            print(f"V9 collection failed: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+    if (getattr(args, "preserve_traffic", False) or getattr(args, "output_dir", None) is not None
+            or getattr(args, "chunk_seconds", None) is not None):
+        print("--preserve-traffic, --output-dir, and --chunk-seconds require --record-version 9")
+        raise SystemExit(1)
     ready_stable_seconds = float(getattr(args, "ready_stable_seconds", 3.0))
     if ready_stable_seconds < 0:
         print(f"{Fore.RED}❌ Ready gate seconds must be >= 0{Style.RESET_ALL}")

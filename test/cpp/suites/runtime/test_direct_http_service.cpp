@@ -1055,6 +1055,71 @@ void test_raw_get_opens_automatic_session_and_emits_v2_frame() {
   assert_raw_get_opens_automatic_session_and_emits_v2_frame("https://test.espectre.dev");
 }
 
+void test_raw_v9_preserves_driver_bytes_and_rejects_incomplete_estimates() {
+  httpd_mock_reset();
+  EspIdfDirectHttpService service;
+  TEST_ASSERT_TRUE(service.setup(config(), [](const auto &) { return std::string{"{}"}; }, {}));
+  RawCsiSessionConfig session{};
+  session.chip = RawCsiChipType::C5;
+  session.session_id[0] = 4;
+  accept_raw_open(&service, session);
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  httpd_mock_set_header("X-ESPectre-CSI-Version", "10");
+  httpd_req_t request = request_for(2U, 9);
+  TEST_ASSERT_EQUAL(ESP_FAIL, dispatch_request(&request));
+  TEST_ASSERT_EQUAL_STRING("400 Bad Request", g_httpd_mock.response_status);
+  TEST_ASSERT_FALSE(service.raw_diagnostics().active);
+  httpd_mock_set_header("X-ESPectre-CSI-Version", "9");
+  TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+  service.loop();
+  TEST_ASSERT_TRUE(service.raw_diagnostics().binary_bound);
+  int8_t normalized[128]{};
+  int8_t driver[256]{};
+  driver[2] = 42;
+  driver[255] = -13;
+  RawCsiPacketView packet{};
+  packet.csi = normalized;
+  packet.csi_len = sizeof(normalized);
+  packet.driver_csi = driver;
+  packet.driver_len = sizeof(driver);
+  packet.record_flags = RAW_CSI_FLAG_FRESH;
+  packet.channel = 40;
+  packet.phy_mode = RawCsiPhyMode::VHT;
+  packet.ltf_type = RawCsiLtfType::VHT_LTF;
+  packet.channel_width = RawCsiChannelWidth::MHZ_20;
+  auto &meta = packet.driver_metadata;
+  meta.band = 5;
+  meta.precision = 8;
+  meta.packing = 1;
+  meta.layout = 1;
+  meta.estimate_count = 2;
+  meta.estimate_bytes = 128;
+  meta.sig1 = 0x12345678U;
+  TEST_ASSERT_FALSE(service.offer_raw_packet(packet));
+  meta.estimate2_offset = 128;
+  TEST_ASSERT_TRUE(service.offer_raw_packet(packet));
+  std::memset(driver, 0, sizeof(driver));
+  service.loop();
+  const auto i = g_httpd_mock.send_calls - 1;
+  TEST_ASSERT_TRUE(i >= 0);
+  TEST_ASSERT_EQUAL(60 + 88 + 256, g_httpd_mock.sent_lengths[i]);
+  const auto *frame = g_httpd_mock.sent_payloads[i];
+  const auto *prefix = reinterpret_cast<const RawCsiHttpFramePrefix *>(frame);
+  TEST_ASSERT_EQUAL(9, prefix->record_version);
+  TEST_ASSERT_EQUAL(88 + 256, prefix->record_len);
+  TEST_ASSERT_EQUAL(1, prefix->raw_drop_total);
+  const auto *header = reinterpret_cast<const RawCsiRecordHeaderV9 *>(frame + 60);
+  TEST_ASSERT_EQUAL(9, header->base.version);
+  TEST_ASSERT_EQUAL(88, header->base.header_len);
+  TEST_ASSERT_EQUAL(64, header->base.num_subcarriers);
+  TEST_ASSERT_EQUAL(256, header->base.csi_len_bytes);
+  TEST_ASSERT_EQUAL(0x12345678U, header->metadata.sig1);
+  TEST_ASSERT_EQUAL(128, header->metadata.estimate2_offset);
+  TEST_ASSERT_EQUAL_INT8(42, frame[60 + 88 + 2]);
+  TEST_ASSERT_EQUAL_INT8(-13, frame[60 + 88 + 255]);
+  TEST_ASSERT_TRUE(service.stop_raw_session(RawCsiStopReason::REQUESTED));
+}
+
 void test_raw_loopback_origin_survives_until_first_packet() {
   assert_raw_get_opens_automatic_session_and_emits_v2_frame("http://localhost:5173");
 }
@@ -1544,6 +1609,7 @@ int main() {
   RUN_TEST(test_discovery_releases_its_socket_and_other_resources_keep_alive);
   RUN_TEST(test_response_completion_runs_after_send_and_reports_delivery);
   RUN_TEST(test_raw_get_opens_automatic_session_and_emits_v2_frame);
+  RUN_TEST(test_raw_v9_preserves_driver_bytes_and_rejects_incomplete_estimates);
   RUN_TEST(test_raw_loopback_origin_survives_until_first_packet);
   RUN_TEST(test_raw_loopback_origin_is_sent_when_closed_before_first_packet);
   RUN_TEST(test_raw_stop_bounds_the_final_chunk_on_a_full_socket);

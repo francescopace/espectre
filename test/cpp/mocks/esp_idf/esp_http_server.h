@@ -113,6 +113,7 @@ typedef struct {
   char response_type[96];
   char origin[192];
   char content_type[96];
+  char csi_version[32];
   char authorization[192];
   char upload_target[32];
   char upload_digest[96];

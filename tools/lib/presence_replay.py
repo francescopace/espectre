@@ -116,14 +116,23 @@ def _bins(times, iq, indices, ticks):
     return result.reshape(ticks, STRIDE, 2, 17)
 
 
-def replay_clocked(t, rx, iq, band):
+def _verdict(tick, ready):
+    # A missing motion evaluation cannot confirm an empty room.
+    if tick.on:
+        return "on"
+    return "off" if tick.on is False and ready else "unknown"
+
+
+def replay_clocked(t, rx, iq, band, *, c5_vht20=False):
     """Replay one continuous C5 link on its device clock, without labels.
 
     Use release times for High Accuracy motion and selected packet times for
     CSI. Do not shift the grid after a hole or pad the final partial group.
     """
     _validate(t, rx, iq)
-    detector = Clocked(band)
+    detector = Clocked(band, c5_vht20=c5_vht20)
+    # Keep the frozen control on identical admissions and motion release times.
+    historical = Clocked(band) if c5_vht20 else None
     t = t.astype(np.int64, copy=False)
     indices = []
     for item, release, ready, moving in motion_admissions(rx, iq):
@@ -144,14 +153,19 @@ def replay_clocked(t, rx, iq, band):
     for i, group in enumerate(groups):
         for signal, noise in group:
             tick = detector.push(signal, noise, motion=motion[i])
-        # A missing motion evaluation cannot confirm an empty room.
-        state = "on" if tick.on else "unknown"
-        if tick.on is False and available[i]:
-            state = "off"
+            if historical is not None:
+                control = historical.push(signal, noise, motion=motion[i])
+        if historical is None:
+            control = tick
+        if control.valid_bins != tick.valid_bins:
+            raise AssertionError("C5 presence changed the admission clock")
         yield dict(
             tick=i + 1,
             end_s=(i + 1) * TICK_US // 1_000_000,
-            state=state,
+            state=_verdict(tick, available[i]),
+            historical_state=_verdict(control, available[i]),
+            primary_cpm=detector.rates[0],
+            secondary_cpm=detector.rates[1],
             motion=int(motion[i]),
             motion_ready=int(available[i]),
             valid_bins=tick.valid_bins,

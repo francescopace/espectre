@@ -109,7 +109,9 @@ class _Memory:
         self.scatter = 0.0
         self.mean.fill(0)
 
-    def update(self, profile, uncertainty, motion, periodic, weak, small):
+    def update(
+        self, profile, uncertainty, motion, periodic, weak, small, *, confirmed=True
+    ):
         if motion:
             self.n = 0
         dist2 = 0.0
@@ -123,8 +125,9 @@ class _Memory:
         self.support = ((self.support << 1) | int(weak or small)) & 7
         self.small = min(3, self.small + 1) if small else 0
         self.votes = min(3, self.votes + 1) if periodic else 0
-        anchor = (
-            motion or (periodic and (self.on or self.votes >= 3)) or self.small >= 3
+        anchor = motion or (
+            confirmed
+            and ((periodic and (self.on or self.votes >= 3)) or self.small >= 3)
         )
         # Two grace ticks after an anchor, then at most nine supported holds.
         self.age = 0 if anchor else min(12, self.age + 1)
@@ -152,12 +155,133 @@ class _Memory:
         return self.on
 
 
+class _VHT20Entry:
+    """C5 startup and quiet-room confirmation on a single five-second grid."""
+
+    def __init__(self):
+        self.ticks = self.mask = self.run = self.agreement = 0
+        self.quiet = self.gaps = 0
+        self.last_strong = self.armed = self.fast = False
+        self.cold = True
+
+    def observe(self, agreement):
+        # Five consecutive half-second checks span two seconds.
+        self.agreement = min(5, self.agreement + 1) if agreement else 0
+        self.fast |= self.agreement == 5
+
+    def prepare(self, memory, periodic, small, strong, energy, line):
+        """Supply prior votes only when the current tick provides evidence."""
+        self.gaps = 0
+        self.run = min(self.run + 1, 6) if periodic else 0
+        if self.cold and periodic and not small and not energy and self.run < 6:
+            # A weak periodic cue may still acquire after one full 30 s run.
+            memory.votes = min(memory.votes, 1)
+        confirmed = line or self.fast
+        if self.ticks < 11:
+            self.mask = ((self.mask << 1) | int(small)) & 15
+            if not self.armed and not memory.on:
+                if small and (
+                    self.mask.bit_count() >= 3 or (self.last_strong and strong)
+                ):
+                    memory.small = max(2, memory.small)
+                if periodic and energy and confirmed:
+                    memory.votes = max(2, memory.votes)
+            self.last_strong = strong
+            self.ticks += 1
+        self.fast = False
+        return not self.armed or memory.on or confirmed
+
+    def finish(self, on, defined, weak, small):
+        if on:
+            self.cold = self.armed = False
+            self.quiet = self.agreement = 0
+        elif defined and not (weak or small):
+            self.quiet = min(6, self.quiet + 1)
+            if self.quiet == 6:
+                self.armed = True
+        else:
+            self.quiet = 0
+
+
+def _harmonic(a, b):
+    lo, hi = sorted((a, b))
+    return any(abs(hi - m * lo) <= 2 for m in (2, 3, 4))
+
+
+def _spatial_rates(power, total):
+    """Select Hann peaks and refine the primary on the amplitude parabola."""
+    if not np.isfinite(total) or total <= 1e-15:
+        return None, None
+
+    def peak(i, secondary=False):
+        left, mid, right = power[i - 1 : i + 2]
+        return (
+            left < mid >= right
+            and mid >= (0.14 if secondary else 0.22) * total
+            and left + mid + right >= (0.25 if secondary else 0.35) * total
+        )
+
+    # The array contains DFT bins 3..19, including two out-of-band neighbors.
+    search = range(1, len(power) - 1)
+    first = max((i for i in search if peak(i)), key=power.__getitem__, default=None)
+    if first is None:
+        return None, None
+    second = None
+    for i in search:
+        if abs(i - first) < 3 or not peak(i, secondary=True):
+            continue
+        if _harmonic(2 * (first + 3), 2 * (i + 3)):
+            if i < first and peak(i):
+                first, second = i, None
+                break
+        elif second is None or power[i] > power[second]:
+            second = i
+    left, mid, right = np.sqrt(power[first - 1 : first + 2])
+    denominator = 2 * mid - left - right
+    offset = (right - left) / denominator if denominator > 0 else 0
+    primary = 2 * (first + 3) + min(1, max(-1, offset))
+    return float(min(36, max(8, primary))), None if second is None else 2 * (second + 3)
+
+
+class _Breathing:
+    """Confirm a current estimate against either of the last two estimates."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.previous = self.older = None
+        self.rates = (None, None)
+
+    def update(self, current, secondary):
+        a, b = self.previous, self.older
+        self.previous, self.older = current, a
+        self.rates = (None, None)
+        if current is None:
+            return
+        near_a = a is not None and abs(a - current) <= 2
+        near_b = b is not None and abs(b - current) <= 2
+        if near_a and near_b:
+            primary = sorted((a, b, current))[1]
+        elif near_a or near_b:
+            primary = (current + (a if near_a else b)) / 2
+        else:
+            return
+        if secondary is not None and (
+            abs(primary - secondary) < 6 or _harmonic(primary, secondary)
+        ):
+            secondary = None
+        self.rates = (primary, secondary)
+
+
 class _Detector:
     """Evidence from the last 5, 30, 35, and 55 seconds on one link."""
 
-    def __init__(self, band):
+    def __init__(self, band, *, c5_vht20=False):
         self.tab = _tables()
         self.memory = _Memory()
+        self.c5_vht20 = c5_vht20
+        self.breathing = _Breathing()
         self.aux = np.empty((110, 7))  # 3 signal modes and 2 complex pairs
         self.short = np.empty((60, 13))  # 3 noise modes + paired five-way projections
         self.profile = np.empty(12)
@@ -167,11 +291,25 @@ class _Detector:
         self.bank = np.empty(4 * 57 * 4)
         self.reset(band)
 
-    def reset(self, band):
+    def reset(self, band, *, gap=False, c5_vht20=None):
         if band not in ("2g", "5g"):
             raise ValueError("expected 2g or 5g")
+        if c5_vht20 is not None:
+            self.c5_vht20 = c5_vht20
         self.band = band
         self.memory.reset()
+        prior = self.entry if gap else None
+        self.entry = _VHT20Entry() if self.c5_vht20 and band == "5g" else None
+        if (
+            prior is not None
+            and self.entry is not None
+            and prior.armed
+            and prior.gaps < 10
+        ):
+            # A gap may retain the quiet-room guard, never a positive verdict.
+            self.entry.gaps = prior.gaps + 1
+            self.entry.armed = True
+        self.breathing.clear()
         self.aux_pos = self.short_pos = self.used = self.hits = 0
         self._reset_group()
 
@@ -210,7 +348,17 @@ class _Detector:
         np.subtract(x[:12], self.profile, out=work)
         self.m2 += delta @ work
         self.noise += y[:12] @ y[:12]
+        if slot < 10 and self._watch_startup():
+            self.entry.observe(self._energy()[1])
         return True
+
+    def _watch_startup(self):
+        return (
+            self.entry is not None
+            and self.entry.ticks < 11
+            and not self.memory.on
+            and self.used >= 60
+        )
 
     def _squares(self, a):
         # Called on views into buf. tmp is free until the next projection.
@@ -259,6 +407,7 @@ class _Detector:
         na, da = num[:3].sum(), den[:3].sum()
         amp = na / da if da > 1e-20 else 0.0
         phase = num[3] / den[3] if den[3] > 1e-20 else 0.0
+        self.strong_small = min(amp, phase) > 8
         return bool(min(amp, phase) > 4)
 
     def _spatial(self):
@@ -321,13 +470,23 @@ class _Detector:
         adaptive = bool(_qualifies(ar, ab, ap, near))
         # A negative verdict needs measurable noise. Use the same detrended
         # projections and require spectral support for the adaptive fallback.
-        defined = (pn > 1e-15 and np.isfinite(pn) and np.isfinite(pr)) or (
+        primary_valid = pn > 1e-15 and np.isfinite(pn) and np.isfinite(pr)
+        adaptive_valid = (
             adaptive
             and an > 1e-15
             and np.isfinite(an)
             and np.isfinite(ar)
             and energy[2] > 1e-15
         )
+        defined = primary_valid or adaptive_valid
+        if self.entry is not None:
+            total = energy[:2].sum()
+            if primary_valid and pr > 2 and (pr > 8 or (total > 1e-15 and pb > 2 / 3)):
+                self.spatial_rates = _spatial_rates(h[:, :2].sum(1), total)
+            elif adaptive_valid:
+                self.spatial_rates = _spatial_rates(h[:, 2], energy[2])
+            else:
+                self.spatial_rates = (None, None)
         return bool((pr > 2 and pb > 2 / 3) or adaptive), bool(pr > 8), bool(defined)
 
     def _line(self, n):
@@ -376,7 +535,7 @@ class _Detector:
         common = bool(np.any(eligible & (product <= t[n, "common"])))
         return bool(pair or phase), common
 
-    def _energy(self):
+    def _energy(self, *, spectrum=False):
         """Share the two 15 s halves of one 30 s detrend across both tests."""
         a, b = self._views(60)
         floor = np.maximum(self._squares(b) * self.tab["floor"], 1e-24)
@@ -397,16 +556,27 @@ class _Detector:
         avg = common[:, :3].sum(1) / max(den[:3].sum(), 1e-23)
         avg += common[:, 3] / max(den[3], 1e-23)
         blend = avg.max() * (4 / 60)
-        # The integer-frequency grid is every fourth entry of the blend grid.
-        rc, rs = rc[::4], rs[::4]
-        rc += lc[::4]
-        rs -= ls[::4]
+        # The display reuses the fine grid. Occupancy always sums every
+        # fourth bin, including when both estimates share the power scan.
+        if not spectrum:
+            lc, ls, rc, rs = lc[::4], ls[::4], rc[::4], rs[::4]
+        rc += lc
+        rs -= ls
         np.square(rc, out=rc)
         np.square(rs, out=rs)
         rc += rs
+        if spectrum:
+            power = rc[:, :3].sum(1)
+            best = int(power.argmax())
+            strength = power[best] / max(den[:3].sum(), 1e-23) / 30
+            rc = rc[::4]
         e = rc.sum(axis=0)
         amp = e[:3].sum() / floor[:3].sum()
         angle = e[3] / floor[3]
+        if spectrum:
+            self.spectral_rate = (
+                8.0 + best * 0.5 if amp > 8 and strength >= 0.25 else None
+            )
         return bool(max(amp, angle) > 8), bool(blend >= 0.15)
 
     def tick(self, motion):
@@ -414,12 +584,15 @@ class _Detector:
         small = self._small()
         entry = self.band == "2g" and not self.memory.on and not motion
         hit = periodic = temporal = defined = False
+        line = strong_energy = False
         if self.used >= 60:
             ordinary, strong, defined = self._spatial()
-            line = common = False
+            common = False
             if self.used >= 70:
                 line, common = self._line(110 if self.used == 110 else 70)
-            strong_energy, agreement = self._energy()
+            strong_energy, agreement = self._energy(spectrum=self.entry is not None)
+            if self._watch_startup():
+                self.entry.observe(agreement)
             temporal = line or agreement
             hit = ordinary or line or common or (strong and strong_energy)
             self.hits = ((self.hits << 1) | int(hit)) & 63
@@ -430,7 +603,21 @@ class _Detector:
             periodic = small = False
         # Compare sample variance of the mean to the independent noise estimate.
         uncertainty = max(self.m2 / 90, self.noise / 100)
-        on = self.memory.update(self.profile, uncertainty, motion, periodic, hit, small)
+        confirmed = True
+        if self.entry is not None:
+            confirmed = self.entry.prepare(
+                self.memory, periodic, small, self.strong_small, strong_energy, line
+            )
+        on = self.memory.update(
+            self.profile, uncertainty, motion, periodic, hit, small, confirmed=confirmed
+        )
+        if self.entry is not None:
+            self.entry.finish(on, defined, hit, small)
+            if on and defined:
+                first, second = self.spatial_rates
+                self.breathing.update(self.spectral_rate or first, second)
+            else:
+                self.breathing.clear()
         self._reset_group()
         return on if on or defined else None
 
@@ -447,22 +634,35 @@ class Clocked:
     """B/BOTH occupancy on a fixed 5 s clock, one instance per link.
 
     Push one signal/noise pair every 500 ms or (None, None) for a gap.
-    A gap discards the entire ten-bin group and clears the detector state.
+    A gap discards the entire ten-bin group and clears positive evidence.
     Motion can still emit ON independently. A negative decision needs 30 s
     of valid bins with defined power. The caller also checks motion readiness.
+    Set c5_vht20 only on a C5 link carrying 5 GHz VHT20 CSI. The extra
+    entry checks and breathing estimates are inactive on 2.4 GHz. A quiet
+    room still requires confirmation after up to ten missing ticks.
     """
 
-    def __init__(self, band: str):
-        self.core = _Detector(band)
+    def __init__(self, band: str, *, c5_vht20: bool = False):
+        self.core = _Detector(band, c5_vht20=c5_vht20)
         self._start_group()
+
+    @property
+    def rates(self) -> tuple[float | None, float | None]:
+        """Confirmed primary and optional secondary in cycles per minute."""
+        return self.core.breathing.rates
+
+    @property
+    def breathing_bpm(self) -> float | None:
+        """Confirmed primary breathing rate at the last complete tick."""
+        return self.rates[0]
 
     def _start_group(self):
         self.slot = 0
         self.incomplete = self.moving = False
 
-    def reset(self, band: str | None = None) -> None:
-        """Clear all history at a link boundary, optionally changing band."""
-        self.core.reset(self.core.band if band is None else band)
+    def reset(self, band: str | None = None, *, c5_vht20: bool | None = None) -> None:
+        """Clear all history at a link boundary, optionally changing band or PHY."""
+        self.core.reset(self.core.band if band is None else band, c5_vht20=c5_vht20)
         self._start_group()
 
     def push(self, signal, noise, motion=False) -> Tick | None:
@@ -474,13 +674,15 @@ class Clocked:
                 self.reset()
                 raise
             if self.incomplete:
-                self.core.reset(self.core.band)
+                self.core.reset(self.core.band, gap=True)
         self.slot += 1
         self.moving |= bool(motion)
         if self.slot < 10:
             return None
         if self.incomplete:
             # No CSI decision. A separate motion flag remains authoritative.
+            if self.moving and self.core.entry is not None:
+                self.core.entry.armed = False
             tick = Tick(
                 True if self.moving else None, "motion" if self.moving else "missing", 0
             )

@@ -59,6 +59,15 @@ CLOCKED_TRACES = {
     "session-08": "fce73c6e4669e0d9b921227421fa088aa798515f16d74975728f19061fb4cfbc",
     "session-09": "416b81164de6e85d8f6881decf462a203f707d1314a0682c6ddb49d4da3922dd",
 }
+# Keep both checks on the same admissions. Only VHT20 entry changed these traces.
+CURRENT_CLOCKED_TRACES = {
+    **CLOCKED_TRACES,
+    "session-01": "8003fcfce12c0c9bcde4accd63dc25775b93c8174d817a2e8ead442a01ad5fac",
+    "session-06": "7441b72b31ca335930c85c58202a6d2d5fcee3b3753639bb6bec47cad5485410",
+    "session-07": "449dfb922054722cda018dbe24dd78ddb3961defedf6033db8486f4749918729",
+    "session-08": "78468d23c6d1f4dc948116fdd7d57157f981f99f5f7a8dbd33baaa5029010d07",
+    "session-09": "26d2ffb1a7e4b32d23ec378d1f4238cc6c2490d2eef91f571c56f7d30eb91976",
+}
 # Input identities bind each ordered replay group to the public file and digest.
 # Decision digests come from the original traces with public session IDs.
 EXPECTED = {
@@ -403,6 +412,7 @@ def clocked_report(dataset, directory, sessions):
     groups, files = c5_inputs(dataset, sessions)
     directory.mkdir(exist_ok=True, parents=True)
     traces = {session: [] for session in sessions}
+    historical = {session: [] for session in sessions}
     states = {"on": 1, "off": 0, "unknown": -1}
     with (
         (directory / "ticks.csv").open("w", newline="") as out,
@@ -430,22 +440,28 @@ def clocked_report(dataset, directory, sessions):
                 row["band"] != band for row in entries
             ):
                 raise ValueError(f"Unexpected C5 radio path for {session} {block}")
-            rows = list(replay_clocked(*packets(entries), band))
+            rows = list(
+                replay_clocked(*packets(entries), band, c5_vht20=profile == "vht20")
+            )
             for row in rows:
                 record = dict(session_id=session, block=block, channel=channel, **row)
                 if writer is None:
                     writer = csv.DictWriter(out, fieldnames=list(record))
                     writer.writeheader()
                 writer.writerow(record)
-                traces[session].append(
-                    [
-                        block,
-                        row["tick"],
-                        states[row["state"]],
-                        row["motion"],
-                        row["valid_bins"],
-                    ]
-                )
+                for target, field in (
+                    (traces, "state"),
+                    (historical, "historical_state"),
+                ):
+                    target[session].append(
+                        [
+                            block,
+                            row["tick"],
+                            states[row[field]],
+                            row["motion"],
+                            row["valid_bins"],
+                        ]
+                    )
             episodes = [
                 sum(1 for _ in run) * 5
                 for state, run in groupby(rows, key=lambda r: r["state"])
@@ -471,17 +487,25 @@ def clocked_report(dataset, directory, sessions):
         if not votes:
             raise ValueError(f"No complete Clocked ticks in {session}")
         digest = _digest(votes)
+        previous = _digest(historical[session])
         expected = CLOCKED_TRACES.get(session)
-        if expected and digest != expected:
+        if expected and previous != expected:
             raise ValueError(
                 f"Decisions differ from the historical Clocked {session} trace"
             )
+        current = CURRENT_CLOCKED_TRACES.get(session)
+        if current and digest != current:
+            raise ValueError(f"Decisions differ from the current Clocked {session} trace")
         checks[session] = dict(
-            ticks=len(votes), votes_sha256=digest, checked=bool(expected)
+            ticks=len(votes),
+            votes_sha256=digest,
+            historical_sha256=previous,
+            changed_ticks=sum(
+                a != b for a, b in zip(votes, historical[session], strict=True)
+            ),
+            checked=bool(expected and current),
         )
-        print(
-            session, "historical match" if expected else "no historical check", digest
-        )
+        print(session, "historical", previous, "current", digest)
     manifest = dict(
         comparator="B/BOTH with Clocked",
         dataset=REPO_ID,

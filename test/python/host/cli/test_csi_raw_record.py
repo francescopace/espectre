@@ -274,6 +274,264 @@ def test_parse_packet_accepts_v8_transport_neutral_counters_byte_for_byte():
     )
 
 
+def _v9_record(payload, *, layout=4, count=1, seq=1, flags=10, channel=6, phy=None, ltf=None, width=1, **changes):
+    pairs = {1: 64, 2: 64, 3: 57, 4: 53, 5: 26, 6: 117, 7: 245}[layout]
+    packed = layout == 5
+    size = pairs * (4 if packed else 2)
+    lltf = layout in (4, 5)
+    fields = dict(
+        band=2, precision=12 if packed else 8, packing=2 if packed else 1,
+        layout=layout, estimate_count=count, stbc=0, source=2, mcs=0,
+        rx_flags=7, stbc_raw=255, rate=11, reserved=0,
+        estimate_bytes=size, estimate2_offset=size if count == 2 else 0,
+        sig1=0x12345678, sig2=0xABCD, rx_estimate_len=len(payload),
+    )
+    fields.update(changes)
+    header = CSI_HEADER_STRUCT.pack(
+        RAW_CSI_RECORD_MAGIC, 9, 88, 5, flags, seq, pairs, len(payload),
+        0x112233445566, 100000 * seq, 75000, 0, channel, -42, -96, 7, 1, seq,
+        phy if phy is not None else (1 if lltf else 2), ltf if ltf is not None else (1 if lltf else 2), width,
+    )
+    return header + csi_io.CSI_V9_METADATA_STRUCT.pack(*fields.values()) + payload
+
+
+@pytest.mark.parametrize("layout,count", [(1, 1), (2, 2), (3, 2), (4, 1)])
+def test_v9_normalization_selects_an_estimate_without_losing_driver_bytes(layout, count):
+    size = {1: 128, 2: 128, 3: 114, 4: 106}[layout]
+    raw = bytes(range(size * count))
+    record = _v9_record(raw, layout=layout, count=count, stbc=2)
+    packet, end = csi_io.parse_csi_record(b"before" + record + b"after", 6)
+    assert end == 6 + len(record)
+    assert packet.raw_record == record and packet.raw_payload == raw
+    assert packet.v9.stbc_name == "yes" and packet.v9.source_name == "direct_peer"
+    assert packet.v9.sig1 == 0x12345678 and packet.v9.sig2 == 0xABCD
+    assert packet.v9.band_name == "2g" and packet.raw_flags == 10
+    assert packet.iq_raw.tobytes() == raw[:size]
+    for index in range(count):
+        estimate = raw[index * size:(index + 1) * size]
+        assert csi_io.decode_v9(packet, index).tobytes() == estimate
+        expected = {
+            1: estimate,
+            2: estimate[64:] + estimate[:64],
+            3: bytes(8) + estimate + bytes(6),
+            4: bytes(12) + estimate + bytes(10),
+        }[layout]
+        assert csi_io.normalize_v9(packet, index).tobytes() == expected
+    with pytest.raises(ValueError, match="estimate"):
+        csi_io.decode_v9(packet, count)
+    assert packet.raw_record == record
+
+
+@pytest.mark.parametrize("layout,count,phy,ltf,width,pairs,expected", [
+    (6, 1, 2, 2, 2, 117, ("ht", "ht-ltf", "40")),
+    (6, 2, 2, 2, 2, 117, ("ht", "ht-ltf", "40")),
+    (7, 1, 4, 4, 1, 245, ("he-su", "he-ltf", "20")),
+])
+def test_v9_ht40_and_he20_keep_full_estimates_outside_detector_grid(
+    tmp_path, layout, count, phy, ltf, width, pairs, expected,
+):
+    size = 2 * pairs
+    raw = bytes(i % 256 for i in range(size * count))
+    record = _v9_record(
+        raw, layout=layout, count=count, phy=phy, ltf=ltf, width=width, channel=40, band=5, source=1,
+    )
+    prefix = RAW_CSI_HTTP_FRAME_STRUCT.pack(
+        RAW_CSI_RESPONSE_MAGIC, 1, 9, 60, bytes(range(16)), 1, len(record), 0, 1, 0, 7,
+    )
+    receiver = DirectRawCSIReceiver("localhost", record_version=9, buffer_size=1, derive_complex=False)
+    path = tmp_path / "capture.parquet"
+    with csi_io.V9ParquetWriter(path) as writer:
+        receiver.add_callback(writer.write)
+        receiver.feed_raw(prefix + record[:-1])
+        assert writer.count == 0
+        receiver.feed_raw(record[-1:])
+        assert writer.count == 1
+    stored, = csi_io.iter_v9_packets(path)
+    assert stored.raw_prefix == prefix
+    assert (stored.phy_mode, stored.ltf_type, stored.channel_width) == expected
+    assert stored.num_subcarriers == pairs and stored.v9.estimate_count == count
+    assert stored.v9.estimate_bytes == size and stored.iq_raw.tobytes() == raw[:size]
+    for index in range(count):
+        decoded = csi_io.decode_v9(stored, index)
+        assert decoded.dtype == np.int8
+        assert decoded.tobytes() == raw[index * size:(index + 1) * size]
+        with pytest.raises(ValueError):
+            csi_io.normalize_v9(stored, index)
+    assert stored.raw_record == record
+
+
+@pytest.mark.parametrize("layout,phy,ltf,width,count", [
+    (6, 3, 2, 2, 1), (6, 2, 3, 2, 1), (6, 2, 2, 1, 1),
+    (7, 5, 4, 1, 1), (7, 4, 2, 1, 1), (7, 4, 4, 2, 1), (7, 4, 4, 1, 2),
+])
+def test_v9_rejects_mismatched_ht40_and_he20_headers(layout, phy, ltf, width, count):
+    raw = bytes((234 if layout == 6 else 490) * count)
+    record = _v9_record(
+        raw, layout=layout, phy=phy, ltf=ltf, width=width, count=count, channel=40, band=5, source=1,
+    )
+    assert csi_io.parse_csi_record(record) == (None, 0)
+
+
+def test_v9_first_word_invalid_only_masks_first_estimate_in_offline_view():
+    raw = bytes(range(256))
+    packet, _ = csi_io.parse_csi_record(_v9_record(raw, layout=2, count=2, flags=11))
+    assert packet.raw_payload == raw
+    assert csi_io.normalize_v9(packet).tobytes()[64:68] == bytes(4)
+    assert csi_io.normalize_v9(packet, 1).tobytes()[64:68] == raw[128:132]
+
+
+@pytest.mark.parametrize("extra", [b"", b"\0\0", b"tail"])
+def test_v9_low12_sign_extension_keeps_full_driver_words_and_tail(extra):
+    words = np.array([0x0800, 0xFFFF, 0xF000, 0x07FF] * 13, dtype="<u2")
+    raw = words.tobytes() + extra
+    packet, _ = csi_io.parse_csi_record(_v9_record(raw, layout=5))
+    assert packet.iq_raw.dtype == np.int16
+    np.testing.assert_array_equal(packet.iq_raw, [-2048, -1, 0, 2047] * 13)
+    assert packet.raw_payload == raw
+    with pytest.raises(ValueError, match="8-bit"):
+        csi_io.normalize_v9(packet)
+
+
+@pytest.mark.parametrize("channel,band,phy,name", [(6, 2, 2, "ht"), (36, 5, 3, "vht")])
+def test_v9_forced_lltf_retains_received_frame_phy(channel, band, phy, name):
+    record = _v9_record(bytes(106), layout=5, channel=channel, band=band, phy=phy)
+    packet, _ = csi_io.parse_csi_record(record)
+    assert packet.phy_mode == name and packet.ltf_type == "lltf"
+    assert packet.channel_width == "20" and packet.v9.band_name == f"{band}g"
+
+
+@pytest.mark.parametrize("length", [103, 105, 107, 110])
+def test_v9_rejects_unsupported_low12_lengths(length):
+    assert csi_io.parse_csi_record(_v9_record(bytes(length), layout=5)) == (None, 0)
+
+
+def test_v9_rejects_truncation_and_multiple_lltf_estimates():
+    assert csi_io.parse_csi_record(_v9_record(bytes(106))[:-1]) == (None, 0)
+    assert csi_io.parse_csi_record(_v9_record(bytes(212), layout=4, count=2)) == (None, 0)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"band": 5}, {"reserved": 1}, {"precision": 12}, {"packing": 2},
+    {"estimate_count": 0}, {"estimate_count": 2}, {"estimate2_offset": 1},
+    {"estimate_bytes": 64}, {"stbc": 3}, {"source": 5}, {"rx_flags": 16},
+])
+def test_v9_rejects_inconsistent_driver_metadata(invalid):
+    record = _v9_record(bytes(106), **invalid)
+    assert csi_io.parse_csi_record(record) == (None, 0)
+
+
+@pytest.mark.parametrize("usb", [False, True])
+def test_v9_direct_negotiation_frame_version_and_parquet_round_trip(tmp_path, usb):
+    session = bytes(range(16))
+    control = Mock()
+    control.request.side_effect = [
+        {"features": {"csi": True}, "csi": {
+            "transport": "http", "protocol_version": 1, "record_version": 8,
+            "record_versions": [8, 9], "usb_serial_jtag": True, "frame_prefix_bytes": 60,
+        }},
+        {"device_id": "0000112233445566", "frontend": "native", "firmware": "test"},
+        {"raw_csi": {}},
+    ]
+    raw = Mock(sock=None)
+    response = raw.getresponse.return_value
+    response.status = 200
+    response.getheader.return_value = csi_io.USB_CSI_MEDIA_TYPE
+    response.read.return_value = session
+    receiver = DirectRawCSIReceiver(
+        "localhost", record_version=9, usb_port="test" if usb else None,
+        control_client_factory=Mock(return_value=control),
+        raw_connection_factory=Mock(return_value=raw),
+    )
+    if usb:
+        receiver._usb_input = Mock(path="test")
+        receiver._ensure_raw_reader = Mock()
+    path = tmp_path / "capture.parquet"
+    record = _v9_record(bytes(range(104)) + b"\0\0", layout=5, seq=4)
+    frame = RAW_CSI_HTTP_FRAME_STRUCT.pack(
+        RAW_CSI_RESPONSE_MAGIC, 1, 9, 60, session, 4, len(record), 0, 1, 3, 7,
+    ) + record
+    try:
+        receiver.start()
+        headers = raw.request.call_args.kwargs["headers"]
+        assert headers["X-ESPectre-CSI-Version"] == "9"
+        assert headers["Accept"] == (csi_io.USB_CSI_MEDIA_TYPE if usb else "application/octet-stream")
+        with csi_io.V9ParquetWriter(path) as writer:
+            receiver.add_callback(writer.write)
+            receiver.feed_raw(frame[:97])
+            assert writer.count == 0
+            receiver.feed_raw(frame[97:])
+            assert writer.count == 1
+            wrong_version = frame[:5] + b"\x08" + frame[6:]
+            with pytest.raises(RuntimeError, match="incompatible"):
+                receiver.feed_raw(wrong_version)
+    finally:
+        receiver.stop()
+    packet, = csi_io.iter_v9_packets(path)
+    assert packet.transport == ("usb" if usb else "http")
+    assert packet.raw_prefix + packet.raw_record == frame
+    assert packet.host_monotonic_ns > 0
+    assert packet.device_ticks_us == 400000 and packet.wifi_rx_ts_us == 75000
+    assert (packet.raw_stream_sequence, packet.raw_drop_total, packet.raw_send_backpressure_total) == (4, 3, 7)
+
+
+def test_v9_opt_in_fails_on_v8_only_peer_before_binding():
+    control = Mock()
+    control.request.return_value = {"features": {"csi": True}, "csi": {
+        "transport": "http", "protocol_version": 1, "record_version": 8, "frame_prefix_bytes": 60,
+    }}
+    raw = Mock()
+    receiver = DirectRawCSIReceiver("localhost", record_version=9,
+                                    control_client_factory=Mock(return_value=control), raw_connection_factory=raw)
+    with pytest.raises(RuntimeError, match="V9"):
+        receiver.start()
+    raw.assert_not_called()
+    control.close.assert_called_once()
+
+
+def test_v9_rejects_v8_record_even_if_frame_prefix_says_v9():
+    record = _v9_record(bytes(106))
+    legacy = record[:2] + b"\x08" + record[3:]
+    prefix = RAW_CSI_HTTP_FRAME_STRUCT.pack(
+        RAW_CSI_RESPONSE_MAGIC, 1, 9, 60, bytes(range(16)), 1, len(legacy), 0, 1, 0, 7,
+    )
+    receiver = DirectRawCSIReceiver("localhost", record_version=9, buffer_size=1)
+    with pytest.raises(RuntimeError, match="invalid V9 record"):
+        receiver.feed_raw(prefix + legacy)
+    assert not receiver.buffer
+
+
+def test_v9_cannot_be_written_to_legacy_int8_matrix():
+    packet, _ = csi_io.parse_csi_record(_v9_record(bytes(106), layout=5))
+    collector = CSICollector(label="motion", bind_host="127.0.0.1")
+    with pytest.raises(ValueError, match="V9ParquetWriter"):
+        collector._save_sample([packet], packet.device_id, {})
+
+
+def test_v9_parquet_preserves_mixed_lengths_and_both_estimates(tmp_path):
+    path = tmp_path / "mixed.parquet"
+    records = [
+        _v9_record(bytes(range(228)), layout=3, count=2),
+        _v9_record(bytes(range(106)), layout=4),
+        _v9_record(bytes(range(106)), layout=5),
+        _v9_record(bytes(104), layout=5),
+    ]
+    with csi_io.V9ParquetWriter(path, batch_size=3) as writer:
+        for i, record in enumerate(records):
+            packet, _ = csi_io.parse_csi_record(record, timestamp=float(i))
+            writer.write(packet)
+        assert writer.count == len(records)
+    writer.close()
+    packets = list(csi_io.iter_v9_packets(path))
+    assert [packet.raw_record for packet in packets] == records
+    assert [packet.timestamp for packet in packets] == [0, 1, 2, 3]
+    assert csi_io.decode_v9(packets[0], 1).tobytes() == bytes(range(114, 228))
+    with pytest.raises(FileExistsError):
+        csi_io.V9ParquetWriter(path)
+    with pytest.raises(ValueError, match="V9"):
+        with csi_io.V9ParquetWriter(tmp_path / "reject.parquet") as writer:
+            writer.write(csi_io.parse_csi_record(build_packet())[0])
+
+
 def test_direct_raw_receiver_negotiates_v8_and_feeds_shared_packet_parser():
     session_id = bytes.fromhex("00112233445566778899aabbccddeeff")
 

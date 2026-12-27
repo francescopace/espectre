@@ -1,7 +1,7 @@
 /*
  * ESPectre - Raw CSI Record Format
  *
- * Transport-neutral raw CSI V8 record definitions.
+ * Transport-neutral raw CSI record definitions.
  *
  * Author: Francesco Pace <francesco.pace@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-only
@@ -73,7 +73,9 @@ enum class RawCsiChannelWidth : uint8_t {
 /** Value of `RawCsiRecordHeaderV8::magic`, the bytes `SC` on the wire. */
 static constexpr uint16_t RAW_CSI_RECORD_MAGIC = 0x4353U;
 static constexpr uint8_t RAW_CSI_RECORD_VERSION_V8 = 8U;
-/** Record version this SDK writes. */
+/** Opt-in record containing the original driver payload. */
+static constexpr uint8_t RAW_CSI_RECORD_VERSION_V9 = 9U;
+/** Default record version. */
 static constexpr uint8_t RAW_CSI_RECORD_VERSION = RAW_CSI_RECORD_VERSION_V8;
 
 /**
@@ -128,14 +130,69 @@ struct RawCsiRecordHeaderV8 {
   /** `RawCsiChannelWidth` value. */
   uint8_t channel_width;
 };
+
+/** Per-packet driver evidence in the V9 record, before layout normalization. */
+struct RawCsiMetadataV9 {
+  /** Radio band in GHz, 2 for 2.4 GHz or 5 for 5 GHz. */
+  uint8_t band;
+  /** Signed bits per real or imaginary component, 8 or 12. */
+  uint8_t precision;
+  /** 1 for signed bytes, 2 for signed low 12 bits of little-endian 16-bit words. */
+  uint8_t packing;
+  /** 1 centered 64, 2 classic 64, 3 compact 57, 4 compact 53, or 5 even 26. */
+  uint8_t layout;
+  /** Number of consecutive estimates, 1 or 2. */
+  uint8_t estimate_count;
+  /** Space-time block coding (STBC) evidence, 0 unknown, 1 absent, or 2 present. */
+  uint8_t stbc;
+  /** 0 unknown, 1 AP downlink unicast, 2 direct peer, 3 ACK, or 4 other. */
+  uint8_t source;
+  /** Modulation and coding scheme, or 255 when unavailable. */
+  uint8_t mcs;
+  /** Bits 0–3 indicate available SIG, valid estimate, checked RX end, and classic STBC field. */
+  uint8_t rx_flags;
+  /** Uninterpreted STBC field, or 255 when unavailable. */
+  uint8_t stbc_raw;
+  /** Raw driver rate field. */
+  uint8_t rate;
+  /** Always zero. */
+  uint8_t reserved;
+  /** Bytes in one estimate, excluding any trailing padding. */
+  uint16_t estimate_bytes;
+  /** Byte offset of the second estimate from the payload start, or zero. */
+  uint16_t estimate2_offset;
+  /** First received SIG word, zero when unavailable. */
+  uint32_t sig1;
+  /** Second received SIG word, zero when unavailable. */
+  uint16_t sig2;
+  /** Driver RX channel estimate length, zero when unavailable. */
+  uint16_t rx_estimate_len;
+};
+
+/** Little-endian header followed by the unmodified driver buffer. */
+struct RawCsiRecordHeaderV9 {
+  /**
+   * V9 uses version 9 and header length 88. The subcarrier count is the
+   * number of complex pairs per estimate, including DC when present.
+   * The byte count covers the entire driver payload, including any padding.
+   */
+  RawCsiRecordHeaderV8 base;
+  /** Layout and receive metadata for the driver payload. */
+  RawCsiMetadataV9 metadata;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(RawCsiRecordHeaderV8) == 64U, "CSI V8 raw record header size must remain stable");
+static_assert(sizeof(RawCsiMetadataV9) == 24U, "CSI V9 metadata size must remain stable");
+static_assert(sizeof(RawCsiRecordHeaderV9) == 88U, "CSI V9 raw record header size must remain stable");
 
-/** Largest payload a record may carry; the built-in pipeline sends 128 bytes. */
+/** Largest payload a record may carry. */
 static constexpr size_t RAW_CSI_MAX_PAYLOAD_BYTES = 512U;
-/** Largest record: header plus the maximum payload. */
+/** Largest V8 record, including the header. */
 static constexpr size_t RAW_CSI_MAX_RECORD_BYTES =
     sizeof(RawCsiRecordHeaderV8) + RAW_CSI_MAX_PAYLOAD_BYTES;
+/** Largest V9 record, including the header. */
+static constexpr size_t RAW_CSI_MAX_RECORD_BYTES_V9 =
+    sizeof(RawCsiRecordHeaderV9) + RAW_CSI_MAX_PAYLOAD_BYTES;
 
 }  // namespace espectre

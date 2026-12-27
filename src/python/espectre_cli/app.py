@@ -57,11 +57,19 @@ def _add_collect_parser(
     parser_kwargs = {"help": help_text} if help_text is not None else {}
     collect_parser = subparsers.add_parser(name, **parser_kwargs)
     collect_parser.add_argument(
+        "--record-version", type=int, choices=(8, 9), default=8,
+        help="V8 live or dataset capture (default) or V9 unfiltered research capture to private Parquet files",
+    )
+    collect_parser.add_argument("--output-dir", type=Path,
+                                help="New directory for V9 files (default: a new directory under .tmp/experiments)")
+    collect_parser.add_argument("--chunk-seconds", type=float,
+                                help="Start a new V9 Parquet file every N seconds (default: 300)")
+    collect_parser.add_argument(
         "--label",
         "-l",
         help=(
             "Dataset label for saved CSI. Use mixed for changing activity, excluded from training. "
-            "Omit for live inspection without saving"
+            "Omit for live V8 inspection without saving. V9 always saves unlabelled records"
         ),
     )
     collect_parser.add_argument(
@@ -74,7 +82,7 @@ def _add_collect_parser(
     collect_parser.add_argument(
         "--ready-stable-seconds",
         type=float,
-        default=3.0,
+        default=argparse.SUPPRESS,
         help=(
             "Seconds the detector must stay below threshold before saving starts; "
             "set 0 to disable the ready gate (default: 3.0)"
@@ -88,8 +96,11 @@ def _add_collect_parser(
     )
     collect_parser.add_argument("--transport", choices=("http", "usb"), default="http",
                                 help="Raw CSI data transport (default: http)")
-    collect_parser.add_argument("--no-udp", action="store_true",
-                                help="Use traffic from an external peer instead of sending host UDP markers")
+    traffic = collect_parser.add_mutually_exclusive_group()
+    traffic.add_argument("--no-udp", action="store_true",
+                         help="Use external mode with a peer instead of sending host UDP markers")
+    traffic.add_argument("--preserve-traffic", action="store_true",
+                         help="V9 only. Keep the current traffic mode, such as wifi_raw, without host UDP markers")
     collect_parser.add_argument("--usb-port", help="Native USB Serial/JTAG port for --transport usb")
     collect_parser.add_argument("--info", "-i", action="store_true", help="Show dataset statistics")
     collect_parser.add_argument(
@@ -115,7 +126,7 @@ def _add_collect_parser(
     )
     collect_parser.add_argument(
         "--detector",
-        default="lightweight",
+        default=argparse.SUPPRESS,
         help=(
             "Detection profile for collection readiness: lightweight or high_accuracy. "
             "A comma-separated list is supported for parallel live status only (default: lightweight)"

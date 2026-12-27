@@ -191,9 +191,24 @@ bool separated(float lo, float hi, float resolution) noexcept {
   return true;
 }
 
+// Fit a parabola to the three Hann amplitudes. The half-bin interpolation
+// factor cancels the 2 cycles/min spacing of the 30-second DFT.
+float refined_peak(const float *power, int k) noexcept {
+  const float left = std::sqrt(power[k - 1]), peak = std::sqrt(power[k]), right = std::sqrt(power[k + 1]);
+  const float curvature = 2 * peak - left - right;
+  const float offset = curvature > 0 ? (right - left) / curvature : 0;
+  return std::clamp(2.f * k + std::clamp(offset, -1.f, 1.f), 8.f, 36.f);
+}
+
+bool harmonic_rates(float low, float high) noexcept {
+  for (int m = 2; m <= 4; ++m)
+    if (std::abs(high - m * low) <= 2.f) return true;
+  return false;
+}
+
 // The display uses the same Hann powers as the spatial test, with adjacent
 // bins on both ends to reject peaks that are merely out-of-band tails.
-void select_rates(const float *power, float total, float (&rates)[2]) noexcept {
+void select_rates(const float *power, float total, float (&rates)[2], bool vht20) noexcept {
   if (!std::isfinite(total) || total <= 1e-15f) return;
   const auto peak = [&](int k, bool secondary = false) {
     const float core = secondary ? .14f : .22f;
@@ -207,19 +222,18 @@ void select_rates(const float *power, float total, float (&rates)[2]) noexcept {
   if (!first) return;
   for (int k = 4; k <= 18; ++k) {
     if (std::abs(k - first) < 3 || !peak(k, true)) continue;
-    const int low = min(first, k), high = max(first, k);
     // Prefer a credible fundamental over its stronger harmonic.
-    if (std::abs(high - 2 * low) <= 1 || std::abs(high - 3 * low) <= 1 ||
-        std::abs(high - 4 * low) <= 1) {
+    if (harmonic_rates(2.f * min(first, k), 2.f * max(first, k))) {
       if (k < first && peak(k)) {
-        rates[0] = 2.f * k;
-        return;
+        first = k;
+        second = 0;
+        break;
       }
       continue;
     }
     if (!second || power[k] > power[second]) second = k;
   }
-  rates[0] = 2.f * first;
+  rates[0] = vht20 ? refined_peak(power, first) : 2.f * first;
   rates[1] = 2.f * second;
 }
 
@@ -245,6 +259,7 @@ constexpr CosineBasis AMPLITUDE_BASIS = make_amplitude_basis();
 void State::clear() noexcept {
   // The write cursors and valid lengths prevent stale reads on the next epoch.
   aux_pos = short_pos = used = group_bins = hits = 0;
+  rate_previous = rate_older = 0;
   memory = Memory{};
   projection = {};
   previous = {};
@@ -318,7 +333,7 @@ void State::views(int n, Scratch &w) const noexcept {
 
 // Primary low/high shares and one adaptive spatial contrast. Estimate the
 // latter with two power iterations on the regularized signal/noise pair.
-void State::spatial(Scratch &w, Tick &out) noexcept {
+void State::spatial(Scratch &w, Tick &out, bool vht20) noexcept {
   auto &x = w.col;
   // Use two columns for primary noise first, then reuse them for the signal.
   // The other six hold the three adaptive contrasts and their noise.
@@ -425,13 +440,13 @@ void State::spatial(Scratch &w, Tick &out) noexcept {
   out.power_known = pn > 1e-15f && std::isfinite(pn) && std::isfinite(f.p_ratio);
   out.score = out.power_known ? f.p_ratio : 0;
   if (out.score > 2 && (out.score > 8 || (combined > 1e-15f && f.p_band > 2.f / 3))) {
-    select_rates(primary, combined, out.rates);
+    select_rates(primary, combined, out.rates, vht20);
   } else if (out.e.adaptive && an > 1e-15f && std::isfinite(an) && std::isfinite(a_ratio) &&
              total[2] > 1e-15f) {
     projection = axis;
     out.power_known = true;
     out.score = a_ratio;
-    select_rates(adaptive, total[2], out.rates);
+    select_rates(adaptive, total[2], out.rates, vht20);
   }
 }
 
@@ -499,7 +514,7 @@ void State::line(Scratch &w, Tick &out) const noexcept {
 }
 
 // Check phase-consistent energy in both halves of the 30-second window.
-void State::energy(Scratch &w, Tick &out) const noexcept {
+void State::energy(Scratch &w, Tick &out, bool vht20) const noexcept {
   views(60, w);
   float noise_floor[4], total[4], power[4]{};
   for (int j = 0; j < 4; ++j) {
@@ -508,6 +523,9 @@ void State::energy(Scratch &w, Tick &out) const noexcept {
     for (int i = 0; i < 30; ++i) w.col[j][60 + i] = w.col[j][29 - i];
   }
   float best = -std::numeric_limits<float>::infinity();
+  const float amplitude_energy = max(total[0] + total[1] + total[2], 1e-23f);
+  float strongest = 0;
+  int winner = 0;
   for (int k = 0; k <= Grid<60>::K; ++k) {
     auto osc = wave<60>(k);
     auto *c = w.col[4], *s = w.col[5];
@@ -516,25 +534,103 @@ void State::energy(Scratch &w, Tick &out) const noexcept {
       c[i] = h.c;
       s[i] = h.s;
     }
-    float common[4];
+    const bool integer_bin = k % 4 == 0;
+    float common[4], amplitude_power = 0;
     for (int j = 0; j < 4; ++j) {
       float lc = dot(c, w.col[j] + 60, 30), ls = dot(s, w.col[j] + 60, 30);
       float rc = dot(c, w.col[j] + 30, 30), rs = dot(s, w.col[j] + 30, 30);
       // Mirroring the left half reverses its sine sign.
       common[j] = lc * rc - ls * rs;
-      if (k % 4 == 0) power[j] += sq(rc + lc) + sq(rs - ls);
+      // The display reuses the 0.5 cycles/min grid for amplitude only.
+      // Keep occupancy energy on its original integer DFT bins.
+      const bool display = vht20 && j < 3;
+      if (integer_bin || display) {
+        const float bin = sq(rc + lc) + sq(rs - ls);
+        if (integer_bin) power[j] += bin;
+        if (display) amplitude_power += bin;
+      }
     }
-    const float score = (common[0] + common[1] + common[2]) / max(total[0] + total[1] + total[2], 1e-23f) +
+    if (amplitude_power > strongest) {
+      strongest = amplitude_power;
+      winner = k;
+    }
+    const float score = (common[0] + common[1] + common[2]) / amplitude_energy +
                         common[3] / max(total[3], 1e-23f);
     best = max(best, score);
   }
   auto &f = out.f;
+  if (vht20) {
+    f.dominant = 8.f + (28.f / Grid<60>::K) * winner;
+    f.strength = strongest / amplitude_energy / 30.f;
+  }
   f.blend = best * (4.f / 60);
   f.amp = (power[0] + power[1] + power[2]) / (noise_floor[0] + noise_floor[1] + noise_floor[2]);
   f.angle = power[3] / noise_floor[3];
 }
 
-bool Memory::update(const float *profile, Evidence &e, const Features &f) noexcept {
+void State::finish_rates(Tick &out, bool refine_primary) noexcept {
+  if (out.on != Decision::Occupied || !out.power_known) {
+    rate_previous = rate_older = 0;
+    out.rates[0] = out.rates[1] = 0;
+    return;
+  }
+  if (!refine_primary) return;
+
+  const auto &f = out.f;
+  const float current = f.amp > 8 && f.strength >= .25f ? f.dominant : out.rates[0];
+  const float a = rate_previous, b = rate_older;
+  rate_older = a;
+  rate_previous = current;
+  // Require a current estimate and a match in the previous two ticks.
+  // Take the median of the matching values without holding an old rate.
+  const bool match_a = std::abs(current - a) <= 2.f;
+  const bool match_b = std::abs(current - b) <= 2.f;
+  if (!(current > 0) || !(match_a || match_b)) {
+    out.rates[0] = out.rates[1] = 0;
+    return;
+  }
+  const float primary = match_a && match_b ? std::clamp(current, min(a, b), max(a, b))
+                                           : .5f * (current + (match_a ? a : b));
+  out.rates[0] = primary;
+  // Recheck the original secondary against the displayed primary.
+  const float secondary = out.rates[1];
+  if (secondary > 0 && (std::abs(primary - secondary) < 6.f ||
+                        harmonic_rates(min(primary, secondary), max(primary, secondary))))
+    out.rates[1] = 0;
+}
+
+void EntryGate::observe(float blend) noexcept {
+  // Five consistent half-second checks span two seconds.
+  agreement = blend >= .15f ? min(5, agreement + 1) : 0;
+  fast |= agreement == 5;
+}
+
+void Memory::prepare_entry(const Evidence &e, const Features &f, bool confirmed) noexcept {
+  auto &g = entry;
+  g.gaps = 0;
+  const bool energy = max(f.amp, f.angle) > 8;
+  g.periodic_run = e.periodic ? min(6, g.periodic_run + 1) : 0;
+  // Without a second cue, require a full 30 s run at cold start.
+  if (g.cold && e.periodic && !e.small && !energy && g.periodic_run < 6)
+    votes = min(1, int(votes));
+  if (g.ticks < 11) {
+    ++g.ticks;
+    g.recent = U8(((g.recent << 1) | int(e.small)) & 15);
+    const bool strong = min(f.amp5, f.phase5) > 8;
+    if (!g.armed && !on) {
+      // The current five-second vote must qualify in both accelerated paths.
+      const unsigned prior = g.recent >> 1;
+      const bool two_of_three = (prior & (prior - 1U)) != 0;
+      if (e.small && (two_of_three || (strong && g.strong))) streak = 2;
+      if (e.periodic && energy && confirmed) votes = 2;
+    }
+    g.strong = strong;
+  }
+}
+
+bool Memory::update(const float *profile, Evidence &e, const Features &f, bool vht20, bool defined) noexcept {
+  const bool confirmed = e.line || entry.fast;
+  if (vht20) prepare_entry(e, f, confirmed);
   if (e.motion) n = 0;
   float delta[12]{}, dist2 = 0;
   if (n) {
@@ -549,8 +645,20 @@ bool Memory::update(const float *profile, Evidence &e, const Features &f) noexce
   streak = e.small ? min(3, streak + 1) : 0;
   votes = e.periodic ? min(3, votes + 1) : 0;
   e.anchor = e.motion || (e.periodic && (on || votes >= 3)) || streak >= 3;
+  // After six quiet decisions, only a confirmed CSI cue or motion can start an episode.
+  if (vht20 && entry.armed && !on && !e.motion && !confirmed) e.anchor = false;
   age = e.anchor ? 0 : min(12, age + 1);
   on = e.anchor || (on && age < 12 && (age < 3 || support || near));
+  if (vht20) {
+    entry.fast = false;
+    if (on) {
+      entry.cold = entry.armed = false;
+      entry.quiet = entry.agreement = 0;
+    } else {
+      entry.quiet = defined && !e.weak && !e.small ? min(6, entry.quiet + 1) : 0;
+      if (entry.quiet == 6) entry.armed = true;
+    }
+  }
   if (!on) n = 0;
   // Require six consecutive far ticks before replacing a stable profile.
   outside = (n >= 2 && far) ? min(6, outside + 1) : 0;
@@ -570,7 +678,7 @@ bool Memory::update(const float *profile, Evidence &e, const Features &f) noexce
   return on;
 }
 
-void State::decide(Scratch &w, Tick &out, Band band) noexcept {
+void State::decide(Scratch &w, Tick &out, Band band, bool vht20) noexcept {
   auto &e = out.e;
   auto &f = out.f;
   f.uncertainty = max(m2 / 90, noise / 100);
@@ -584,9 +692,10 @@ void State::decide(Scratch &w, Tick &out, Band band) noexcept {
   f.amp5 = na > 1e-20f ? sa / na : 0;
   f.phase5 = pa > 1e-20f ? norm(w.col[3], 10) / pa : 0;
   if (used >= 60) {
-    spatial(w, out);
+    spatial(w, out, vht20);
     if (used >= 70) line(w, out);
-    energy(w, out);
+    energy(w, out, vht20);
+    if (vht20 && memory.checking_entry()) memory.entry.observe(f.blend);
   }
   e.small = min(f.amp5, f.phase5) > 4;
   if (used >= 60) {
@@ -601,11 +710,9 @@ void State::decide(Scratch &w, Tick &out, Band band) noexcept {
   // Require additional temporal evidence only on entry at 2.4 GHz.
   if (band == Band::GHz2 && !memory.on && !e.motion && !e.line && !(used >= 60 && f.blend >= .15f))
     e.periodic = e.small = false;
-  out.on = memory.update(profile, e, f) ? Decision::Occupied : Decision::Empty;
-  if (!memory.on || !out.power_known) {
-    previous = {};
-    out.rates[0] = out.rates[1] = 0;
-  }
+  out.on = memory.update(profile, e, f, vht20, out.power_known) ? Decision::Occupied : Decision::Empty;
+  if (!memory.on || !out.power_known) previous = {};
+  finish_rates(out, vht20);
   std::fill_n(profile, 12, 0.f);
   m2 = noise = 0;
   group_bins = 0;
@@ -673,18 +780,35 @@ void Clocked::reset(Band next) noexcept {
 
 bool Clocked::push(const Bin &bin, bool moving, Scratch &w, Tick &out) noexcept {
   ++slot;
+  const bool vht20 = c5_vht20 && band == Band::GHz5;
   if (!incomplete && !core.ingest(bin)) {
+    // Keep only the entry guard through short gaps. Never retain votes or rates.
+    const auto &gate = core.memory.entry;
+    const bool armed = vht20 && gate.armed;
+    const int gaps = gate.gaps + 1;
     core.clear();
+    if (armed && gaps < 11) {
+      core.memory.entry.armed = true;
+      core.memory.entry.gaps = U8(gaps);
+    }
     incomplete = true;
   }
-  if (slot < 10) return false;
+  if (slot < 10) {
+    if (vht20 && !incomplete && core.used >= 60 && core.memory.checking_entry()) {
+      Tick check{};
+      core.energy(w, check);
+      core.memory.entry.observe(check.f.blend);
+    }
+    return false;
+  }
   out = Tick{};
   out.e.motion = moving;
   if (incomplete) {
+    if (moving) core.memory.entry.armed = false;
     out.on = moving ? Decision::Occupied : Decision::Unknown;
     out.e.anchor = moving;
   } else {
-    core.decide(w, out, band);
+    core.decide(w, out, band, vht20);
   }
   slot = 0;
   incomplete = false;

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -78,10 +79,132 @@ def test_collect_defaults_to_http_and_accepts_usb_options() -> None:
     assert args.frontend == "esphome"
     assert args.source_ip == "192.168.1.8"
     assert args.transport == "http"
+    assert args.record_version == 8
     usb = build_parser().parse_args(["collect", "--transport", "usb", "--usb-port", "COM3"])
     assert (usb.transport, usb.usb_port) == ("usb", "COM3")
     assert args.pps == 325
     assert args.label == "benchmark"
+
+
+@pytest.mark.parametrize("options", [
+    ["--preserve-traffic"], ["--chunk-seconds", "20"], ["--output-dir", "ignored"],
+    ["--record-version", "9", "--detector", "lightweight"],
+    ["--record-version", "9", "--label", "mixed"],
+    ["--record-version", "9", "--ready-stable-seconds", "2"],
+    ["--record-version", "9", "--duration", "nan"],
+    ["--record-version", "9", "--chunk-seconds", "0"],
+    ["--record-version", "9", "--preserve-traffic", "--source-ip", "192.0.2.1"],
+    ["--record-version", "9", "--transport", "usb"],
+])
+def test_v9_invalid_options_fail_before_discovery(monkeypatch, options):
+    resolve = MagicMock()
+    monkeypatch.setattr(host, "_resolve_collect_target_via_discovery", resolve)
+    with pytest.raises(SystemExit) as exc:
+        host.collect_csi_data(build_parser().parse_args(["collect", *options]))
+    assert exc.value.code == 1
+    resolve.assert_not_called()
+
+
+@pytest.mark.parametrize("transport, traffic", [
+    ("http", "udp"), ("usb", "no_udp"), ("http", "preserve_traffic"),
+])
+def test_v9_negotiation_precedes_traffic_changes(transport, traffic):
+    device = discovered_device()
+    args = collect_args(direct_endpoint=device.endpoint, traffic_target=device.ip_address,
+                        record_version=9, usb_port="COM3" if transport == "usb" else None,
+                        preserve_traffic=traffic == "preserve_traffic", no_udp=traffic == "no_udp")
+    control, receiver_cls = MagicMock(), MagicMock()
+    request = control.return_value.__enter__.return_value.request
+    raw = {"protocol_version": 1, "record_version": 8, "usb_serial_jtag": True,
+           "marker": ExternalTrafficGenerator.TRAFFIC_MARKER}
+    request.return_value = {"csi": raw}
+    with pytest.raises(RuntimeError, match="V9"):
+        host._prepare_raw_http_collection(args, control, receiver_cls, ExternalTrafficGenerator)
+    request.assert_called_once_with("get", "capabilities")
+    receiver_cls.assert_not_called()
+    request.reset_mock()
+    replies = [{"csi": {**raw, "record_versions": [8, 9]}}]
+    expected = [call("get", "capabilities")]
+    if args.preserve_traffic:
+        replies.append({"traffic_generator_mode": "wifi_raw"})
+    else:
+        expected.append(call("patch", "sensing", {"traffic_generator_mode": "external"}))
+        replies.extend([{"accepted": True}, {"traffic_generator_mode": "external"}])
+    request.side_effect = replies
+    _, generator, _ = host._prepare_raw_http_collection(args, control, receiver_cls, ExternalTrafficGenerator)
+    assert request.call_args_list == [*expected, call("get", "sensing")]
+    assert receiver_cls.call_args.kwargs["record_version"] == 9
+    assert receiver_cls.call_args.kwargs.get("usb_port") == args.usb_port
+    assert (generator is not None) == (traffic == "udp")
+
+
+@pytest.mark.parametrize("outcome,exit_code", [("complete", None), ("interrupted", 130), ("failed", 1)])
+def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, outcome, exit_code):
+    output = tmp_path / "session"
+    args = build_parser().parse_args([
+        "collect", "--record-version", "9", "--duration", "2", "--chunk-seconds", "1",
+        "--output-dir", str(output),
+    ])
+    clock = [0.0]
+    monkeypatch.setattr(host.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(host, "_resolve_collect_target_via_discovery", lambda args: None)
+    receiver = csi_io.DirectRawCSIReceiver("localhost", record_version=9)
+    receiver.start_session = MagicMock()
+    receiver.bind_stream = MagicMock()
+    receiver.wait_for_valid_csi = MagicMock(side_effect=AssertionError("V9 must bypass detector readiness"))
+    receiver.stop = MagicMock()
+    generator = MagicMock(sent_packets=12, send_errors=1)
+    monkeypatch.setattr(host, "_prepare_raw_http_collection", lambda *_: (receiver, generator, 5555))
+    records = []
+
+    def run(*, timeout, quiet):
+        assert quiet and 0 < timeout <= 1
+        # Count single and double estimates as one packet each. The unknown
+        # category belongs in the denominator, independently of source.
+        for source, stbc, estimates in [(1, 0, 1), (1, 1, 1), (1, 2, 2), (2, 1, 1), (3, 0, 1)]:
+            seq = len(records) + 1
+            payload = bytes([seq]) * (128 * estimates)
+            header = csi_io.CSI_HEADER_STRUCT.pack(
+                csi_io.RAW_CSI_RECORD_MAGIC, 9, csi_io.CSI_V9_HEADER_SIZE, 5, csi_io.RAW_CSI_FLAG_FRESH,
+                seq, 64, len(payload), 1, seq * 10000, 0, 0, 44, -50, -90, 0, seq, seq, 3, 3, 1,
+            )
+            extra = csi_io.CSI_V9_METADATA_STRUCT.pack(
+                5, 8, 1, 1, estimates, stbc, source, 0, 0, 0, 0, 0, 128, 128 if estimates == 2 else 0,
+                0, 0, len(payload),
+            )
+            records.append(header + extra + payload)
+            packet, _ = csi_io.parse_csi_record(records[-1], derive_complex=False)
+            receiver._dispatch_direct_packet(packet)
+        clock[0] += timeout
+        if clock[0] == 2:
+            receiver.raw_drop_total = 7
+            if outcome == "interrupted":
+                raise KeyboardInterrupt
+            if outcome == "failed":
+                raise ConnectionError("Stream lost")
+
+    receiver.run = run
+    if exit_code is None:
+        host.collect_csi_data(args)
+    else:
+        with pytest.raises(SystemExit) as exc:
+            host.collect_csi_data(args)
+        assert exc.value.code == exit_code
+    generator.start.assert_called_once()
+    generator.stop.assert_called_once()
+    receiver.stop.assert_called_once()
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["status"] == outcome
+    assert summary["records"] == len(records) == 10
+    assert summary["device_drops"] == 7
+    assert summary["udp_errors"] == 1
+    assert [chunk["records"] for chunk in summary["chunks"]] == [5, 5]
+    groups = {row["source"]: row for row in summary["groups"]}
+    assert groups["ap_unicast"] == dict(source="ap_unicast", band="5g", phy="vht", yes=2, no=2, unknown=2, total=6)
+    assert groups["direct_peer"]["no"] == groups["ack"]["unknown"] == 2
+    saved = [packet.raw_record for chunk in summary["chunks"]
+             for packet in csi_io.iter_v9_packets(output / chunk["file"])]
+    assert saved == records
 
 
 def test_collect_rejects_unsafe_label_before_resolving_device(monkeypatch) -> None:

@@ -33,6 +33,7 @@ struct Evidence {
 
 struct Features {
   float amp5, phase5, uncertainty, p_ratio, p_band, amp, angle, blend;
+  float dominant, strength;
 };
 
 struct Tick {
@@ -58,11 +59,21 @@ struct WaveSource {
   std::array<float, 3> axis{};
 };
 
+// VHT20 only. These votes affect entry, never the existing hold/expiry policy.
+struct EntryGate {
+  U8 ticks = 0, recent = 0, periodic_run = 0, agreement = 0, quiet = 0, gaps = 0;
+  bool cold = true, armed = false, strong = false, fast = false;
+  void observe(float blend) noexcept;
+};
+
 struct Memory {
   float mean[12]{}, scatter = 0;
   bool on = false;
   U8 age = 12, n = 0, outside = 0, streak = 0, votes = 0, support = 0;
-  bool update(const float *profile, Evidence &e, const Features &f) noexcept;
+  EntryGate entry;
+  bool checking_entry() const noexcept { return !on && entry.ticks < 11; }
+  void prepare_entry(const Evidence &e, const Features &f, bool confirmed) noexcept;
+  bool update(const float *profile, Evidence &e, const Features &f, bool vht20, bool defined) noexcept;
 };
 
 struct State {
@@ -71,6 +82,7 @@ struct State {
   float aux[110][7]{}, short_ring[60][13]{}, profile[12]{};
   float m2 = 0, noise = 0;
   Memory memory;
+  float rate_previous = 0, rate_older = 0;
   U8 aux_pos = 0, short_pos = 0, used = 0, group_bins = 0, hits = 0;
   std::array<float, 3> projection{};
   WaveSource previous;
@@ -78,11 +90,12 @@ struct State {
   void clear() noexcept;
   bool ingest(const Bin &bin) noexcept;
   void views(int n, Scratch &work) const noexcept;
-  void spatial(Scratch &work, Tick &out) noexcept;
+  void spatial(Scratch &work, Tick &out, bool vht20 = false) noexcept;
   float trace(const WaveSource &source, float *values) const noexcept;
   void line(Scratch &work, Tick &out) const noexcept;
-  void energy(Scratch &work, Tick &out) const noexcept;
-  void decide(Scratch &work, Tick &out, Band band) noexcept;
+  void energy(Scratch &work, Tick &out, bool vht20 = false) const noexcept;
+  void finish_rates(Tick &out, bool refine_primary) noexcept;
+  void decide(Scratch &work, Tick &out, Band band, bool vht20) noexcept;
 };
 
 // One instance per link. A band change starts a fresh ten-slot group. A
@@ -92,6 +105,7 @@ struct Clocked {
   Band band = Band::GHz2;
   U8 slot = 0;
   bool incomplete = false;
+  bool c5_vht20 = false;
   void reset(Band next) noexcept;
   // Supply every 500 ms slot and the accumulated motion vote for its group.
   // Return true and write out only at the five-second boundary.

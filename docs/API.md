@@ -95,6 +95,8 @@ Mutations return a result object:
 | `features.csi_sample_spacing` | boolean, optional | Whether `update_sensing` accepts `csi_sample_spacing`; absent means unsupported |
 | `limits.motion_hits` | object, optional | `{min, max}`, the inclusive range that `update_sensing` accepts for both `motion_on_hits` and `motion_off_hits`. Use the advertised limits regardless of firmware version. If the device accepts both fields but omits the limits, use `1` through `20` |
 | `csi` | object, optional | CSI endpoint, framing versions, queue parameters, and external traffic settings |
+| `csi.record_version` | integer | Default CSI record format, `8` |
+| `csi.record_versions` | array of integers, optional | Supported record formats, `[8, 9]` on firmware with driver payloads. If absent, use only the advertised default. |
 | `csi.usb_serial_jtag` | boolean, optional | When true, the client can select native USB delivery for a [CSI collection session](#csi-collection). |
 
 Clients must ignore resources, operations, events, and fields they do not know.
@@ -423,15 +425,47 @@ Each connection gets a `: heartbeat` comment every 10 seconds. Missed events are
 - **While open:** `sensing.mode` is `csi_collection`, `ready` is false, and motion and other derived events pause on every transport. Capture and traffic keep running, and resource events are still published. A second `/csi` request, and any sensing, Wi-Fi, or OTA change, returns `409`.
 - **After closing:** the runtime restores its previous state, recalibrates if needed, and resumes events once it is ready again. A new `GET /csi` can return `409` while the previous capture is still stopping. Retry after sensing resumes. If the client disconnects while no records are flowing, the session also ends.
 
-HTTP is the default data output. If `capabilities.csi.usb_serial_jtag` is true, the client may request `Accept: application/vnd.espectre.csi-usb` on the same GET. Open the native USB port before the request. Verify the response Content-Type matches, then read the 16-byte binary session ID from the HTTP body and keep the connection open. The device sends the same prefixed V8 records to USB. Match the prefix and session ID at record boundaries to skip console output or bytes left by an earlier session. A USB write blocked for 100 ms ends the session. UART consoles remain available. Firmware without USB support may reject this media type or return the default HTTP stream.
+The default GET returns normalized V8 records. To receive original driver bytes, check that `capabilities.csi.record_versions` includes `9`, then send `X-ESPectre-CSI-Version: 9` on the GET. Firmware that advertises both versions also accepts `8` and rejects unsupported versions with `400`. Check the version in both the frame prefix and the record header. Stop on a mismatch. This choice applies to the whole session and leaves the radio configuration unchanged.
 
-Records use CSI format V8 with a 60-byte little-endian prefix per record and a 16-byte session ID that must stay the same for the whole connection. Order is preserved. Records dropped by the device queue show up in the diagnostics counters. The collector stores decoded fields in [Parquet captures](ML_DATA_COLLECTION.md#parquet-contents), so replay is independent of the wire record version.
+HTTP is the default data output (`Accept: application/octet-stream`). If `capabilities.csi.usb_serial_jtag` is true, the client may request `Accept: application/vnd.espectre.csi-usb` on the same GET. Open the native USB port before the request. Verify the response Content-Type matches, then read the 16-byte binary session ID from the HTTP body and keep the connection open. The device sends the selected record format to USB. Match the prefix and session ID at record boundaries to skip console output or bytes left by an earlier session. A USB write blocked for 100 ms ends the session. UART consoles remain available. Firmware without USB support may reject this media type or return the default HTTP stream.
 
 The `csi` object in `GET /espectre/v1/capabilities` reports the queue capacity in records (`queue_depth`) and the maximum records per HTTP chunk (`batch_records`). The device sends partial batches as soon as records are available.
 
 A stream send failure ends collection and closes the socket, including when the final HTTP chunk cannot be delivered. An HTTP data write fails when it cannot complete within 3 seconds, which leaves room for one TCP retransmission. Check `diagnostics.raw_csi.send_backpressure_total` and `raw_drop_total` for device-side send failures and dropped records. The runtime then restores sensing as it does after a client disconnect. When the device stops collection, the current write and the final HTTP chunk share a 100 ms deadline. If it expires, the device closes the socket. Only an independent send failure increments the backpressure counter.
 
-Packets with hardware errors are dropped before collection (see [capture quality](CSI.md#capture-quality)). If the source produces only invalid estimates, the stream can be empty; this is not a quiet room, and the runtime does not switch source. Hardware metadata is not stored in datasets.
+Both versions apply the same [capture quality](CSI.md#capture-quality) and traffic checks before collection. An empty stream can indicate a source producing only invalid estimates. The runtime keeps the selected source.
+
+### CSI record layout
+
+Each frame consists of a [60-byte prefix](../src/cpp/runtime/raw_csi.h), a [record header](../src/cpp/runtime/csi_raw_record.h), and the CSI payload. The following Python `struct` formats use little-endian byte order without alignment padding. HTTP chunks and USB reads can split or combine frames.
+
+| Part | Format | Fields in wire order |
+| --- | --- | --- |
+| Prefix, 60 bytes | `<IBBH16sQHHQQQ` | Magic `ESPR`, protocol `1`, record version, prefix length `60`, session ID, `stream_sequence`, `record_len`, flags `0`, `fresh_record_total`, `raw_drop_total`, `raw_send_backpressure_total` |
+| Common header, 64 bytes | `<HBBBBIHHQQIQBbbQIIBBB` | Magic `SC`, record version, `header_len`, chip, flags, `seq_num`, `num_subcarriers`, `csi_len_bytes`, `device_id`, `device_ticks_us`, `wifi_rx_ts_us`, `wifi_rx_start_ts_ns`, channel, RSSI, noise floor, send backpressure, fresh count, offered count, PHY, LTF, channel width |
+| V9 extension, 24 bytes | `<12BHHIHH` | `band`, `precision`, `packing`, `layout`, `estimate_count`, `stbc`, `source`, `mcs`, `rx_flags`, `stbc_raw`, `rate`, reserved `0`, `estimate_bytes`, `estimate2_offset`, `sig1`, `sig2`, `rx_estimate_len` |
+
+The session ID is constant. `stream_sequence` starts at 1 and counts all offers, including drops. `fresh_record_total` counts sent records including this one. Device drops cover invalid offers, queue overflow, and failed batches. Backpressure counts failed batch sends. The common header repeats the offered sequence in `seq_num` and the offered count. Its 32-bit counters saturate at `UINT32_MAX`. Use the 64-bit prefix counters to track loss.
+
+`record_len = header_len + csi_len_bytes`. Bits 0–3 of the common flags mark an invalid first word, valid Wi-Fi RX time, valid RX-start time, and a fresh record, respectively. `device_ticks_us` is a monotonic device clock. The optional 32-bit Wi-Fi RX clock wraps. RSSI and noise floor use signed dBm, with `-128` indicating an unavailable noise floor.
+
+For production capture, PHY codes `1`, `2`, and `3` mean legacy, HT, and VHT. LTF codes `1`, `2`, and `3` mean LLTF, HT-LTF, and VHT-LTF. Width `1` means 20 MHz. Read the PHY and the measured training field separately. Zero means unknown for each field.
+
+- **V8** has `header_len = 64` and a centered, 64-pair signed 8-bit estimate in Q/I order.
+- **V9** has `header_len = 88`. The unmodified driver buffer follows the extension. `num_subcarriers` counts complete pairs per estimate, including DC when present. `csi_len_bytes` includes every estimate and any trailing bytes.
+
+| V9 fields | Interpretation |
+| --- | --- |
+| `band`, `precision`, `packing` | Band `2` or `5` for 2.4 or 5 GHz. Packing `1` uses signed 8-bit components. Packing `2` uses the signed low 12 bits of each little-endian 16-bit word. |
+| `layout` | `1` centered 64 pairs, `2` classic 64, `3` compact 57, `4` compact 53, `5` experimental 26 even tones, `6` HT40 with 117 pairs, or `7` HE20 SU with 245 pairs. Layout 5 uses packing 2. All others use packing 1. |
+| `estimate_count`, `estimate_bytes`, `estimate2_offset` | One or two contiguous estimates starting at byte zero. The second offset equals the first estimate's byte length, or zero when absent. Layouts 4, 5, and 7 allow one estimate only. Layout 5 uses 104 estimate bytes in a 104-, 106-, or 108-byte buffer. Keep any tail separate. |
+| `source` | `0` unknown, `1` unicast downlink from the associated AP, `2` direct peer, `3` ACK, or `4` other. This identifies the radio path independently of the packet's IP origin. |
+| `stbc`, `stbc_raw`, `mcs`, `rate` | STBC is `0` unknown, `1` absent, or `2` present. The raw STBC field and MCS use `255` when unavailable. Rate is the driver's raw value. Estimate count alone cannot establish STBC. |
+| `rx_flags`, `sig1`, `sig2`, `rx_estimate_len` | Bits 0–3 indicate available SIG, a valid channel estimate, a checked RX end, and an available classic STBC field. The last three fields preserve driver evidence, zero when unavailable. |
+
+The USB C5 lab uses layout 6 with HT, HT-LTF, and 40 MHz (codes `2/2/2`), and layout 7 with HE SU, HE-LTF, and 20 MHz (codes `4/4/1`). The receiver selects the first complete HE-LTF when STBC is present. Both layouts retain the original driver grid.
+
+The production [capture profiles](CSI.md#capture-profiles) use 8-bit CSI. V9 describes the payload supplied by the device. See [private V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) for storage and replay.
 
 ### External CSI traffic
 

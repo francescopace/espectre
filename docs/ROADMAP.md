@@ -52,6 +52,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
 - [x] Preserve the [Python reference](../tools/README.md#clocked-c5-replay) for B/BOTH with Clocked. Check the original empty-room decisions in CI and both occupied validation nights in the [session replays](../tools/README.md#clocked-c5-replay).
 - [x] Run [one presence detector](ALGORITHMS.md#experimental-stationary-presence) on Native C5 with either motion profile at any supported CSI target rate, even without connected clients. Reuse packet selection, amplitudes, and motion evaluations. Verify [C++ and Python decision parity](FEATURES.md#clocked-occupancy-comparison).
+- [x] Optimize C5 VHT20 [entry confirmation and breathing rates](ALGORITHMS.md#experimental-stationary-presence) on the shared five-second clock. Preserve motion decisions and the HT20 and LLTF paths.
 - [x] Implement the experimental room occupancy estimate in [`presence`](API.md#events). Combine motion and stationary evidence every five seconds and report an unknown state when the evidence is insufficient.
 - [x] Reuse the [amplitude shares and adaptive contrasts](FEATURES.md#stationary-presence-without-an-empty-room-reference) for stationary evidence. Show separate motion and presence states on a shared timeline in [Motion & presence](https://espectre.dev/tools/monitor/).
 - [x] Add an experimental [Breathing view](https://espectre.dev/tools/breathing/) with a signal-driven sphere, the polarity-aligned filtered waveform, and up to two candidate rates. Share the existing Direct session and Demo with the monitor.
@@ -211,6 +212,7 @@ Verify the received CSI format and measure processing, memory, and transport cos
 
 #### R2 — CSI delivery
 
+- [x] Preserve both driver estimates and per-packet STBC evidence in [optional V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) while keeping V8 as the default.
 - [x] Measure [throughput and buffer memory](CSI.md#measured-csi-capture-throughput) on five Native receiver chips at 100 and 3,500 requested UDP packets/s.
 - [x] Measure the [rates below and above 1% device drops](CSI.md#capture-rates-around-1-device-drops) on each receiver.
 - [ ] Select the highest rate that preserves useful micro-motion information within the loss, jitter, compute, memory, and transport limits.

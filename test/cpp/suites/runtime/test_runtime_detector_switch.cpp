@@ -314,7 +314,7 @@ void connect_c5(EspIdfRuntime &runtime, uint8_t channel = 48U) {
 
 // The same direct Null Data frame is foreign to managed IP traffic and
 // valid for external capture, even when the UDP listener is silent.
-enum class PeerSignal { PRIMARY, CONTRAST, ZERO };
+enum class PeerSignal { PRIMARY, CONTRAST, ZERO, BETWEEN_BINS };
 void deliver_vht_peer(unsigned count, uint32_t packet = 0U, PeerSignal signal = PeerSignal::PRIMARY) {
   uint8_t header[24] = {0x48U};
   int8_t payload[HT20_CSI_LEN_SHORT]{};
@@ -334,7 +334,9 @@ void deliver_vht_peer(unsigned count, uint32_t packet = 0U, PeerSignal signal = 
     // MAC and callback clocks have different origins. One direct tone
     // carries a slow oscillation and a smaller alternating noise term.
     for (size_t j = 0U; j < sizeof(payload); j += 2U) payload[j] = 32;
-    const float phase = static_cast<float>(packet) * 0.01256637061f;
+    // At 100 packets/s, 13 cycles/min lies halfway between two native DFT bins.
+    const float phase = static_cast<float>(packet) *
+                        (signal == PeerSignal::BETWEEN_BINS ? 0.01361356817f : 0.01256637061f);
     const int noise = (packet & 1U) ? 1 : -1;
     if (signal == PeerSignal::CONTRAST) {
       // Exchange energy inside one third, across the first quarter boundary.
@@ -535,6 +537,22 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     TEST_ASSERT_TRUE(runtime.set_traffic_generator_mode(TrafficGeneratorMode::EXTERNAL_HOST));
     TEST_ASSERT_FALSE(runtime.get_snapshot().presence_known);
     TEST_ASSERT_EQUAL_UINT8(0U, runtime.get_snapshot().presence_warmup_s);
+    TEST_ASSERT_EQUAL(CsiCaptureProfile::VHT20, runtime.get_snapshot().csi_capture_profile);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, runtime.get_snapshot().presence_rates[0]);
+    // Return to the same channel after LLTF. The first VHT20 estimate must
+    // not borrow a confirmation from either of the preceding radio paths.
+    for (uint32_t i = 1; i <= 4010U; ++i) {
+      esp_timer_mock::advance(10000);
+      deliver_vht_peer(1U, 17640U + i, PeerSignal::BETWEEN_BINS);
+      runtime.loop();
+      if (i == 3010U) {
+        TEST_ASSERT_TRUE(runtime.get_snapshot().presence_score_valid);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, runtime.get_snapshot().presence_rates[0]);
+      }
+    }
+    const auto restored = runtime.get_snapshot();
+    TEST_ASSERT_TRUE(restored.presence_known && restored.presence);
+    TEST_ASSERT_TRUE(std::fabs(restored.presence_rates[0] - 13.0f) < 0.5f);
     runtime.shutdown();
   }
 }
@@ -1166,7 +1184,8 @@ struct MotionListener : DetectorListener {
   RuntimeSnapshot last{};
 };
 
-void feed_motion_frame(EspIdfRuntime &runtime, bool moving, unsigned index, uint32_t spacing_us = 10000U) {
+void feed_motion_frame(EspIdfRuntime &runtime, bool moving, unsigned index, uint32_t spacing_us = 10000U,
+                       uint8_t channel = 1U) {
   int8_t payload[HT20_CSI_LEN]{};
   const float swing = moving ? 10.0f * (1.0f + std::sin(0.15f * index)) : 0.0f;
   for (size_t j = 0; j < sizeof(payload); j += 2) {
@@ -1191,7 +1210,10 @@ void feed_motion_frame(EspIdfRuntime &runtime, bool moving, unsigned index, uint
     header[23] = static_cast<uint8_t>(index >> 4);
     info.hdr = header;
   }
-  info.rx_ctrl.channel = 1;
+  info.rx_ctrl.channel = channel;
+#if CONFIG_IDF_TARGET_ESP32C5
+  if (channel > 14U) info.rx_ctrl.cur_bb_format = RX_BB_FORMAT_VHT;
+#endif
   info.rx_ctrl.rssi = -40;
   esp_timer_mock::advance(spacing_us);
   info.rx_ctrl.timestamp = static_cast<uint32_t>(esp_timer_mock::time_us);
@@ -1202,6 +1224,50 @@ void feed_motion_frame(EspIdfRuntime &runtime, bool moving, unsigned index, uint
 }  // namespace
 
 #if CONFIG_IDF_TARGET_ESP32C5
+void test_c5_vht20_presence_observes_motion_without_changing_its_transitions(void) {
+  unsigned expected_start = 0, expected_end = 0;
+  for (bool presence : {false, true}) {
+    esp_timer_mock::reset(10000000, 0);
+    esp_event_mock_reset();
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.experimental_presence = presence;
+    config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+    config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+    config.motion_on_hits = config.motion_off_hits = 1U;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    EspIdfRuntime runtime(config, generator, ingress);
+    TEST_ASSERT_TRUE(runtime.setup());
+    connect_c5(runtime);
+    TEST_ASSERT_EQUAL(CsiCaptureProfile::VHT20, runtime.get_snapshot().csi_capture_profile);
+    unsigned start = 0, end = 0;
+    for (unsigned i = 1; i <= 610U; ++i) {
+      feed_motion_frame(runtime, i > 200U && i <= 400U, i, 10000U, 48U);
+      const auto sample = runtime.get_snapshot();
+      if (!sample.ready_to_publish) continue;
+      if (!start && sample.motion_state == MotionState::MOTION) start = i;
+      if (start && !end && sample.motion_state == MotionState::IDLE) end = i;
+    }
+    TEST_ASSERT_TRUE(start > 200U && end > start);
+    if (!presence) {
+      expected_start = start;
+      expected_end = end;
+    } else {
+      TEST_ASSERT_EQUAL(expected_start, start);
+      TEST_ASSERT_EQUAL(expected_end, end);
+      // The completed five-second vote includes the earlier motion pulse,
+      // while the motion state has already returned to idle.
+      const auto result = runtime.get_snapshot();
+      TEST_ASSERT_EQUAL(MotionState::IDLE, result.motion_state);
+      TEST_ASSERT_TRUE(result.presence_known && result.presence);
+      TEST_ASSERT_FALSE(result.presence_score_valid);
+      TEST_ASSERT_EQUAL_FLOAT(0.0f, result.presence_rates[0]);
+    }
+    runtime.shutdown();
+  }
+}
+
 void test_c5_presence_at_50_pps_without_live_telemetry_rejects_sparse_input(void) {
   esp_timer_mock::reset(10000000, 0);
   RuntimeConfig config;
@@ -4033,6 +4099,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_runtime_healthy_startup_does_not_scan_even_when_csi_is_rejected);
   RUN_TEST(test_presence_requires_a_c5_and_accepts_all_supported_rates);
 #if CONFIG_IDF_TARGET_ESP32C5
+  RUN_TEST(test_c5_vht20_presence_observes_motion_without_changing_its_transitions);
   RUN_TEST(test_c5_presence_at_50_pps_without_live_telemetry_rejects_sparse_input);
   RUN_TEST(test_c5_presence_restarts_grid_only_after_a_full_second_of_silence);
   RUN_TEST(test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss);

@@ -1089,7 +1089,7 @@ std::string espectre_capabilities_payload(const EspectreDeviceConfig &config,
 #if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
     out += ",\"usb_serial_jtag\":true";
 #endif
-    out += ",\"record_version\":8,\"frame_prefix_bytes\":60,"
+    out += ",\"record_version\":8,\"frame_prefix_bytes\":60,\"record_versions\":[8,9],"
            "\"queue_depth\":";
     out += std::to_string(ESPECTRE_RAW_CSI_QUEUE_DEPTH);
     out += ",\"batch_records\":";

@@ -133,6 +133,26 @@ bool http_loopback_origin(const std::string &origin) {
   return false;
 }
 
+bool raw_csi_metadata_matches(const RawCsiMetadataV9 &meta, uint16_t length) {
+  if ((meta.band != 2U && meta.band != 5U) || meta.reserved || meta.stbc > 2U ||
+      meta.source > 4U || meta.rx_flags > 15U || !meta.estimate_count || meta.estimate_count > 2U ||
+      meta.estimate2_offset != (meta.estimate_count == 2U ? meta.estimate_bytes : 0U)) return false;
+  if (meta.layout == 5U) {
+    return meta.precision == 12U && meta.packing == 2U && meta.estimate_count == 1U &&
+           meta.estimate_bytes == 104U && (length == 104U || length == 106U || length == 108U);
+  }
+  if (meta.precision != 8U || meta.packing != 1U || length != meta.estimate_count * meta.estimate_bytes) {
+    return false;
+  }
+  switch (meta.layout) {
+    case 1U:
+    case 2U: return meta.estimate_bytes == HT20_CSI_LEN;
+    case 3U: return meta.estimate_bytes == HT20_CSI_LEN_SHORT;
+    case 4U: return meta.estimate_bytes == LLTF20_CSI_LEN_SHORT && meta.estimate_count == 1U;
+    default: return false;
+  }
+}
+
 bool session_id_present(const uint8_t *session_id) {
   if (session_id == nullptr) return false;
   for (size_t index = 0U; index < ESPECTRE_RAW_CSI_SESSION_ID_BYTES; ++index) {
@@ -556,6 +576,17 @@ void EspIdfDirectHttpService::set_raw_session_requested_callback(
   }
 }
 
+EspIdfDirectHttpService::RawBuffers::RawBuffers(uint8_t version)
+    : record_version(version),
+      slot_bytes(version == RAW_CSI_RECORD_VERSION_V9 ? HT20_CSI_LEN_DOUBLE : HT20_CSI_LEN),
+      header_bytes(version == RAW_CSI_RECORD_VERSION_V9 ? sizeof(RawCsiRecordHeaderV9)
+                                                        : sizeof(RawCsiRecordHeaderV8)) {
+  const size_t queue_bytes = slot_bytes * ESPECTRE_RAW_CSI_QUEUE_DEPTH;
+  const size_t frame_bytes = sizeof(RawCsiHttpFramePrefix) + header_bytes + slot_bytes;
+  storage.reset(new (std::nothrow) uint8_t[queue_bytes + frame_bytes * ESPECTRE_RAW_CSI_BATCH_RECORDS]);
+  if (storage) send = storage.get() + queue_bytes;
+}
+
 bool EspIdfDirectHttpService::start_raw_session(
     const RawCsiSessionConfig &config,
     RawSessionStoppedCallback stopped_callback) {
@@ -573,8 +604,9 @@ bool EspIdfDirectHttpService::start_raw_session(
     unlock_();
     return false;
   }
-  raw_buffers_.reset(new (std::nothrow) RawBuffers);
-  if (raw_buffers_ == nullptr) {
+  raw_buffers_.reset(new (std::nothrow) RawBuffers(pending_raw_open_.record_version));
+  if (!raw_buffers_ || !raw_buffers_->storage) {
+    raw_buffers_.reset();
     unlock_();
     return false;
   }
@@ -702,8 +734,11 @@ bool EspIdfDirectHttpService::offer_raw_packet(const RawCsiPacketView &packet) {
     return false;
   }
   const uint64_t sequence = raw_offer_sequence_.fetch_add(1U, std::memory_order_relaxed) + 1U;
-  if (packet.csi == nullptr || packet.csi_len == 0U ||
-      packet.csi_len > kRawSlotPayloadBytes || (packet.csi_len & 1U) != 0U) {
+  const bool original = raw_buffers_->record_version == RAW_CSI_RECORD_VERSION_V9;
+  const int8_t *payload = original ? packet.driver_csi : packet.csi;
+  const uint16_t length = original ? packet.driver_len : packet.csi_len;
+  if (payload == nullptr || length == 0U || length > raw_buffers_->slot_bytes ||
+      (length & 1U) != 0U || (original && !raw_csi_metadata_matches(packet.driver_metadata, length))) {
     raw_drop_total_.fetch_add(1U, std::memory_order_relaxed);
     raw_producer_active_.fetch_sub(1U, std::memory_order_release);
     return false;
@@ -715,10 +750,15 @@ bool EspIdfDirectHttpService::offer_raw_packet(const RawCsiPacketView &packet) {
     raw_producer_active_.fetch_sub(1U, std::memory_order_release);
     return false;
   }
-  RawSampleSlot &slot = raw_buffers_->samples[tail % ESPECTRE_RAW_CSI_QUEUE_DEPTH];
+  const size_t index = tail % ESPECTRE_RAW_CSI_QUEUE_DEPTH;
+  RawSampleSlot &slot = raw_buffers_->samples[index];
+  uint8_t *copy = raw_buffers_->storage.get() + index * raw_buffers_->slot_bytes;
+  std::memcpy(copy, payload, length);
   slot.metadata = packet;
-  std::memcpy(slot.csi.data(), packet.csi, packet.csi_len);
-  slot.metadata.csi = slot.csi.data();
+  // Both callback pointers expire on return. Keep only the selected copy.
+  slot.metadata.csi = reinterpret_cast<const int8_t *>(copy);
+  slot.metadata.csi_len = length;
+  slot.metadata.driver_csi = nullptr;
   slot.stream_sequence = sequence;
   raw_sample_tail_.store(tail + 1U, std::memory_order_release);
   notify_raw_worker_();
@@ -1062,6 +1102,13 @@ esp_err_t EspIdfDirectHttpService::handle_events_(httpd_req_t *request) {
 esp_err_t EspIdfDirectHttpService::handle_raw_(httpd_req_t *request) {
   std::string origin;
   if (!validate_origin_(request, &origin)) return ESP_FAIL;
+  constexpr char version_header[] = "X-ESPectre-CSI-Version";
+  std::string version;
+  if (httpd_req_get_hdr_value_len(request, version_header) &&
+      (!read_header_(request, version_header, &version) || (version != "8" && version != "9"))) {
+    (void) send_error_(request, kHttp400, "Unsupported CSI record version", origin);
+    return ESP_FAIL;
+  }
   if (stopping_.load(std::memory_order_acquire)) {
     (void) send_error_(request, kHttp503, "Direct service is stopping", origin);
     return ESP_FAIL;
@@ -1109,6 +1156,7 @@ esp_err_t EspIdfDirectHttpService::handle_raw_(httpd_req_t *request) {
 #if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
   pending_raw_open_.usb = usb;
 #endif
+  pending_raw_open_.record_version = version == "9" ? RAW_CSI_RECORD_VERSION_V9 : RAW_CSI_RECORD_VERSION_V8;
   pending_raw_open_.request = async_request;
   pending_raw_open_.origin = std::move(origin);
   unlock_();
@@ -1124,7 +1172,8 @@ esp_err_t EspIdfDirectHttpService::handle_options_(httpd_req_t *request) {
   }
   set_response_headers_(request, origin);
   (void) httpd_resp_set_hdr(request, "Access-Control-Allow-Methods", "GET, PATCH, POST, PUT, DELETE, OPTIONS");
-  (void) httpd_resp_set_hdr(request, "Access-Control-Allow-Headers", "Authorization, Content-Type");
+  (void) httpd_resp_set_hdr(request, "Access-Control-Allow-Headers",
+                            "Authorization, Content-Type, X-ESPectre-CSI-Version");
   (void) httpd_resp_set_hdr(request, "Access-Control-Max-Age", "600");
   (void) httpd_resp_set_hdr(request, "Cache-Control", "no-store");
   (void) httpd_resp_set_status(request, "204 No Content");
@@ -1438,8 +1487,11 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
   size_t length = 0U;
   size_t records = 0U;
   uint64_t last_sequence = 0U;
-  RawSampleSlot sample;
-  while (records < ESPECTRE_RAW_CSI_BATCH_RECORDS && pop_raw_sample_(&sample)) {
+  const bool original = raw_buffers_->record_version == RAW_CSI_RECORD_VERSION_V9;
+  while (records < ESPECTRE_RAW_CSI_BATCH_RECORDS) {
+    const uint64_t head = raw_sample_head_.load(std::memory_order_relaxed);
+    if (head == raw_sample_tail_.load(std::memory_order_acquire)) break;
+    const RawSampleSlot &sample = raw_buffers_->samples[head % ESPECTRE_RAW_CSI_QUEUE_DEPTH];
     const uint64_t sequence = sample.stream_sequence;
     last_sequence = sequence;
     const uint64_t fresh_total =
@@ -1447,26 +1499,28 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
     RawCsiHttpFramePrefix prefix{};
     prefix.magic = ESPECTRE_RAW_CSI_RESPONSE_MAGIC;
     prefix.version = ESPECTRE_RAW_CSI_PROTOCOL_VERSION;
-    prefix.record_version = ESPECTRE_RAW_CSI_RECORD_VERSION;
+    prefix.record_version = raw_buffers_->record_version;
     prefix.header_len = sizeof(prefix);
     std::memcpy(prefix.session_id, config.session_id, sizeof(prefix.session_id));
     prefix.stream_sequence = sequence;
-    prefix.record_len = static_cast<uint16_t>(sizeof(RawCsiRecordHeaderV8) + sample.metadata.csi_len);
+    prefix.record_len = static_cast<uint16_t>(raw_buffers_->header_bytes + sample.metadata.csi_len);
     prefix.flags = 0U;
     prefix.fresh_record_total = fresh_total;
     prefix.raw_drop_total = raw_drop_total_.load(std::memory_order_relaxed);
     prefix.raw_send_backpressure_total = raw_send_backpressure_total_.load(std::memory_order_relaxed);
-    std::memcpy(raw_buffers_->send.data() + length, &prefix, sizeof(prefix));
+    std::memcpy(raw_buffers_->send + length, &prefix, sizeof(prefix));
     length += sizeof(prefix);
 
     RawCsiRecordHeaderV8 header{};
     header.magic = RAW_CSI_RECORD_MAGIC;
-    header.version = RAW_CSI_RECORD_VERSION_V8;
-    header.header_len = sizeof(header);
+    header.version = prefix.record_version;
+    header.header_len = static_cast<uint8_t>(raw_buffers_->header_bytes);
     header.chip = static_cast<uint8_t>(config.chip);
     header.flags = sample.metadata.record_flags;
     header.seq_num = static_cast<uint32_t>(std::min<uint64_t>(sequence, UINT32_MAX));
-    header.num_subcarriers = static_cast<uint16_t>(sample.metadata.csi_len / 2U);
+    const auto &metadata = sample.metadata.driver_metadata;
+    header.num_subcarriers = original ? metadata.estimate_bytes / (metadata.packing == 2U ? 4U : 2U)
+                                      : sample.metadata.csi_len / 2U;
     header.csi_len_bytes = sample.metadata.csi_len;
     header.device_id = config.device_id;
     header.device_ticks_us = sample.metadata.captured_at_us;
@@ -1481,10 +1535,15 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
     header.phy_mode = static_cast<uint8_t>(sample.metadata.phy_mode);
     header.ltf_type = static_cast<uint8_t>(sample.metadata.ltf_type);
     header.channel_width = static_cast<uint8_t>(sample.metadata.channel_width);
-    std::memcpy(raw_buffers_->send.data() + length, &header, sizeof(header));
+    std::memcpy(raw_buffers_->send + length, &header, sizeof(header));
     length += sizeof(header);
-    std::memcpy(raw_buffers_->send.data() + length, sample.csi.data(), sample.metadata.csi_len);
+    if (original) {
+      std::memcpy(raw_buffers_->send + length, &metadata, sizeof(metadata));
+      length += sizeof(metadata);
+    }
+    std::memcpy(raw_buffers_->send + length, sample.metadata.csi, sample.metadata.csi_len);
     length += sample.metadata.csi_len;
+    raw_sample_head_.store(head + 1U, std::memory_order_release);
     records += 1U;
   }
   bool probe_control = records == 0U;
@@ -1530,14 +1589,14 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
       }
     }
     if (result == ESP_OK) {
-      if (usb_serial_jtag_write_bytes(raw_buffers_->send.data(), length, pdMS_TO_TICKS(100)) != static_cast<int>(length)) {
+      if (usb_serial_jtag_write_bytes(raw_buffers_->send, length, pdMS_TO_TICKS(100)) != static_cast<int>(length)) {
         result = ESP_ERR_TIMEOUT;
       }
     }
   } else
 #endif
   {
-    result = httpd_resp_send_chunk(request, reinterpret_cast<const char *>(raw_buffers_->send.data()), length);
+    result = httpd_resp_send_chunk(request, reinterpret_cast<const char *>(raw_buffers_->send), length);
   }
   if (result != ESP_OK) {
     raw_write_.failed = true;
@@ -1676,20 +1735,6 @@ void EspIdfDirectHttpService::worker_loop_() {
 #if !defined(ESP_PLATFORM)
   (void) service_raw_stream_();
 #endif
-}
-
-bool EspIdfDirectHttpService::pop_raw_sample_(RawSampleSlot *sample) {
-  if (sample == nullptr) return false;
-  const uint64_t head = raw_sample_head_.load(std::memory_order_relaxed);
-  const uint64_t tail = raw_sample_tail_.load(std::memory_order_acquire);
-  if (head == tail) return false;
-  const RawSampleSlot &slot = raw_buffers_->samples[head % ESPECTRE_RAW_CSI_QUEUE_DEPTH];
-  sample->metadata = slot.metadata;
-  std::memcpy(sample->csi.data(), slot.csi.data(), slot.metadata.csi_len);
-  sample->metadata.csi = sample->csi.data();
-  sample->stream_sequence = slot.stream_sequence;
-  raw_sample_head_.store(head + 1U, std::memory_order_release);
-  return true;
 }
 
 void EspIdfDirectHttpService::reset_raw_session_locked_() {

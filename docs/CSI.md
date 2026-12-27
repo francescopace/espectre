@@ -227,7 +227,7 @@ Packets flagged with hardware errors are dropped before sensing and collection:
 
 Per-reason counters are in the frontend diagnostics. They include background traffic, so they do not tell which source caused an error.
 
-The `first_word_invalid` flag marks the first four bytes as invalid. Full-width frames with a known layout are kept: the affected values are zeros in raw output and the flag is preserved. In classic layout this hits the DC bin and subcarrier +1, so raw-data users must treat +1 as missing. The detector fills +1 from +2 on its own copy. Short or ambiguous flagged frames are dropped.
+The `first_word_invalid` flag marks the first four driver bytes as invalid. Full-width frames with a known layout keep the flag. V8 zeros the affected values, and V9 preserves the invalid bytes for inspection. In classic layout this hits the DC bin and subcarrier +1, so treat +1 as missing. The detector fills +1 from +2 on its own copy. Short or ambiguous flagged frames are dropped.
 
 Many callbacks do not mean usable input. Check accepted packets, occupancy, and readiness as described in [check the sensing input](TROUBLESHOOTING.md#check-the-sensing-input).
 
@@ -243,17 +243,24 @@ The detector works on one layout: 64 subcarriers over 20 MHz, centered. The runt
 | Double short HT | `228 B = 2 x 57 SC` | keep one half, pad 4 left and 3 right | `64 SC / 128 B` |
 | Compact LLTF | `106 B = 53 SC`, ordered `-26..+26` | pad 6 left, 5 right; DC lands on bin 32 | `64 SC / 128 B` |
 
-Compact LLTF also needs legacy LLTF capture; full-width LLTF is accepted too. Missing bins stay zero. Samples must be 8-bit: packed 12-bit samples are not decoded, and C5 LLTF capture selects 8-bit mode. The LLTF ordering was confirmed on C5 hardware; see the [C5/C6 investigation](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5c6-short-frame-csi-investigation).
+Compact LLTF also needs legacy LLTF capture. Full-width LLTF is accepted too. Missing bins stay zero. Production sensing requires 8-bit samples, including C5 LLTF. The LLTF ordering was confirmed on C5 hardware. See the [C5/C6 investigation](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5c6-short-frame-csi-investigation).
 
 ## Detector input and raw collection
 
 Sensing and raw collection receive the same validated packets. The detector then works on its own copy, where missing LLTF edge tones are filled from -26/+26 and an invalid +1 tone from +2. Real zero values are kept. C++ and Python prepare data the same way.
 
-Raw collection keeps the normalized data and hardware flags without those fills. It also keeps extra packets that the detector skips to hold its rate. Each record holds at most 128 CSI bytes. See [CSI collection](API.md#csi-collection) for framing and drop counters, and the [data collection guide](ML_DATA_COLLECTION.md) for how to collect.
+Both stream versions include packets that the detector would skip to hold its rate. Neither applies detector fills.
+
+- **V8** is the default. It contains one normalized 128-byte estimate and the hardware flags.
+- **V9** preserves the original driver bytes for each accepted packet, including both estimates when present, up to 256 bytes. It adds the layout, precision, radio source, and available STBC evidence. Selecting V9 leaves the capture profile, precision, and detector unchanged.
+
+In a [two-device setup](#two-device-sensing), the receiver measures direct data frames and the sender measures returning ACKs. Their directions, training fields, and receive chains differ. To isolate a precision change, compare repeated captures on the same receiver, keeping the source, band, channel, and training field fixed. Retain unknown STBC values when reporting the share of packets with usable evidence.
+
+See [CSI collection](API.md#csi-collection) for framing and drop counters, and [private V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) for offline analysis.
 
 ## Measured CSI capture throughput
 
-The host sent UDP markers to one Native receiver at a time. Host CSI/s counts the raw CSI records that reached `collect`. HTTP output shares Wi-Fi with the UDP traffic. With USB output, the records travel over USB Serial/JTAG and HTTP carries the control traffic. See the [capture commands and build settings](../tools/README.md#measuring-csi-capture-throughput) to reproduce the measurements.
+The host sent UDP markers to one Native receiver at a time. Host CSI/s counts the V8 records that reached `collect`. HTTP output shares Wi-Fi with the UDP traffic. With USB output, the records travel over USB Serial/JTAG and HTTP carries the control traffic. See the [capture commands and build settings](../tools/README.md#measuring-csi-capture-throughput) to reproduce the measurements.
 
 ### 100 UDP markers per second
 

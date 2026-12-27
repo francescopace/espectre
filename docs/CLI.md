@@ -298,10 +298,11 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 
 ### `collect`
 
-`collect` receives raw CSI over HTTP by default. A device that advertises `csi.usb_serial_jtag` can send the same records over its native USB Serial/JTAG port. The device must stay reachable over Wi-Fi because Direct HTTP opens and closes both kinds of session. See the [Native firmware setup and compatibility table](../src/cpp/frontend/native/README.md#binary-csi-over-usb). It has three modes:
+`collect` receives raw CSI over HTTP by default. A device that advertises `csi.usb_serial_jtag` can send the same records over its native USB Serial/JTAG port. The device must stay reachable over Wi-Fi because Direct HTTP opens and closes both kinds of session. See the [Native firmware setup and compatibility table](../src/cpp/frontend/native/README.md#binary-csi-over-usb).
 
-- **Live view** shows the stream without saving it when you omit `--label`.
-- **Recording** saves one Parquet file per device when you supply `--label`.
+- **Live view** shows the default V8 stream without saving it when you omit `--label`.
+- **Recording** saves one V8 Parquet file per device when you supply `--label`.
+- **Driver capture** uses `--record-version 9` to save [private V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) without a dataset label or detector readiness check.
 - **Inventory** uses `--info` to list the recordings in `data/recordings.json`, one table per environment, without touching any device.
 
 On a fresh checkout, [download the motion dataset](../tools/README.md#motion-dataset) before saving your first labelled recording. The installer and the collector share a local catalog. The installer stops if it finds a different catalog or a modified recording.
@@ -312,6 +313,10 @@ On macOS, `collect` checks the selected receiver’s USB configuration before op
 |------|---------|
 | `--target` | Device IP, hostname, Direct address, or device ID; omit it to search the network |
 | `--transport` | CSI output, `http` (default) or `usb` |
+| `--record-version` | Normalized CSI (`8`, default) or original driver payloads (`9`, requires advertised support) |
+| `--output-dir` | New directory for V9 recordings. Defaults to a new directory under `.tmp/experiments/`. |
+| `--chunk-seconds` | Rotate V9 Parquet files after this many seconds (default 300). |
+| `--preserve-traffic` | V9 only. Keep the current traffic mode, such as `wifi_raw`, and skip host UDP. Mutually exclusive with `--no-udp`. |
 | `--no-udp` | Use an external peer as the traffic source and skip the host UDP sender. Set `--pps` to the expected peer rate. |
 | `--usb-port` | Native Serial/JTAG port, required with `--transport usb` |
 | `--frontend` | Only consider `native`, `esphome`, or `matter` devices when searching |
@@ -333,13 +338,24 @@ For a second ESPectre board as the traffic source, choose a sender whose firmwar
 
 Run `collect` against the receiver with `--no-udp` and set `--pps` to the sender’s rate. Add `--transport usb --usb-port PORT` to read the receiver’s CSI over USB.
 
+**Saving original driver bytes.** The CLI checks [V9 support](API.md#csi-collection) before changing traffic mode. V9 keeps the device's capture precision. These examples record opposite directions of an existing peer link. Replace the addresses and run in separate terminals for simultaneous capture.
+
+```bash
+./espectre collect --target 192.168.1.51 --record-version 9 --no-udp --duration 60 --output-dir .tmp/experiments/receiver
+./espectre collect --target 192.168.1.52 --record-version 9 --preserve-traffic --duration 60 --output-dir .tmp/experiments/sender
+```
+
+Use `--preserve-traffic` on the sender so that it keeps transmitting. With `--no-udp` the receiver stays in `external` mode after collection. Omit both flags to send host UDP markers. Only the host sender accepts `--source-ip` in V9.
+
+V9 opens the stream without waiting for accepted CSI or detector readiness. Its duration starts when the stream opens. The CLI writes each delivered record, rotates files on packet arrival, and saves counts in `summary.json`. A run with zero records fails. Use Ctrl+C to close the active file early. V9 excludes `--info`, dataset labels, contributor and description fields, and detector options.
+
 For host-generated UDP traffic, see the [Native CSI throughput at 100 UDP markers/s and measured rates around 1% device drops](CSI.md#measured-csi-capture-throughput).
 
 **Choosing the device.** Without `--target`, the CLI searches for 6 seconds like `devices`. It selects a single result automatically, prompts you to choose among several, and suggests `--target` if it finds none. A full HTTP endpoint with an explicit port skips discovery. For a host or IP without a port, the CLI checks discovery for the advertised endpoint and falls back to the default Direct port. Control requests and CSI collection use the same resolved IP address and port.
 
 A device ID selects its matching discovery record. For any discovered device, the CLI checks the ID before switching to external traffic and again when opening the session. If the device or its CSI records report a different ID, collection stops.
 
-**What happens during collection:**
+**How V8 collection works**
 
 1. The device is switched to `external` traffic mode. It stays in that mode afterwards.
 2. A separate process sends UDP markers on a monotonic schedule at `--pps`. The CLI polls `diagnostics.csi_accepted_total`. It opens `GET /csi` once the device accepts two new CSI records. This leaves sensing active while the radio recovers after switching traffic modes. The startup timeout is 20 seconds. On older Native firmware, the CLI waits for an updated diagnostic sample with a positive accepted rate. With `--no-udp`, start the peer before running the command.
@@ -351,7 +367,7 @@ A device ID selects its matching discovery record. For any discovered device, th
 
 On HTTP, when the stream closes or after eight seconds without data, the CLI reads `diagnostics.raw_csi`. If the device reports that collection has ended, the CLI stops with an error and reports the send-backpressure and drop counters. A closed stream with unavailable diagnostics stops with a stream error. An active session may remain empty when the device rejects all CSI; unavailable diagnostics do not establish that the session has ended. Idle checks repeat while the stream is open. Either diagnostics read can add up to two seconds to a duration check. On USB, eight seconds without a complete record from the negotiated session ends collection with a timeout. Check that the selected port belongs to the target device.
 
-**Saving recordings.** The collector writes `data/<label>/*.parquet`. Concurrent collectors take turns updating `data/recordings.json`. All files in a capture are registered together. If saving fails, the CLI removes that capture's new files and keeps the previous catalog. Keep both the recordings and the catalog out of Git. Review the [privacy guidance](ML_DATA_COLLECTION.md#data-privacy) before sharing any data.
+**Saving labelled V8 recordings.** The collector writes `data/<label>/*.parquet`. Concurrent collectors take turns updating `data/recordings.json`. All files in a capture are registered together. If saving fails, the CLI removes that capture's new files and keeps the previous catalog. Keep both the recordings and the catalog out of Git. Review the [privacy guidance](ML_DATA_COLLECTION.md#data-privacy) before sharing any data.
 
 After saving, each file is checked for integrity, signal quality, occupancy, and continuity. Occupancy is measured on full detector windows: below 85% gives a warning, below 70% fails. A failed file is kept for diagnosis, but `collect` exits with an error. Each file records the device, firmware, endpoint, requested and measured rate, and format versions.
 

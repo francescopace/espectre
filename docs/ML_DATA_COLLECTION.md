@@ -32,7 +32,9 @@ ESPectre device
   -> one .parquet file per device
 ```
 
-`./espectre collect` switches the receiver to external traffic and waits for fresh CSI before opening the stream. By default it sends UDP markers and reads CSI over HTTP. Choose `--no-udp` for an external source or `--transport usb --usb-port PORT` for USB output. You need a running ESPectre device (ESPHome, Native, or Matter) with Direct enabled, reachable from your computer. All flags are in the [`collect` command](CLI.md#collect) reference.
+For labelled V8 recordings, `./espectre collect` switches the receiver to external traffic and waits for fresh CSI before opening the stream. By default it sends UDP markers and reads CSI over HTTP. Choose `--no-udp` for an external source or `--transport usb --usb-port PORT` for USB output. You need a running ESPectre device (ESPHome, Native, or Matter) with Direct enabled, reachable from your computer. All flags are in the [`collect` command](CLI.md#collect) reference.
+
+For the original driver payloads, see [private V9 recordings](#private-v9-recordings). These captures stay outside the dataset catalog and training workflow.
 
 ## Quick start
 
@@ -213,7 +215,7 @@ Mark synthetic weak-link recordings with both `low_rssi: true` and `synthetic: t
 
 ### Parquet contents
 
-Each capture has one row per packet. `csi_data` is a fixed-width binary column containing the original signed Q/I bytes, 128 bytes for a 64-subcarrier row. The collector writes one row group with Zstandard compression, uses dictionary encoding for text columns, and stores scalar capture metadata and array types in the Parquet footer. The table shows the arrays returned by the reader. Some fields exist only on recent captures or in private collector output.
+Each labelled capture has one row per packet. `csi_data` is a fixed-width binary column containing normalized signed Q/I bytes, 128 bytes for a 64-subcarrier row. The collector writes one row group with Zstandard compression, uses dictionary encoding for text columns, and stores scalar capture metadata and array types in the Parquet footer. The table shows the arrays returned by the reader. Some fields exist only on recent captures or in private collector output.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -236,7 +238,7 @@ Each capture has one row per packet. `csi_data` is a fixed-width binary column c
 | `requested_pps` | `float` | Requested UDP rate or expected external peer rate |
 | `observed_pps`, `effective_pps` | `float` | Rate estimated from capture packet intervals |
 | `raw_protocol_version` | `uint8` | Raw stream framing version, currently `1` |
-| `record_version` | `uint8` | CSI record version, currently `8` for live captures |
+| `record_version` | `uint8` | CSI record version, currently `8` for labelled captures |
 | `frontend` | `str` | Device frontend (`native`, `esphome`, or `matter`) |
 | `firmware_version`, `firmware_identity` | `str` | Firmware provenance reported by the Direct `device` resource |
 | `fresh_record_total`, `raw_fresh_record_total` | `uint64` | Final sent-record counter |
@@ -293,6 +295,34 @@ packets = load_parquet_as_packets(path)
 - Pass `keep_all_phy=True` to see every row, including other capture profiles.
 
 The dataset validator and the C++ test loader use the same view, so skipped rows show up as gaps in the continuity checks.
+
+### Private V9 recordings
+
+Use [`collect --record-version 9`](CLI.md#collect) to inspect original driver bytes without detector sampling or label assignment. The device still applies [capture and traffic checks](CSI.md#detector-input-and-raw-collection). Keep the directory private. The binary headers contain device and session identifiers, and the timing and radio data can reveal activity. See [data privacy](#data-privacy).
+
+Each `capture-*.parquet` file contains one row per packet. The binary columns `frame_prefix`, `record_header`, and `payload` preserve the [wire frame](API.md#csi-record-layout), including both estimates and any trailing bytes. Payload lengths may vary within a file. Scalar columns expose clocks, sequence numbers, counters, radio metadata, firmware, frontend, and transport. A second estimate shares the first estimate's packet timestamp.
+
+Use the streaming reader in capture order. The example reads a session saved with `--output-dir .tmp/experiments/receiver`.
+
+```python
+from pathlib import Path
+from tools.lib.csi_io import decode_v9, iter_v9_packets, normalize_v9
+
+for path in sorted(Path(".tmp/experiments/receiver").glob("capture-*.parquet")):
+    for packet in iter_v9_packets(path):
+        for index in range(packet.v9.estimate_count):
+            components = decode_v9(packet, index)
+            if packet.v9.layout in (1, 2, 3, 4) and packet.channel_width == "20":
+                centered = normalize_v9(packet, index)
+```
+
+`decode_v9` returns signed components in driver order for one zero-based estimate. Experimental 12-bit samples use `int16` and exclude trailing bytes. The 108-byte layout needs independent validation before analysis. `normalize_v9` builds a separate 8-bit, 64-bin view with invalid components masked and no detector fills. The USB lab’s HT40 and HE20 SU records use raw-only layouts 6 and 7. Use `decode_v9` for these estimates and keep their frequency grids separate. The original bytes remain in `packet.raw_payload`.
+
+To save packets from your own receiver, use `with V9ParquetWriter(path) as writer:` from `tools.lib.csi_io` and call `writer.write(packet)` for each V9 packet. The writer creates a new file and flushes bounded batches.
+
+Use `device_ticks_us` for elapsed time on one device. The optional `wifi_rx_ts_us` wraps at 32 bits. Host `timestamp` (wall-clock seconds) and `host_monotonic_ns` measure receipt, including buffering delays. Device clocks and stream sequences are local to each board. Matching sequence numbers do not establish that two boards measured the same transmission.
+
+Check `summary.json` for completion status, per-file counts, sequence gaps, device drops, and send backpressure. A device drop can also appear as a sequence gap, so avoid adding these counts. Check the STBC counts by source, band, and PHY, keeping unknown observations separate. Compare like sources and layouts. Automatic gain control makes absolute amplitudes unreliable across packets.
 
 ### Collection notes
 

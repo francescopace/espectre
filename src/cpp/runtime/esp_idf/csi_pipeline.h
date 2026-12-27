@@ -121,7 +121,12 @@ class CsiPipeline {
   bool set_threshold(float threshold);
   void set_detector(BaseDetector *detector);
   // Optional estimator owned by the runtime. Never touched by the Wi-Fi callback.
-  void set_presence_detector(PresenceDetector *detector) { presence_ = detector; }
+  void set_presence_detector(PresenceDetector *detector) {
+    presence_ = detector;
+#if CONFIG_IDF_TARGET_ESP32C5
+    if (presence_) presence_->set_c5_vht20(capture_profile() == CsiCaptureProfile::VHT20);
+#endif
+  }
   void reset_presence() {
 #if CONFIG_IDF_TARGET_ESP32C5
     if (presence_) presence_->reset();
@@ -411,6 +416,7 @@ class CsiPipeline {
   std::mutex raw_packet_lock_;
   std::atomic<raw_csi_packet_callback_t> raw_packet_callback_{nullptr};
   void *raw_packet_context_{nullptr};
+  std::array<uint8_t, 6> raw_ap_bssid_{};
   // Notifications are produced while the owning loop evaluates detector state
   // and are consumed after the pending CSI batch has been drained.
   PendingEvent<MotionState, float, float> motion_state_event_;

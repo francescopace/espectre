@@ -14,6 +14,7 @@
 
 #include "csi_frame_identity.h"
 #include "null_data_frame.h"
+#include "raw_csi_metadata.h"
 #include "lwip/inet.h"
 
 using namespace espectre;
@@ -197,6 +198,123 @@ CsiFrameFilterConfig filter(TrafficGeneratorMode mode) {
 
 void setUp(void) {}
 void tearDown(void) {}
+
+void test_raw_csi_provenance_requires_local_unicast_and_the_associated_transmitter(void) {
+  auto frame = radio_frame();
+  auto info = radio_info(frame);
+  TEST_ASSERT_EQUAL(2U, raw_csi_source_v9(info, kLocalMac, nullptr));
+  frame[0] = 0x08U;
+  frame[1] = 0x02U;
+  TEST_ASSERT_EQUAL(1U, raw_csi_source_v9(info, kLocalMac, kOtherMac));
+  TEST_ASSERT_EQUAL(0U, raw_csi_source_v9(info, kLocalMac, nullptr));
+  frame[10] ^= 0x02U;
+  TEST_ASSERT_EQUAL(0U, raw_csi_source_v9(info, kLocalMac, kOtherMac));
+  frame[10] ^= 0x02U;
+  frame[1] ^= 0x03U;  // Uplink instead of downlink.
+  TEST_ASSERT_EQUAL(4U, raw_csi_source_v9(info, kLocalMac, kOtherMac));
+  frame[1] ^= 0x03U;
+  std::memcpy(frame.data() + 4U, kMulticastMac, 6U);
+  TEST_ASSERT_EQUAL(4U, raw_csi_source_v9(info, kLocalMac, kOtherMac));
+  uint8_t ack[10] = {0xD4U};
+  std::memcpy(ack + 4U, kLocalMac, 6U);
+  info = local_ack_info(ack);
+  TEST_ASSERT_EQUAL(3U, raw_csi_source_v9(info, kLocalMac, kOtherMac));
+  info.rx_ctrl.sig_len = 13U;
+  TEST_ASSERT_EQUAL(0U, raw_csi_source_v9(info, kLocalMac, kOtherMac));
+}
+
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+void test_raw_csi_ht_and_vht_require_matching_sig_and_estimate_evidence(void) {
+  int8_t payload[228]{};
+  wifi_csi_info_t info{};
+  info.buf = payload;
+  info.len = sizeof(payload);
+  auto &rx = info.rx_ctrl;
+  rx.rx_channel_estimate_info_vld = 1U;
+  rx.rx_channel_estimate_len = 228U;
+  rx.he_siga2 = 0x1234U;
+  // HT-SIG for a 100-byte payload or VHT-SIG-A SU, both MCS 5 at 20 MHz.
+  struct SigCase {
+    RawCsiPhyMode phy{};
+    uint8_t format{}, channel{}, band{};
+    uint32_t single{}, dual{}, width_mask{}, reserved_mask{}, unsupported_mask{}, inconsistent_mask{};
+  };
+  constexpr SigCase cases[] = {
+      {RawCsiPhyMode::HT, RX_BB_FORMAT_HT, 6U, 2U, 0x07006405U, 0x17006405U,
+       0x80U, 0x04000000U, 0x20000000U, 0x6400U},
+#if CONFIG_IDF_TARGET_ESP32C5
+      {RawCsiPhyMode::VHT, RX_BB_FORMAT_VHT, 44U, 5U, 0x50800004U, 0x5080040CU,
+       1U, 0x00800000U, 0x10U, 0x400U},
+#endif
+  };
+  for (const auto &sample : cases) {
+    rx.cur_bb_format = sample.format;
+    rx.channel = sample.channel;
+    const uint32_t dual = sample.dual;
+    const auto metadata = [&](uint32_t sig, uint8_t count = 2U) {
+      rx.he_siga1 = sig;
+      info.len = count * 114U;
+      return raw_csi_metadata_v9(info, sample.phy, 3U, 1U, 1U, 114U, count);
+    };
+    const auto record = metadata(dual);
+    TEST_ASSERT_EQUAL(2U, record.stbc);
+    TEST_ASSERT_EQUAL(1U, record.stbc_raw);
+    TEST_ASSERT_EQUAL(sample.band, record.band);
+    TEST_ASSERT_EQUAL(5U, record.mcs);
+    TEST_ASSERT_EQUAL(7U, record.rx_flags);
+    TEST_ASSERT_EQUAL(dual, record.sig1);
+    TEST_ASSERT_EQUAL(0x1234U, record.sig2);
+    TEST_ASSERT_EQUAL(228U, record.rx_estimate_len);
+    TEST_ASSERT_EQUAL(1U, metadata(sample.single, 1U).stbc);
+    TEST_ASSERT_EQUAL(0U, metadata(dual, 1U).stbc);
+    TEST_ASSERT_EQUAL(0U, metadata(sample.single).stbc);
+    TEST_ASSERT_EQUAL(0U, metadata(0U).stbc);
+    TEST_ASSERT_EQUAL(255U, metadata(0U).stbc_raw);
+    TEST_ASSERT_EQUAL(0U, metadata(dual | sample.width_mask).stbc);
+    TEST_ASSERT_EQUAL(0U, metadata(dual ^ sample.reserved_mask).stbc);
+    TEST_ASSERT_EQUAL(0U, metadata(dual | sample.unsupported_mask).stbc);
+    TEST_ASSERT_EQUAL(0U, metadata(dual ^ sample.inconsistent_mask).stbc);
+    rx.rxend_state = 1U;
+    TEST_ASSERT_EQUAL(0U, metadata(dual).stbc);
+    rx.rxend_state = 0U;
+    rx.rx_channel_estimate_info_vld = 0U;
+    TEST_ASSERT_EQUAL(0U, metadata(dual).stbc);
+    rx.rx_channel_estimate_info_vld = 1U;
+#if CONFIG_IDF_TARGET_ESP32C5
+    // Forced LLTF returns one estimate, independent of the PPDU's STBC bit.
+    for (const uint8_t packing : {1U, 2U}) {
+      const auto forced = [&](uint32_t sig) {
+        rx.he_siga1 = sig;
+        info.len = packing == 1U ? 106U : 108U;
+        return raw_csi_metadata_v9(info, sample.phy, packing == 1U ? 4U : 5U, 1U, packing,
+                                   packing == 1U ? 106U : 104U, 1U, true);
+      };
+      TEST_ASSERT_EQUAL(2U, forced(dual).stbc);
+      TEST_ASSERT_EQUAL(1U, forced(dual).stbc_raw);
+      TEST_ASSERT_EQUAL(1U, forced(sample.single).stbc);
+      TEST_ASSERT_EQUAL(0U, forced(dual | sample.width_mask).stbc);
+      TEST_ASSERT_EQUAL(0U, forced(0U).stbc);
+    }
+#endif
+  }
+#if !CONFIG_IDF_TARGET_ESP32C5
+  rx.cur_bb_format = RX_BB_FORMAT_VHT;
+  rx.he_siga1 = 0x5080040CU;
+  const auto unsupported = raw_csi_metadata_v9(info, RawCsiPhyMode::VHT, 3U, 1U, 1U, 114U, 2U);
+  TEST_ASSERT_EQUAL(0U, unsupported.stbc);
+  TEST_ASSERT_EQUAL(255U, unsupported.stbc_raw);
+#endif
+  rx.cur_bb_format = RX_BB_FORMAT_11G;
+  info.len = 108U;
+  const auto legacy = raw_csi_metadata_v9(info, RawCsiPhyMode::LEGACY, 5U, 3U, 2U, 104U);
+  TEST_ASSERT_EQUAL(0U, legacy.stbc);
+  TEST_ASSERT_EQUAL(255U, legacy.stbc_raw);
+  TEST_ASSERT_EQUAL(255U, legacy.mcs);
+  TEST_ASSERT_EQUAL(12U, legacy.precision);
+  TEST_ASSERT_EQUAL(104U, legacy.estimate_bytes);
+  TEST_ASSERT_EQUAL(0U, legacy.estimate2_offset);
+}
+#endif
 
 void test_local_ack_requires_lltf20_and_a_generator_credit_in_every_traffic_mode(void) {
   uint8_t header[10] = {0xD4U, 0U, 0U, 0U};
@@ -738,6 +856,10 @@ void test_internal_ip_modes_accept_only_the_configured_target(void) {
 int main() {
   using namespace espectre::test;
   begin_suite();
+  RUN_TEST(test_raw_csi_provenance_requires_local_unicast_and_the_associated_transmitter);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  RUN_TEST(test_raw_csi_ht_and_vht_require_matching_sig_and_estimate_evidence);
+#endif
   RUN_TEST(test_local_ack_requires_lltf20_and_a_generator_credit_in_every_traffic_mode);
   RUN_TEST(test_ack_credit_admits_one_ack_per_arm_within_its_window);
   RUN_TEST(test_retransmission_of_the_last_admitted_frame_is_dropped);

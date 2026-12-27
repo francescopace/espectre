@@ -541,6 +541,80 @@ def test_clocked_absence_needs_a_full_window_with_measurable_noise(band: str) ->
     assert group(0.001, missing=True) is None
 
 
+def _clocked_group(
+    detector: Clocked, group: int, *, profile: str = "breathing", rate: float = 17.5, motion: bool = False
+) -> bool | None:
+    """Five seconds of normalized amplitude shares, DCT modes, and phase closure."""
+    for i in range(10):
+        t = 2 * math.pi * (group * 10 + i) / 120
+        sign = 1 if i % 2 else -1
+        noise = [0.0] * 17
+        noise[0] = noise[12] = noise[16] = sign * 0.001
+        noise[4] = -noise[0]
+        signal = [1 / 12] * 12 + [0.0, 0.0, 0.0, 0.8, 0.0]
+        if profile == "breathing":
+            # Two spatial peaks. The first is off the 2 cycles/min DFT grid.
+            low, high = 0.024 * math.sin(16.5 * t), 0.020 * math.sin(26 * t)
+            signal[0] += low
+            signal[4] -= low
+            signal[11] += high
+            signal[6] -= high
+            signal[12] = signal[16] = 0.1 * math.sin(rate * t)
+        elif profile == "alternating":
+            # Strong five-second variations with no in-band periodic cue.
+            signal[12] = signal[16] = sign * 0.1
+        pair = (None, None) if profile == "gap" and i == 5 else (signal, noise)
+        tick = detector.push(*pair, motion=motion and i == 2)
+    return tick.on
+
+
+def test_clocked_c5_vht20_startup_requires_opt_in_and_5ghz() -> None:
+    clock = Clocked("5g")
+    assert [_clocked_group(clock, i) for i in range(3)] == [None, None, True]
+    clock.reset(c5_vht20=True)
+    assert [_clocked_group(clock, i) for i in range(2)] == [None, True]
+    clock.reset("2g")
+    baseline = Clocked("2g")
+    for i in range(8):
+        assert _clocked_group(clock, i) == _clocked_group(baseline, i)
+        assert clock.rates == (None, None)
+
+
+@pytest.mark.parametrize("gaps", [0, 1, 10, 11])
+def test_clocked_c5_vht20_quiet_guard_expires_but_never_blocks_motion(gaps: int) -> None:
+    clock = Clocked("5g", c5_vht20=True)
+    assert [_clocked_group(clock, i, profile="quiet") for i in range(11)] == [None] * 5 + [False] * 6
+    for i in range(gaps):
+        assert _clocked_group(clock, i, profile="gap") is None
+    acquired = [_clocked_group(clock, i, profile="alternating") for i in range(3)]
+    assert (True in acquired) == (gaps == 11)
+    assert _clocked_group(clock, 3, profile="quiet", motion=True) is True
+    assert _clocked_group(clock, 4, profile="gap", motion=True) is True
+    assert _clocked_group(clock, 5, profile="quiet") is None
+
+
+@pytest.mark.parametrize("rate,secondary", [(17.5, 26), (26.0, None)])
+def test_clocked_c5_vht20_confirms_current_rate_and_rechecks_secondary(rate: float, secondary: int | None) -> None:
+    clock = Clocked("5g", c5_vht20=True)
+    for _ in range(2):
+        for i in range(6):
+            _clocked_group(clock, i, rate=rate)
+            assert clock.rates == (None, None)
+        assert _clocked_group(clock, 6, rate=rate) is True
+        assert clock.rates == (rate, secondary)
+        assert _clocked_group(clock, 7, profile="gap") is None
+        assert clock.breathing_bpm is None
+
+
+def test_clocked_c5_vht20_refines_the_spatial_rate_without_a_dct_peak() -> None:
+    clock = Clocked("5g", c5_vht20=True)
+    for i in range(7):
+        assert _clocked_group(clock, i, rate=0, motion=True) is True
+    assert clock.breathing_bpm == pytest.approx(16.5, abs=0.15)
+    clock.reset()
+    assert clock.rates == (None, None)
+
+
 def _presence_bin(detector: PresenceDetector, index: int, origin: int = 0, count: int | None = None) -> None:
     """Shared parity waveform with unequal half-bin counts and a linear trend."""
     for j in range(10 + index % 2 if count is None else count):

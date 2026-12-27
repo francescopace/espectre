@@ -218,6 +218,8 @@ typedef struct {
   uint16_t sig_len;
   uint8_t rx_state;
 #if CONFIG_SOC_WIFI_HE_SUPPORT
+  uint32_t he_siga1;
+  uint16_t he_siga2;
   uint8_t cur_bb_format;
   uint8_t second;
   uint8_t rxend_state;

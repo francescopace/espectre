@@ -15,6 +15,7 @@
 #include "esp_timer.h"
 #include "csi_frame_identity.h"
 #include "csi_phy_filter.h"
+#include "raw_csi_metadata.h"
 
 namespace espectre {
 
@@ -93,8 +94,17 @@ bool CsiPipeline::start_raw_capture(raw_csi_packet_callback_t callback, void *co
   motion_state_event_.clear();
   detection_timing_.clear();
   clear_detector_state_();
+  // Snapshot the association once, outside Wi-Fi callback context. An
+  // unavailable or mismatched BSSID leaves the AP provenance unknown.
+  wifi_ap_record_t ap{};
+  const bool associated = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
   {
     std::lock_guard<std::mutex> lock(raw_packet_lock_);
+    if (associated) {
+      std::copy_n(ap.bssid, raw_ap_bssid_.size(), raw_ap_bssid_.begin());
+    } else {
+      raw_ap_bssid_.fill(0U);
+    }
     raw_packet_context_ = context;
     raw_packet_callback_.store(callback, std::memory_order_release);
   }
@@ -475,6 +485,18 @@ void CsiPipeline::capture_packet_callback_(void *context,
                                  ? RawCsiLtfType::LLTF
                                  : RawCsiLtfType::HT_LTF);
     packet.channel_width = RawCsiChannelWidth::MHZ_20;
+    packet.driver_csi = data->buf;
+    packet.driver_len = data->len;
+    const bool doubled = normalized.tag == NormalizedCSIPayloadTag::DOUBLE_HT20 ||
+                         normalized.tag == NormalizedCSIPayloadTag::DOUBLE_HT57_TO_64;
+    const uint16_t estimate_bytes = doubled ? data->len / 2U : data->len;
+    const uint8_t layout = estimate_bytes == LLTF20_CSI_LEN_SHORT ? 4U
+                           : estimate_bytes == HT20_CSI_LEN_SHORT ? 3U
+                           : normalized.rotated_to_centered ? 2U : 1U;
+    const uint8_t source = raw_csi_source_v9(*data, traffic_filter.local_mac_addr,
+                                              pipeline->raw_ap_bssid_.data());
+    packet.driver_metadata = raw_csi_metadata_v9(*data, packet.phy_mode, layout, source, 1U,
+                                                 estimate_bytes, doubled ? 2U : 1U);
     (void) raw_callback(pipeline->raw_packet_context_, packet);
     return;
   }
@@ -516,6 +538,9 @@ esp_err_t CsiPipeline::enable(csi_processed_callback_t packet_callback,
 
   esp_err_t err = capture_service_.enable(profile);
   if (err == ESP_OK) {
+#if CONFIG_IDF_TARGET_ESP32C5
+    if (presence_) presence_->set_c5_vht20(capture_profile() == CsiCaptureProfile::VHT20);
+#endif
     enabled_ = true;
     last_heartbeat_ms_ = 0U;
     has_detector_input_ = false;

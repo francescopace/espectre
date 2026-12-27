@@ -33,6 +33,18 @@ class PresenceDetector {
   void reset();
 
   /**
+   * Select the C5 VHT20 entry and rate estimators for a 5 GHz link.
+   * Defaults to false. A profile change clears all history. A reset keeps
+   * this selection, and channels 1 through 14 always use the 2.4 GHz path.
+   */
+  void set_c5_vht20(bool active) {
+    if (clock_.c5_vht20 != active) {
+      clock_.c5_vht20 = active;
+      reset();
+    }
+  }
+
+  /**
    * Submit a selected packet and the amplitudes obtained from the same motion
    * processing call. Use a monotonic 64-bit arrival clock and the actual channel.
    * Duplicate and older samples are ignored. A channel change starts a new grid.

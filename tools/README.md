@@ -337,22 +337,71 @@ test ! -e "$BACKUP" &&
   "${usb[@]}" write-flash "$SLOT" .tmp/c5_lltf/build/c5-lltf.bin
 ```
 
-Set `SENDER` to the remote Native host and `SENDER_MAC` to its station MAC. Run the short check first. Use `2g` in place of `5g` for a separate session at 2.4 GHz. On macOS, `caffeinate` keeps the Mac awake while collecting. Keep the lid open and allow about 1 GB for eight hours at 100 packets/s.
+Set `SENDER` to the remote Native host and `SENDER_MAC` to its station MAC. Run the short check first. Use `2g` in place of `5g` for a separate session at 2.4 GHz. On macOS, `caffeinate` keeps the Mac awake while collecting. Keep the lid open, connect power, and allow 2 GB for eight hours at 100 packets/s.
 
 ```bash
 pair=(--external "$PORT" --wifi-raw "$SENDER" --sender-mac "$SENDER_MAC" --band 5g)
-.venv/bin/python -m tools.c5_lltf.collect "${pair[@]}" --check-only
-caffeinate -i .venv/bin/python -m tools.c5_lltf.collect "${pair[@]}" --duration 28800
-.venv/bin/python -m tools.c5_lltf.inspect_capture "$SESSION_DIR"
+experiment=(--record-version 9 --cycle-sources)
+.venv/bin/python -m tools.c5_lltf.collect "${pair[@]}" "${experiment[@]}" --check-only
+caffeinate -i .venv/bin/python -m tools.c5_lltf.collect "${pair[@]}" "${experiment[@]}" --duration 28800
 ```
 
-The collector checks both precision settings for ten seconds each. It verifies the destination, channel, sample format, and at least 50 usable packets/s per stream. It saves the raw bytes even if a format check fails. The main run switches the USB board every 30 minutes, starting at 12 bits. Use `--fixed-12` to keep it at 12 bits after the checks. To restore Native, close the collector, verify the USB identity and slot again, and run `"${usb[@]}" write-flash "$SLOT" "$BACKUP"` with the original image for that board.
+The six preflight checks last ten seconds each. They verify the destination, channel, sample format, and at least 50 usable packets/s per stream. The collector saves the raw bytes even if a format check fails. The main run starts at 12 bits and switches precision every hour. Each hour contains three 20-minute blocks on the same USB board.
 
-Set `SESSION_DIR` to the private directory printed by the collector under `.tmp/experiments/`. Each segment has two binary files and an entry in `summary.json`. The [reader](c5_lltf/inspect_capture.py) decodes signed 12-bit values from the low bits of little-endian 16-bit words, following [Espressif's format clarification](https://github.com/espressif/esp-idf/issues/18982#issuecomment-5420118269). It preserves trailing bytes and reports the 8-bit profile on all 52 active tones and on the 26 even tones for comparison. These files are private experiment data outside the V8 collection format.
+| USB source | Traffic | What to compare |
+|---|---|---|
+| `direct_peer` | Remote C5 sends direct Wi-Fi Raw frames to USB C5 | Same peer link at both precisions |
+| `ap_unicast` | Host sends 100 UDP markers/s through the associated AP to USB C5 | AP downlink LLTF and the STBC indication in HT-SIG or VHT-SIG |
+| `ack` | USB C5 sends 100 Wi-Fi Raw frames/s to its AP | Legacy LLTF from returning ACKs. Router data-frame STBC remains unknown. |
+
+The order reverses after each pair of hours. Eight hours give four repeats of each source at each precision. The remote board keeps sending to the USB receiver throughout, and its V8 ACK stream provides a concurrent reference. Only the AP unicast rows describe the router's data transmissions. Forced LLTF returns one estimate even when the frame uses STBC. Use [Native V9 collection](../docs/CLI.md#collect) with HT20 or VHT20 to examine both estimates when the driver supplies them.
+
+Omit `--cycle-sources` for peer-only V9. Optionally add `--ap-pps 10` to record AP markers alongside the peer, or `--fixed-12` to keep 12 bits after the checks. Omitting `--record-version` preserves the old lab protocol and its 30-minute alternation. To restore Native, close the collector, verify the USB identity and slot again, and run `"${usb[@]}" write-flash "$SLOT" "$BACKUP"` with the original image for that board.
+
+The private directory printed by the collector defaults to `.tmp/experiments/`. Read the USB board's [V9 Parquet files](../docs/ML_DATA_COLLECTION.md#private-v9-recordings) by source and consult `summary.json` for STBC counts, losses, timings, and interrupted segments. The remote reference and legacy lab captures use the private CSI1 binary format. Run `.venv/bin/python -m tools.c5_lltf.inspect_capture "$SESSION_DIR"` on these binary files. The [reader](c5_lltf/inspect_capture.py) decodes signed 12-bit values from the low bits of little-endian 16-bit words, following [Espressif's format clarification](https://github.com/espressif/esp-idf/issues/18982#issuecomment-5420118269). It preserves trailing bytes and reports the 8-bit profile on all 52 active tones and on the 26 even tones for comparison.
 
 Short checks on two C5 boards with the USB receiver running ESP-IDF 6.1.1 succeeded on channels 3 and 40. Both settings returned 106 bytes. The 12-bit stream contained 26 active pairs in 104 bytes and two trailing zero bytes. The 8-bit stream contained 52 active pairs and a DC pair. The packet length alone cannot identify the precision.
 
 Compare overlapping host-time windows within each segment. Each segment maps the host's monotonic `start_ns` to `start_unix_ns` for aligning notes. Device clocks and sequence numbers are independent. Compare the USB board's 8-bit and 12-bit blocks using the remote stream as a reference. The two directions differ in hardware and frame type. Profile variation alone cannot establish breathing or occupancy. Keep a separate record of known empty and occupied intervals and use an independent synchronized reference for breathing accuracy.
+
+For an offline separation experiment on a completed C5 V9 session with 106-byte LLTF records, choose a new output file.
+
+```bash
+.venv/bin/python -m tools.c5_lltf.track_breathing "$SESSION_DIR" --output "$SESSION_DIR/periodic_modes.csv"
+```
+
+The [tracker](c5_lltf/track_breathing.py) separates normalized magnitude profiles with second-order blind identification (SOBI) and checks each candidate against the original magnitude and differential phase spectra. It evaluates up to 90 seconds every 10 seconds, restarts at each block, and requires three consecutive estimates. The overlapping rows share samples. `n` counts persistent modes (0–2), `usable` indicates adequate packet coverage, and `primary` and `secondary` give cycles per minute ranked by signal strength and concentration. The ranks can change and do not identify people.
+
+The `native` view uses 52 active tones at 8 bits and 26 complete pairs at 12 bits. For the observed 12-bit ACK layout, it skips the zero center pair and uses 25 complete active pairs, leaving the trailing unpaired word out. The `matched` view restricts 8-bit data to the corresponding even tones. The `rounded` view divides the same 12-bit components by eight and rounds them to signed 8-bit values as an approximate quantization control. The optional `reference` view always uses the remote board's 52 active 8-bit tones. `usb_bits` and `usb_source` identify the simultaneous USB block in all views.
+
+For sessions with both streams, compare the two C5s on the same block clock.
+
+```bash
+.venv/bin/python -m tools.c5_lltf.fuse_breathing "$SESSION_DIR" --output "$SESSION_DIR/paired_modes.csv"
+```
+
+The [paired analysis](c5_lltf/fuse_breathing.py) retains every decision time, including those with insufficient reference coverage. It prioritizes the USB pair, falls back to a compatible reference pair, and considers a new pair only when both spectra support it and it matches the available single-mode estimates. The shared test compares the change in each link's spectral signature between window halves. Each radio has its own phase reference.
+
+- `origin` explains the selected `low` and `high` frequencies. `unresolved` leaves both blank. `shared_agrees` and `shared_conflict` record agreement and disagreement with the shared test.
+- `usb_extended` and `reference_extended` indicate whether each radio could recover a pair on its own using SOBI plus a within-link spectral check anchored to an existing mode. Compare their union with the coverage of `extended_low` and `extended_high` to isolate the extra contribution of joint processing.
+- Use all decision times for whole-session coverage. Filter on `reference_usable` for comparisons limited to simultaneous coverage. Two reciprocal observations of a direct link can share interference. A fallback pair can also include a periodic disturbance visible to only one radio.
+
+### C5 downlink profiles at 5 GHz
+
+Use the same USB firmware, Native sender, and `pair` arguments as in the [LLTF trial](#c5-lltf-precision-trial). The [profile collector](c5_lltf/collect_profiles.py) sends 100 UDP markers/s through the AP. It saves the associated AP's downlink CSI in V9 Parquet and the remote C5's simultaneous 8-bit ACK reference in a separate V8 stream. The remote firmware and saved radio settings stay unchanged.
+
+```bash
+.venv/bin/python -m tools.c5_lltf.collect_profiles "${pair[@]}" --check-only --output .tmp/c5-check
+caffeinate -i .venv/bin/python -m tools.c5_lltf.collect_profiles "${pair[@]}" --until 08:00 --output .tmp/c5-night
+```
+
+Choose a new directory for each run. The deadline is local time **today**. Each run starts with ten seconds per profile and checks association, received PHY, width, raw layout, and at least 50 usable packets/s on both streams. Check `summary.json` for validated profiles, actual PHY counts, gaps, and skipped profiles. A failed check describes this link and session only.
+
+The rotation uses LLTF at 12 bits for 30 minutes, VHT20 for 15 minutes, HT40 for 30 minutes, and HE20 for 15 minutes. The last three use 8-bit samples. The next cycle reverses the order. Reassociation takes time between profiles, and the deadline shortens the last block. If an optional profile fails during a block, the collector preserves the partial recording, switches to LLTF, and skips that profile on later cycles. Repeated LLTF failures stop the run.
+
+Use `iter_v9_packets` and `decode_v9` from [csi_io.py](lib/csi_io.py) for offline analysis. HT40 and HE20 use [distinct raw layouts](../docs/API.md) and require separate frequency mapping. Compare windows with simultaneous reference coverage, and account for changes in activity between blocks.
+
+On an ESP32-C5 with ESP-IDF 6.1.1 on channel 40, short AP downlink checks returned 106 bytes for 12-bit LLTF, 114 bytes for VHT20, 234 bytes for HT40, and 490 bytes for HE20 SU. These sizes describe the observed driver buffers. Use the per-packet metadata to identify the format and the number of estimates.
 
 ### Daytime C5 trials
 
@@ -404,7 +453,7 @@ python tools/analyze_presence_motion.py --clocked-c5 --session-id session-09 --o
 
 The first command checks the two empty-room controls (`session-04` and `session-05`). The other two check the C5 traces on separate occupied nights. The 79 C5 recordings in `session-09` produce 4,349 updates across six alternating radio blocks. The 74 concurrent C6 recordings share the same session clock origin and remain outside the C5 replay. The tool rejects `--offsets` because changing the clock origin changes the experiment.
 
-To check all 347 C5 recordings from the pinned public dataset, run the following loop from the repository root with a fresh output directory. It checks 19,538 scheduled updates across 41 blocks. The four sessions above retain their original decision digests. The other five use the Python replay from before the early C5 path annotations, checked against the host C++ detector. These are regression checks on the same recordings. See [SDK parity and gaps](../docs/FEATURES.md#clocked-occupancy-comparison) for the three updates without an SDK emission.
+To check all 347 C5 recordings from the pinned public dataset, run the following loop from the repository root with a fresh output directory. It checks 19,538 scheduled updates across 41 blocks. The replay checks both the current decisions and the historical control on identical packet admissions and motion evaluations. Only VHT20 links at 5 GHz use the new entry and rate estimators. The historical control retains the original decision digests for four sessions and the earlier host-verified Python digests for the other five. These are regression checks on the same recordings. See [SDK parity and gaps](../docs/FEATURES.md#clocked-occupancy-comparison) for the three updates without an SDK emission.
 
 ```bash
 for id in 01 02 03 04 05 06 07 08 09; do
@@ -415,9 +464,9 @@ done
 
 In `session-04`, someone walked outside the monitored room. The [115-second ON episode](../docs/FEATURES.md#clocked-occupancy-comparison) began during the walk and continued after the stop cue. The movement was real, but the monitored room remained empty. Count the episode as a false positive for room occupancy. The `motion` column records the motion detector output independently of the guided walk.
 
-- `ticks.csv` includes one row per completed 5 s group from the first admitted packet. Motion can yield `on` immediately at a group boundary. A verdict of `off` requires motion readiness, 60 consecutive valid half-second bins, and a usable noise estimate from the primary shares or an accepted adaptive projection. Without enough evidence for either verdict, `state` is `unknown`. The `valid_bins` count is capped at 110.
+- `ticks.csv` includes one row per completed 5 s group from the first admitted packet. Motion can yield `on` immediately at a group boundary. A verdict of `off` requires motion readiness, 60 consecutive valid half-second bins, and a usable noise estimate from the primary shares or an accepted adaptive projection. Without enough evidence for either verdict, `state` is `unknown`. The `valid_bins` count is capped at 110. Compare `state` with `historical_state` to identify changed decisions. The VHT20 replay records confirmed `primary_cpm` and qualifying `secondary_cpm` rates. These columns are empty when unavailable and on other profiles.
 - `summary.csv` counts states and motion by block. A missing group breaks an episode. Partial final groups have no decision. The longest ON run measures reported time, not measured exit latency.
-- `manifest.json` identifies the public revision, input files, and per-session checks. The SHA-256 covers ordered rows of block, tick number, state (1, 0, or −1), motion, and valid bins. A mismatch fails the run before the manifest is written. All nine current sessions must report `checked: true`.
+- `manifest.json` identifies the public revision, input files, and per-session checks. The current and historical SHA-256 checks cover ordered rows of block, tick number, state (1, 0, or −1), motion, and valid bins. The manifest also reports `changed_ticks`. A mismatch fails the run before the manifest is written. All nine current sessions must report `checked: true`.
 
 The [Presence replay workflow](../.github/workflows/presence.yml) checks 19 C5 recordings (about 19 MB) on relevant changes. The daytime tools, historical experiments, and Clocked replay share the cache. Run the workflow manually with `full` enabled to replay all 606 captures (about 1.43 GB), both frozen C5 cohorts, and the Clocked night in `session-08`. Run the `session-09` Clocked command separately for the paired night. An exact cache hit for the dataset revision and scope runs offline. Restoring an Actions cache still transfers data to the runner.
 
