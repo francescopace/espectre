@@ -451,6 +451,19 @@ python -m tools.c5_lltf.breathing_modes
 
 Use `--session 12 --block 6` for one block, `--dataset-dir PATH` for an offline copy, or `--full` for the whole occupied HT40 intervals. The default uses the nearest 15 minutes per occupied block and all cleared controls. Uncertain intervals stay excluded. Compare each [mode and view](../docs/FEATURES.md#spatial-breathing-modes-on-c5) separately. Each row gives the window center in block seconds, rates in cycles/min, and the simultaneous ACK estimate. Blank rates indicate abstention. Only SOBI supplies the optional secondary candidate. The ACK tracker uses the full reference block, including context outside each matched receiver segment.
 
+### C5 profile release verification
+
+Run the [release tool](c5_lltf/profile_release.py) from the repository root with the [profile replay dependencies](#c5-precision-and-bandwidth-replay). The default verifies the pinned public C5 profile indexes, session annotations, capture hashes, paired streams, packet layouts, and clocks. It reads no private catalog. Set `HF_HUB_OFFLINE=1` with a populated cache or use `--dataset-dir PATH` for the pinned baseline.
+
+```bash
+python -m tools.c5_lltf.profile_release
+python -m tools.c5_lltf.profile_release --candidate "$STAGED_PUBLIC_TREE" --manifest-sha256 "$REVIEWED_DIGEST"
+```
+
+Both commands are read-only. For a candidate, first follow the [consent and anonymization procedure](../docs/ML_DATA_COLLECTION.md#presence-experiments). Stage only reviewed public files outside Git. Supply the complete dataset `SHA256SUMS`, its separately reviewed SHA-256 digest, the dataset card, both C5 profile indexes, and every listed C5 pair. Keep the existing index rows in order and append new sessions using the same profile layouts, channel, and annotation vocabulary. Keep all other manifest entries unchanged. The command lists the proposed paths. It cannot verify consent, anonymize a raw capture, or review the card text.
+
+Only for an authorized release, repeat the candidate command with `--publish-reviewed` and authenticated Hugging Face access. It checks the current dataset head against the pinned parent and submits a single commit containing only the reviewed additions, changed indexes, optional card update, and manifest. It then verifies the returned revision anonymously. If readback fails, check the printed revision before retrying. Update the [pin](lib/presence_dataset.py) and run the [Clocked comparison](#clocked-c5-replay) separately.
+
 ### Daytime C5 trials
 
 After installing the [replay requirements](#frozen-c5-replay), use the same public daytime recordings for the amplitude and phase studies.
