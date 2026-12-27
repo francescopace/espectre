@@ -288,6 +288,8 @@ describe('analytics privacy boundary', () => {
             [Object.assign(new Error('private'), { code: 'timeout' }), 'timeout'],
             [Object.assign(new Error('private'), { code: 'timeout', status: 503 }), 'http_503'],
             [Object.assign(new Error('private'), { name: 'MatterCodeTimeoutError' }), 'MatterCodeTimeoutError'],
+            ...['UsbPortLostError', 'UsbPortOpenError', 'UsbResetLostError'].map(
+                name => [Object.assign(new Error('private'), { name }), name]),
             [Object.assign(new Error('private'), { code: 'private network' }), 'unknown'],
             [new TypeError('private'), 'TypeError'], [undefined, 'Error'], [null, 'Error'],
         ]) assert.equal(reported(error), expected);

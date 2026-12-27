@@ -84,7 +84,7 @@ describe('tool reliability analytics', () => {
                 flashDownloadFirmware: async () => { failAt('download'); return { factory: new Uint8Array(8) }; },
                 flashHardResetLoader: async () => failAt('reset'),
                 flashCloseMode: async () => {}, flashWaitForClose: async (promise) => promise,
-                flashRecordInstalledFirmware() {},
+                flashRecordInstalledFirmware() {}, flashReleaseUsb() {}, flashDelay: async () => {},
                 flashPostInstall: async () => failAt('onboarding')
             });
             await context.flashInstall();
@@ -97,7 +97,8 @@ describe('tool reliability analytics', () => {
             assert.equal(result.stage, failed ? failedStage : 'reset');
             assert.equal(result.firmware_version, '3.0.0-rc3');
             assert.ok(result.duration_ms >= 0);
-            assert.equal(result.error_type, failed ? 'NetworkError' : undefined);
+            const lost = ['erase', 'write'].includes(failedStage);
+            assert.equal(result.error_type, lost ? 'UsbPortLostError' : failed ? 'NetworkError' : undefined);
             assert.doesNotMatch(JSON.stringify(events), /private device/);
         });
     }
@@ -13130,7 +13131,7 @@ describe('USB firmware installer', () => {
         serial.disconnect({ target: port });
         assert.equal(flash.state, 'error');
         assert.equal($('.js-flash-boot-steps').hidden, false);
-        assert.equal(events.at(-1).error_type, 'NetworkError');
+        assert.equal(events.at(-1).error_type, 'UsbPortLostError');
         probe.reject(new Error('No response'));
         await retry;
         assert.equal(flash.state, 'error');
@@ -13252,7 +13253,7 @@ describe('USB firmware installer', () => {
         const busy = { ...port, async open() { throw new DOMException('Busy', 'NetworkError'); } };
         serial.requestPort = async () => busy;
         await retry();
-        assert.equal(events.at(-1).error_type, 'NetworkError');
+        assert.equal(events.at(-1).error_type, 'UsbPortOpenError');
         assert.deepEqual(steps(), kept);
         // The next attempt offers the ports again and still sends no reset.
         assert.equal(flash.port, null);
@@ -13660,8 +13661,464 @@ describe('USB firmware installer', () => {
         assert.equal(port.readable, null);
         await runtime.flashStartOver();
         assert.equal(flash.port, null);
-        await assert.rejects(runtime.flashOpenPort('console'), { name: 'NetworkError' });
-        await assert.rejects(runtime.flashEnterLoader({}), { name: 'NetworkError' });
+        await assert.rejects(runtime.flashOpenPort('console'), { name: 'UsbPortLostError' });
+        await assert.rejects(runtime.flashEnterLoader({}), { name: 'UsbPortLostError' });
+    });
+
+    const readError = name => Object.assign(new Error('test'), { name });
+    const recoverableReads = ['BufferOverrunError', 'FramingError', 'BreakError', 'ParityError'];
+
+    it('resumes startup logs after lost bytes without joining the lines around the gap', async () => {
+        for (const name of recoverableReads) {
+            const { flash, board, connect } = installer();
+            board.info = null;
+            // Joined fragments, or a line cut by the gap, would give a wrong version.
+            board.chunks = ['ESP-ROM:esp32s3\nProject name: espectre-native\nApp version: 9.', readError(name),
+                '9.9\nApp ver', 'sion: 3.2.3\n'];
+            await connect();
+            assert.equal(flash.step, 'review', name);
+            assert.equal(flash.currentInfo.version, '3.2.3', name);
+            assert.equal(flash.detectedChip, 'ESP32-S3');
+        }
+    });
+
+    it('continues to the bootloader when startup logs never recover', async () => {
+        const { runtime, flash, board, reader, calls, events, connect } = installer();
+        board.info = null;
+        let now = 0, reads = 0;
+        runtime.Date = class extends Date { static now() { return now; } };
+        // Only the short waits pass on their own. The read deadline follows this clock.
+        runtime.flashDelay = ms => {
+            if (ms > 1000) return new Promise(() => {});
+            now += ms;
+            return Promise.resolve();
+        };
+        reader.read = async () => { reads += 1; throw readError('BufferOverrunError'); };
+        await connect();
+        assert.ok(reads > 1);
+        assert.ok(now < 20000);
+        assert.ok(calls.includes('bootloader'));
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.detectedChip, 'ESP32-S3');
+        assert.equal(events.at(-1).result, 'identified');
+    });
+
+    it('stops at a read error that the browser cannot recover from', async () => {
+        const { flash, board, calls, events, connect } = installer();
+        board.info = null;
+        board.chunks = [readError('UnknownError')];
+        await connect();
+        assert.equal(flash.step, 'error');
+        assert.equal(events.at(-1).error_type, 'UnknownError');
+        assert.equal(calls.includes('bootloader'), false);
+    });
+
+    it('keeps the console open after lost bytes', async () => {
+        const { runtime, flash, $, board, port } = installer();
+        runtime.flashActivateUsb(port);
+        board.chunks = ['before\n', readError('BufferOverrunError'), 'after\n'];
+        await runtime.flashToggleConsole(true);
+        assert.match($('.js-flash-console-output').textContent, /^before\n[^]*lost[^]*after\n$/);
+        assert.equal(flash.reader, null);
+        assert.equal(port.readable, null);
+    });
+
+    it('tells a port that did not open from a disconnected board', async () => {
+        for (const [connected, name] of [[undefined, 'UsbPortOpenError'], [true, 'UsbPortOpenError'], [false, 'UsbPortLostError']]) {
+            const { flash, $, port, events, connect } = installer();
+            port.connected = connected;
+            port.open = async () => { throw new DOMException('Failed to open serial port.', 'NetworkError'); };
+            await connect();
+            assert.equal(flash.step, 'error');
+            assert.equal(events.at(-1).error_type, name);
+            assert.equal(/other programs/.test($('.js-flash-error-detail').textContent), name === 'UsbPortOpenError');
+            // The board was never reached, so boot mode would not help.
+            assert.equal($('.js-flash-boot-steps').hidden, true);
+        }
+    });
+
+    // Some chips drop their USB port when the installer restarts them. The browser
+    // can report it before it rejects the pending request, soon after, or much later.
+    const dropOrders = ['before', 'after', 'long after'];
+    const deviceLost = () => new DOMException('The device has been lost.', 'NetworkError');
+    async function drop({ serial, port }, order) {
+        const disconnect = () => { port.readable = null; serial.disconnect({ target: port }); };
+        if (order === 'before') disconnect();
+        else setTimeout(disconnect, order === 'after' ? 1 : 60);
+        throw deviceLost();
+    }
+    function restarting(order) {
+        const fixture = installer();
+        fixture.board.info = null;
+        fixture.reader.read = () => drop(fixture, order);
+        fixture.runtime.flashDelay = ms => new Promise(resolve => setTimeout(resolve, ms > 1000 ? 1000 : ms && 10));
+        return fixture;
+    }
+    const usbErrors = events => events.filter(e => e.name === 'firmware_usb_result').map(e => e.error_type);
+
+    for (const order of dropOrders) {
+        it('asks for the port again when it drops in a restart, reported ' + order + ' the read fails', async () => {
+            const { runtime, flash, $, port, serial, calls, events, connect } = restarting(order);
+            await connect();
+            if (order === 'long after') await new Promise(resolve => setTimeout(resolve, 80));
+            await settle();
+            assert.equal(flash.step, 'error');
+            assert.equal(flash.port, null);
+            assert.equal(flash.boardRestart, null);
+            assert.equal($('.js-flash-boot-steps').hidden, false);
+            assert.match($('.js-flash-error-detail').textContent, /restarted the board/);
+            assert.deepEqual(usbErrors(events), ['UsbResetLostError']);
+            // Another board of the same model must not be adopted without asking.
+            serial.connect?.({ target: { ...port } });
+            assert.equal(flash.port, null);
+            // Try again asks for the port, and looks for the bootloader first.
+            runtime.flashDelay = async () => {};
+            calls.length = 0;
+            $('.js-flash-retry').click();
+            await settle();
+            assert.equal(flash.step, 'review');
+            assert.equal(calls.includes('select'), true);
+            assert.equal(calls.includes('reset'), false);
+        });
+
+        it('shows the boot mode steps when the port drops before installation, reported ' + order + ' the failure', async () => {
+            const fixture = installer();
+            const { runtime, flash, $, api, board, calls, events, connect } = fixture;
+            await connect();
+            assert.equal(flash.step, 'review');
+            runtime.flashDelay = ms => new Promise(resolve => setTimeout(resolve, ms && 10));
+            const { _connectAttempt } = api.ESPLoader.prototype;
+            api.ESPLoader.prototype._connectAttempt = () => drop(fixture, order);
+            await runtime.flashInstallCurrent('release');
+            if (order === 'long after') await new Promise(resolve => setTimeout(resolve, 80));
+            await settle();
+            assert.equal(flash.step, 'error');
+            assert.equal(flash.attempt, null);
+            assert.equal(board.writes.length, 0);
+            assert.equal($('.js-flash-boot-steps').hidden, false);
+            assert.deepEqual(events.filter(e => e.name === 'firmware_install_result')
+                .map(e => [e.result, e.error_type]), [['failure', 'UsbResetLostError']]);
+            api.ESPLoader.prototype._connectAttempt = _connectAttempt;
+            runtime.flashDelay = async () => {};
+            calls.length = 0;
+            $('.js-flash-retry').click();
+            await settle();
+            assert.equal(flash.step, 'review');
+            assert.equal(calls.includes('reset'), false);
+        });
+    }
+
+    it('does not identify a board that disconnects while its startup logs close', async () => {
+        const { flash, board, port, serial, reader, events, connect } = installer();
+        board.info = null;
+        board.chunks = ['ESP-ROM:esp32s3\nProject name: espectre-native\nApp version: 3.2.3\n'];
+        reader.cancel = async () => { serial.disconnect({ target: port }); };
+        await connect();
+        assert.equal(flash.step, 'error');
+        assert.equal(flash.port, null);
+        assert.equal(flash.boardRestart, null);
+        assert.deepEqual(usbErrors(events), ['UsbResetLostError']);
+    });
+
+    it('stops when the port drops between the two reset signals', async () => {
+        const { flash, board, port, serial, events, warnings, connect } = installer();
+        board.info = null;
+        port.setSignals = async ({ requestToSend }) => {
+            if (requestToSend) serial.disconnect({ target: port });
+            else throw new DOMException('The port is closed.', 'InvalidStateError');
+        };
+        await connect();
+        assert.equal(flash.step, 'error');
+        assert.equal(flash.boardRestart, null);
+        assert.deepEqual(usbErrors(events), ['UsbResetLostError']);
+        assert.equal(warnings.some(([, error]) => error instanceof TypeError), false);
+    });
+
+    it('reports a disconnection long after the restart as an unplugged board', async () => {
+        const fixture = restarting('before');
+        const { runtime, flash, reader, events, connect } = fixture;
+        let now = 0;
+        runtime.Date = class extends Date { static now() { return now; } };
+        reader.read = async () => { now += 8000; return drop(fixture, 'before'); };
+        await connect();
+        assert.equal(flash.step, 'select');
+        assert.equal(flash.port, null);
+        assert.deepEqual(usbErrors(events), ['UsbPortLostError']);
+    });
+
+    it('names a port that does not open after installation, and keeps the installation', async () => {
+        const { runtime, flash, $, port, events, connect } = installer();
+        await connect();
+        const failing = async () => { throw new DOMException('Failed to open serial port.', 'NetworkError'); };
+        const { track } = runtime;
+        runtime.track = (name, fields) => {
+            if (name === 'firmware_install_result') port.open = failing;
+            return track(name, fields);
+        };
+        await runtime.flashInstallCurrent('release');
+        assert.deepEqual(events.filter(e => e.name === 'firmware_install_result').map(e => e.result), ['success']);
+        assert.equal(events.findLast(e => e.name === 'wifi_provision_result').error_type, 'UsbPortOpenError');
+        assert.match($('.js-flash-install-note').textContent, /^Firmware installed\..*could not be opened/);
+    });
+
+    it('waits for the end of a Matter code that arrives in parts', async () => {
+        const { runtime, flash, board, port } = installer();
+        runtime.flashActivateUsb(port);
+        board.info = null;
+        board.chunks = ['MATTER_QR=MT:EXAMPLE\nMATTER_MANUAL_CODE=123', '45678901', '\u001b[0m\n'];
+        const codes = await runtime.flashReadMatterInput(20000);
+        assert.equal(codes.manual, '12345678901');
+        assert.equal(flash.boardRestart, null);
+        for (const cut of ['123\ufffd45678901\n', '123\r45678901\n']) {
+            assert.equal(runtime.flashMatterCodes('MATTER_QR=MT:EXAMPLE\nMATTER_MANUAL_CODE=' + cut), null);
+        }
+    });
+
+    it('keeps reading a new board when the open of a lost one fails late', async () => {
+        const { runtime, flash, port, serial, reader } = installer();
+        const opening = Promise.withResolvers();
+        port.open = () => opening.promise;
+        runtime.flashActivateUsb(port);
+        const lost = runtime.flashOpenPort('probe').catch(() => {});
+        await settle();
+        const cleanup = runtime.flashCleanup();
+        serial.disconnect({ target: port });
+        let cancelled = false;
+        flash.reader = { ...reader, cancel: async () => { cancelled = true; } };
+        const next = flash.reader;
+        opening.reject(deviceLost());
+        await Promise.all([lost, cleanup]);
+        assert.equal(cancelled, false);
+        assert.equal(flash.reader, next);
+    });
+
+    it('does not reset a newly chosen board when the final restart of the lost one ends late', async () => {
+        const { runtime, flash, api, board, port, serial, events, calls, connect } = installer();
+        await connect();
+        const restarting = Promise.withResolvers(), restarted = Promise.withResolvers();
+        api.ESPLoader.prototype.after = async function () {
+            if (flash.attempt?.stage !== 'reset') { calls.push('restart'); return; }
+            restarting.resolve();
+            await restarted.promise;
+        };
+        const installation = runtime.flashInstallCurrent('release');
+        await restarting.promise;
+        serial.disconnect({ target: port });
+        const next = { ...port, readable: null };
+        serial.requestPort = async () => next;
+        board.info = null;
+        await runtime.flashDetect();
+        const { loader } = flash;
+        assert.ok(loader);
+        calls.length = 0;
+        restarted.resolve();
+        await installation;
+        assert.equal(flash.loader, loader);
+        assert.equal(calls.includes('disconnect'), false);
+        assert.deepEqual(events.filter(e => e.name === 'firmware_install_result').map(e => e.result), ['success']);
+    });
+
+    it('does not change a new installation when an earlier session finishes closing', async () => {
+        const { runtime, flash, connect } = installer();
+        await connect();
+        const closing = Promise.withResolvers();
+        flash.improv.close = () => closing.promise;
+        const restart = runtime.flashStartOver();
+        flash.operation += 1;
+        runtime.flashSetState('write');
+        closing.resolve();
+        await restart;
+        assert.equal(flash.state, 'write');
+    });
+
+    it('keeps Matter codes unavailable while firmware is written', async () => {
+        const { runtime, flash, $, connect } = installer();
+        await connect();
+        const request = Promise.withResolvers();
+        runtime.flashReadMatterInput = () => request.promise;
+        const reading = runtime.flashShowMatterCodes();
+        flash.operation += 1;
+        flash.attempt = { stage: 'write' };
+        runtime.flashSetState('write');
+        request.reject(new Error('late'));
+        await reading;
+        assert.equal($('.js-flash-show-matter').disabled, true);
+        const { operation } = flash;
+        await runtime.flashShowMatterCodes();
+        assert.equal(flash.operation, operation);
+        assert.equal(flash.state, 'write');
+    });
+
+    it('ends the Improv session of a board that disconnects', async () => {
+        const { flash, port, serial, calls, connect } = installer();
+        await connect();
+        assert.ok(flash.improv);
+        calls.length = 0;
+        serial.disconnect({ target: port });
+        assert.deepEqual(calls, ['close-improv']);
+        assert.equal(flash.improv, null);
+    });
+
+    it('reports a failed write once when the user tries again before it settles', async () => {
+        const { runtime, flash, $, board, port, events, connect } = installer();
+        await connect();
+        const writing = Promise.withResolvers();
+        board.writing = writing.promise;
+        const installation = runtime.flashInstallCurrent('release');
+        await board.writeStarted.promise;
+        board.lost(readError('UnknownError'));
+        port.open = async () => { throw new DOMException('Failed to open serial port.', 'NetworkError'); };
+        $('.js-flash-retry').click();
+        await settle();
+        writing.reject(new Error('late'));
+        await installation;
+        assert.equal(flash.step, 'error');
+        assert.deepEqual(events.filter(e => e.name === 'firmware_install_result')
+            .map(e => [e.stage, e.error_type]), [['write', 'UnknownError']]);
+    });
+
+    it('does not report a lost port when only a reset signal fails', async () => {
+        const { flash, $, board, port, events, connect } = installer();
+        board.info = null;
+        port.connected = true;
+        port.setSignals = async () => { throw new DOMException('Failed to set control signals.', 'NetworkError'); };
+        await connect();
+        assert.equal(flash.port, port);
+        assert.equal($('.js-flash-boot-steps').hidden, true);
+        assert.deepEqual(usbErrors(events), ['NetworkError']);
+    });
+
+    it('keeps a newly chosen board when the lost one closes late', async () => {
+        const { flash, $, board, port, serial, reader, calls, connect } = installer();
+        const { info } = board;
+        board.info = null;
+        board.chunks = ['ESP-ROM:esp32s3\nProject name: espectre-native\nApp version: 3.2.3\n'];
+        const cancelling = Promise.withResolvers(), cancelled = Promise.withResolvers();
+        reader.cancel = () => { cancelling.resolve(); return cancelled.promise; };
+        const lost = connect();
+        await cancelling.promise;
+        serial.disconnect({ target: port });
+        const next = { ...port, readable: null };
+        serial.requestPort = async () => next;
+        board.info = info;
+        $('.js-flash-retry').click();
+        await settle();
+        assert.equal(flash.step, 'review');
+        assert.equal(flash.port, next);
+        const { loader, transport } = flash;
+        assert.ok(loader);
+        calls.length = 0;
+        cancelled.resolve();
+        await lost;
+        await settle();
+        assert.equal(flash.loader, loader);
+        assert.equal(flash.transport, transport);
+        assert.equal(calls.some(action => ['rts', 'restart', 'disconnect'].includes(action)), false);
+    });
+
+    it('keeps a newly chosen console open when the lost one ends late', async () => {
+        const { runtime, flash, port, serial, reader } = installer();
+        const reads = [];
+        reader.read = () => { const read = Promise.withResolvers(); reads.push(read); return read.promise; };
+        runtime.flashActivateUsb(port);
+        const first = runtime.flashToggleConsole(true);
+        await settle();
+        serial.disconnect({ target: port });
+        const next = { ...port, readable: null };
+        runtime.flashActivateUsb(next);
+        const second = runtime.flashToggleConsole(true);
+        await settle();
+        reads[0].reject(deviceLost());
+        await first;
+        assert.equal(flash.mode, 'console');
+        assert.equal(flash.consoleOpen, true);
+        assert.ok(next.readable);
+        reads[1].resolve({ done: true });
+        await second;
+        assert.equal(next.readable, null);
+    });
+
+    it('does not blame a restart when the port drops while the bootloader connection opens', async () => {
+        const { flash, $, api, board, port, serial, events, connect } = installer();
+        board.info = null;
+        api.ESPLoader.prototype.connect = async () => { serial.disconnect({ target: port }); throw deviceLost(); };
+        await connect();
+        assert.equal(flash.port, null);
+        assert.equal($('.js-flash-boot-steps').hidden, true);
+        assert.deepEqual(usbErrors(events), ['UsbPortLostError']);
+    });
+
+    it('does not write after the board disconnects during the erase', async () => {
+        const { runtime, flash, $, api, board, port, serial, events, connect } = installer();
+        await connect();
+        $('.js-flash-force-erase').checked = true;
+        runtime.flashConfirmEraseDialog = async () => true;
+        api.ESPLoader.prototype.eraseFlash = async () => { serial.disconnect({ target: port }); };
+        await runtime.flashInstallCurrent('release');
+        assert.equal(board.writes.length, 0);
+        assert.equal(flash.step, 'error');
+        assert.equal(flash.state, 'error');
+        assert.deepEqual(events.filter(e => e.name === 'firmware_install_result')
+            .map(e => [e.stage, e.error_type]), [['erase', 'UsbPortLostError']]);
+    });
+
+    it('names a lost port when the write fails before the browser reports it', async () => {
+        const fixture = installer();
+        const { runtime, flash, api, serial, port, events, connect } = fixture;
+        await connect();
+        api.ESPLoader.prototype.writeFlash = async () => { throw deviceLost(); };
+        await runtime.flashInstallCurrent('release');
+        assert.equal(flash.step, 'error');
+        serial.disconnect({ target: port });
+        assert.equal(flash.step, 'error');
+        assert.deepEqual(events.filter(e => e.name === 'firmware_install_result')
+            .map(e => [e.stage, e.error_type]), [['write', 'UsbPortLostError']]);
+    });
+
+    it('completes the installation when the port closes before the final restart', async () => {
+        const { runtime, flash, api, serial, port, events, connect } = installer();
+        await connect();
+        runtime.flashDelay = ms => new Promise(resolve => setTimeout(resolve, ms && 10));
+        api.ESPLoader.prototype.after = async () => {
+            if (flash.attempt?.stage !== 'reset') return;
+            setTimeout(() => serial.disconnect({ target: port }), 1);
+            throw new DOMException('The port is closed.', 'InvalidStateError');
+        };
+        await runtime.flashInstallCurrent('release');
+        assert.deepEqual(events.filter(e => e.name === 'firmware_install_result').map(e => e.result), ['success']);
+        assert.match(flash.installNote, /^Firmware installed\./);
+    });
+
+    it('keeps the Matter controls busy for a request that replaces another', async () => {
+        const { runtime, $ } = installer();
+        const requests = [];
+        runtime.flashReadMatterInput = () => {
+            const request = Promise.withResolvers();
+            requests.push(request);
+            return request.promise;
+        };
+        const first = runtime.flashShowMatterCodes(), second = runtime.flashShowMatterCodes();
+        requests[0].reject(new Error('late'));
+        await first;
+        assert.equal($('.js-matter-loading').hidden, false);
+        requests[1].reject(new Error('failed'));
+        await second;
+        assert.equal($('.js-matter-loading').hidden, true);
+    });
+
+    it('shows the boot mode steps when the port drops on the way to the bootloader', async () => {
+        const { flash, $, api, board, serial, port, events, connect } = installer();
+        board.info = null;
+        api.ESPLoader.prototype._connectAttempt = async () => {
+            serial.disconnect({ target: port });
+            throw new DOMException('The device has been lost.', 'NetworkError');
+        };
+        await connect();
+        assert.equal(flash.step, 'error');
+        assert.equal($('.js-flash-boot-steps').hidden, false);
+        assert.deepEqual(events.filter(e => e.name === 'firmware_usb_result').map(e => e.error_type), ['UsbResetLostError']);
+        // Unplugging the cable later is an ordinary disconnection.
+        assert.equal(flash.boardRestart, null);
     });
 
     it('rejects boards with no firmware for their detected chip and resets on a new session', async () => {
@@ -14724,7 +15181,7 @@ describe('Improv Serial initialization', () => {
             writable: new WritableStream({
                 write(packet) {
                     commands.push(packet[9]);
-                    onCommand(packet[9], reply, commands);
+                    return onCommand(packet[9], reply, commands);
                 },
             }),
         };
@@ -14735,9 +15192,116 @@ describe('Improv Serial initialization', () => {
                 input.enqueue(frame.subarray(offset, offset + 64));
             }
         }
+        port.overrun = async (partial = '') => {
+            const failed = input;
+            const next = new ReadableStream({ start(controller) { input = controller; } });
+            if (partial) failed.enqueue(new TextEncoder().encode(partial));
+            // An error discards queued bytes, so let the client read them first.
+            await new Promise(resolve => setTimeout(resolve, partial ? 5 : 0));
+            port.readable = next;
+            failed.error(Object.assign(new Error('test'), { name: 'BufferOverrunError' }));
+        };
         const serial = new ImprovSerial(port, { log() {}, debug() {}, error() {} });
         return { serial, port, commands };
     }
+
+    it('keeps a probe running when the browser replaces an overrun stream', async () => {
+        const { serial, port, commands } = device((command, reply, sent) => {
+            if (sent.length === 1) port.overrun();
+            if (command === 2) reply(ImprovSerialMessageType.CURRENT_STATE, [ImprovSerialCurrentState.READY]);
+            else {
+                const data = ['ESPectre', '3.2.3', 'ESP32-S3', 'test'].flatMap(
+                    value => [value.length, ...new TextEncoder().encode(value)]);
+                reply(ImprovSerialMessageType.RPC_RESULT, [command, data.length, ...data]);
+            }
+        });
+        const info = await serial.initialize(1000);
+        assert.equal(info.version, '3.2.3');
+        assert.deepEqual([...new Set(commands)], [2, 3]);
+        await serial.close();
+        assert.equal(port.readable.locked, false);
+    });
+
+    it('asks again when an overrun loses the firmware information', async () => {
+        const { serial, port, commands } = device((command, reply, sent) => {
+            if (command === 2) reply(ImprovSerialMessageType.CURRENT_STATE, [ImprovSerialCurrentState.READY]);
+            else if (sent.length === 2) port.overrun();
+            else {
+                const data = ['ESPectre', '3.2.3', 'ESP32-S3', 'test'].flatMap(
+                    value => [value.length, ...new TextEncoder().encode(value)]);
+                reply(ImprovSerialMessageType.RPC_RESULT, [command, data.length, ...data]);
+            }
+        });
+        const info = await serial.initialize(1500);
+        assert.equal(info.version, '3.2.3');
+        assert.deepEqual(commands, [2, 3, 3]);
+        await serial.close();
+    });
+
+    it('does not lose the information request to a slow write after an overrun', async () => {
+        const { serial, port, commands } = device(async (command, reply, sent) => {
+            if (command === 2 && sent.length === 1) port.overrun();
+            if (command === 2) reply(ImprovSerialMessageType.CURRENT_STATE, [ImprovSerialCurrentState.READY]);
+            else {
+                const data = ['ESPectre', '3.2.3', 'ESP32-S3', 'test'].flatMap(
+                    value => [value.length, ...new TextEncoder().encode(value)]);
+                reply(ImprovSerialMessageType.RPC_RESULT, [command, data.length, ...data]);
+            }
+            await new Promise(resolve => setTimeout(resolve, 45));
+        });
+        const info = await serial.initialize(500);
+        assert.equal(info.version, '3.2.3');
+        await serial.close();
+    });
+
+    it('writes nothing more after the session closes during a recovery', async () => {
+        const { serial, port, commands } = device((command, reply, sent) => {
+            if (sent.length === 1) port.overrun();
+        });
+        const probe = serial.initialize(500);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        await serial.close();
+        await assert.rejects(probe);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        assert.deepEqual(commands, [2]);
+        assert.equal(port.readable.locked, false);
+    });
+
+    it('leaves time for the browser to report a lost port before a failed write settles', async () => {
+        const { serial } = device(() => { throw new DOMException('The device has been lost.', 'NetworkError'); });
+        let settled = false;
+        const probe = serial.initialize(5000).catch(() => { settled = true; });
+        await new Promise(resolve => setTimeout(resolve, 50));
+        assert.equal(settled, false);
+        await probe;
+        assert.equal(settled, true);
+    });
+
+    it('ends the probe and releases the writer when a write fails', async () => {
+        const { serial, port } = device(() => { throw new DOMException('The device has been lost.', 'NetworkError'); });
+        await assert.rejects(serial.initialize(5000), /device has been lost/);
+        assert.equal(port.writable.locked, false);
+        assert.equal(port.readable.locked, false);
+    });
+
+    it('reads the first full answer after an overrun cut a packet or a log line', async () => {
+        for (const partial of ['IMPROV\u0001\u0004\u0010abc', 'IMPROV\u0001', 'I (12) wifi: conn']) {
+            const { serial, port, commands } = device((command, reply, sent) => {
+                if (sent.length === 1) port.overrun(partial);
+                if (command === 2) reply(ImprovSerialMessageType.CURRENT_STATE, [ImprovSerialCurrentState.READY]);
+                else {
+                    const data = ['ESPectre', '3.2.3', 'ESP32-S3', 'test'].flatMap(
+                        value => [value.length, ...new TextEncoder().encode(value)]);
+                    reply(ImprovSerialMessageType.RPC_RESULT, [command, data.length, ...data]);
+                }
+            });
+            const info = await serial.initialize(500);
+            assert.equal(info.version, '3.2.3', partial);
+            assert.deepEqual([...new Set(commands)], [2, 3]);
+            await serial.close();
+            assert.equal(port.readable.locked, false);
+        }
+    });
 
     it('settles a silent probe and releases the pending RPC and serial reader', async () => {
         const { serial, port, commands } = device(() => {});

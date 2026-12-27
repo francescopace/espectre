@@ -14,6 +14,9 @@ export { ImprovSerialCurrentState } from '@improv-wifi/serial-sdk/dist/const.js'
 
 const ESPECTRE_IMPROV_GET_MATTER_ONBOARDING = 0x80;
 
+// The browser replaces port.readable after these errors, so reading can continue.
+const RECOVERABLE_READ_ERRORS = new Set(['BufferOverrunError', 'FramingError', 'BreakError', 'ParityError']);
+
 // esptool-js reports most failures as a plain ESPError. Name the ones that need
 // a different explanation, and leave browser errors such as NetworkError alone.
 async function nameEspErrors(name, operation) {
@@ -54,10 +57,8 @@ export class Transport extends BaseTransport {
                     }
                 }
             } catch (error) {
-                const recoverable = ['BufferOverrunError', 'FramingError', 'BreakError', 'ParityError']
-                    .includes(error?.name);
-                if (!recoverable) {
-                    this.onDeviceLostCallback?.();
+                if (!RECOVERABLE_READ_ERRORS.has(error?.name)) {
+                    this.onDeviceLostCallback?.(error);
                     return;
                 }
             } finally {
@@ -68,7 +69,71 @@ export class Transport extends BaseTransport {
     }
 }
 
+// The Improv client ends its session on the first read error. Give it a reader that
+// moves to the new stream instead. The client keeps a partial packet between reads,
+// so end that packet with enough newlines, and drop what it then decodes.
+const IMPROV_RESYNC = new Uint8Array(9 + 255 + 1).fill(10);
+
+function resumingReader(port) {
+    let reader = port.readable.getReader();
+    let cancelled = false;
+    return {
+        resyncing: false,
+        async read() {
+            this.resyncing = false;
+            try {
+                return await reader.read();
+            } catch (error) {
+                if (cancelled || !RECOVERABLE_READ_ERRORS.has(error?.name)) throw error;
+                // Leave time for cancellation if every new stream fails at once.
+                await new Promise((resolve) => { setTimeout(resolve, 20); });
+                if (cancelled || !port.readable) return { done: true };
+                reader.releaseLock();
+                reader = port.readable.getReader();
+                this.resyncing = true;
+                return { value: IMPROV_RESYNC, done: false };
+            }
+        },
+        cancel() {
+            cancelled = true;
+            return reader.cancel().catch(() => {});
+        },
+        releaseLock() { reader.releaseLock(); },
+    };
+}
+
+// The client neither handles a failed write nor releases its writer after one.
+function failingWriter(writable, onError) {
+    // Skip a repeated request while the previous one is still being written.
+    if (writable.locked) return { getWriter: () => ({ write: async () => {}, releaseLock() {} }) };
+    return {
+        getWriter() {
+            const writer = writable.getWriter();
+            return {
+                write: (data) => writer.write(data).catch(onError),
+                releaseLock: () => writer.releaseLock(),
+            };
+        },
+    };
+}
+
 export class ImprovSerial extends BaseImprovSerial {
+    constructor(port, logger) {
+        const fail = (error) => {
+            const request = this._rpcFeedback;
+            // The browser can report a lost port just after the write, which explains it better.
+            setTimeout(() => request?.reject(error), 250);
+        };
+        super({
+            get readable() { return port.readable && { getReader: () => resumingReader(port) }; },
+            get writable() { return port.writable && failingWriter(port.writable, fail); },
+        }, logger);
+    }
+
+    _handleIncomingPacket(packet) {
+        if (!this._reader?.resyncing) super._handleIncomingPacket(packet);
+    }
+
     async initialize(timeout = 1000) {
         // A timed-out probe must settle the pending RPC before releasing the serial reader.
         const input = this._processInput();
@@ -102,6 +167,8 @@ export class ImprovSerial extends BaseImprovSerial {
             clearTimeout(timer);
             const info = this.requestInfo();
             info.catch(() => {});
+            // Lost serial data can include the answer. Repeating this request is safe.
+            retryInterval = setInterval(() => this._sendRPC(3, []), 1000);
             await Promise.race([info, ended]);
             return this.info;
         } catch (error) {

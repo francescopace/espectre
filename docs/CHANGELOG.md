@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. Live presence detection and breathing estimates require an ESP32-C5 running Native firmware from the Develop channel. Devices running 3.2.3 retain their motion controls.
 - The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
+- Lost serial bytes no longer stop the USB installer or close its console. If a board drops its USB port when the installer restarts it, the installer shows the boot mode steps. Error messages distinguish a port that cannot be opened from a disconnected board.
 - Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
 
 ### Spectre & Rose
