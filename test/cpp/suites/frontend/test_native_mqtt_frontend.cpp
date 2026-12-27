@@ -807,7 +807,9 @@ void test_native_frontend_serializes_telemetry_once_for_active_transports(void) 
   frontend_runtime_shim::state.snapshot = make_ready_snapshot();
   MockMqttTransport mqtt;
   MockDirectHttpService direct;
+  SensingLoopBudget budget;
   NativeFrontend frontend(&mqtt, nullptr, &direct);
+  frontend.set_loop_budget(budget);
   EspectreDeviceConfig config;
   config.device_id = 0x0000111122223333ULL;
   config.mqtt_scheme = "mqtt";
@@ -837,6 +839,32 @@ void test_native_frontend_serializes_telemetry_once_for_active_transports(void) 
   TEST_ASSERT_TRUE(mqtt_index >= 0);
   TEST_ASSERT_EQUAL_STRING(
       event.data_json.c_str(), mqtt_transport_mock::state.publishes[static_cast<size_t>(mqtt_index)].payload.c_str());
+
+  // A busy evaluation may delay a replaceable sample once. Both transports
+  // must still agree on the newest sample even if the next cycle is busy.
+  esp_timer_mock::reset(100000, 0);
+  mqtt_transport_mock::state.publishes.clear();
+  direct_http_service_mock::state.published_events.clear();
+  for (float movement : {3.0f, 4.5f}) {
+    budget.begin(esp_timer_get_time());
+    budget.activate();
+    budget.note_motion();
+    esp_timer_mock::advance(7000);
+    frontend.on_live_telemetry(frontend_runtime_shim::live_telemetry_snapshot(movement, 1.25f));
+    frontend.loop();
+    if (movement == 3.0f) {
+      TEST_ASSERT_EQUAL(1U, budget.delay_ms(esp_timer_get_time()));
+      TEST_ASSERT_TRUE(direct_http_service_mock::state.published_events.empty());
+      TEST_ASSERT_FALSE(has_mqtt_publish("espectre/v1/devices/0000111122223333/motion"));
+    }
+  }
+  TEST_ASSERT_EQUAL(1U, direct_http_service_mock::state.published_events.size());
+  const auto &latest = direct_http_service_mock::state.published_events.front().data_json;
+  TEST_ASSERT_TRUE(latest.find("\"score\":4.5") != std::string::npos);
+  const int index = mqtt_publish_index("espectre/v1/devices/0000111122223333/motion");
+  TEST_ASSERT_TRUE(index >= 0);
+  TEST_ASSERT_EQUAL_STRING(latest.c_str(), mqtt_transport_mock::state.publishes[static_cast<size_t>(index)].payload.c_str());
+  esp_timer_mock::reset();
 }
 
 

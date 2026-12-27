@@ -20,6 +20,7 @@
 #include "runtime/runtime_config.h"
 #include "runtime/runtime_config_utils.h"
 #include "runtime/runtime_snapshot.h"
+#include "runtime/sensing_loop_budget.h"
 
 namespace espectre {
 
@@ -163,6 +164,12 @@ class RuntimeFrontendController : private IRuntimeListener {
    *         observer is already registered.
    */
   bool set_observer(IRuntimeListener *observer);
+  /**
+   * Opt into cooperative scheduling for C5 presence before setup(). The budget
+   * must outlive the controller. Call begin() before every loop() on the same
+   * task. Without a budget, processing remains synchronous.
+   */
+  void set_loop_budget(SensingLoopBudget &budget) { loop_budget_ = &budget; }
   /**
    * Advance runtime work and deliver pending listener callbacks.
    *
@@ -399,6 +406,7 @@ class RuntimeFrontendController : private IRuntimeListener {
   // start waits for it. Declared before runtime_ so it is destroyed after it.
   std::unique_ptr<RuntimeTrafficSources> traffic_sources_;
   std::unique_ptr<IEspectreRuntime> runtime_;
+  SensingLoopBudget *loop_budget_{nullptr};
   IRuntimeListener *listener_{nullptr};
   IRuntimeListener *observer_{nullptr};
   const ObserverCall *pending_observer_{nullptr};

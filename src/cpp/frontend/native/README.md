@@ -82,6 +82,8 @@ If the station cannot obtain IPv4 on the selected band within 60 seconds, Native
 
 Native runs [B/BOTH with Clocked](../../../../docs/ALGORITHMS.md#experimental-stationary-presence) on ESP32-C5 at any supported target rate. It uses the motion detector’s admitted packets, amplitudes, and debounced state. It can start in an occupied room and runs even with MQTT alone or no clients connected. Motion calibration is unchanged. Other chips, ESPHome, and Matter leave presence disabled.
 
+The C5 [shares loop time](../../../../docs/ALGORITHMS.md#clocked-occupancy-comparison) between motion, presence, and breathing automatically. A reading can appear a fraction of a second after its measurement interval closes. The five-second decision grid stays fixed.
+
 1. Choose a sensing path. **Wi-Fi Raw** uses LLTF from acknowledgments returned by the access point or the selected peer. **External** measures traffic from another device.
 2. Connect [Motion & presence](https://espectre.dev/tools/monitor/) to the board over Direct on a trusted network. When the device advertises the [presence event](../../../../docs/API.md#events), the Monitor shows separate **Motion** and **Presence** states. Only Direct clients receive presence readings.
 3. Check the verdict every five seconds. Motion can trigger **Detected** during the 30-second signal countdown. **Unknown** means there is too little evidence for a verdict. Each half-second needs at least ten admitted packets. A shortfall breaks the window. Low packet rates can prevent a negative verdict. Recording raw CSI pauses detection.

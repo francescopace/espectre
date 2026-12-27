@@ -650,6 +650,57 @@ void test_frontend_routes_obey_read_mutation_and_raw_collection_policies() {
   TEST_ASSERT_EQUAL(3U, executed);
 }
 
+void test_sensing_budget_delays_only_diagnostics_and_bounds_fifo_wait() {
+  httpd_mock_reset();
+  esp_timer_mock::reset(100000U, 0U);
+  SensingLoopBudget budget;
+  EspIdfDirectHttpService service;
+  service.set_loop_budget(budget);
+  unsigned handled = 0;
+  TEST_ASSERT_TRUE(service.setup(config(), [&](const DirectRequest &request) {
+    TEST_ASSERT_EQUAL_STRING(handled == 0 ? "read_diagnostics" : "health", request.command.c_str());
+    ++handled;
+    return command_result(request);
+  }, {}));
+  prepare_json("{}");
+  httpd_req_t diagnostics = request_for_route(HTTP_GET, "/espectre/v1/diagnostics", 30);
+  httpd_req_t health = request_for_route(HTTP_GET, "/espectre/v1/health", 31);
+  TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&diagnostics));
+  TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&health));
+  for (unsigned cycle = 0; cycle < 5; ++cycle) {
+    budget.begin(esp_timer_get_time());
+    budget.activate();
+    budget.note_motion();
+    service.loop();
+    if (cycle < 3) {
+      TEST_ASSERT_EQUAL(0U, handled);
+      TEST_ASSERT_EQUAL(1U, budget.delay_ms(esp_timer_get_time()));
+    } else if (cycle == 3) {
+      TEST_ASSERT_EQUAL(1U, handled);
+    }
+    esp_timer_mock::advance(1000);
+  }
+  TEST_ASSERT_EQUAL(2U, handled);
+  // A stopped service cannot renew its retry request. Do not keep
+  // suppressing spectral work or shortening the delay after shutdown.
+  prepare_json("{}");
+  httpd_req_t last = request_for_route(HTTP_GET, "/espectre/v1/diagnostics", 32);
+  TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&last));
+  budget.begin(esp_timer_get_time());
+  budget.activate();
+  budget.note_motion();
+  service.loop();
+  TEST_ASSERT_EQUAL(1U, budget.delay_ms(esp_timer_get_time()));
+  service.shutdown();
+  for (unsigned cycle = 0; cycle < 2; ++cycle) {
+    esp_timer_mock::advance(1000);
+    budget.begin(esp_timer_get_time());
+    budget.activate();
+    TEST_ASSERT_EQUAL(10U, budget.delay_ms(esp_timer_get_time()));
+  }
+  TEST_ASSERT_TRUE(budget.reserve_step(esp_timer_get_time(), 10000U, 3500U, false));
+}
+
 void test_post_limits_total_request_rate_before_parsing() {
   httpd_mock_reset();
   esp_timer_mock::reset(100000U, 0U);
@@ -1597,6 +1648,7 @@ int main() {
   RUN_TEST(test_options_returns_private_network_cors_headers);
   RUN_TEST(test_post_distinguishes_queue_saturation_from_mutation_rate_limit);
   RUN_TEST(test_post_limits_total_request_rate_before_parsing);
+  RUN_TEST(test_sensing_budget_delays_only_diagnostics_and_bounds_fifo_wait);
   RUN_TEST(test_frontend_routes_obey_read_mutation_and_raw_collection_policies);
   RUN_TEST(test_sse_limits_clients_frames_events_coalesces_and_heartbeats);
   RUN_TEST(test_sse_peer_close_is_not_a_send_failure);

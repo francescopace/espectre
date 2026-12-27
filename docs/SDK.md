@@ -265,6 +265,8 @@ Check `presence_enabled` and `presence_known` before using `presence`. Motion ca
 
 The C5 runtime selects accelerated entry and the shared rate estimator only for VHT20 at 5 GHz. Core-only applications can select that path with `PresenceDetector::set_c5_vht20(true)` and pass `false` when switching back to HT20 or LLTF. The default is off. Changing the selection clears history, and `reset()` retains the selection.
 
+Native C5 shares a `SensingLoopBudget` across the frontend and runtime. SDK applications keep synchronous processing by default. To spread the analysis across loop cycles, use `RuntimeFrontendController::set_loop_budget()` before setup or `PresenceDetector::set_deferred(true)` in a core-only application. See the [integration guide](../src/cpp/sdk_integration.dox) for scheduling and lifetime requirements.
+
 The runtime manages stream changes, calibration, and resets. Core-only applications must keep one `PresenceDetector` per link outside the task stack. Replace the former share or profile handoff with `request_packet_amplitudes()` and `PresenceDetector::process_packet()`. Supply the original normalized CSI packet as well as the shared amplitudes so the detector can use phase. Forward each debounced evaluation to `observe_motion()` using the release time on the same monotonic clock. See the [integration guide](../src/cpp/sdk_integration.dox) for call order and data lifetime.
 
 ### Reference firmware

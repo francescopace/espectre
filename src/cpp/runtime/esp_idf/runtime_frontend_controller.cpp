@@ -121,6 +121,7 @@ bool RuntimeFrontendController::setup(IRuntimeListener *listener) {
     return false;
   }
   listener_ = listener;
+  if (loop_budget_) backend->set_loop_budget(*loop_budget_);
   runtime_.reset(backend);
   runtime_->set_listener(this);
   runtime_->set_services_armed(services_armed_);

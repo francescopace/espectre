@@ -18,6 +18,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <vector>
 
 #define private public
 #define protected public
@@ -400,6 +401,86 @@ void test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors(void
     TEST_ASSERT_TRUE(result.presence_score > 2.0f);
     TEST_ASSERT_TRUE(result.presence_wave_valid && result.presence_wave_filtered_valid);
     TEST_ASSERT_EQUAL_FLOAT(12.0f, result.presence_rates[0]);
+    runtime.shutdown();
+  }
+}
+
+void test_c5_shared_budget_preserves_high_accuracy_and_finishes_each_presence_bin(void) {
+  struct Sample {
+    uint64_t admissions;
+    float movement;
+    MotionState state;
+    bool ready;
+  };
+  std::vector<Sample> baseline;
+  RuntimeSnapshot expected;
+  for (bool scheduled : {false, true}) {
+    esp_timer_mock::reset(10000000, 0);
+    esp_wifi_mock_reset();
+    RuntimeConfig config;
+    config.experimental_presence = true;
+    config.detection_algorithm = DetectionAlgorithm::HIGH_ACCURACY;
+    config.traffic_generator_mode = TrafficGeneratorMode::EXTERNAL_HOST;
+    FakeCsiTrafficGenerator generator;
+    FakeCsiTrafficIngress ingress;
+    SensingLoopBudget budget;
+    EspIdfRuntime runtime(config, generator, ingress);
+    if (scheduled) runtime.set_loop_budget(budget);
+    TEST_ASSERT_TRUE(runtime.setup());
+    connect_c5(runtime);
+    bool waited = false, evaluated = false, processed = false;
+    for (uint32_t slot = 1; slot <= 5549; ++slot) {
+      esp_timer_mock::advance(10000);
+      deliver_vht_peer(1U, slot, PeerSignal::CONTRAST);
+      // Simulate other work consuming the start of each half-second.
+      budget.begin(esp_timer_get_time() - (slot % 50 < 5 ? 5800U : 0U));
+      runtime.loop();
+      const auto now = runtime.get_snapshot();
+      const auto count = runtime.csi_pipeline_.detector_admitted_packets_total();
+      if (!scheduled) {
+        baseline.push_back({count, now.movement_metric, now.motion_state, now.ready_to_publish});
+        continue;
+      }
+      const auto &prior = baseline[slot - 1];
+      TEST_ASSERT_EQUAL(prior.admissions, count);
+      TEST_ASSERT_EQUAL(prior.movement, now.movement_metric);
+      TEST_ASSERT_EQUAL(prior.state, now.motion_state);
+      TEST_ASSERT_EQUAL(prior.ready, now.ready_to_publish);
+      TEST_ASSERT_FALSE(budget.motion_ && budget.work_);
+      evaluated |= budget.motion_;
+      processed |= budget.work_;
+      waited |= runtime.presence_->pending();
+      if (slot % 50 == 49) {
+        TEST_ASSERT_FALSE(runtime.presence_->pending());
+        TEST_ASSERT_EQUAL(slot / 50, now.presence_sequence);
+      }
+    }
+    const auto sample = runtime.get_snapshot();
+    if (scheduled) {
+      TEST_ASSERT_TRUE(waited && evaluated && processed);
+      TEST_ASSERT_TRUE(sample.presence && sample.presence_wave_valid);
+      TEST_ASSERT_EQUAL(expected.presence_score, sample.presence_score);
+      TEST_ASSERT_EQUAL(expected.presence_wave_filtered, sample.presence_wave_filtered);
+      TEST_ASSERT_EQUAL(expected.presence_rates[0], sample.presence_rates[0]);
+      TEST_ASSERT_EQUAL_FLOAT(12.0f, sample.presence_rates[0]);
+      // A loaded cycle leaves the next frame queued and requests a prompt retry.
+      const auto accepted = runtime.csi_pipeline_.accepted_packets_total();
+      for (uint32_t slot : {5550U, 5551U}) {
+        esp_timer_mock::advance(10000);
+        deliver_vht_peer(1U, slot, PeerSignal::CONTRAST);
+      }
+      budget.begin(esp_timer_get_time() - 3000U);
+      runtime.loop();
+      TEST_ASSERT_EQUAL(accepted + 1U, runtime.csi_pipeline_.accepted_packets_total());
+      TEST_ASSERT_EQUAL(1U, budget.delay_ms(esp_timer_get_time()));
+      esp_timer_mock::advance(1000);
+      budget.begin(esp_timer_get_time());
+      runtime.loop();
+      TEST_ASSERT_EQUAL(accepted + 2U, runtime.csi_pipeline_.accepted_packets_total());
+      TEST_ASSERT_EQUAL(0U, runtime.csi_pipeline_.pending_frame_drops_total());
+    } else {
+      expected = sample;
+    }
     runtime.shutdown();
   }
 }
@@ -4104,6 +4185,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_c5_presence_restarts_grid_only_after_a_full_second_of_silence);
   RUN_TEST(test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss);
   RUN_TEST(test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors);
+  RUN_TEST(test_c5_shared_budget_preserves_high_accuracy_and_finishes_each_presence_bin);
   RUN_TEST(test_c5_foreign_callbacks_do_not_mask_missing_auto_vht_samples);
   RUN_TEST(test_c5_external_requires_markers_and_rearms_after_mode_change);
   RUN_TEST(test_c5_one_accepted_vht_sample_does_not_hide_a_stalled_receiver);

@@ -22,6 +22,7 @@
 #include "csi_capture_service.h"
 #include "csi_frame_identity.h"
 #include "runtime/evaluation_cadence.h"
+#include "runtime/sensing_loop_budget.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_wifi.h"
@@ -120,11 +121,16 @@ class CsiPipeline {
    */
   bool set_threshold(float threshold);
   void set_detector(BaseDetector *detector);
+  // Configure the owner task before attaching its optional presence detector.
+  void set_loop_budget(SensingLoopBudget &budget) { loop_budget_ = &budget; }
   // Optional estimator owned by the runtime. Never touched by the Wi-Fi callback.
   void set_presence_detector(PresenceDetector *detector) {
     presence_ = detector;
 #if CONFIG_IDF_TARGET_ESP32C5
-    if (presence_) presence_->set_c5_vht20(capture_profile() == CsiCaptureProfile::VHT20);
+    if (presence_) {
+      presence_->set_c5_vht20(capture_profile() == CsiCaptureProfile::VHT20);
+      presence_->set_deferred(loop_budget_ != nullptr);
+    }
 #endif
   }
   void reset_presence() {
@@ -376,6 +382,7 @@ class CsiPipeline {
   bool enabled_{false};
   BaseDetector* detector_{nullptr};
   PresenceDetector *presence_{nullptr};
+  SensingLoopBudget *loop_budget_{nullptr};
   csi_packet_interceptor_t packet_interceptor_{nullptr};
   void *packet_interceptor_context_{nullptr};
   csi_processed_callback_t packet_callback_;

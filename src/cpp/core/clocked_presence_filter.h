@@ -45,10 +45,29 @@ struct Tick {
   Features f;
 };
 
-// Reused by all windows. Only the current prefix of a column is live.
-// Keep this off the task stack. No history is carried in these arrays.
+// One workspace per active scan, off the task stack. The three amplitude
+// noise views only need the short window. This leaves room for partial sums
+// across calls without retaining a second copy of the input history.
 struct Scratch {
-  float col[8][110];
+  float col[4][110], phase_noise[110], noise[3][60];
+  float total[4];
+  int cursor;
+  struct Spatial {
+    float primary_noise, adaptive_noise, ratio, band[3];
+    std::array<float, 3> axis;
+  } spatial;
+  struct Line {
+    struct Peak {
+      float fit, frequency;
+      bool phase_match;
+    } peaks[3];
+    float noise;
+    bool joint;
+  } line;
+  struct Energy {
+    float floor[4], power[4], best, strongest;
+    int winner;
+  } energy;
 };
 
 // A projected direction is fixed between decisions. The stronger primary
@@ -90,23 +109,36 @@ struct State {
   void clear() noexcept;
   bool ingest(const Bin &bin) noexcept;
   void views(int n, Scratch &work) const noexcept;
-  void spatial(Scratch &work, Tick &out, bool vht20 = false) noexcept;
+  void prepare_spatial(Scratch &work, Tick &out) const noexcept;
+  bool scan_spatial(Scratch &work, Tick &out, bool vht20) noexcept;
   float trace(const WaveSource &source, float *values) const noexcept;
-  void line(Scratch &work, Tick &out) const noexcept;
-  void energy(Scratch &work, Tick &out, bool vht20 = false) const noexcept;
+  void prepare_line(Scratch &work) const noexcept;
+  bool scan_line(Scratch &work, Tick &out) const noexcept;
+  void prepare_energy(Scratch &work) const noexcept;
+  bool scan_energy(Scratch &work, Features *features, bool vht20) noexcept;
   void finish_rates(Tick &out, bool refine_primary) noexcept;
-  void decide(Scratch &work, Tick &out, Band band, bool vht20) noexcept;
+  void group_features(Scratch &work, Tick &out) const noexcept;
+  void decide(Tick &out, Band band, bool vht20) noexcept;
 };
 
 // One instance per link. A band change starts a fresh ten-slot group. A
 // missing slot clears history, but independent motion still wins that tick.
 struct Clocked {
+  enum class Stage : U8 { Idle, PrepareSpatial, Spatial, PrepareLine, Line, PrepareEnergy, Energy };
   State core{};
   Band band = Band::GHz2;
   U8 slot = 0;
   bool incomplete = false;
   bool c5_vht20 = false;
+  Stage stage = Stage::Idle;
   void reset(Band next) noexcept;
+  // Start one bin. True marks a five-second decision. Finish pending work
+  // before the next bin or waveform, even for an intermediate entry check.
+  bool begin(const Bin &bin, bool moving, Scratch &work, Tick &out) noexcept;
+  bool pending() const noexcept { return stage != Stage::Idle; }
+  unsigned cost_us() const noexcept;
+  // Reuse the same workspace and output until true. A reset cancels the scan.
+  bool step(Scratch &work, Tick &out) noexcept;
   // Supply every 500 ms slot and the accumulated motion vote for its group.
   // Return true and write out only at the five-second boundary.
   bool push(const Bin &bin, bool moving, Scratch &work, Tick &out) noexcept;

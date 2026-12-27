@@ -60,13 +60,29 @@ class PresenceDetector {
    */
   void observe_motion(uint64_t release_us, bool ready, bool moving);
 
+  /**
+   * Opt into cooperative processing on the packet owner task. By default each
+   * closed bin is published synchronously. When enabled, call run_step() until
+   * pending() is false before the next bin. Disabling completes outstanding work.
+   * A reset cancels outstanding work and retains the scheduling mode.
+   */
+  void set_deferred(bool enabled);
+  /** True while a closed bin is waiting for analysis or publication. */
+  bool pending() const { return pending_; }
+  /** End of the pending bin on the packet arrival clock, or zero when idle. */
+  uint64_t pending_since_us() const { return pending_ ? start_ : 0; }
+  /** Estimated cost of the next step on C5 in microseconds, or zero when idle. */
+  uint32_t next_step_us() const;
+  /** Run one spectral step or publish the complete bin. Safe when idle. */
+  void run_step();
+
   /** True when the current decision is usable. Motion can establish occupancy early. */
   bool known() const { return decision_ != clocked_detail::Decision::Unknown; }
   /** Whether occupancy was detected. Check known() before interpreting false. */
   bool presence() const { return decision_ == clocked_detail::Decision::Occupied; }
   /** Seconds remaining until the first full signal window, rounded up. Zero while idle. */
   uint8_t warmup_s() const;
-  /** Number of elapsed half-second bins since reset, modulo 2^32. */
+  /** Number of published half-second bins since reset, including gaps, modulo 2^32. */
   uint32_t sequence() const { return sequence_; }
   /** Whether a full window supplies a usable noise estimate for score(). */
   bool score_valid() const { return score_valid_; }
@@ -98,15 +114,19 @@ class PresenceDetector {
   void begin_(uint64_t sample_us, uint8_t channel);
   void clear_result_();
   void close_bin_();
+  void finish_bin_();
   void advance_(uint64_t sample_us);
 
   clocked_detail::Clocked clock_;
   clocked_detail::Scratch work_{};
+  clocked_detail::Tick result_{};
   Accumulator bin_;
   Vote votes_, future_;
   uint64_t start_ = 0, last_ = 0, future_start_ = 0;
   uint32_t sequence_ = 0;
   uint8_t channel_ = 0;
+  uint8_t published_warmup_ = 0;
+  bool deferred_ = false, pending_ = false, valid_bin_ = false, grouped_ = false, motion_ready_ = false;
   clocked_detail::Decision decision_ = clocked_detail::Decision::Unknown;
   bool score_valid_ = false, wave_valid_ = false;
   float score_ = 0, rates_[2]{}, wave_ = 0, filtered_ = 0;

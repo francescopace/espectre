@@ -278,8 +278,9 @@ espectre::EspectreDeviceConfig make_device_config() {
 }
 
 void espectre_loop_task(void *arg) {
-  (void) arg;
+  auto *budget = static_cast<espectre::SensingLoopBudget *>(arg);
   while (true) {
+    if (budget) budget->begin(esp_timer_get_time());
     g_wifi_manager.loop();
     g_wifi_provisioning.loop();
     if (g_improv_serial != nullptr) {
@@ -298,7 +299,9 @@ void espectre_loop_task(void *arg) {
       g_recovery_button->update(pressed, static_cast<uint32_t>(esp_timer_get_time() / 1000));
     }
 #endif
-    vTaskDelay(pdMS_TO_TICKS(10));
+    const uint32_t delay_ms = budget ? budget->delay_ms(esp_timer_get_time()) : 10U;
+    const TickType_t ticks = pdMS_TO_TICKS(delay_ms);
+    vTaskDelay(ticks ? ticks : 1U);
   }
 }
 
@@ -374,6 +377,9 @@ extern "C" void app_main() {
     return;
   }
 
+#if CONFIG_IDF_TARGET_ESP32C5
+  static espectre::SensingLoopBudget sensing_budget;
+#endif
   static espectre::EspIdfMqttTransport mqtt_transport;
   static espectre::EspIdfDirectHttpService direct_service;
   static espectre::MdnsDiscoveryService mdns_discovery;
@@ -381,6 +387,13 @@ extern "C" void app_main() {
   static espectre::EspIdfPeerDiscoveryService peer_discovery;
   static espectre::HttpsOtaService ota_service("native", CONFIG_IDF_TARGET, kOtaReleaseChannel);
   static espectre::NativeFrontend frontend(&mqtt_transport, &ota_service, &direct_service);
+#if CONFIG_IDF_TARGET_ESP32C5
+  auto *budget = &sensing_budget;
+  frontend.set_loop_budget(sensing_budget);
+  direct_service.set_loop_budget(sensing_budget);
+#else
+  espectre::SensingLoopBudget *budget = nullptr;
+#endif
   const espectre::EspectreDeviceConfig device_config = make_device_config();
   const std::string device_id = espectre::format_espectre_device_id(device_config.device_id);
   const std::string display_name = native_display_name(device_config);
@@ -464,7 +477,7 @@ extern "C" void app_main() {
 #endif
 
   ESP_ERROR_CHECK(g_wifi_manager.start());
-  if (xTaskCreate(espectre_loop_task, "espectre_native_loop", 8192, nullptr,
+  if (xTaskCreate(espectre_loop_task, "espectre_native_loop", 8192, budget,
                   kNativeLoopPriority, nullptr) != pdPASS) {
     ESP_LOGE(TAG, "Failed to create the Native loop task");
     return;

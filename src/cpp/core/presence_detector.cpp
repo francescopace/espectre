@@ -124,6 +124,7 @@ void PresenceDetector::clear_result_() {
 
 void PresenceDetector::begin_(uint64_t sample_us, uint8_t channel) {
   clock_.reset(channel > 14 ? Band::GHz5 : Band::GHz2);
+  pending_ = false;
   channel_ = channel;
   start_ = last_ = sample_us;
   sequence_ = 0;
@@ -136,34 +137,69 @@ void PresenceDetector::begin_(uint64_t sample_us, uint8_t channel) {
 void PresenceDetector::reset() { begin_(0, 0); }
 
 uint8_t PresenceDetector::warmup_s() const {
+  if (pending_) return published_warmup_;
   if (!channel_ || clock_.core.used >= WINDOW_BINS) return 0;
   return static_cast<uint8_t>((WINDOW_BINS - clock_.core.used + 1U) / 2U);
 }
 
+void PresenceDetector::set_deferred(bool enabled) {
+  if (!enabled) finish_bin_();
+  deferred_ = enabled;
+}
+
+void PresenceDetector::finish_bin_() {
+  while (pending_) run_step();
+}
+
 void PresenceDetector::close_bin_() {
+  // A sparse packet stream can cross two boundaries at once. Finish the
+  // previous bin before reusing its workspace or advancing the signal rings.
+  finish_bin_();
+  published_warmup_ = warmup_s();
   float signal[WIDTH], noise[WIDTH];
-  const bool valid = bin_.finish(signal, noise);
-  const clocked_detail::Bin input{signal, noise, valid};
-  clocked_detail::Tick tick;
+  valid_bin_ = bin_.finish(signal, noise);
+  const clocked_detail::Bin input{signal, noise, valid_bin_};
   bin_ = {};
   start_ += INTERVAL;
-  ++sequence_;
-  const bool ready = clock_.push(input, votes_.moving, work_, tick);
-  if (!valid) clear_result_();
-  if (ready) {
-    // Positive motion can precede spectral readiness. Never infer absence
-    // from a missing motion evaluation or an undefined noise estimate.
-    decision_ = tick.on;
-    if (decision_ == Decision::Empty && !(tick.power_known && votes_.ready)) decision_ = Decision::Unknown;
-    score_valid_ = tick.power_known && known();
-    score_ = score_valid_ ? tick.score : 0;
-    for (unsigned i = 0; i < 2; ++i) rates_[i] = score_valid_ && presence() ? tick.rates[i] : 0;
+  result_ = {};
+  grouped_ = clock_.begin(input, votes_.moving, work_, result_);
+  if (grouped_) {
+    // Latch the completed group's votes before accepting any new releases.
+    motion_ready_ = votes_.ready;
     votes_ = {};
     if (future_start_ == start_) {
       votes_ = future_;
       future_ = {};
       future_start_ = 0;
     }
+  }
+  pending_ = true;
+  if (!deferred_) finish_bin_();
+}
+
+uint32_t PresenceDetector::next_step_us() const {
+  if (!pending_) return 0;
+  // Reserve time for waveform selection and publication after the last scan.
+  return clock_.pending() ? clock_.cost_us() : 2150U;
+}
+
+void PresenceDetector::run_step() {
+  if (!pending_) return;
+  if (clock_.pending()) {
+    clock_.step(work_, result_);
+    return;
+  }
+  pending_ = false;
+  ++sequence_;
+  if (!valid_bin_) clear_result_();
+  if (grouped_) {
+    // Positive motion can precede spectral readiness. Never infer absence
+    // from a missing motion evaluation or an undefined noise estimate.
+    decision_ = result_.on;
+    if (decision_ == Decision::Empty && !(result_.power_known && motion_ready_)) decision_ = Decision::Unknown;
+    score_valid_ = result_.power_known && known();
+    score_ = score_valid_ ? result_.score : 0;
+    for (unsigned i = 0; i < 2; ++i) rates_[i] = score_valid_ && presence() ? result_.rates[i] : 0;
   }
   wave_valid_ = score_valid_ && presence() && clock_.waveform(work_, wave_, filtered_);
   if (!wave_valid_) wave_ = filtered_ = 0;
@@ -173,6 +209,7 @@ void PresenceDetector::advance_(uint64_t sample_us) {
   // Skip fully missing groups in constant time, retaining the original
   // grid and last closed group. Never replay a backlog in the runtime loop.
   if (sample_us - start_ >= 2 * PERIOD) {
+    finish_bin_();
     const uint64_t group = start_ - clock_.slot * INTERVAL;
     const uint64_t skip = (sample_us - group) / PERIOD - 1;
     const uint64_t next = group + skip * PERIOD;

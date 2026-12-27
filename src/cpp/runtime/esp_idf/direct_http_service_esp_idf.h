@@ -25,6 +25,7 @@
 #include "core/csi_types.h"
 #include "runtime/direct_http_service.h"
 #include "runtime/pending_event.h"
+#include "runtime/sensing_loop_budget.h"
 
 // HTTP request details are private to the implementation. Keep the services
 // facade usable without the HTTP server component when Direct is disabled.
@@ -44,6 +45,9 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
  public:
   EspIdfDirectHttpService();
   ~EspIdfDirectHttpService() override;
+
+  /** Share the owner task's sensing budget for diagnostics reads. Set before setup and keep alive through shutdown. */
+  void set_loop_budget(SensingLoopBudget &budget) { loop_budget_ = &budget; }
 
   bool setup(const DirectHttpServiceConfig &config,
              RequestHandler request_handler,
@@ -68,6 +72,7 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
   RawCsiSessionDiagnostics raw_diagnostics() const override;
 
  private:
+  SensingLoopBudget *loop_budget_{nullptr};
   struct OutboundEvent {
     std::string payload;
     std::string event_name;

@@ -162,6 +162,11 @@ void CsiPipeline::dispatch_motion_state_() {
 }
 
 void CsiPipeline::process_capture() {
+#if CONFIG_IDF_TARGET_ESP32C5
+  if (loop_budget_ && presence_ && (presence_->pending() || presence_->sequence())) {
+    loop_budget_->activate();
+  }
+#endif
   drain_pending_frames_();
   // At 1 or 2 pps, the previous input can expire before the next packet
   // arrives. Commit a fresh candidate at that deadline without bridging
@@ -180,6 +185,20 @@ void CsiPipeline::process_capture() {
       esp_timer_get_time() - last_detector_input_us_ >= PresenceDetector::GAP_US) {
     reset_presence();
   }
+#if CONFIG_IDF_TARGET_ESP32C5
+  // The pending timestamp uses the same monotonic clock as callback arrival.
+  // Check elapsed time again after every step, including preemption by Wi-Fi.
+  if (loop_budget_ && presence_ && presence_->pending()) {
+    loop_budget_->activate();
+    do {
+      const uint64_t now = esp_timer_get_time();
+      const uint64_t end = presence_->pending_since_us();
+      const uint64_t age = now >= end ? now - end : 0U;
+      if (!loop_budget_->reserve_step(now, age, presence_->next_step_us(), pending_frames_.size() > 1U)) break;
+      presence_->run_step();
+    } while (presence_->pending());
+  }
+#endif
   capture_service_.loop();
 }
 
@@ -318,6 +337,14 @@ void CsiPipeline::drain_pending_frames_() {
       break;
     }
     process_pending_frame_(frame);
+#if CONFIG_IDF_TARGET_ESP32C5
+    // Keep arrival timestamps and FIFO order. Sparse streams must finish
+    // the batch before checking whether a held candidate has expired.
+    if (loop_budget_ && presence_ && sampler_.target_pps() > 2U && processed + 1U < pending_at_loop_start &&
+        loop_budget_->yield_frames(esp_timer_get_time())) {
+      break;
+    }
+#endif
   }
 }
 
@@ -392,6 +419,9 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
     // Update detector state on the internal cadence.
     MotionState previous_state = effective_motion_state_;
     detector_->update_state();
+#if CONFIG_IDF_TARGET_ESP32C5
+    if (loop_budget_ && presence_) loop_budget_->note_motion();
+#endif
     // A detector that is not ready reports IDLE without evidence. Hold the
     // debounced state instead of counting that as an IDLE hit, as replay does.
     MotionState current_state = detector_->is_ready()

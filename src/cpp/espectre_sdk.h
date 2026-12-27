@@ -143,6 +143,7 @@
 #include "runtime/raw_csi.h"
 #include "runtime/runtime_sensing_schema.h"
 #include "runtime/runtime_snapshot.h"
+#include "runtime/sensing_loop_budget.h"
 
 // Recommended entry point. The declaration is portable; linking it requires
 // the ESP-IDF runtime sources.

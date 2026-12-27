@@ -62,6 +62,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   const RuntimeDiagnosticsSample *get_diagnostics_sample() const override;
 
   bool setup() override;
+  void set_loop_budget(SensingLoopBudget &budget) { csi_pipeline_.set_loop_budget(budget); }
   void shutdown() override;
   void loop() override;
   bool traffic_allows_radio_work() const override;

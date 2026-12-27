@@ -42,7 +42,7 @@ struct Stream {
   // Move amplitude between two neighborhoods within one quarter
   // (primary) or within one third (adaptive). Each transfer preserves gain
   // and leaves the other projection unchanged. The first packet closes i-1.
-  void bin(unsigned i, int low, int high, int contrast = 0) {
+  void bin(unsigned i, int low, int high, int contrast = 0, uint8_t channel = 48) {
     for (unsigned j = 0; j < PER_BIN; ++j) {
       Packet iq{};
       for (unsigned k = 1; k < iq.size(); k += 2) iq[k] = 40;
@@ -55,7 +55,7 @@ struct Stream {
       shift(46, 41, high - noise);
       shift(9, 18, contrast + noise);
       const auto now = ORIGIN + (i * PER_BIN + j) * STEP;
-      packet(now, iq);
+      packet(now, iq, channel);
       d.observe_motion(now, true, true);
     }
   }
@@ -331,6 +331,114 @@ void test_wave_updates_between_decisions_and_clears_on_loss_or_reset() {
   TEST_ASSERT_EQUAL_FLOAT(0, d.rate(1));
 }
 
+void check_published_bin(const PresenceDetector &reference, const PresenceDetector &actual) {
+  TEST_ASSERT_EQUAL(reference.sequence(), actual.sequence());
+  TEST_ASSERT_EQUAL(reference.warmup_s(), actual.warmup_s());
+  TEST_ASSERT_EQUAL(verdict(reference), verdict(actual));
+  TEST_ASSERT_EQUAL(reference.score_valid(), actual.score_valid());
+  TEST_ASSERT_EQUAL(reference.score(), actual.score());
+  TEST_ASSERT_EQUAL(reference.wave_valid(), actual.wave_valid());
+  TEST_ASSERT_EQUAL(reference.wave(), actual.wave());
+  TEST_ASSERT_EQUAL(reference.wave_filtered(), actual.wave_filtered());
+  TEST_ASSERT_EQUAL(reference.rate(0), actual.rate(0));
+  TEST_ASSERT_EQUAL(reference.rate(1), actual.rate(1));
+}
+
+void test_deferred_spectrum_publishes_exactly_once_before_the_next_bin() {
+  // Model 10 ms cycles with half the time available for presence. Reserve
+  // every 25th cycle for motion. Estimates exercise scheduling, not host CPU speed.
+  constexpr uint32_t cycle_us = 10000;
+  for (const uint8_t channel : {3, 48}) {
+    Stream reference, sliced;
+    auto &d = sliced.d;
+    reference.d.set_c5_vht20(channel > 14);
+    d.set_c5_vht20(channel > 14);
+    d.set_deferred(true);
+    bool split = false;
+    for (unsigned i = 0; i <= 2 * WINDOW; ++i) {
+      const int low = tone(i, 12), high = tone(i, 20, 16);
+      sliced.bin(i, low, high, 0, channel);
+      TEST_ASSERT_EQUAL(i != 0, d.pending());
+      for (unsigned cycle = 0; d.pending() && cycle * cycle_us < PresenceDetector::BIN_US; ++cycle) {
+        if (cycle % 25 == 0) continue;
+        uint32_t available = cycle_us / 2;
+        while (d.pending() && d.next_step_us() <= available) {
+          // The previous coherent snapshot remains visible throughout a sweep.
+          check_published_bin(reference.d, d);
+          TEST_ASSERT_EQUAL(ORIGIN + i * PresenceDetector::BIN_US, d.pending_since_us());
+          TEST_ASSERT_TRUE(d.next_step_us() > 0);
+          available -= d.next_step_us();
+          d.run_step();
+        }
+        split |= d.pending();
+      }
+      TEST_ASSERT_FALSE(d.pending());
+      TEST_ASSERT_EQUAL(0, d.pending_since_us());
+      TEST_ASSERT_EQUAL(0, d.next_step_us());
+      reference.bin(i, low, high, 0, channel);
+      check_published_bin(reference.d, d);
+    }
+    TEST_ASSERT_TRUE(split);
+    TEST_ASSERT_TRUE(d.wave_valid() && d.rate(0) > 0 && d.rate(1) > 0);
+  }
+}
+
+void test_deferred_decision_latches_motion_and_readiness_at_the_boundary() {
+  Stream stream;
+  auto &d = stream.d;
+  d.set_c5_vht20(true);
+  d.set_deferred(true);
+  for (uint32_t i = 0; i <= 8 * TICK; ++i) {
+    const auto now = ORIGIN + i * STEP;
+    stream.packet(now, sample(i, false, false));
+    // At 30 s the first ready vote belongs to the new group. At 35 s the
+    // first positive motion vote also arrives before the old result publishes.
+    d.observe_motion(now, i >= 6 * TICK, i == 7 * TICK);
+    for (uint32_t budget = PresenceDetector::BIN_US; d.pending() && budget >= d.next_step_us();) {
+      TEST_ASSERT_TRUE(d.next_step_us() > 0);
+      budget -= d.next_step_us();
+      d.run_step();
+    }
+    TEST_ASSERT_FALSE(d.pending());
+    if (i == 6 * TICK) TEST_ASSERT_EQUAL('?', verdict(d));
+    if (i == 7 * TICK) TEST_ASSERT_EQUAL('0', verdict(d));
+    if (i == 8 * TICK) TEST_ASSERT_EQUAL('1', verdict(d));
+  }
+}
+
+void test_deferred_work_drains_on_overrun_and_cancels_on_link_change() {
+  Stream stream;
+  auto &d = stream.d;
+  d.set_c5_vht20(true);
+  for (unsigned i = 0; i < WINDOW; ++i) stream.bin(i, tone(i, 12), 0);
+  d.set_deferred(true);
+  stream.bin(WINDOW, 0, 0);
+  d.run_step();
+  TEST_ASSERT_TRUE(d.pending());
+  TEST_ASSERT_EQUAL(WINDOW - 1, d.sequence());
+  // With no further service, the next boundary must complete the old sweep
+  // before the new bin can reuse its scratch storage.
+  stream.bin(WINDOW + 1, 0, 0);
+  TEST_ASSERT_TRUE(d.pending() && d.wave_valid());
+  TEST_ASSERT_EQUAL(WINDOW, d.sequence());
+  d.set_deferred(false);
+  TEST_ASSERT_FALSE(d.pending());
+  TEST_ASSERT_EQUAL(WINDOW + 1, d.sequence());
+  d.set_deferred(true);
+  stream.bin(WINDOW + 2, 0, 0);
+  TEST_ASSERT_TRUE(d.pending());
+  stream.bin(WINDOW + 3, 0, 0, 0, 3);
+  d.run_step();
+  TEST_ASSERT_FALSE(d.pending() || d.known() || d.wave_valid());
+  TEST_ASSERT_EQUAL(0, d.sequence());
+  stream.bin(WINDOW + 4, 0, 0, 0, 3);
+  TEST_ASSERT_TRUE(d.pending());
+  d.reset();
+  d.run_step();
+  TEST_ASSERT_FALSE(d.pending());
+  TEST_ASSERT_EQUAL(0, d.sequence());
+}
+
 void test_wave_filters_the_selected_signal_before_display_scaling() {
   for (const int rate : {2, 12, 18, 52}) {
     Stream stream;
@@ -385,6 +493,9 @@ int process() {
   RUN_TEST(test_zero_noise_cannot_establish_absence_or_suppress_motion);
   RUN_TEST(test_display_peaks_require_local_support_and_reject_harmonics);
   RUN_TEST(test_wave_updates_between_decisions_and_clears_on_loss_or_reset);
+  RUN_TEST(test_deferred_spectrum_publishes_exactly_once_before_the_next_bin);
+  RUN_TEST(test_deferred_decision_latches_motion_and_readiness_at_the_boundary);
+  RUN_TEST(test_deferred_work_drains_on_overrun_and_cancels_on_link_change);
   RUN_TEST(test_wave_filters_the_selected_signal_before_display_scaling);
   RUN_TEST(test_alignment_across_primary_and_projected_wave_sources);
   return UNITY_END();

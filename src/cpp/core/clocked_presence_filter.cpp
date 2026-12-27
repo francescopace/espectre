@@ -312,31 +312,41 @@ bool State::ingest(const Bin &bin) noexcept {
 // Build the signal views and rotate the closure into its local quadrature.
 // Only the two shorter windows require the three amplitude noise channels.
 void State::views(int n, Scratch &w) const noexcept {
-  int pos = (aux_pos + 110 - n) % 110;
+  const int first = (aux_pos + 110 - n) % 110;
+  int pos = first;
   for (int i = 0; i < n; ++i) {
-    for (int j = 0; j < 7; ++j) w.col[j][i] = aux[pos][j];
+    for (int j = 0; j < 4; ++j) w.col[j][i] = aux[pos][j];
+    w.phase_noise[i] = aux[pos][4];
     if (++pos == 110) pos = 0;
   }
-  const float re = sum(w.col[3], n) / n, im = sum(w.col[4], n) / n;
-  pos = n <= 60 ? (short_pos + 60 - n) % 60 : 0;
+  const float re = sum(w.col[3], n) / n, im = sum(w.phase_noise, n) / n;
+  pos = first;
   for (int i = 0; i < n; ++i) {
-    w.col[7][i] = w.col[6][i] * re - w.col[5][i] * im;
-    w.col[3][i] = w.col[4][i] * re - w.col[3][i] * im;
-    if (n <= 60) {
-      for (int j = 0; j < 3; ++j) w.col[4 + j][i] = short_ring[pos][j];
+    w.col[3][i] = w.phase_noise[i] * re - w.col[3][i] * im;
+    w.phase_noise[i] = aux[pos][6] * re - aux[pos][5] * im;
+    if (++pos == 110) pos = 0;
+  }
+  for (auto &col : w.col) center(col, n);
+  center(w.phase_noise, n);
+  if (n <= 60) {
+    pos = (short_pos + 60 - n) % 60;
+    for (int i = 0; i < n; ++i) {
+      for (int j = 0; j < 3; ++j) w.noise[j][i] = short_ring[pos][j];
       if (++pos == 60) pos = 0;
     }
+    for (auto &col : w.noise) center(col, n);
   }
-  for (int j = 0; j < 8; ++j)
-    if (n <= 60 || j < 4 || j == 7) center(w.col[j], n);
 }
 
 // Primary low/high shares and one adaptive spatial contrast. Estimate the
 // latter with two power iterations on the regularized signal/noise pair.
-void State::spatial(Scratch &w, Tick &out, bool vht20) noexcept {
-  auto &x = w.col;
+void State::prepare_spatial(Scratch &w, Tick &out) const noexcept {
+  w.spatial = {};
+  w.cursor = 3;
+  auto &axis = w.spatial.axis;
   // Use two columns for primary noise first, then reuse them for the signal.
   // The other six hold the three adaptive contrasts and their noise.
+  float *const x[] = {w.col[0], w.col[1], w.col[2], w.col[3], w.phase_noise, w.noise[0], w.noise[1], w.noise[2]};
   int pos = short_pos;
   for (int i = 0; i < 60; ++i) {
     const auto &row = short_ring[pos];
@@ -349,9 +359,8 @@ void State::spatial(Scratch &w, Tick &out, bool vht20) noexcept {
     if (++pos == 60) pos = 0;
   }
   for (auto &col : x) center(col, 60);
-  const float pn = norm(x[0], 60) + norm(x[1], 60);
+  const float pn = w.spatial.primary_noise = norm(x[0], 60) + norm(x[1], 60);
   float s[3][3], n[3][3];
-  std::array<float, 3> axis{};
   for (int j = 0; j < 3; ++j)
     for (int k = 0; k < 3; ++k) {
       s[j][k] = dot(x[j + 2], x[k + 2], 60);
@@ -394,37 +403,47 @@ void State::spatial(Scratch &w, Tick &out, bool vht20) noexcept {
   }
   center(x[0], 60);
   center(x[1], 60);
-  auto &f = out.f;
-  const float an = norm(x[5], 60);
-  f.p_ratio = pn > 1e-24f ? (norm(x[0], 60) + norm(x[1], 60)) / pn : 0;
-  const float a_ratio = an > 1e-24f ? norm(x[2], 60) / an : 0;
-  float total[3], band[3]{};
+  const float an = w.spatial.adaptive_noise = norm(x[5], 60);
+  out.f.p_ratio = pn > 1e-24f ? (norm(x[0], 60) + norm(x[1], 60)) / pn : 0;
+  w.spatial.ratio = an > 1e-24f ? norm(x[2], 60) / an : 0;
   for (int j = 0; j < 3; ++j) {
     for (int i = 0; i < 60; ++i) x[j][i] *= HANN[i];
-    total[j] = (60 * norm(x[j], 60) - sq(sum(x[j], 60))) * .5f;
+    w.total[j] = (60 * norm(x[j], 60) - sq(sum(x[j], 60))) * .5f;
   }
+}
+
+bool State::scan_spatial(Scratch &w, Tick &out, bool vht20) noexcept {
   // The two flanking DFT bins are only used to measure local peak support.
   // Center time on -29.5..29.5 bins. Reuse the consumed columns for both
   // spectra and the sinusoidal basis. Index by DFT bin (2 cycles/min).
-  float *primary = x[3], *adaptive = x[4];
+  float *primary = w.col[3], *adaptive = w.phase_noise;
+  auto &band = w.spatial.band;
   using G = Grid<60>;
-  for (int k = 3; k <= 19; ++k) {
+  constexpr int END = 20;
+  const int end = min(END, w.cursor + 4);
+  for (int k = w.cursor; k < end; ++k) {
     constexpr int PERIOD = 4 * G::Q;
     const int step = PERIOD / 60 * k;
     Oscillator osc{G::TABLE.data(), G::Q, PERIOD - (59 * step / 2) % PERIOD, step};
     for (int i = 0; i < 60; ++i) {
       const auto h = osc.next();
-      x[6][i] = h.c;
-      x[7][i] = h.s;
+      w.noise[1][i] = h.c;
+      w.noise[2][i] = h.s;
     }
     float power[3];
     for (int j = 0; j < 3; ++j) {
-      power[j] = sq(dot(x[6], x[j], 60)) + sq(dot(x[7], x[j], 60));
+      power[j] = sq(dot(w.noise[1], w.col[j], 60)) + sq(dot(w.noise[2], w.col[j], 60));
       if (k >= 4 && k <= 18) band[j] += power[j];
     }
     primary[k] = power[0] + power[1];
     adaptive[k] = power[2];
   }
+  w.cursor = end;
+  if (end < END) return false;
+  const auto &total = w.total;
+  const auto &axis = w.spatial.axis;
+  const float pn = w.spatial.primary_noise, an = w.spatial.adaptive_noise, a_ratio = w.spatial.ratio;
+  auto &f = out.f;
   int peak = 4;
   for (int k = 5; k <= 18; ++k)
     if (adaptive[k] > adaptive[peak]) peak = k;
@@ -448,42 +467,46 @@ void State::spatial(Scratch &w, Tick &out, bool vht20) noexcept {
     out.score = a_ratio;
     select_rates(adaptive, total[2], out.rates, vht20);
   }
+  return true;
 }
 
 // Scan a detrended sinusoidal fit. Retain the winning frequency per
 // amplitude mode and its matched phase fit, never the full frequency bank.
-void State::line(Scratch &w, Tick &out) const noexcept {
+void State::prepare_line(Scratch &w) const noexcept {
+  const int n = used == 110 ? 110 : 70, half = n / 2;
+  w.line = {};
+  w.cursor = 0;
+  views(n, w);
+  w.line.noise = norm(w.phase_noise, n);
+  for (int j = 0; j < 4; ++j) {
+    w.total[j] = norm(w.col[j], n);
+    // Mirror around t=0 in place. The left side now holds the even part,
+    // the right side the odd part. Both are read from the center outward.
+    for (int i = 0; i < half; ++i) {
+      const float right = w.col[j][half + i], left = w.col[j][half - i - 1];
+      w.col[j][half - i - 1] = right + left;
+      w.col[j][half + i] = right - left;
+    }
+  }
+}
+
+bool State::scan_line(Scratch &w, Tick &out) const noexcept {
   const bool full = used == 110;
   const int n = full ? 110 : 70, half = n / 2;
   const auto *fits = full ? LONG_FITS.data() : SHORT_FITS.data();
   const int kmax = full ? LONG_FITS.size() : SHORT_FITS.size();
   const auto &limit = full ? LONG_LIMITS : SHORT_LIMITS;
-  views(n, w);
-  const float noise_phase = norm(w.col[7], n);
-  float total[4];
-  for (int j = 0; j < 4; ++j) {
-    total[j] = norm(w.col[j], n);
-    // Columns 4..7 are now free. Mirror around t=0 to halve the work.
-    for (int i = 0; i < half; ++i) {
-      const float right = w.col[j][half + i], left = w.col[j][half - i - 1];
-      w.col[j + 4][2 * i] = right + left;
-      w.col[j + 4][2 * i + 1] = right - left;
-    }
-  }
-  struct Peak {
-    float fit, frequency;
-    bool phase_match;
-  };
-  Peak peaks[3]{};
-  bool joint = false;
-  for (int k = 0; k < kmax; ++k) {
+  const auto &total = w.total;
+  auto &peaks = w.line.peaks;
+  const int end = min(kmax, w.cursor + 3);
+  for (int k = w.cursor; k < end; ++k) {
     float cosine[4]{}, sine[4]{};
     auto osc = full ? wave<110>(k) : wave<70>(k);
     for (int i = 0; i < half; ++i) {
       const auto h = osc.next();
       for (int j = 0; j < 4; ++j) {
-        cosine[j] += h.c * w.col[j + 4][2 * i];
-        sine[j] += h.s * w.col[j + 4][2 * i + 1];
+        cosine[j] += h.c * w.col[j][half - i - 1];
+        sine[j] += h.s * w.col[j][half + i];
       }
     }
     float score[4];
@@ -491,13 +514,15 @@ void State::line(Scratch &w, Tick &out) const noexcept {
     for (int j = 0; j < 4; ++j) {
       const float raw = sq(cosine[j]) * fits[k].inv_cos + sq(sine[j]) * fits[k].inv_sin;
       score[j] = total[j] < 1e-25f ? 0 : std::clamp(raw / total[j], 0.f, 1.f);
-      if (j == 3) phase_match = score[j] > limit.phase && raw * (n - 2) > 8 * noise_phase;
+      if (j == 3) phase_match = score[j] > limit.phase && raw * (n - 2) > 8 * w.line.noise;
     }
     const float amp = max(score[0], max(score[1], score[2]));
-    if (amp > limit.phase && phase_match && (1 - amp) * (1 - score[3]) <= limit.joint) joint = true;
+    if (amp > limit.phase && phase_match && (1 - amp) * (1 - score[3]) <= limit.joint) w.line.joint = true;
     for (int j = 0; j < 3; ++j)
       if (k == 0 || score[j] > peaks[j].fit) peaks[j] = {score[j], fits[k].frequency, phase_match};
   }
+  w.cursor = end;
+  if (end < kmax) return false;
   int best = 0;
   bool pair = false;
   for (int j = 0; j < 3; ++j) {
@@ -509,26 +534,33 @@ void State::line(Scratch &w, Tick &out) const noexcept {
         pair = true;
     }
   }
-  out.e.common = joint;
+  out.e.common = w.line.joint;
   out.e.line = pair || (peaks[best].fit >= limit.amplitude && peaks[best].phase_match);
+  return true;
 }
 
 // Check phase-consistent energy in both halves of the 30-second window.
-void State::energy(Scratch &w, Tick &out, bool vht20) const noexcept {
+void State::prepare_energy(Scratch &w) const noexcept {
+  w.energy = {};
+  w.energy.best = -std::numeric_limits<float>::infinity();
+  w.cursor = 0;
   views(60, w);
-  float noise_floor[4], total[4], power[4]{};
   for (int j = 0; j < 4; ++j) {
-    total[j] = norm(w.col[j], 60);
-    noise_floor[j] = max(norm(w.col[4 + j], 60) * NOISE_FLOOR, 1e-24f);
+    w.total[j] = norm(w.col[j], 60);
+    w.energy.floor[j] = max(norm(j < 3 ? w.noise[j] : w.phase_noise, 60) * NOISE_FLOOR, 1e-24f);
     for (int i = 0; i < 30; ++i) w.col[j][60 + i] = w.col[j][29 - i];
   }
-  float best = -std::numeric_limits<float>::infinity();
+}
+
+bool State::scan_energy(Scratch &w, Features *features, bool vht20) noexcept {
+  const auto &total = w.total;
+  auto &energy = w.energy;
   const float amplitude_energy = max(total[0] + total[1] + total[2], 1e-23f);
-  float strongest = 0;
-  int winner = 0;
-  for (int k = 0; k <= Grid<60>::K; ++k) {
+  constexpr int END = Grid<60>::K + 1;
+  const int end = min(END, w.cursor + 3);
+  for (int k = w.cursor; k < end; ++k) {
     auto osc = wave<60>(k);
-    auto *c = w.col[4], *s = w.col[5];
+    auto *c = w.noise[0], *s = w.noise[1];
     for (int i = 0; i < 30; ++i) {
       const auto h = osc.next();
       c[i] = h.c;
@@ -543,29 +575,38 @@ void State::energy(Scratch &w, Tick &out, bool vht20) const noexcept {
       common[j] = lc * rc - ls * rs;
       // The display reuses the 0.5 cycles/min grid for amplitude only.
       // Keep occupancy energy on its original integer DFT bins.
-      const bool display = vht20 && j < 3;
+      const bool display = features && vht20 && j < 3;
       if (integer_bin || display) {
         const float bin = sq(rc + lc) + sq(rs - ls);
-        if (integer_bin) power[j] += bin;
+        if (integer_bin) energy.power[j] += bin;
         if (display) amplitude_power += bin;
       }
     }
-    if (amplitude_power > strongest) {
-      strongest = amplitude_power;
-      winner = k;
+    if (amplitude_power > energy.strongest) {
+      energy.strongest = amplitude_power;
+      energy.winner = k;
     }
     const float score = (common[0] + common[1] + common[2]) / amplitude_energy +
                         common[3] / max(total[3], 1e-23f);
-    best = max(best, score);
+    energy.best = max(energy.best, score);
   }
-  auto &f = out.f;
+  w.cursor = end;
+  if (end < END) return false;
+  const float blend = energy.best * (4.f / 60);
+  if (vht20 && memory.checking_entry()) memory.entry.observe(blend);
+  if (!features) return true;  // A half-second entry check only needs agreement.
+
+  auto &f = *features;
   if (vht20) {
-    f.dominant = 8.f + (28.f / Grid<60>::K) * winner;
-    f.strength = strongest / amplitude_energy / 30.f;
+    f.dominant = 8.f + (28.f / Grid<60>::K) * energy.winner;
+    f.strength = energy.strongest / amplitude_energy / 30.f;
   }
-  f.blend = best * (4.f / 60);
+  const auto &power = energy.power;
+  const auto &noise_floor = energy.floor;
+  f.blend = blend;
   f.amp = (power[0] + power[1] + power[2]) / (noise_floor[0] + noise_floor[1] + noise_floor[2]);
   f.angle = power[3] / noise_floor[3];
+  return true;
 }
 
 void State::finish_rates(Tick &out, bool refine_primary) noexcept {
@@ -678,25 +719,23 @@ bool Memory::update(const float *profile, Evidence &e, const Features &f, bool v
   return on;
 }
 
-void State::decide(Scratch &w, Tick &out, Band band, bool vht20) noexcept {
-  auto &e = out.e;
+void State::group_features(Scratch &w, Tick &out) const noexcept {
   auto &f = out.f;
   f.uncertainty = max(m2 / 90, noise / 100);
   views(10, w);
   float sa = 0, na = 0;
   for (int j = 0; j < 3; ++j) {
     sa += norm(w.col[j], 10);
-    na += norm(w.col[j + 4], 10);
+    na += norm(w.noise[j], 10);
   }
-  const float pa = norm(w.col[7], 10);
+  const float pa = norm(w.phase_noise, 10);
   f.amp5 = na > 1e-20f ? sa / na : 0;
   f.phase5 = pa > 1e-20f ? norm(w.col[3], 10) / pa : 0;
-  if (used >= 60) {
-    spatial(w, out, vht20);
-    if (used >= 70) line(w, out);
-    energy(w, out, vht20);
-    if (vht20 && memory.checking_entry()) memory.entry.observe(f.blend);
-  }
+}
+
+void State::decide(Tick &out, Band band, bool vht20) noexcept {
+  auto &e = out.e;
+  const auto &f = out.f;
   e.small = min(f.amp5, f.phase5) > 4;
   if (used >= 60) {
     const bool ready = max(f.amp, f.angle) > 8;
@@ -732,7 +771,7 @@ float State::trace(const WaveSource &source, float *values) const noexcept {
 
 bool Clocked::waveform(Scratch &work, float &wave, float &filtered) noexcept {
   wave = filtered = 0;
-  if (!core.memory.on || core.used < 60) return false;
+  if (pending() || !core.memory.on || core.used < 60) return false;
 
   const bool projected = core.projection != std::array<float, 3>{};
   WaveSource source{projected ? WaveSource::Projected : WaveSource::Low, core.projection};
@@ -773,12 +812,19 @@ bool Clocked::waveform(Scratch &work, float &wave, float &filtered) noexcept {
 
 void Clocked::reset(Band next) noexcept {
   core.clear();
+  stage = Stage::Idle;
   band = next;
   slot = 0;
   incomplete = false;
 }
 
 bool Clocked::push(const Bin &bin, bool moving, Scratch &w, Tick &out) noexcept {
+  const bool grouped = begin(bin, moving, w, out);
+  while (pending()) step(w, out);
+  return grouped;
+}
+
+bool Clocked::begin(const Bin &bin, bool moving, Scratch &w, Tick &out) noexcept {
   ++slot;
   const bool vht20 = c5_vht20 && band == Band::GHz5;
   if (!incomplete && !core.ingest(bin)) {
@@ -794,11 +840,7 @@ bool Clocked::push(const Bin &bin, bool moving, Scratch &w, Tick &out) noexcept 
     incomplete = true;
   }
   if (slot < 10) {
-    if (vht20 && !incomplete && core.used >= 60 && core.memory.checking_entry()) {
-      Tick check{};
-      core.energy(w, check);
-      core.memory.entry.observe(check.f.blend);
-    }
+    if (vht20 && !incomplete && core.used >= 60 && core.memory.checking_entry()) stage = Stage::PrepareEnergy;
     return false;
   }
   out = Tick{};
@@ -808,11 +850,64 @@ bool Clocked::push(const Bin &bin, bool moving, Scratch &w, Tick &out) noexcept 
     out.on = moving ? Decision::Occupied : Decision::Unknown;
     out.e.anchor = moving;
   } else {
-    core.decide(w, out, band, vht20);
+    core.group_features(w, out);
+    if (core.used >= 60)
+      stage = Stage::PrepareSpatial;
+    else
+      core.decide(out, band, vht20);
   }
   slot = 0;
   incomplete = false;
   return true;
+}
+
+// Estimates from the 240 MHz C5, used only to schedule the next slice.
+// Each scan visits the same bins in the same order as a synchronous push.
+unsigned Clocked::cost_us() const noexcept {
+  switch (stage) {
+    case Stage::PrepareSpatial: return 3550;
+    case Stage::Spatial: return 900;
+    case Stage::PrepareLine: return 3000;
+    case Stage::Line: return 950;
+    case Stage::PrepareEnergy: return 3000;
+    case Stage::Energy: return 925;
+    case Stage::Idle: return 0;
+  }
+  return 0;
+}
+
+bool Clocked::step(Scratch &w, Tick &out) noexcept {
+  const bool vht20 = c5_vht20 && band == Band::GHz5;
+  switch (stage) {
+    case Stage::PrepareSpatial:
+      core.prepare_spatial(w, out);
+      stage = Stage::Spatial;
+      break;
+    case Stage::Spatial:
+      if (core.scan_spatial(w, out, vht20))
+        stage = core.used >= 70 ? Stage::PrepareLine : Stage::PrepareEnergy;
+      break;
+    case Stage::PrepareLine:
+      core.prepare_line(w);
+      stage = Stage::Line;
+      break;
+    case Stage::Line:
+      if (core.scan_line(w, out)) stage = Stage::PrepareEnergy;
+      break;
+    case Stage::PrepareEnergy:
+      core.prepare_energy(w);
+      stage = Stage::Energy;
+      break;
+    case Stage::Energy:
+      // Only a group boundary (slot zero) can update the decision or rates.
+      if (core.scan_energy(w, slot == 0 ? &out.f : nullptr, vht20)) {
+        if (slot == 0) core.decide(out, band, vht20);
+        stage = Stage::Idle;
+      }
+      break;
+    case Stage::Idle: break;
+  }
+  return !pending();
 }
 
 }  // namespace espectre::clocked_detail

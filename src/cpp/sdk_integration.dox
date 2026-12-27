@@ -192,6 +192,10 @@ When one `loop()` iteration, or the wait since the previous one, reaches 100 ms,
 
 Native enables `RuntimeConfig::experimental_presence` on ESP32-C5. SDK applications can opt in before setup. A single B/BOTH detector shares packet admission and motion processing with either motion profile. The runtime allocates the workspace once. On allocation failure, motion continues and `RuntimeSnapshot::presence_enabled` stays false.
 
+For cooperative scheduling, create one `SensingLoopBudget` that outlives the controller and pass it to `RuntimeFrontendController::set_loop_budget()` before setup. A Direct service on the same task can share it through `EspIdfDirectHttpService::set_loop_budget()`. Call `budget.begin(esp_timer_get_time())` before each iteration, run the controller and services, then use `budget.delay_ms(esp_timer_get_time())` to schedule the next iteration. Keep at least one RTOS tick of delay. The budget is active only during C5 presence processing.
+
+Core-only applications can opt in with `presence.set_deferred(true)`. After packet and motion processing, call `presence.run_step()` while `presence.pending()` and time permits. Use `presence.next_step_us()` as a cost estimate on C5. Finish before the next 500 ms interval closes. Read the updated output when `sequence()` advances. Disabling deferred processing finishes pending work. Resetting the detector cancels it.
+
 Use `presence_known` to distinguish a negative decision from insufficient data. Motion can establish `presence` before the first full signal window. A positive `presence_warmup_s` reports the remaining time in that window. Zero can also mean the detector is waiting for input. The verdict updates every five seconds. Check `presence_score_valid` separately before displaying the amplitude ratio.
 
 For core-only use, keep one `PresenceDetector` per link outside the task stack. When selecting a capture profile, call `presence.set_c5_vht20(true)` for C5 VHT20 on 5 GHz and pass `false` for other profiles. A change clears the history. The runtime does this automatically.

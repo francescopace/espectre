@@ -358,7 +358,11 @@ void EspIdfDirectHttpService::loop() {
   bool have_request = false;
   if (lock_()) {
     const bool ready = flush_deferred_locked_();
-    if (!inbound_.empty()) {
+    // Keep the head in place on a busy cycle. Deferred responses, outbound
+    // events, and the request FIFO continue to use their normal ordering.
+    const bool wait = loop_budget_ && loop_budget_->defer_diagnostics(
+        !inbound_.empty() && inbound_.front().direct.command == "read_diagnostics", esp_timer_get_time());
+    if (!wait && !inbound_.empty()) {
       pending = std::move(inbound_.front());
       inbound_.pop_front();
       have_request = true;
