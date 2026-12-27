@@ -487,6 +487,16 @@ In `session-04`, someone walked outside the monitored room. The [115-second ON e
 
 The [Presence replay workflow](../.github/workflows/presence.yml) checks 19 C5 recordings (about 19 MB) on relevant changes. The daytime tools, historical experiments, and Clocked replay share the cache. Run the workflow manually with `full` enabled to replay all 606 captures (about 1.43 GB), both frozen C5 cohorts, and the Clocked night in `session-08`. Run the `session-09` Clocked command separately for the paired night. An exact cache hit for the dataset revision and scope runs offline. Restoring an Actions cache still transfers data to the runner.
 
+### HT20 Balance replay
+
+Use the [Clocked replay requirements](#frozen-c5-replay) to repeat the [HT20 entry and recovery comparison](../docs/FEATURES.md#ht20-balance-on-c5). This host experiment compares two CSI-only policies on identical C5 packets at 2.4 GHz. Neither receives motion votes. Native behavior stays unchanged.
+
+```bash
+python -m tools.analyze_ht20_balance --restarts --output-dir .tmp/experiments/ht20-balance
+```
+
+Choose a new output directory. The tool fetches 83 files by verified hash and checks the ordered groups and all 9,120 five-second decisions against the historical traces. Use `--dataset-dir PATH` for an offline copy of the pinned snapshot with both top-level indexes, `SHA256SUMS`, and the selected files. The manifest records the revision and digests. In `ticks.csv`, `strict` is the Clocked reference, `balance` is the candidate, and `state` is 1 for ON, 0 for OFF, or −1 for unknown. Each decision belongs to the recording containing the last packet before the right boundary. Compare individual links and first detection times in `groups.csv`. The optional `--restarts` adds `restarts.csv` with overlapping cold starts on the same links.
+
 ## Visual analysis
 
 ```bash

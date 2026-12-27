@@ -1051,6 +1051,22 @@ Accepting two votes out of three recovered 115 s at startup and 65 s after drops
 
 Matching individual subcarrier peaks recovered another 175 s over the two-link OR rule, all in the last block. Keeping the same missed intervals and shifting the second link's features matched or exceeded that gain in 33 of 63 shifts. Full-spectrum comparisons added zero seconds with 30 s windows and 40 s with 60 s windows. For the latter, 57 of 63 shifts did at least as well. Keep OR as a research baseline only. It retains every false alarm from either link. Paired empty controls, a labeled last departure, and independent rooms are still missing.
 
+#### HT20 Balance on C5
+
+**Decision.** Retain [Balance as a host experiment](../tools/README.md#ht20-balance-replay). It suppressed the one observed outside-room response and improved recovery on one night. The slowest initial detection stayed at 260 seconds. Validate independent entries, exits, and outside activity with motion enabled before considering a firmware change.
+
+**Rule.** Compare two 2.4 GHz Clocked policies on the same admitted packets, with motion votes disabled. The reference requires a spectral line or agreement between half windows to enter. Balance keeps this gate for a cold start. When a vote would confirm entry, it checks the last 30 seconds. If phase energy is at least four times its noise estimate and the strongest amplitude peak across 8–36 cycles/min accounts for less than 25% of detrended amplitude energy, it reduces both vote counters before the update. A large phase change with a diffuse amplitude spectrum can accompany motion outside the room. For twelve five-second updates after an ON decision, the usual evidence can recover occupancy without either entry check. A missing group clears this allowance. The input projections are scale invariant, and the gate reuses their spectral grid.
+
+**Corpus.** The deterministic replay uses 2,282,736 packets from 83 HT20 recordings in 13 continuous C5 groups on channel 3 at 100 packets/s from the [pinned presence dataset](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201). Daytime trials restart independently. Only sessions 07 and 09 contribute occupied mixed groups. Session 08 had uncertain boundaries in the original comparison and stays excluded. The same observations informed the rule and the checks. There was no training split or random seed.
+
+| Room condition | Groups | Clocked ON / OFF / unknown | Balance ON / OFF / unknown |
+| --- | ---: | ---: | ---: |
+| Empty | 6 | 23 / 680 / 30 | 0 / 703 / 30 |
+| Occupied, mixed activity | 6 | 3,407 / 379 / 30 | 3,558 / 228 / 30 |
+| Static presence | 1 | 4 / 2 / 5 | 4 / 2 / 5 |
+
+All 23 empty-room positives occurred during a single episode in `session-04`. All 151 additional occupied decisions came from `session-09`. Its weakest group, `c5062g`, improved from 425 to 537 ON out of 716. No occupied ON decision was lost. Time to first ON was unchanged in each occupied group. Empty-room restarts used two-minute windows advancing by five seconds, or by 0.5 seconds on the outside-activity recording. Of 838 overlapping restarts per policy, 87 triggered at least once with Clocked and zero with Balance. The 62 occupied restarts per policy used 895-second windows advancing by 225 seconds. These repeats test alignment sensitivity on the same recordings. They cannot establish a false-alarm rate in other rooms or isolate the effects of the two rule changes.
+
 #### C5 LLTF precision and channel width
 
 **Decision.** Keep 8-bit LLTF and VHT20 as the respective baselines. The extra LLTF precision did little for primary periodicity on identical packets. HT40 produced more rate estimates in the observed intervals, but the apparent presence advantage after tuning amounted to three five-second decisions. Neither comparison establishes a general improvement in sensitivity. Keep these alternatives in the [offline replay](../tools/README.md#c5-precision-and-bandwidth-replay).

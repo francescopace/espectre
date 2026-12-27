@@ -189,6 +189,7 @@ v3.3.0 requires the HT20 baseline (R0), the scheduled capture trials (R1), and s
 ### R0 — HT20 baseline
 
 - [x] Analyze [existing paired HT20 recordings](FEATURES.md#narrowband-micro-motion-energy) and check whether changes within a session can mimic presence.
+- [x] Compare [HT20 Balance with Clocked](FEATURES.md#ht20-balance-on-c5) on existing C5 recordings. Keep the candidate offline pending independent validation with motion enabled.
 - [ ] Define the corpus before collecting new sessions. Record empty → still presence → empty across rooms, chips, and link conditions, including a weak link. Use false and missed presence as the baseline for R4. This baseline is for evaluation only.
 
 ### R1–R3 — Capture and processing
