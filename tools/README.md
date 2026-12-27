@@ -441,6 +441,16 @@ python -m tools.c5_lltf.animal_control
 
 For a separate local LLTF trial, supply `--lltf-dir PATH --block N --start-s SECONDS`. Use a collector folder with both streams and a completed block. Select a 60-second interval relative to its start, rounded to the nearest 100 ms. The output labels the interval uncertain. The public dataset excludes the local LLTF minute. The two signals can share an environmental source.
 
+### C5 breathing modes
+
+The [spatial comparison](c5_lltf/breathing_modes.py) runs SOBI and five amplitude projections on the same packet intervals. Use the [profile replay dependencies](#c5-precision-and-bandwidth-replay) and a single BLAS thread for consistent runtime. The command prints CSV.
+
+```bash
+python -m tools.c5_lltf.breathing_modes
+```
+
+Use `--session 12 --block 6` for one block, `--dataset-dir PATH` for an offline copy, or `--full` for the whole occupied HT40 intervals. The default uses the nearest 15 minutes per occupied block and all cleared controls. Uncertain intervals stay excluded. Compare each [mode and view](../docs/FEATURES.md#spatial-breathing-modes-on-c5) separately. Each row gives the window center in block seconds, rates in cycles/min, and the simultaneous ACK estimate. Blank rates indicate abstention. Only SOBI supplies the optional secondary candidate. The ACK tracker uses the full reference block, including context outside each matched receiver segment.
+
 ### Daytime C5 trials
 
 After installing the [replay requirements](#frozen-c5-replay), use the same public daytime recordings for the amplitude and phase studies.

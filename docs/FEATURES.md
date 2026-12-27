@@ -1153,6 +1153,23 @@ These diagnostics are outside the public replay. Without a positive control we c
 
 **Local observation.** In a separate, selected LLTF minute before the room check, both links peaked near 15.1 cycles/min on a finer frequency grid. Absolute correlation was 0.73. One of 549 nonzero circular shifts equaled or exceeded it. The shifts are dependent and the minute was selected retrospectively. This comparison cannot provide a significance level or establish a breathing rate.
 
+#### Spatial breathing modes on C5
+
+**Decision.** Keep the [mode comparison](../tools/README.md#c5-breathing-modes) offline. On VHT20 the leading noise-weighted mode increased primary reports over SOBI, but its three conflicts with the simultaneous link exceeded SOBI's one. The weakest VHT20 block accounted for all 21 extra reports. On paired HT40 the same mode lost ten reports in block 6. These recordings cannot establish a respiratory accuracy gain.
+
+**Method.** Repeat the three 15-minute pairs from `session-12` on identical receiver windows. SOBI separates sources using delayed correlations of the normalized channel profiles. The other modes pool normalized magnitudes within each half-band and compare spatial directions in the 0.075–0.95 Hz band. PCA maximizes variance. Smoothness weighting penalizes energy in first differences. Noise weighting penalizes 1.5–4.5 Hz energy. Both penalties use a ridge of 1% of the mean diagonal plus a numerical floor. Sum power across the leading one or four modes before applying the same peak and persistence checks. These projections use future samples, with no training split or random seed.
+
+| Mode | VHT20 reports / agreements / conflicts | Paired HT40 reports / agreements / conflicts |
+| --- | ---: | ---: |
+| SOBI | 158 / 95 / 1 | 221 / 129 / 3 |
+| PCA | 165 / 100 / 3 | 215 / 133 / 1 |
+| Smoothness, one | 176 / 115 / 1 | 204 / 129 / 2 |
+| Smoothness, four | 168 / 110 / 0 | 199 / 124 / 0 |
+| Noise, one | 179 / 115 / 3 | 215 / 135 / 1 |
+| Noise, four | 166 / 108 / 0 | 209 / 132 / 1 |
+
+Each column covers 270 overlapping windows. The ACK link reported in 135 VHT20 and 145 HT40 windows. Agreement uses the same 1.5 cycles/min tolerance as the width replay. Keeping all 114 HT40 tones yielded 218 reports, 135 agreements, and one conflict for the leading noise-weighted mode. All modes abstained throughout the cleared controls in `session-13` (60 HT40 and 23 VHT20 windows). Those short controls and the shared environment limit generalization. The experiment measured neither embedded resource use nor absolute breathing error.
+
 ### Delay/Doppler or CIR dynamics
 
 **Status:** Deferred
