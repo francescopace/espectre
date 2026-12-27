@@ -343,29 +343,35 @@ def _reference(session, block):
     )
 
 
-def views(session, block):
-    """Also run paired controls. Simulated quantization does not emulate the PHY."""
-    t, iq = _usb(session, block)
-    ack = block["source"] == "ack"
+def lltf_views(iq, bits, ack):
+    """Produce native and same-packet controls from complete signed driver pairs."""
     even = TONES[EVEN]
     if ack:
         # In this C5 ACK layout, DC occupies slot 13. Only one word of the
         # last pair is present. Never use a fabricated quadrature for +26.
         even = even[:-1]
-    if block["streams"]["external"]["bits"] == 8:
+    if bits == 8:
         if np.any(iq[:, 26]):
             raise ValueError("Unexpected 8-bit DC slot")
         iq = np.delete(iq, 26, axis=1)
-        yield "native", t, iq, TONES
-        yield "matched", t, iq[:, EVEN][:, : len(even)], even
+        yield "native", iq, TONES
+        yield "matched", iq[:, EVEN][:, : len(even)], even
     else:
         if ack:
             if np.any(iq[:, 13]):
                 raise ValueError("Unexpected 12-bit ACK layout")
             iq = np.delete(iq, 13, axis=1)
-        yield "native", t, iq, even
+        yield "native", iq, even
         # Adjacent blocks show an approximately eightfold component scale.
-        yield "rounded", t, np.rint(iq / 8).clip(-128, 127).astype(np.int16), even
+        yield "rounded", np.rint(iq / 8).clip(-128, 127).astype(np.int16), even
+
+
+def views(session, block):
+    """Also run paired controls. Simulated quantization does not emulate the PHY."""
+    t, iq = _usb(session, block)
+    ack = block["source"] == "ack"
+    for name, pairs, tones in lltf_views(iq, block["streams"]["external"]["bits"], ack):
+        yield name, t, pairs, tones
     if (block["streams"].get("wifi_raw") or {}).get("count"):
         t, iq = _reference(session, block)
         yield "reference", t, iq, TONES

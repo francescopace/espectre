@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 ### Experimental stationary presence on ESP32-C5
 
 - The [C5 LLTF precision trial](../tools/README.md#c5-lltf-precision-trial) alternates 8-bit and 12-bit captures on a USB receiver at 2.4 or 5 GHz. A second C5 running Native provides a simultaneous 8-bit reference over Wi-Fi.
+- Replay [8-bit and 12-bit LLTF, VHT20, and HT40](../tools/README.md#c5-precision-and-bandwidth-replay) on 30 paired blocks from the separate public C5 catalog. The host tool compares presence and breathing candidates without changing live detection.
 - Published the [C5, C6, and S3 presence dataset](https://huggingface.co/datasets/espectre-dev/presence) as GPLv3 Parquet files on Hugging Face. The [replay tools](../tools/README.md#frozen-c5-replay) download verified recordings on demand and reuse cached files.
 - Native ESP32-C5 now uses one [B/BOTH detector with Clocked](ALGORITHMS.md#experimental-stationary-presence) and a matching [Python replay](../tools/README.md#clocked-c5-replay). It reuses packet admission, amplitudes, and motion decisions. Detection can start in an occupied room and runs with the monitor closed.
 - On C5 VHT20 at 5 GHz, strong stationary evidence can confirm presence after ten seconds. The breathing estimate reuses the 30-second presence spectrum and requires a current peak supported by a previous estimate. Motion, HT20, and LLTF retain their existing behavior.

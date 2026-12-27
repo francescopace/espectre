@@ -403,6 +403,23 @@ Use `iter_v9_packets` and `decode_v9` from [csi_io.py](lib/csi_io.py) for offlin
 
 On an ESP32-C5 with ESP-IDF 6.1.1 on channel 40, short AP downlink checks returned 106 bytes for 12-bit LLTF, 114 bytes for VHT20, 234 bytes for HT40, and 490 bytes for HE20 SU. These sizes describe the observed driver buffers. Use the per-packet metadata to identify the format and the number of estimates.
 
+### C5 precision and bandwidth replay
+
+Use the [public C5 profiles](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201/c5-profiles) to repeat the [LLTF and HT40 comparisons](../docs/FEATURES.md#c5-lltf-precision-and-channel-width). Run from the repository root with Python 3.14. The host analysis uses SciPy from the ML requirements. For a smaller standalone installation, use the following commands and choose a new output file.
+
+```bash
+python -m pip install -r requirements-presence.txt scipy==1.18.0
+mkdir -p .tmp/experiments
+python -m tools.c5_lltf.compare_profiles --workers 2 --output .tmp/experiments/c5-profiles.csv
+```
+
+The [comparison tool](c5_lltf/compare_profiles.py) downloads the two indexes and the selected pairs through the [pinned reader](lib/presence_dataset.py). The full comparison downloads about 478 MiB and writes 100 CSV rows. Add `--session 12 --block 3` for one HT40 block. For offline use, set `HF_HUB_OFFLINE=1` after downloading the files, or pass `--dataset-dir PATH` to a copy containing the pinned `SHA256SUMS` and the selected `c5-profiles/` files. The replay needs no private metadata, firmware, or hardware.
+
+- Compare LLTF in `session-10` blocks 1–12 by source and precision. Treat the two extra 12-bit blocks separately. In `session-11`, sum `before` and `after` for the split control. Both segments exclude the room visit and restart detector history. The outside passage remains in the empty controls.
+- In `session-12`, compare VHT20 `full` with HT40 `matched` for equal time. The HT40 `full` rows include the matched segments. Use only `condition=empty` in `session-13` for false alarms. Keep uncertain blocks separate.
+- `on`, `off`, and `unknown` count five-second decisions without motion votes. `stable_on` and `stable_ticks` restrict the counts to full 55-second histories. `tuned_*` evaluates the alternative entry rule on VHT20 and paired HT40, including the HT40 phase change.
+- `reports` counts windows with a periodic signal. `two_rates` counts LLTF windows with two candidates. `reference` counts primary reports on the second link. `agree` and `conflict` require both links to report a primary rate and use a tolerance of 1.5 cycles/min. `unpooled_*` repeats selected spectral comparisons with individual tones. Blank cells mark experiments that do not apply. These overlapping windows provide no independent respiratory labels.
+
 ### Daytime C5 trials
 
 After installing the [replay requirements](#frozen-c5-replay), use the same public daytime recordings for the amplitude and phase studies.
@@ -416,7 +433,7 @@ The 14 independent trials in `session-01` lack absolute timestamps. Compare all 
 
 ### Frozen C5 replay
 
-The [presence dataset](https://huggingface.co/datasets/espectre-dev/presence) contains 347 C5, 74 C6, and 185 S3 recordings. The [reader](lib/presence_dataset.py) pins the Hub revision, verifies the SHA-256 manifest, and checks both tables and every selected recording. No Hugging Face login is required. Training and validation of the motion detectors use the separate [motion dataset](#motion-dataset).
+The default [presence catalog](https://huggingface.co/datasets/espectre-dev/presence) contains 347 C5, 74 C6, and 185 S3 recordings. It excludes the separate [C5 profile comparison](#c5-precision-and-bandwidth-replay). The [reader](lib/presence_dataset.py) pins the Hub revision, verifies the SHA-256 manifest, and checks both tables and every selected recording. No Hugging Face login is required. Training and validation of the motion detectors use the separate [motion dataset](#motion-dataset).
 
 From the repository root, use Python 3.14 and a fresh output directory for each run. A standalone environment needs only the replay requirements.
 

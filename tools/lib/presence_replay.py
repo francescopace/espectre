@@ -90,7 +90,7 @@ def _features(iq):
         return np.column_stack((v, (mag / norm) @ basis, closure.real, closure.imag))
 
 
-def _bins(times, iq, indices, ticks):
+def _bins(times, iq, indices, ticks, *, feature_fn=_features):
     """Pair alternating admissions within each half-open 500 ms interval."""
     edges = np.arange(ticks * STRIDE + 1) * BIN_US
     cuts = np.searchsorted(times, edges)
@@ -102,7 +102,7 @@ def _bins(times, iq, indices, ticks):
         part = slice(first, min(first + 4096, cuts[-1]))
         bins = times[part] // BIN_US
         parity = (np.arange(part.start, part.stop) - cuts[bins]) % 2
-        np.add.at(sums, (bins, parity), _features(iq[indices[part]]))
+        np.add.at(sums, (bins, parity), feature_fn(iq[indices[part]]))
 
     # Interleaved means give an estimate of noise on the scale of the full mean.
     pairs = sums[valid]

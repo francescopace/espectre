@@ -1051,6 +1051,46 @@ Accepting two votes out of three recovered 115 s at startup and 65 s after drops
 
 Matching individual subcarrier peaks recovered another 175 s over the two-link OR rule, all in the last block. Keeping the same missed intervals and shifting the second link's features matched or exceeded that gain in 33 of 63 shifts. Full-spectrum comparisons added zero seconds with 30 s windows and 40 s with 60 s windows. For the latter, 57 of 63 shifts did at least as well. Keep OR as a research baseline only. It retains every false alarm from either link. Paired empty controls, a labeled last departure, and independent rooms are still missing.
 
+#### C5 LLTF precision and channel width
+
+**Decision.** Keep 8-bit LLTF and VHT20 as the respective baselines. The extra LLTF precision did little for primary periodicity on identical packets. HT40 produced more rate estimates in the observed intervals, but the apparent presence advantage after tuning amounted to three five-second decisions. Neither comparison establishes a general improvement in sensitivity. Keep these alternatives in the [offline replay](../tools/README.md#c5-precision-and-bandwidth-replay).
+
+**Evidence and scope.** The [paired C5 recordings](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201/c5-profiles) cover two occupied nights and two daytime sessions on channel 40 at 5 GHz. The receiver changed settings between blocks. A second C5 recorded 8-bit ACK LLTF throughout each pair. The deterministic comparisons use no training split or random seed. The same room and recordings informed the candidate rules. There is no independent test room, respiratory waveform, or precise departure time. The two nights used different analysis methods. Compare candidates within each experiment.
+
+**Signal and scoring.** Each packet contributes relative amplitude, cosine projections of the normalized magnitude profile, and phase differences after removing a common slope. These features suppress receiver gain and phase drift. The replay uses the 100 packets/s sampler, interleaved 500 ms estimates of signal and noise, and five-second occupancy updates without motion votes. Unknown remains a separate outcome. The breathing analysis scores a window every ten seconds using up to 90 seconds of data, including shorter edges. It requires at least 30 seconds, 95% coverage, and gaps no longer than one second. A report means a persistent periodic component. Agreement requires both primary rates to be within 1.5 cycles/min. Overlapping windows are correlated, and the second link can pick up the same interference.
+
+**LLTF precision.** Use blocks 1–12 of `session-10` for two occupied blocks per path and precision. Blocks 13 and 14 add only 12-bit data. The 8-bit view contains 52 active tones. The 12-bit view decodes signed low bits from 16-bit words and retains 26 complete pairs. ACK has a central null and only 25 usable pairs. Discard the incomplete trailing word from analysis. Restrict the 8-bit control to the corresponding even tones. For a separate control, divide the original 12-bit components by eight, round, and clip to signed bytes. This tests quantization on identical packets without simulating the receiver’s 8-bit radio mode.
+
+Clocked reported ON for **458/458** occupied decisions with a full 55-second history in every path, precision, and control view. The table uses this same history requirement for empty-room positives in `session-11`. Split block 2 around the conservatively buffered room entry and reset both analyses. Keep the outside passage in block 5. The breathing columns count windows with one or more reports out of 240 per occupied condition using the [LLTF tracker](../tools/c5_lltf/track_breathing.py).
+
+| Receiver path | Empty ON, 8 bit | Empty ON, 12 bit | Occupied reports, 8 bit | Occupied reports, 12 bit | Occupied reports, rounded 12 bit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct peer | 0/229 | 0/229 | 187 | 218 | 218 |
+| AP unicast | 57/229 | 0/123 | 180 | 231 | 231 |
+| ACK | 23/229 | 18/229 | 162 | 222 | 222 |
+
+The worst empty block was AP unicast at 8 bits. It included the outside passage. Restricting that block to the shared tones reduced positives to 47/229. On ACK the same restriction reduced positives to 0/229, while rounding the 12-bit ACK samples reduced them to 4/229. None of the included empty intervals yielded a persistent rate. The weakest occupied block for primary coverage was 8-bit ACK block 6 with 69/120 reports.
+
+The simultaneous reference also changed between intervals, reporting in 483/720 windows alongside 12-bit capture and 279/720 alongside 8-bit capture. Rounding the 12-bit samples preserved the aggregate primary count of 671/720 but reduced two-candidate reports from 349 to 330. Two candidates do not identify two people. The different traffic paths, acquisition times, and outside activity prevent attributing the cross-block differences to precision. These captures leave controlled small movements and 2.4 GHz sensitivity untested.
+
+**Channel width.** Compare AP unicast VHT20 blocks 2, 7, and 10 of `session-12` with the nearest 15 minutes of HT40 blocks 3, 6, and 11. Use the first half of 3 and 11 and the second half of 6. Restart occupancy on the selected 179 complete updates per interval. The [entry experiment](../tools/c5_lltf/profile_entry.py) checks for a sustained profile change after quiet history, with a second grid offset by 2.5 seconds. It allows short holds with recent evidence or a similar profile. The tuned variant modifies startup confirmation and, for paired HT40, compares phase differences at a lag of 14 within each half-band.
+
+The full HT40 view scales the amplitude neighborhoods across 114 active tones and computes phase before reducing the profile. The 56-pair view averages adjacent complex samples on each side of the center, with signed ties rounded away from zero. It omits the two outermost tones. The even and odd controls retain one member of each pair. This projection covers a wider physical band than VHT20. The [offline spectral comparison](../tools/c5_lltf/width_breathing.py) pools normalized magnitude and complex phase differences into 14 groups each. It then finds projections with high respiratory-band power relative to high-frequency noise by generalized eigendecomposition. Its zero-phase filters use future observations.
+
+| Input, 45 minutes each | ON / OFF / unknown | Reports / 270 | Agreements / reference reports | Conflicts |
+| --- | ---: | ---: | ---: | ---: |
+| VHT20, 56 tones | 527 / 1 / 9 | 167 | 101/135 | 3 |
+| HT40, 114 tones | 516 / 6 / 15 | 222 | 135/145 | 1 |
+| HT40, 56 pair means | 516 / 6 / 15 | 223 | 135/145 | 1 |
+| HT40, even | 516 / 6 / 15 | 224 | 137/145 | 1 |
+| HT40, odd | 521 / 4 / 12 | 220 | 135/145 | 1 |
+
+The tuned rule gave 530/537 ON with seven unknown for paired HT40 and 527/537 ON with nine unknown for VHT20. The weakest tuned intervals were HT40 block 3 at 176/179 and VHT20 block 10 at 173/179. Breathing varied more by block. Paired HT40 reported in 78, 55, and 90 of 90 windows, respectively. VHT20 reported in 17, 70, and 80. The second pair reversed the overall ordering. Keeping all 114 tones separate through the spectral solve raised the feature count from 42 to 328 and reduced reports from 222 to 217, with 135 agreements in both cases.
+
+On the same 90 minutes of HT40 packets, the full and paired views each produced 1,048/1,077 ON, eight OFF, and 21 unknown. The lower and upper 52-tone halves produced 1,045 and 1,021 ON, respectively. The full view supplied 408/540 rate estimates and the paired view supplied 414/540. Both agreed with 265/274 reference reports. The extra raw payload costs 234 bytes per packet versus 114 for VHT20 before headers. Averaging reduces downstream work only after receiving the wider payload. This replay measures neither device CPU nor peak RAM.
+
+**Empty controls.** In `session-13`, retain blocks 2 and 3 as uncertain because an animal was later found in the room. Paired HT40 in block 2 gave 109 ON and ten rate reports. The signal cannot establish the source of the rhythm. After the room was cleared, block 5 (HT40) and block 8 (VHT20) gave zero ON across 119 and 46 updates, respectively, including five unknown in each. Neither yielded a rate in 60 and 23 windows, respectively. These short controls cannot resolve rare false alarms. Repeat with balanced, independent occupied and empty intervals before changing the production profile.
+
 ### Delay/Doppler or CIR dynamics
 
 **Status:** Deferred
