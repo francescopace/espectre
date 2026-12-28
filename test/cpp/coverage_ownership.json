@@ -7,6 +7,7 @@
       "sources": [
         "src/cpp/core/presence_detector.cpp",
         "src/cpp/core/clocked_presence_filter.cpp",
+        "src/cpp/core/breathing_recovery.cpp",
         "src/cpp/core/breathing_spectrum.cpp",
         "src/cpp/core/breathing_tracker.cpp"
       ]

@@ -3,6 +3,7 @@
 """Compare causal two-rate trackers on simultaneous raw C5 projections."""
 
 import argparse
+from collections import deque
 import csv
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from tools.analyze_breathing_tracks import (
     WINDOW,
     Peak,
     Tracker,
+    basis,
     candidates,
     detrending,
     pair_power,
@@ -75,15 +77,24 @@ def native_blocks(dataset, session):
         band = "2g" if channel <= 14 else "5g"
         frames = pr._bins(t[indices] - origin, iq, indices, ticks)
         clock = Clocked(band, c5_ht20=profile == "ht20", c5_vht20=profile == "vht20")
-        on, dual = [], []
+        on, rates = [], []
         for group, flag in zip(frames, motion, strict=True):
             for sig, noise in group:
                 tick = clock.push(sig, noise, motion=flag)
             on.append(bool(tick.on))
-            dual.append(clock.rates[1] is not None)
+            rates.append(clock.rates)
         offset = (entries[0]["received_first_us"] or 0) / 1e6
         times = offset + pr.TICK_US / 1e6 * np.arange(1, ticks + 1)
-        yield block, profile, frames, times, np.array(on), motion | ~available, dual
+        yield (
+            block,
+            profile,
+            frames,
+            times,
+            np.array(on),
+            motion | ~available,
+            rates,
+            available,
+        )
 
 
 def profile_blocks(dataset, session):
@@ -133,6 +144,7 @@ def profile_blocks(dataset, session):
                     np.array(states),
                     np.zeros(len(states), bool),
                     [None] * len(states),
+                    None,
                 )
             if row["profile"] == "lltf":
                 break
@@ -315,13 +327,140 @@ class SharedPair:
         return pair
 
 
-def replay(frames, on, motion, *, open_gate=False, offset_samples=0):
+def display_rates(previous, primary, pair):
+    """Keep the closest current peak first, without changing the track anchors."""
+    if not pair:
+        return primary, None
+    low, high = pair
+    if previous and abs(high - previous) < abs(low - previous):
+        return high, low
+    return low, high
+
+
+class MotionFilter:
+    """Continue a quiet primary during motion, independently of CSI recovery."""
+
+    def __init__(self):
+        self.anchor = self.last = None
+        self.moving_ticks = 0
+
+    def advance(self, rate, moving):
+        if not moving:
+            self.moving_ticks = 0
+            self.anchor = self.last = rate
+        else:
+            self.moving_ticks += 1
+            # Stop once a full 30-second primary window has elapsed, or
+            # sooner if the current estimate loses either point of support.
+            if (
+                self.moving_ticks > SAMPLES // STEP
+                or not rate
+                or not self.last
+                or abs(rate - self.last) > MATCH_CPM
+                or abs(rate - self.anchor) > MATCH_CPM
+            ):
+                self.last = None
+            else:
+                self.last = rate
+        return self.last
+
+
+def harmonic_share(amplitudes, rate):
+    """Fraction of detrended energy explained by this rate across all shares."""
+    n = len(amplitudes)
+    signal = detrending(n) @ amplitudes
+    energy = np.sum(signal**2)
+    if energy <= MIN_VIEW_ENERGY:
+        return 0.0
+    axes, _ = np.linalg.qr(basis(n, rate))
+    return np.sum((axes.T @ signal) ** 2) / energy
+
+
+def motion_recovery(history, rate, previous):
+    """Explain a rejected primary using only the current receiver's past 30 s.
+
+    Previous entries are the last three unfiltered display pairs, oldest first.
+    A secondary is available only on a quiet decision. No recovery changes the
+    selective filter's anchor or creates a rate missing from the current tick.
+    """
+    if not rate or not np.isfinite(rate) or rate <= 0 or len(history) != SAMPLES:
+        return None
+    x = np.asarray(history[:, 0, :], dtype=float)
+    if not np.isfinite(x).all():
+        return None
+    shares = x[:, :12]
+    largest_step = np.linalg.norm(np.diff(shares, axis=0), axis=1).max()
+    if largest_step > 0.10 * np.linalg.norm(shares.mean(axis=0)):
+        return None
+
+    # A pure sinusoid satisfies this recurrence. Weight amplitude and phase
+    # closure equally so neither scale nor channel count dominates the veto.
+    signal = detrending(SAMPLES) @ x
+    groups = (signal[:, :12], signal[:, 15:17])
+    coefficient = 2 * np.cos(2 * np.pi * rate / (60 * HZ))
+    residual = 0.0
+    for group in groups:
+        energy = np.sum(group**2)
+        if energy <= MIN_VIEW_ENERGY:
+            return None
+        error = group[2:] - coefficient * group[1:-1] + group[:-2]
+        residual += np.sum(error**2) / energy
+    if residual / len(groups) >= 0.8:
+        return None
+
+    if harmonic_share(shares, rate) >= 0.5:
+        return "harmonic_30s"
+    # A shorter interval needs stronger support, especially after a gap or
+    # a frequency change. Compare against the raw estimate, never a held one.
+    last = previous[-1][0] if len(previous) else None
+    continuing = last and abs(last - rate) <= MATCH_CPM
+    required = 2 / 3 if continuing else 0.75
+    width = 20 * HZ
+    for start in range(0, SAMPLES - width + 1, STEP):
+        if harmonic_share(shares[start : start + width], rate) >= required:
+            return "harmonic_20s"
+    if len(previous) == 3 and all(
+        secondary and abs(secondary - rate) <= MATCH_CPM for _, secondary in previous
+    ):
+        return "secondary_handoff"
+
+    # A changing waveform can repeat at the same period without fitting a
+    # single sinusoid. Require recent rate support and both CSI observables.
+    if not continuing or len(previous) < 2:
+        return None
+    earlier = previous[-2][0]
+    if not earlier or abs(earlier - rate) > MATCH_CPM:
+        return None
+    lag = round(60 * HZ / rate)
+    if not 0 < lag < SAMPLES:
+        return None
+    for group in groups:
+        left, right = group[:-lag], group[lag:]
+        scale = np.linalg.norm(left) * np.linalg.norm(right)
+        if scale <= MIN_VIEW_ENERGY or np.sum(left * right) < 0.5 * scale:
+            return None
+    return "periodic"
+
+
+def replay(
+    frames,
+    on,
+    motion,
+    *,
+    open_gate=False,
+    offset_samples=0,
+    clocked_rates=None,
+    motion_ready=None,
+):
     waves = display_waves(frames)
     trackers = {}
     shared = SharedPair()
     same_view = SharedPair(same_view=True)
     pooled = Tracker()
     previous = None
+    primary = None
+    motion_filter = MotionFilter()
+    recent = deque(maxlen=3)
     if STEP != pr.STRIDE or WINDOW % STEP:
         raise ValueError("Incompatible waveform and tracking clocks")
     if not 0 <= offset_samples < STEP:
@@ -368,7 +507,7 @@ def replay(frames, on, motion, *, open_gate=False, offset_samples=0):
         views = [hits[key] for key in AXES[1:] if key in hits]
         pair, votes = agreement(views)
         previous = confirm(previous, pair, votes, i)
-        yield dict(
+        row = dict(
             usable=int(available),
             **{name: int(name in hits) for name in AXES},
             compact_votes=compact_votes,
@@ -385,6 +524,26 @@ def replay(frames, on, motion, *, open_gate=False, offset_samples=0):
             low_cpm=round(pair[0], 3) if pair else None,
             high_cpm=round(pair[1], 3) if pair else None,
         )
+        if clocked_rates is not None and not open_gate and not offset_samples:
+            primary, secondary = display_rates(primary, clocked_rates[i][0], tracked)
+            filtered = motion_filter.advance(primary, motion[i])
+            known = motion_ready is None or motion_ready[i]
+            reason = None
+            if known and motion[i] and primary and not filtered and end >= SAMPLES:
+                history = frames[i + 1 - SAMPLES // STEP : i + 1].reshape(
+                    SAMPLES, 2, 17
+                )
+                reason = motion_recovery(history, primary, recent)
+            recent.append((primary, secondary) if known else (None, None))
+            row.update(
+                primary_cpm=primary,
+                secondary_cpm=secondary,
+                quiet_primary_cpm=None if motion[i] else primary,
+                filtered_primary_cpm=filtered,
+                recovered_primary_cpm=primary if reason else filtered,
+                recovery_reason=reason,
+            )
+        yield row
 
 
 def main():
@@ -414,19 +573,25 @@ def main():
     blocks = native_blocks if native else profile_blocks
     writer = None
     with args.output.open("x", newline="", encoding="utf-8") as out:
-        for block, profile, frames, times, on, motion, dual in blocks(
+        for block, profile, frames, times, on, motion, rates, motion_ready in blocks(
             dataset, args.session
         ):
             offset = args.offset_samples
             results = replay(
-                frames, on, motion, open_gate=args.open_gate, offset_samples=offset
+                frames,
+                on,
+                motion,
+                open_gate=args.open_gate,
+                offset_samples=offset,
+                clocked_rates=rates if native else None,
+                motion_ready=motion_ready,
             )
             stop = len(times) - int(bool(offset))
             for time, present, veto, current, result in zip(
                 times[:stop],
                 on[:stop],
                 motion[:stop],
-                dual[:stop],
+                rates[:stop],
                 results,
                 strict=True,
             ):
@@ -439,7 +604,7 @@ def main():
                     open_gate=int(args.open_gate),
                     presence_on=int(present),
                     motion_veto=int(veto) if native else None,
-                    clocked_pair=int(current) if native else None,
+                    clocked_pair=int(current[1] is not None) if native else None,
                     **result,
                 )
                 if writer is None:

@@ -12,8 +12,7 @@
 namespace espectre::clocked_detail {
 namespace {
 constexpr unsigned CONFIRM = 4, JOINT = 3, REACQUIRE = 3;
-// Keep the inclusive matching boundary when a grid rate rounds up.
-constexpr float MATCH = 1.5f + 1.e-6f, CONFIRMED_DB = 6.f;
+constexpr float MATCH = RATE_TOLERANCE, CONFIRMED_DB = 6.f;
 constexpr unsigned VIEWS = 3;
 using Rates = std::array<float, 2>;
 

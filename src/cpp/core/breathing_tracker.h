@@ -13,6 +13,9 @@
 
 namespace espectre::clocked_detail {
 
+// Include the 1.5 cycles/min boundary when a grid rate rounds up.
+constexpr float RATE_TOLERANCE = 1.5f + 1.e-6f;
+
 struct BreathingTracker {
   // Begin once per quiet, occupied five-second group. Bit i indicates a
   // complete minute on projection i. Keep samples stable until step finishes.

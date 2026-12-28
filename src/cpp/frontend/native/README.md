@@ -90,7 +90,7 @@ The C5 [shares loop time](../../../../docs/ALGORITHMS.md#clocked-occupancy-compa
 4. The green band below the motion chart’s time axis marks when **Presence** was **Detected**. Gaps can reflect missing readings. They do not prove the room was empty.
 5. Select **View breathing** to open [Breathing](https://espectre.dev/tools/breathing/) on the same connection. It shows the filtered waveform, sampled every half second when available, and up to two candidate rates.
 
-On HT20 and VHT20, the C5 [tracks two frequencies](../../../../docs/FEATURES.md#shared-frequency-memory-on-c5) across three projections of the same packets. A pair needs at least a minute of quiet presence plus confirmation. The lower rate appears first. If either peak loses support, you may still see a single estimate. Wi-Fi Raw LLTF keeps its existing behavior.
+On HT20 and VHT20, the C5 [tracks two frequencies](../../../../docs/ALGORITHMS.md#amplitude-evidence-and-display) across three projections of the same packets. A pair needs at least a minute of quiet presence plus confirmation. The rate closest to the previous primary estimate appears first. If there was no previous estimate, the lower rate appears first. During movement you may still see a single rate if the rhythm stays consistent or the signal supports it. The waveform can remain visible even when both rates disappear. Wi-Fi Raw LLTF keeps its existing behavior.
 
 Movement outside the room can affect the radio path, and the detector can hold a result after motion stops. The estimates cannot locate or count people, assign a rate to a person, or monitor health.
 

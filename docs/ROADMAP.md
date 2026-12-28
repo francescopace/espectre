@@ -21,18 +21,19 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 ### Remaining work
 
-- [ ] Profile and subdivide [spatial preparation on the C5](FEATURES.md#clocked-occupancy-comparison). Check the 8 ms runtime and 10 ms active-cycle targets under sustained Direct and MQTT traffic on HT20 and VHT20. Measure preemption, publication jitter, and missed bins while preserving High Accuracy.
+- [ ] Profile and split [spatial preparation on the C5](FEATURES.md#clocked-occupancy-comparison) into smaller steps. Run High Accuracy and shared two-frequency tracking at 100 packets/s on HT20 and VHT20 under sustained Direct and MQTT traffic. Verify CPU load, RAM headroom, and scan completion. Check that runtime stays below 8 ms and the full active cycle below 10 ms. Measure preemption, publication jitter, and missed bins.
 - [ ] Validate B/BOTH with Clocked on independent C5 links with motion enabled, including [HT20 Balance](FEATURES.md#ht20-balance-on-c5). Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
 - [ ] Implement and validate [HT40 capture](#r1--csi-capture-options) on C5 (2.4 and 5 GHz) and C6 (2.4 GHz). Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.
-- [ ] Test 12-bit LLTF on C5 and space-time block coding (STBC) on C5 and C6. Record whether each improves stationary presence enough to justify adoption.
+- [ ] Compare [12-bit and 8-bit LLTF sensitivity on C5](#r1--csi-capture-options). Record whether the gain in stationary presence detection justifies switching to 12 bits.
+- [ ] Validate space-time block coding (STBC) detection on C5 and C6 with a known STBC transmission. Record whether combining the two estimates reduces missed presence enough to justify adoption.
 - [ ] Validate the scale-invariant detector on paired, same-session recordings across representative hardware, packet rates, and environments. The detector must meet the limits for both false and missed presence.
 - [ ] Expose the validated result consistently in the shared runtime, protocol, and maintained frontends. Update privacy guidance and preserve the existing motion state, Matter occupancy attribute, and Home Assistant motion entity.
 - [ ] Switch [ESPHome](../requirements.txt) to stable 2027.1.x. Confirm the C5 band selector and restart fix, the Improv Serial fix, the higher motion hit limits, ESPectre SDK 3.2.3 or later, and mDNS compatibility. Build signed images for all six targets.
 - [ ] Repeat the [ESP32-S2 USB CDC checks](RELEASING.md#review-workarounds-when-dependencies-change) on macOS with stable ESPHome 2027.1.x. Reopen the same port after flashing and after reset, and verify complete Improv Serial responses longer than 64 bytes.
 - [ ] Upgrade an official 3.2.x ESPHome image via OTA to a signed 3.3.0 image built with stable ESPHome. Confirm browser and CLI access after reboot.
 - [ ] Upgrade all supported targets to Matter 1.7. Keep `OccupancySensing.Occupancy` with `kRFSensing` and verify state changes and automation triggers in Apple Home, Google Home, and Home Assistant.
-- [ ] Reassess SDK support for `AmbientContextSensing.HumanActivityDetected`. Record whether each controller displays the state and can trigger automations from it before deciding whether to expose it separately.
+- [ ] Test whether the Matter frontend can report `AmbientContextSensing.HumanActivityDetected` through ESP-Matter. Record whether Apple Home, Google Home, and Home Assistant display the state and can trigger automations from it before deciding whether to expose it separately.
 - [ ] Replace the development MicroPython pin with the first stable tag containing commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six targets with ESP-IDF 6.1.1.
 - [ ] Verify that testers can install the Native ESP32-C5 presence build from the `develop` channel in [Device settings](https://espectre.dev/tools/device-settings/) over OTA, without downloading a firmware file or using the CLI.
 - [ ] Repeat the Native catalog upgrade and local upload on Xtensa hardware.
@@ -51,12 +52,14 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Reduce the cost of full Direct diagnostics reads, preserve the shared response format, and verify simultaneous motion event delivery over Direct and MQTT on Native C5.
 - [x] Use the [motion Parquet dataset](https://huggingface.co/datasets/espectre-dev/motion) for training, validation, and Python and C++ replay. Verify packet and detector parity across the migration.
 - [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
+- [x] Verify the [8-bit and 12-bit LLTF capture formats](../tools/README.md#c5-lltf-precision-trial) on C5 at 2.4 and 5 GHz. Keep 8-bit LLTF as the [5 GHz baseline](FEATURES.md#c5-lltf-precision-and-channel-width).
+- [x] Check [STBC signaling on C5 access point downlinks](FEATURES.md#stbc-on-c5-access-point-downlinks). None of the eight trials yielded a confirmed STBC frame.
 - [x] Preserve the [Python reference](../tools/README.md#clocked-c5-replay) for B/BOTH with Clocked. Check the original empty-room decisions in CI and both occupied validation nights in the [session replays](../tools/README.md#clocked-c5-replay).
 - [x] Run [one presence detector](ALGORITHMS.md#experimental-stationary-presence) on Native C5 with either motion profile at any supported CSI target rate, even without connected clients. Reuse packet selection, amplitudes, and motion evaluations. Verify [C++ and Python decision parity](FEATURES.md#clocked-occupancy-comparison).
 - [x] Optimize C5 VHT20 [entry confirmation and breathing rates](ALGORITHMS.md#experimental-stationary-presence) on the shared five-second clock. Limit the VHT20 rules to 5 GHz and preserve motion decisions.
 - [x] Reuse the C5 spectral scan for [HT20 breathing estimates](FEATURES.md#ht20-balance-on-c5). Check coverage, continuity, and preservation of both candidate peaks against the previous detector.
-- [x] Port [shared two-frequency tracking](FEATURES.md#shared-frequency-memory-on-c5) to C5 HT20 and VHT20 and check agreement with the Python replay.
-- [ ] Verify CPU load, RAM headroom, and scan completion on C5 at 100 packets/s with High Accuracy, Direct, and MQTT enabled. Check that runtime stays below 8 ms and the full active cycle below 10 ms.
+- [x] Port [shared two-frequency tracking](FEATURES.md#shared-frequency-memory-on-c5) to C5 HT20 and VHT20. Display the rate closest to the previous primary first. The C++ and Python replays agreed on rate availability and display order across all 19,535 emitted decisions and retained all 2,137 pairs.
+- [x] Filter the primary breathing rate during motion on C5 HT20 and VHT20. [Recover supported estimates](FEATURES.md#shared-frequency-memory-on-c5) and verify C++ and Python agreement without changing motion or occupancy decisions.
 - [x] Share the [Native C5 loop budget](ALGORITHMS.md#clocked-occupancy-comparison) between motion, presence, and breathing. Preserve the High Accuracy model, compare the scheduled outputs against synchronous replay, and measure active cycles on both bands.
 - [x] Implement the experimental room occupancy estimate in [`presence`](API.md#events). Combine motion and stationary evidence every five seconds and report an unknown state when the evidence is insufficient.
 - [x] Reuse the [amplitude shares and adaptive contrasts](FEATURES.md#stationary-presence-without-an-empty-room-reference) for stationary evidence. Show separate motion and presence states on a shared timeline in [Motion & presence](https://espectre.dev/tools/monitor/).
@@ -75,6 +78,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Enable the `traffic_generator_target_mac` text entity and its Direct control by default in ESPHome images and examples that support `wifi_raw`.
 - [x] Add temporary C5 band selection to ESPectre Manager, Native MQTT and Direct, and the ESPHome examples. ESPHome uses its [Wi-Fi selector](https://github.com/esphome/esphome/pull/24226), [keeps the selection across SDK restarts](https://github.com/esphome/esphome/pull/24286), and follows its configured Wi-Fi recovery.
 - [x] [Verify band changes and local rollback on Native hardware](CSI.md#esp32-c5-band-selection-on-hardware). The C5 restores the previous policy after 60 seconds without a successful Wi-Fi connection, even without MQTT or Home Assistant.
+- [x] Confirm that the [upstream CHIP 1.6.1 server](https://github.com/espressif/connectedhomeip/blob/0ad0bef39fdf92c4c95a6b553c3fa91934417ef5/src/app/clusters/ambient-context-sensing-server/AmbientContextSensingCluster.cpp#L530-L576) implements `AmbientContextSensing.HumanActivityDetected`.
 - [x] Compare [MQTT and Direct HTTP command results](../test/cpp/README.md#mqtt-and-direct-http-parity) on the host. Cover all seven shared commands and generate valid and invalid requests for every nonempty combination of sensing controls. Verify acceptance and application result codes on both transports.
 - [x] Test [Direct HTTP in Chromium](../tools/README.md#firmware-integration-checks) against the emulated S3. Confirm that settings survive a fresh browser session and a firmware restart, and that the Monitor shows live motion followed by idle.
 - [x] Test shared detector, calibration, sampler, and configuration limits in C++ and Python at the boundary and immediately on both sides. Cover motion and presence decisions, spectral peaks, startup calibration, packet timing, and motion hit counts.
@@ -105,6 +109,10 @@ The [ESPectre SDK](SDK.md) will support ESP-IDF applications written entirely in
 The initial C API excludes MQTT, Direct HTTP, discovery, and provisioning.
 
 **Release criteria** — CI compiles and links the C example against the packaged SDK for every supported target. Given identical inputs, the C and C++ APIs report the same results, events, and errors.
+
+### ESPHome compatibility
+
+- [ ] Migrate `espectre_direct` to Wi-Fi callbacks for connection changes and scan results before ESPHome 2027.7.0 removes the deprecated listener APIs. Verify both events on the minimum supported ESPHome version.
 
 ## v4.0.0 - Local cooperative sensing
 
@@ -204,12 +212,17 @@ Compare each candidate with the [current 20 MHz profiles](CSI.md#normalization) 
 
 Verify the received CSI format and measure processing, memory, and transport costs. For any profile selected for release, define the subcarrier grid, normalization, and resource limits. Map the profile to common detector inputs and verify C++/Python parity.
 
-**v3.3.0 capture trials**
+**Completed v3.3.0 capture trials**
 
-- [x] **HT40 at 5 GHz on C5.** [Compared VHT20, HT40, and both HT40 half-bands](FEATURES.md#c5-lltf-precision-and-channel-width). Keep VHT20 as the baseline pending independent validation.
+- [x] **HT40 at 5 GHz on C5.** [Compare VHT20, HT40, and both HT40 half-bands](FEATURES.md#c5-lltf-precision-and-channel-width). Keep VHT20 as the baseline pending independent validation.
+- [x] **LLTF on C5.** [Compare 8-bit and 12-bit precision at 5 GHz](FEATURES.md#c5-lltf-precision-and-channel-width) and verify the [capture format on both bands](../tools/README.md#c5-lltf-precision-trial).
+- [x] **STBC on C5.** [Check per-packet signaling](FEATURES.md#stbc-on-c5-access-point-downlinks) on access point downlinks at 2.4 and 5 GHz.
+
+**Remaining v3.3.0 capture trials**
+
 - [ ] **HT40 at 2.4 GHz on C5 and C6.** Compare with HT20 on each chip, including on weak links.
-- [ ] **12-bit LLTF on C5.** The [capture trial](../tools/README.md#c5-lltf-precision-trial) verified both bands. Keep 8 bits as the [5 GHz baseline](FEATURES.md#c5-lltf-precision-and-channel-width). Test controlled small movements and 2.4 GHz sensitivity, and validate [entry confirmation](FEATURES.md#lltf-entry-and-outside-activity-on-c5) on independent visits and outside passages.
-- [ ] **Space-time block coding (STBC) on C5 and C6.** The [C5 downlink trials](FEATURES.md#stbc-on-c5-access-point-downlinks) yielded no confirmed STBC frames. Validate per-packet signaling against a known STBC transmission before testing whether combining two estimates reduces missed presence.
+- [ ] **12-bit LLTF on C5.** Test controlled small movements and 2.4 GHz sensitivity, and validate [entry confirmation](FEATURES.md#lltf-entry-and-outside-activity-on-c5) on independent visits and outside passages.
+- [ ] **STBC on C5 and C6.** Validate per-packet signaling against a known STBC transmission before testing whether combining two estimates reduces missed presence.
 
 **Optional research**
 
@@ -250,7 +263,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last updated **December 24, 2026**
+Last updated **December 28, 2026**
 
 For discussion and proposed changes:
 

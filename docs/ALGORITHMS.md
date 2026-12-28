@@ -372,7 +372,7 @@ The first admission starts a fixed five-second grid. Each group contains ten hal
 
 The [shared budget](../src/cpp/runtime/sensing_loop_budget.h) targets 10 ms of active work. It admits a spectral step if the elapsed cycle time plus the step estimate fits within 5.95 ms. While the closed bin is under 320 ms old, a second or subsequent step must fit within 4.8 ms. Once the bin is over 362 ms old, the limit rises to 6.85 ms. Motion evaluation reserves the cycle.
 
-The loop can leave packets in arrival order for an early retry, postpone a replaceable movement sample by one cycle, or postpone a queued Direct diagnostics read by up to three cycles. If motion or presence work ran, or the cycle has used at least 4.2 ms, a due status callback can wait one cycle. The loop requests a 1 ms delay before retrying deferred work. At the next half-second boundary the detector finishes any outstanding presence calculation. It cancels an unfinished two-frequency scan and clears its track history before reusing the workspace. The fallback, preemption, and Wi-Fi setup can exceed the target.
+The loop can leave packets in arrival order for an early retry, postpone a replaceable movement sample by one cycle, or postpone a queued Direct diagnostics read by up to three cycles. If motion or presence work ran, or the cycle has used at least 4.2 ms, a due status callback can wait one cycle. The loop requests a 1 ms delay before retrying deferred work. At the next half-second boundary the detector finishes any outstanding presence calculation. It cancels an unfinished two-frequency scan and clears its track history. If a breathing recovery check misses the same deadline, the rejected primary stays unavailable. The fallback, preemption, and Wi-Fi setup can exceed the target.
 
 - **Motion.** A positive motion evaluation establishes presence at the next group boundary, even during warm-up. If motion readiness drops, the runtime holds the last debounced state. A held idle state alone cannot establish absence.
 - **Small changes.** Compare five seconds of amplitude and phase variation against their respective noise estimates. Both energy ratios must exceed 4. The standard rule requires three consecutive qualifying groups.
@@ -418,7 +418,13 @@ When the source or its weights change between consecutive valid samples, compare
 
 Each frequency needs four consecutive observations. A projection must confirm the pair over three joint updates before the tracker shares its two rates. Subsequent updates can use different projections for the two peaks if each has fresh support within 1.5 cycles/min of its stored rate. A missed update allows up to 15 seconds for reacquisition. Motion, missing history across all projections, or conflicting evidence clears the shared search.
 
-Only a current pair replaces the primary estimate with two rates in ascending order. Otherwise at most the primary rate appears. The ordering cannot identify individuals. LLTF keeps its spatial estimates. See the [C5 replay and limitations](FEATURES.md#shared-frequency-memory-on-c5).
+Only a current pair replaces the primary estimate. The tracker keeps the lower and higher frequencies in order internally. For display, the rate closest to the previous five-second decision's primary estimate before motion filtering comes first. If that estimate was missing or both rates are equally close, the lower rate comes first. Ordering never supplies a missing value or identifies an individual. LLTF keeps its spatial estimates.
+
+**Primary rate during motion.** Shared tracking passes a quiet estimate through immediately. During motion or when motion readiness is unknown, it allows up to six consecutive five-second updates. Each new estimate must stay within 1.5 cycles/min of both the last quiet primary and the last estimate accepted in that sequence. A miss ends the sequence until quiet returns.
+
+During confirmed motion, the C5 can recover a rejected estimate using 30 seconds of CSI. It checks for abrupt changes and tests whether amplitude and phase follow the proposed rhythm. It then looks for a strong sinusoidal fit, continuity with the previous secondary, or a repeating pattern in both signals. Recovery uses recent estimates before filtering and never extends the six-update sequence. It cannot fill a gap, restore a pair, or change the waveform or presence verdict.
+
+The detector retains 60 samples of 12 amplitude shares (2,880 bytes), reuses the phase history, and splits recovery across steps in the spectral workspace. Timing on the C5 remains unmeasured for this path. See the [recovery criteria and replay results](FEATURES.md#shared-frequency-memory-on-c5).
 
 ## Calibration summary
 

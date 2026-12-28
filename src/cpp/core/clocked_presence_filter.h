@@ -18,6 +18,9 @@ using U8 = std::uint8_t;
 constexpr unsigned WIDTH = 17;
 using CosineBasis = std::array<std::array<float, 3>, 28>;
 extern const CosineBasis AMPLITUDE_BASIS;
+// Remove the mean and linear trend on a 40, 60, 70, or 110 sample window.
+// The ten-sample group check removes the mean alone.
+void center(float *x, int n) noexcept;
 enum class Band : U8 { GHz2, GHz5 };
 enum class Decision : U8 { Empty, Occupied, Unknown };
 

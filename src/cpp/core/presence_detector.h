@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "clocked_presence_filter.h"
+#include "breathing_recovery.h"
 #include "csi_types.h"
 
 namespace espectre {
@@ -48,8 +48,10 @@ class PresenceDetector {
 
   /**
    * Opt into shared two-frequency tracking on C5 HT20 and VHT20. This
-   * replaces the spatial pair with two confirmed rates, lowest first.
-   * Without a pair the existing primary estimate remains available.
+   * replaces the spatial pair with two confirmed rates. The rate closest
+   * to the previous unfiltered primary comes first. A gap or tie favors the
+   * lower rate. During motion a fresh single rate requires continuity with
+   * a quiet estimate or independent support in the last 30 seconds of CSI.
    * Changing the option clears history. Native enables it on both profiles.
    */
   void set_shared_breathing(bool enabled) {
@@ -140,14 +142,18 @@ class PresenceDetector {
   void advance_(uint64_t sample_us);
 
   clocked_detail::Clocked clock_;
-  // Only one spectral sweep owns this memory at a time. Restore the
-  // occupancy workspace before publishing the usual display waveform.
+  // Only one scan owns this memory at a time. Restore the occupancy
+  // workspace before publishing the usual display waveform.
   union {
     clocked_detail::Scratch work_{};
     clocked_detail::BreathingSpectrum spectrum_;
+    clocked_detail::RecoveryWork recovery_work_;
   };
   clocked_detail::BreathingProjections breathing_;
-  bool shared_breathing_ = false, scanning_ = false;
+  clocked_detail::BreathingRecovery recovery_;
+  enum class Scan : uint8_t { Idle, Pair, Recovery };
+  Scan scan_ = Scan::Idle;
+  bool shared_breathing_ = false, filter_primary_ = false;
   uint8_t view_ = 3;
   clocked_detail::Tick result_{};
   Accumulator bin_;

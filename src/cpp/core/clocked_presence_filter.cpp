@@ -166,6 +166,7 @@ float sum(const float *x, int n) noexcept {
 }
 
 float norm(const float *x, int n) noexcept { return dot(x, x, n); }
+}  // namespace
 
 void center(float *x, int n) noexcept {
   const float origin = x[0];
@@ -174,10 +175,11 @@ void center(float *x, int n) noexcept {
   for (int i = 0; i < n; ++i) x[i] -= mean;
   if (n == 10) return;
 
+  constexpr float INV_40 = 1 / time_energy(40);
   constexpr float INV_60 = 1 / time_energy(60);
   constexpr float INV_70 = 1 / time_energy(70);
   constexpr float INV_110 = 1 / time_energy(110);
-  const float inv = n == 60 ? INV_60 : n == 70 ? INV_70 : INV_110;
+  const float inv = n == 60 ? INV_60 : n == 70 ? INV_70 : n == 40 ? INV_40 : INV_110;
   const float mid = (n - 1) * .5f;
   float slope = 0;
   for (int i = 0; i < n; ++i) slope += x[i] * (i - mid);
@@ -185,6 +187,7 @@ void center(float *x, int n) noexcept {
   for (int i = 0; i < n; ++i) x[i] -= (i - mid) * slope;
 }
 
+namespace {
 bool separated(float lo, float hi, float resolution) noexcept {
   if (hi - lo <= 2 * resolution) return false;
   for (int m = 2; m <= 4; ++m)

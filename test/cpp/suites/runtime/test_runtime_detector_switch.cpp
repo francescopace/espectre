@@ -316,7 +316,8 @@ void connect_c5(EspIdfRuntime &runtime, uint8_t channel = 48U) {
 // The same direct Null Data frame is foreign to managed IP traffic and
 // valid for external capture, even when the UDP listener is silent.
 enum class PeerSignal { PRIMARY, CONTRAST, ZERO, BETWEEN_BINS };
-void deliver_vht_peer(unsigned count, uint32_t packet = 0U, PeerSignal signal = PeerSignal::PRIMARY) {
+void deliver_vht_peer(unsigned count, uint32_t packet = 0U, PeerSignal signal = PeerSignal::PRIMARY,
+                      bool vary_phase = false) {
   uint8_t header[24] = {0x48U};
   int8_t payload[HT20_CSI_LEN_SHORT]{};
   wifi_csi_info_t info{};
@@ -349,6 +350,8 @@ void deliver_vht_peer(unsigned count, uint32_t packet = 0U, PeerSignal signal = 
     } else {
       payload[8] = static_cast<int8_t>(60 + std::lround(14.0f * std::sin(phase)) + noise);
     }
+    // A real component on the same tone also modulates phase closure.
+    if (vary_phase) payload[9] = static_cast<int8_t>(std::lround(12.0f * std::sin(phase)));
   }
   info.buf = payload;
   for (unsigned i = 0; i < count; ++i) {
@@ -378,7 +381,7 @@ void deliver_lltf_ack(uint32_t packet) {
 }  // namespace
 
 void test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors(void) {
-  for (auto profile : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
+  const auto replay = [](DetectionAlgorithm profile, bool vary_phase) {
     esp_timer_mock::reset(10000000, 0);
     esp_wifi_mock_reset();
     RuntimeConfig config;
@@ -392,7 +395,7 @@ void test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors(void
     connect_c5(runtime);
     for (uint32_t slot = 1; slot <= 4010; ++slot) {
       esp_timer_mock::advance(10000);
-      deliver_vht_peer(1U, slot, PeerSignal::CONTRAST);
+      deliver_vht_peer(1U, slot, PeerSignal::CONTRAST, vary_phase);
       runtime.loop();
     }
     const auto result = runtime.get_snapshot();
@@ -400,8 +403,20 @@ void test_c5_presence_receives_shared_amplitudes_from_both_motion_detectors(void
     TEST_ASSERT_TRUE(result.presence_score_valid);
     TEST_ASSERT_TRUE(result.presence_score > 2.0f);
     TEST_ASSERT_TRUE(result.presence_wave_valid && result.presence_wave_filtered_valid);
-    TEST_ASSERT_EQUAL_FLOAT(12.0f, result.presence_rates[0]);
+    // Both profiles still estimate 12 cycles/min. Lightweight reports motion
+    // here, so a cold primary also needs measurable phase evidence.
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, runtime.csi_pipeline_.presence_->recovery_.previous());
+    if (!vary_phase && profile == DetectionAlgorithm::LIGHTWEIGHT) {
+      TEST_ASSERT_TRUE(runtime.csi_pipeline_.presence_->result_.e.motion);
+      TEST_ASSERT_EQUAL_FLOAT(0.0f, result.presence_rates[0]);
+    } else {
+      TEST_ASSERT_EQUAL_FLOAT(12.0f, result.presence_rates[0]);
+    }
     runtime.shutdown();
+  };
+  for (auto profile : {DetectionAlgorithm::LIGHTWEIGHT, DetectionAlgorithm::HIGH_ACCURACY}) {
+    replay(profile, false);
+    replay(profile, true);
   }
 }
 
@@ -635,7 +650,7 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     const auto feed = [&runtime](uint32_t first_slot, uint32_t count) {
       for (uint32_t i = 1U; i <= count; ++i) {
         esp_timer_mock::advance(10000);
-        deliver_vht_peer(1U, first_slot + i);
+        deliver_vht_peer(1U, first_slot + i, PeerSignal::PRIMARY, true);
         runtime.loop();
         if (i <= 3000U) TEST_ASSERT_FALSE(runtime.get_snapshot().presence_score_valid);
       }
@@ -709,7 +724,7 @@ void test_c5_presence_warms_up_during_motion_calibration_and_expires_on_loss(voi
     // not borrow a confirmation from either of the preceding radio paths.
     for (uint32_t i = 1; i <= 4010U; ++i) {
       esp_timer_mock::advance(10000);
-      deliver_vht_peer(1U, 17640U + i, PeerSignal::BETWEEN_BINS);
+      deliver_vht_peer(1U, 17640U + i, PeerSignal::BETWEEN_BINS, true);
       runtime.loop();
       if (i == 3010U) {
         TEST_ASSERT_TRUE(runtime.get_snapshot().presence_score_valid);

@@ -29,7 +29,7 @@ constexpr double PHASE = 6.283185307179586 / 120;  // 2 Hz sample clock, cycles 
 // explicit so the tests can separate CSI evidence from the release clock.
 struct Stream {
   LightweightDetector motion;
-  PresenceDetector d;
+  PresenceDetector d{};
 
   void packet(uint64_t t, const Packet &iq, uint8_t channel = 48, size_t length = HT20_CSI_LEN) {
     PacketAmplitudes frame{};
@@ -473,6 +473,168 @@ void test_shared_pair_requires_confirmation_and_fresh_support_on_both_axes() {
   update(7, false);
 }
 
+void test_moving_primary_continuation_needs_both_anchors_and_expires() {
+  clocked_detail::BreathingRecovery filter;
+  const auto update = [&](float rate, bool moving, bool ready = true) {
+    clocked_detail::Tick tick{};
+    tick.on = clocked_detail::Decision::Occupied;
+    tick.power_known = true;
+    tick.rates[0] = rate;
+    tick.e.motion = moving;
+    const bool check = filter.begin(tick, ready);
+    TEST_ASSERT_EQUAL(check, ready && moving && rate && !tick.rates[0]);
+    return tick.rates[0];
+  };
+  TEST_ASSERT_EQUAL_FLOAT(12, update(12, false));
+  for (int i = 0; i < 6; ++i) TEST_ASSERT_EQUAL_FLOAT(13.5f, update(13.5f, true));
+  TEST_ASSERT_EQUAL_FLOAT(0, update(13.5f, true));
+  TEST_ASSERT_EQUAL_FLOAT(12, update(12, false));
+  TEST_ASSERT_EQUAL_FLOAT(13, update(13, true));
+  TEST_ASSERT_EQUAL_FLOAT(0, update(14, true));   // Too far from quiet.
+  TEST_ASSERT_EQUAL_FLOAT(0, update(12, true));   // No fresh quiet anchor.
+  TEST_ASSERT_EQUAL_FLOAT(12, update(12, false));
+  TEST_ASSERT_EQUAL_FLOAT(13, update(13, true));
+  TEST_ASSERT_EQUAL_FLOAT(0, update(11, true));   // Too far from the last accepted rate.
+  TEST_ASSERT_EQUAL_FLOAT(0, update(12, false, false));
+  TEST_ASSERT_EQUAL_FLOAT(0, filter.previous());
+  TEST_ASSERT_EQUAL_FLOAT(12, update(12, false));
+  TEST_ASSERT_EQUAL_FLOAT(0, update(0, true));
+  TEST_ASSERT_EQUAL_FLOAT(0, update(12, true));
+  filter.reset();
+  TEST_ASSERT_EQUAL_FLOAT(0, filter.previous());
+  TEST_ASSERT_EQUAL_FLOAT(0, update(12, true));
+}
+
+void test_recovery_matches_python_fits_handoff_and_periodicity() {
+  // Same inputs as motion_recovery in tools/analyze_raw_breathing.py.
+  // Start off the ring boundary to exercise both independent write cursors.
+  enum class Shape { Full, Short, Other, Harmonic, Jump, FlatPhase };
+  const auto replay = [](Shape shape, unsigned quiet_pairs, unsigned rejected) {
+    clocked_detail::BreathingRecovery filter;
+    clocked_detail::State state{};
+    for (int i = -63; i < 60; ++i) {
+      float x[clocked_detail::WIDTH]{}, noise[clocked_detail::WIDTH]{};
+      std::fill_n(x, 12, 1.f / 12);
+      const float wave = std::sin(i * PHASE * 12);
+      float shift = wave;
+      if (shape == Shape::Short && i < 20) shift = -wave;
+      if (shape == Shape::Other) shift = std::sin(i * PHASE * 16);
+      if (shape == Shape::Harmonic) shift += 1.25f * std::sin(i * PHASE * 24);
+      if (shape == Shape::Jump && i == 22) shift *= 10;
+      x[0] += .005f * shift;
+      x[1] -= .005f * shift;
+      x[15] = .8f;
+      x[16] = shape == Shape::FlatPhase ? 0.f : .12f * wave;
+      TEST_ASSERT_TRUE(state.ingest({x, noise, true}));
+      filter.sample(state, x);
+    }
+    clocked_detail::Tick tick{};
+    tick.on = clocked_detail::Decision::Occupied;
+    tick.power_known = true;
+    for (unsigned i = 0; i < quiet_pairs; ++i) {
+      tick.rates[0] = 18;
+      tick.rates[1] = 12;
+      TEST_ASSERT_FALSE(filter.begin(tick, true));
+    }
+    tick.e.motion = true;
+    tick.rates[1] = 0;
+    for (unsigned i = 0; i <= rejected; ++i) {
+      tick.rates[0] = 12;
+      TEST_ASSERT_TRUE(filter.begin(tick, true));
+      TEST_ASSERT_EQUAL_FLOAT(0, tick.rates[0]);
+    }
+    clocked_detail::RecoveryWork work{};
+    unsigned steps = 0;
+    while (!filter.step(state, work, tick)) {
+      TEST_ASSERT_TRUE(++steps < 32);
+      TEST_ASSERT_EQUAL_FLOAT(0, tick.rates[0]);
+    }
+    TEST_ASSERT_TRUE(tick.e.motion);
+    TEST_ASSERT_EQUAL_FLOAT(0, tick.rates[1]);
+    return tick.rates[0];
+  };
+  TEST_ASSERT_EQUAL_FLOAT(12, replay(Shape::Full, 0, 0));
+  TEST_ASSERT_EQUAL_FLOAT(12, replay(Shape::Short, 0, 0));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay(Shape::Other, 2, 0));
+  TEST_ASSERT_EQUAL_FLOAT(12, replay(Shape::Other, 3, 0));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay(Shape::Harmonic, 0, 1));
+  TEST_ASSERT_EQUAL_FLOAT(12, replay(Shape::Harmonic, 0, 2));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay(Shape::Jump, 3, 0));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay(Shape::FlatPhase, 0, 0));
+}
+
+void test_c5_shared_pair_preserves_a_higher_primary() {
+  for (const uint8_t channel : {3, 48}) {
+    Stream synchronous, sliced;
+    for (auto *d : {&synchronous.d, &sliced.d}) {
+      if (channel == 3) d->set_c5_ht20(true);
+      else d->set_c5_vht20(true);
+      d->set_shared_breathing(true);
+    }
+    sliced.d.set_deferred(true);
+    for (unsigned i = 0; i <= 240; ++i) {
+      const int signal = tone(i, 12, 12) + tone(i, 18, 14);
+      sliced.bin(i, signal, 0, 0, channel, i < 60);
+      unsigned steps = 0;
+      while (sliced.d.pending()) {
+        TEST_ASSERT_TRUE(++steps < 400);
+        sliced.d.run_step();
+      }
+      synchronous.bin(i, signal, 0, 0, channel, i < 60);
+      check_published_bin(synchronous.d, sliced.d);
+      if (i == 220 || i == 230 || i == 240) {
+        TEST_ASSERT_FLOAT_WITHIN(.25f, 18, sliced.d.rate(0));
+        if (i == 220) TEST_ASSERT_EQUAL_FLOAT(0, sliced.d.rate(1));
+        else TEST_ASSERT_FLOAT_WITHIN(.25f, 12, sliced.d.rate(1));
+      }
+    }
+  }
+}
+
+void test_moving_primary_recovery_is_atomic_and_drops_late_results() {
+  for (uint8_t channel : {3, 48}) {
+    Stream reference, delayed;
+    for (auto *d : {&reference.d, &delayed.d}) {
+      if (channel == 48) d->set_c5_vht20(true);
+      else d->set_c5_ht20(true);
+      d->set_shared_breathing(true);
+      d->set_deferred(true);
+    }
+    auto &d = delayed.d;
+    for (unsigned i = 0; i <= 9 * TICK; ++i) {
+      const auto now = ORIGIN + i * STEP;
+      const auto iq = sample(i, true, true);
+      for (auto *stream : {&reference, &delayed}) {
+        stream->packet(now, iq, channel);
+        stream->d.observe_motion(now, true, true);
+      }
+      unsigned steps = 0;
+      while (reference.d.pending()) {
+        TEST_ASSERT_TRUE(++steps < 400);
+        reference.d.run_step();
+      }
+      if (i == 8 * TICK) {
+        TEST_ASSERT_EQUAL_FLOAT(12.f, reference.d.rate(0));
+        // Stop before the last recovery slice and publication. A packet
+        // crossing the next boundary must cancel the unfinished check.
+        TEST_ASSERT_TRUE(steps > 2);
+        for (unsigned j = 0; j < steps - 2; ++j) d.run_step();
+        TEST_ASSERT_EQUAL_FLOAT(12.f, d.rate(0));  // Still the preceding group.
+      } else if (i < 8 * TICK || i >= 8 * TICK + PER_BIN) {
+        while (d.pending()) d.run_step();
+        if (i >= 8 * TICK && i < 9 * TICK) {
+          TEST_ASSERT_TRUE(d.presence() && d.wave_valid());
+          TEST_ASSERT_EQUAL_FLOAT(0.f, d.rate(0));
+        } else {
+          check_published_bin(reference.d, d);
+        }
+      }
+    }
+    TEST_ASSERT_EQUAL_FLOAT(12.f, d.rate(0));
+    TEST_ASSERT_EQUAL_FLOAT(0.f, d.rate(1));
+  }
+}
+
 void test_c5_shared_pair_respects_motion_and_cancels_late_sweeps() {
   for (const uint8_t channel : {3, 48}) {
     Stream synchronous, sliced;
@@ -695,6 +857,10 @@ int process() {
   RUN_TEST(test_wave_updates_between_decisions_and_clears_on_loss_or_reset);
   RUN_TEST(test_deferred_spectrum_publishes_exactly_once_before_the_next_bin);
   RUN_TEST(test_shared_pair_requires_confirmation_and_fresh_support_on_both_axes);
+  RUN_TEST(test_moving_primary_continuation_needs_both_anchors_and_expires);
+  RUN_TEST(test_recovery_matches_python_fits_handoff_and_periodicity);
+  RUN_TEST(test_c5_shared_pair_preserves_a_higher_primary);
+  RUN_TEST(test_moving_primary_recovery_is_atomic_and_drops_late_results);
   RUN_TEST(test_c5_shared_pair_respects_motion_and_cancels_late_sweeps);
   RUN_TEST(test_deferred_decision_latches_motion_and_readiness_at_the_boundary);
   RUN_TEST(test_deferred_work_drains_on_overrun_and_cancels_on_link_change);

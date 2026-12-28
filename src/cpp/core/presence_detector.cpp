@@ -126,6 +126,8 @@ void PresenceDetector::clear_result_() {
 void PresenceDetector::begin_(uint64_t sample_us, uint8_t channel) {
   end_scan_();
   breathing_.reset();
+  recovery_.reset();
+  filter_primary_ = false;
   view_ = 3;
   clock_.reset(channel > 14 ? Band::GHz5 : Band::GHz2);
   pending_ = false;
@@ -152,18 +154,18 @@ void PresenceDetector::set_deferred(bool enabled) {
 }
 
 void PresenceDetector::end_scan_() {
-  if (!scanning_) return;
-  scanning_ = false;
+  if (scan_ == Scan::Idle) return;
+  scan_ = Scan::Idle;
   new (&work_) clocked_detail::Scratch{};
 }
 
 void PresenceDetector::finish_bin_(bool deadline) {
   while (pending_) {
-    // A delayed runtime must never drain a minute's spectral analysis in
-    // the packet path. Drop this pair and its memory at the next boundary.
-    if (deadline && scanning_) {
+    // Drop late refinements at the next boundary. An unfinished recovery
+    // leaves the rejected primary suppressed, never an old rate.
+    if (deadline && scan_ != Scan::Idle) {
+      if (scan_ == Scan::Pair) breathing_.tracker.reset();
       end_scan_();
-      breathing_.tracker.reset();
     }
     run_step();
   }
@@ -182,6 +184,8 @@ void PresenceDetector::close_bin_() {
   result_ = {};
   grouped_ = clock_.begin(input, votes_.moving, work_, result_);
   if (shared_breathing_ && (clock_.band == Band::GHz5 ? clock_.c5_vht20 : clock_.c5_ht20)) {
+    if (clock_.core.used) recovery_.sample(clock_.core, signal);
+    else recovery_.reset();
     if (clock_.core.used >= WINDOW_BINS) view_ = 0;
     else breathing_.reset();
   }
@@ -201,7 +205,7 @@ void PresenceDetector::close_bin_() {
 
 uint32_t PresenceDetector::next_step_us() const {
   if (!pending_) return 0;
-  if (scanning_) return 1100U;
+  if (scan_ != Scan::Idle) return 1100U;
   // Reserve time for waveform selection and publication after the last scan.
   return clock_.pending() ? clock_.cost_us() : 2150U;
 }
@@ -216,21 +220,37 @@ void PresenceDetector::run_step() {
     breathing_.sample(view_++, clock_.core, work_, grouped_);
     if (view_ == 3 && grouped_) {
       result_.rates[1] = 0;
+      filter_primary_ = true;
       if (breathing_.start(result_, motion_ready_)) {
         new (&spectrum_) clocked_detail::BreathingSpectrum{};
-        scanning_ = true;
+        scan_ = Scan::Pair;
       }
     }
     return;
   }
-  if (scanning_) {
+  if (scan_ == Scan::Pair) {
     if (!breathing_.tracker.step(spectrum_)) return;
     end_scan_();
     const auto &pair = breathing_.tracker.rates;
     if (pair[1] > 0) {
-      result_.rates[0] = pair[0];
-      result_.rates[1] = pair[1];
+      // Only reorder the display. The tracker keeps its low and high anchors.
+      const float previous = recovery_.previous();
+      const bool high_first = previous > 0 && std::abs(pair[1] - previous) < std::abs(pair[0] - previous);
+      result_.rates[0] = pair[high_first ? 1 : 0];
+      result_.rates[1] = pair[high_first ? 0 : 1];
     }
+    return;
+  }
+  if (filter_primary_) {
+    filter_primary_ = false;
+    if (recovery_.begin(result_, motion_ready_)) {
+      new (&recovery_work_) clocked_detail::RecoveryWork;
+      scan_ = Scan::Recovery;
+      return;
+    }
+  }
+  if (scan_ == Scan::Recovery) {
+    if (recovery_.step(clock_.core, recovery_work_, result_)) end_scan_();
     return;
   }
   pending_ = false;
@@ -261,6 +281,7 @@ void PresenceDetector::advance_(uint64_t sample_us) {
     start_ = next;
     clock_.reset(clock_.band);
     breathing_.reset();
+    recovery_.reset();
     bin_ = {};
     votes_ = future_start_ == start_ ? future_ : Vote{};
     if (future_start_ <= start_) {
