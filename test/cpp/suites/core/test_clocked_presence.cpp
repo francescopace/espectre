@@ -42,7 +42,7 @@ struct Stream {
   // Move amplitude between two neighborhoods within one quarter
   // (primary) or within one third (adaptive). Each transfer preserves gain
   // and leaves the other projection unchanged. The first packet closes i-1.
-  void bin(unsigned i, int low, int high, int contrast = 0, uint8_t channel = 48) {
+  void bin(unsigned i, int low, int high, int contrast = 0, uint8_t channel = 48, bool moving = true) {
     for (unsigned j = 0; j < PER_BIN; ++j) {
       Packet iq{};
       for (unsigned k = 1; k < iq.size(); k += 2) iq[k] = 40;
@@ -56,7 +56,7 @@ struct Stream {
       shift(9, 18, contrast + noise);
       const auto now = ORIGIN + (i * PER_BIN + j) * STEP;
       packet(now, iq, channel);
-      d.observe_motion(now, true, true);
+      d.observe_motion(now, true, moving);
     }
   }
 };
@@ -430,6 +430,109 @@ void check_published_bin(const PresenceDetector &reference, const PresenceDetect
   TEST_ASSERT_EQUAL(reference.rate(1), actual.rate(1));
 }
 
+void test_shared_pair_requires_confirmation_and_fresh_support_on_both_axes() {
+  clocked_detail::BreathingTracker tracker;
+  clocked_detail::BreathingSpectrum work;
+  float waves[3][120];
+  const auto signal = [&](unsigned view, unsigned a, unsigned b) {
+    for (unsigned i = 0; i < 120; ++i)
+      waves[view][i] = .5f * std::sin(i * a * PHASE) + .42f * std::sin(i * b * PHASE);
+  };
+  const auto update = [&](unsigned mask, bool pair) {
+    tracker.begin(waves, mask);
+    unsigned steps = 0;
+    while (!tracker.step(work)) {
+      TEST_ASSERT_TRUE(++steps < 240);
+      TEST_ASSERT_EQUAL_FLOAT(0, tracker.rates[0]);
+      TEST_ASSERT_EQUAL_FLOAT(0, tracker.rates[1]);
+    }
+    TEST_ASSERT_FLOAT_WITHIN(.1f, pair ? 12.f : 0.f, tracker.rates[0]);
+    TEST_ASSERT_FLOAT_WITHIN(.1f, pair ? 18.f : 0.f, tracker.rates[1]);
+  };
+  signal(0, 12, 18);
+  signal(1, 12, 0);
+  signal(2, 18, 0);
+  for (int i = 0; i < 8; ++i) update(6, false);  // Separate peaks cannot start a pair.
+  for (int i = 0; i < 5; ++i) update(1, false);
+  update(1, true);
+  update(6, true);  // Both projections are now needed.
+  update(2, false);
+  update(2, false);
+  update(6, true);  // Last possible reacquisition at 15 seconds.
+  for (int i = 0; i < 3; ++i) update(2, false);
+  update(6, false);
+  signal(1, 16, 24);
+  for (int i = 0; i < 8; ++i) update(3, false);  // Incompatible tie.
+  signal(2, 12, 18);
+  for (int i = 0; i < 5; ++i) update(7, false);
+  update(7, true);
+  tracker.begin(waves, 7);
+  for (int i = 0; i < 23; ++i) TEST_ASSERT_FALSE(tracker.step(work));
+  tracker.reset();
+  TEST_ASSERT_TRUE(tracker.step(work));
+  update(7, false);
+}
+
+void test_c5_shared_pair_respects_motion_and_cancels_late_sweeps() {
+  for (const uint8_t channel : {3, 48}) {
+    Stream synchronous, sliced;
+    for (auto *d : {&synchronous.d, &sliced.d}) {
+      if (channel == 3) d->set_c5_ht20(true);
+      else d->set_c5_vht20(true);
+      d->set_shared_breathing(true);
+    }
+    auto &d = sliced.d;
+    d.set_deferred(true);
+    const auto feed = [&](Stream &s, unsigned i) {
+      s.bin(i, tone(i, 12, 14) + tone(i, 18, 12), 0, 0, channel, i < 60 || i >= 250);
+    };
+    for (unsigned i = 0; i <= 260; ++i) {
+      feed(sliced, i);
+      unsigned steps = 0;
+      while (d.pending()) {
+        TEST_ASSERT_TRUE(++steps < 400);
+        check_published_bin(synchronous.d, d);
+        d.run_step();
+      }
+      feed(synchronous, i);
+      check_published_bin(synchronous.d, d);
+      if (i < 230 || i == 260) TEST_ASSERT_EQUAL_FLOAT(0, d.rate(1));
+      if (i == 240) {
+        TEST_ASSERT_FLOAT_WITHIN(.25f, 12, d.rate(0));
+        TEST_ASSERT_FLOAT_WITHIN(.25f, 18, d.rate(1));
+      }
+    }
+    // Let another minute of quiet observations elapse. Interrupt the
+    // computation in the middle of a spectrum by advancing the bin clock.
+    const auto quiet = [&](unsigned i) {
+      sliced.bin(i, tone(i, 12, 14) + tone(i, 18, 12), 0, 0, channel, false);
+    };
+    for (unsigned i = 261; i < 450; ++i) {
+      quiet(i);
+      while (d.pending()) d.run_step();
+    }
+    TEST_ASSERT_FLOAT_WITHIN(.25f, 18, d.rate(1));
+    quiet(450);
+    for (unsigned step = 0; step < 100; ++step) {
+      TEST_ASSERT_TRUE(d.pending());
+      d.run_step();
+    }
+    quiet(451);
+    TEST_ASSERT_EQUAL(450, d.sequence());
+    TEST_ASSERT_EQUAL_FLOAT(0, d.rate(1));
+    TEST_ASSERT_TRUE(d.rate(0) > 0);
+    while (d.pending()) d.run_step();
+    for (unsigned i = 452; i <= 460; ++i) {
+      quiet(i);
+      while (d.pending()) d.run_step();
+    }
+    TEST_ASSERT_EQUAL_FLOAT(0, d.rate(1));  // A fresh confirmation is required.
+    d.reset();
+    TEST_ASSERT_FALSE(d.pending());
+    TEST_ASSERT_EQUAL_FLOAT(0, d.rate(0));
+  }
+}
+
 void test_deferred_spectrum_publishes_exactly_once_before_the_next_bin() {
   // Model 10 ms cycles with half the time available for presence. Reserve
   // every 25th cycle for motion. Estimates exercise scheduling, not host CPU speed.
@@ -591,6 +694,8 @@ int process() {
   RUN_TEST(test_display_peaks_require_local_support_and_reject_harmonics);
   RUN_TEST(test_wave_updates_between_decisions_and_clears_on_loss_or_reset);
   RUN_TEST(test_deferred_spectrum_publishes_exactly_once_before_the_next_bin);
+  RUN_TEST(test_shared_pair_requires_confirmation_and_fresh_support_on_both_axes);
+  RUN_TEST(test_c5_shared_pair_respects_motion_and_cancels_late_sweeps);
   RUN_TEST(test_deferred_decision_latches_motion_and_readiness_at_the_boundary);
   RUN_TEST(test_deferred_work_drains_on_overrun_and_cancels_on_link_change);
   RUN_TEST(test_wave_filters_the_selected_signal_before_display_scaling);

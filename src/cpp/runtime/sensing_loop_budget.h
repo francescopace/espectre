@@ -28,7 +28,7 @@ class SensingLoopBudget {
       heartbeat_wait_ = false;
     }
     start_us_ = now_us;
-    active_ = motion_ = work_ = backlog_ = retry_ = false;
+    active_ = motion_ = work_ = backlog_ = retry_ = resume_ = false;
   }
 
   /** Enable scheduling for this cycle once the detector has a closed bin. */
@@ -54,7 +54,12 @@ class SensingLoopBudget {
     if ((backlog_ || diagnostics_wait_ || telemetry_wait_) && age_us < 385000U) return false;
     // Leave room for a full first step. Shorten only batches with slack.
     const uint32_t limit_us = work_ && age_us < 320000U ? 4800U : (age_us > 362000U ? 6850U : 5950U);
-    if (elapsed_(now_us) + estimate_us > limit_us) return false;
+    if (elapsed_(now_us) + estimate_us > limit_us) {
+      // Start a fresh cycle after yielding, without increasing the current
+      // batch or carrying telemetry/diagnostic retry state across cycles.
+      resume_ = work_;
+      return false;
+    }
     work_ = true;
     return true;
   }
@@ -88,7 +93,7 @@ class SensingLoopBudget {
   /** Recommended wait in milliseconds. Always yield at least one millisecond. */
   uint32_t delay_ms(uint64_t now_us) const {
     if (!active_) return 10U;
-    if (backlog_ || retry_) return 1U;
+    if (backlog_ || retry_ || resume_) return 1U;
     const uint64_t used_ms = elapsed_(now_us) / 1000U;
     return used_ms >= 9U ? 1U : 10U - static_cast<uint32_t>(used_ms);
   }
@@ -99,6 +104,7 @@ class SensingLoopBudget {
   uint64_t elapsed_(uint64_t now_us) const { return now_us - start_us_; }
   uint64_t start_us_ = 0;
   bool active_ = false, motion_ = false, work_ = false, backlog_ = false;
+  bool resume_ = false;
   bool telemetry_wait_ = false, retry_ = false;
   bool heartbeat_wait_ = false;
   uint8_t diagnostics_wait_ = 0;

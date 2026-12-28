@@ -564,6 +564,7 @@ void CsiPipeline::configure_presence_() {
 #if CONFIG_IDF_TARGET_ESP32C5
   if (!presence_) return;
   const auto profile = capture_profile();
+  presence_->set_shared_breathing(profile == CsiCaptureProfile::HT20 || profile == CsiCaptureProfile::VHT20);
   if (profile == CsiCaptureProfile::HT20) {
     presence_->set_c5_ht20(true);
   } else {

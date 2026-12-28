@@ -63,6 +63,8 @@ CORE_PUBLIC_HEADERS = {
     "core/temporal_csi_sampler.h",
 }
 CORE_IMPLEMENTATION_HEADERS = {
+    "core/breathing_spectrum.h",
+    "core/breathing_tracker.h",
     "core/clocked_presence_filter.h",
     "core/csi_features.h",
     "core/filtered_turbulence_ring.h",

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <numeric>
 
@@ -839,6 +840,59 @@ bool Clocked::waveform(Scratch &work, float &wave, float &filtered) noexcept {
   const float scale = (core.inverted ? -3.f : 3.f) * std::sqrt(power / 60);
   wave = std::clamp(values[59] / scale, -1.f, 1.f);
   filtered = std::clamp(bandpass(values) / scale, -1.f, 1.f);
+  return true;
+}
+
+void BreathingProjections::reset() noexcept {
+  tracker.reset();
+  quiet_ = 0;
+  std::fill_n(available_, 3, 0);
+  axis_ = {};
+  inverted_ = false;
+}
+
+void BreathingProjections::sample(unsigned view, const State &state, Scratch &work, bool grouped) noexcept {
+  // The spatial sweep already found the noise-weighted direction. Keep it
+  // for a full group, even when the display selected an outer share.
+  const bool adaptive = view == WaveSource::Projected;
+  const auto prior = axis_;
+  if (adaptive && grouped) axis_ = work.spatial.axis;
+  auto *values = work.col[0];
+  const float power = state.trace({static_cast<WaveSource::Channel>(view), axis_}, values);
+  if (adaptive && axis_ != prior) {
+    state.trace({WaveSource::Projected, prior}, work.col[1]);
+    if (dot(values + 50, work.col[1] + 50, 10) < 0) inverted_ = !inverted_;
+  }
+  auto &count = available_[view];
+  // The shares sum to one. A mathematically flat contrast can retain float
+  // roundoff after projection. Never amplify that residual into a full wave.
+  constexpr float epsilon = std::numeric_limits<float>::epsilon();
+  if (!(power > 60.f * epsilon * epsilon) || !std::isfinite(power)) {
+    count = 0;
+    return;
+  }
+  auto *wave = waves_[view];
+  // Move at most 476 bytes per half-second slice. Fits can then read any
+  // half of the minute directly without a second copy or wrap arithmetic.
+  if (count == 120) {
+    std::memmove(wave, wave + 1, 119 * sizeof(float));
+    --count;
+  }
+  const float scale = (adaptive && inverted_ ? -3.f : 3.f) * std::sqrt(power / 60);
+  wave[count++] = std::clamp(bandpass(values) / scale, -1.f, 1.f);
+}
+
+bool BreathingProjections::start(const Tick &tick, bool motion_ready) noexcept {
+  if (tick.on != Decision::Occupied || tick.e.motion || !motion_ready) quiet_ = 0;
+  else if (quiet_ < 12) ++quiet_;
+  unsigned mask = 0;
+  for (unsigned i = 0; i < 3; ++i)
+    if (available_[i] == 120) mask |= 1U << i;
+  if (quiet_ < 12 || !mask) {
+    tracker.reset();
+    return false;
+  }
+  tracker.begin(waves_, mask);
   return true;
 }
 

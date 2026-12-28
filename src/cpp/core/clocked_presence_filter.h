@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "breathing_tracker.h"
+
 namespace espectre::clocked_detail {
 
 using U8 = std::uint8_t;
@@ -154,5 +156,22 @@ struct Clocked {
 };
 
 static_assert(sizeof(Clocked) <= 6400 && sizeof(Scratch) <= 3520);
+
+// Keep the three filtered signals even before the occupancy gate opens.
+// The display selector and the independent adaptive axis use different gates.
+struct BreathingProjections {
+  BreathingTracker tracker{};
+  void reset() noexcept;
+  void sample(unsigned view, const State &state, Scratch &work, bool grouped) noexcept;
+  bool start(const Tick &tick, bool motion_ready) noexcept;
+
+ private:
+  float waves_[3][120]{};
+  U8 available_[3]{}, quiet_ = 0;
+  std::array<float, 3> axis_{};
+  bool inverted_ = false;
+};
+
+static_assert(sizeof(BreathingProjections) <= 2048);
 
 }  // namespace espectre::clocked_detail

@@ -47,6 +47,18 @@ class PresenceDetector {
   void set_c5_vht20(bool active) { set_c5_profile_(false, active); }
 
   /**
+   * Opt into shared two-frequency tracking on C5 HT20 and VHT20. This
+   * replaces the spatial pair with two confirmed rates, lowest first.
+   * Without a pair the existing primary estimate remains available.
+   * Changing the option clears history. Native enables it on both profiles.
+   */
+  void set_shared_breathing(bool enabled) {
+    if (shared_breathing_ == enabled) return;
+    shared_breathing_ = enabled;
+    reset();
+  }
+
+  /**
    * Submit a selected packet and the amplitudes obtained from the same motion
    * processing call. Use a monotonic 64-bit arrival clock and the actual channel.
    * Duplicate and older samples are ignored. A channel change starts a new grid.
@@ -123,11 +135,20 @@ class PresenceDetector {
   void begin_(uint64_t sample_us, uint8_t channel);
   void clear_result_();
   void close_bin_();
-  void finish_bin_();
+  void finish_bin_(bool deadline = false);
+  void end_scan_();
   void advance_(uint64_t sample_us);
 
   clocked_detail::Clocked clock_;
-  clocked_detail::Scratch work_{};
+  // Only one spectral sweep owns this memory at a time. Restore the
+  // occupancy workspace before publishing the usual display waveform.
+  union {
+    clocked_detail::Scratch work_{};
+    clocked_detail::BreathingSpectrum spectrum_;
+  };
+  clocked_detail::BreathingProjections breathing_;
+  bool shared_breathing_ = false, scanning_ = false;
+  uint8_t view_ = 3;
   clocked_detail::Tick result_{};
   Accumulator bin_;
   Vote votes_, future_;

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <new>
 
 namespace espectre {
 namespace {
@@ -123,6 +124,9 @@ void PresenceDetector::clear_result_() {
 }
 
 void PresenceDetector::begin_(uint64_t sample_us, uint8_t channel) {
+  end_scan_();
+  breathing_.reset();
+  view_ = 3;
   clock_.reset(channel > 14 ? Band::GHz5 : Band::GHz2);
   pending_ = false;
   channel_ = channel;
@@ -147,14 +151,28 @@ void PresenceDetector::set_deferred(bool enabled) {
   deferred_ = enabled;
 }
 
-void PresenceDetector::finish_bin_() {
-  while (pending_) run_step();
+void PresenceDetector::end_scan_() {
+  if (!scanning_) return;
+  scanning_ = false;
+  new (&work_) clocked_detail::Scratch{};
+}
+
+void PresenceDetector::finish_bin_(bool deadline) {
+  while (pending_) {
+    // A delayed runtime must never drain a minute's spectral analysis in
+    // the packet path. Drop this pair and its memory at the next boundary.
+    if (deadline && scanning_) {
+      end_scan_();
+      breathing_.tracker.reset();
+    }
+    run_step();
+  }
 }
 
 void PresenceDetector::close_bin_() {
   // A sparse packet stream can cross two boundaries at once. Finish the
   // previous bin before reusing its workspace or advancing the signal rings.
-  finish_bin_();
+  finish_bin_(true);
   published_warmup_ = warmup_s();
   float signal[WIDTH], noise[WIDTH];
   valid_bin_ = bin_.finish(signal, noise);
@@ -163,6 +181,10 @@ void PresenceDetector::close_bin_() {
   start_ += INTERVAL;
   result_ = {};
   grouped_ = clock_.begin(input, votes_.moving, work_, result_);
+  if (shared_breathing_ && (clock_.band == Band::GHz5 ? clock_.c5_vht20 : clock_.c5_ht20)) {
+    if (clock_.core.used >= WINDOW_BINS) view_ = 0;
+    else breathing_.reset();
+  }
   if (grouped_) {
     // Latch the completed group's votes before accepting any new releases.
     motion_ready_ = votes_.ready;
@@ -179,6 +201,7 @@ void PresenceDetector::close_bin_() {
 
 uint32_t PresenceDetector::next_step_us() const {
   if (!pending_) return 0;
+  if (scanning_) return 1100U;
   // Reserve time for waveform selection and publication after the last scan.
   return clock_.pending() ? clock_.cost_us() : 2150U;
 }
@@ -187,6 +210,27 @@ void PresenceDetector::run_step() {
   if (!pending_) return;
   if (clock_.pending()) {
     clock_.step(work_, result_);
+    return;
+  }
+  if (view_ < 3) {
+    breathing_.sample(view_++, clock_.core, work_, grouped_);
+    if (view_ == 3 && grouped_) {
+      result_.rates[1] = 0;
+      if (breathing_.start(result_, motion_ready_)) {
+        new (&spectrum_) clocked_detail::BreathingSpectrum{};
+        scanning_ = true;
+      }
+    }
+    return;
+  }
+  if (scanning_) {
+    if (!breathing_.tracker.step(spectrum_)) return;
+    end_scan_();
+    const auto &pair = breathing_.tracker.rates;
+    if (pair[1] > 0) {
+      result_.rates[0] = pair[0];
+      result_.rates[1] = pair[1];
+    }
     return;
   }
   pending_ = false;
@@ -209,13 +253,14 @@ void PresenceDetector::advance_(uint64_t sample_us) {
   // Skip fully missing groups in constant time, retaining the original
   // grid and last closed group. Never replay a backlog in the runtime loop.
   if (sample_us - start_ >= 2 * PERIOD) {
-    finish_bin_();
+    finish_bin_(true);
     const uint64_t group = start_ - clock_.slot * INTERVAL;
     const uint64_t skip = (sample_us - group) / PERIOD - 1;
     const uint64_t next = group + skip * PERIOD;
     sequence_ += static_cast<uint32_t>((next - start_) / INTERVAL);
     start_ = next;
     clock_.reset(clock_.band);
+    breathing_.reset();
     bin_ = {};
     votes_ = future_start_ == start_ ? future_ : Vote{};
     if (future_start_ <= start_) {

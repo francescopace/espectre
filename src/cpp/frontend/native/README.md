@@ -90,6 +90,8 @@ The C5 [shares loop time](../../../../docs/ALGORITHMS.md#clocked-occupancy-compa
 4. The green band below the motion chart’s time axis marks when **Presence** was **Detected**. Gaps can reflect missing readings. They do not prove the room was empty.
 5. Select **View breathing** to open [Breathing](https://espectre.dev/tools/breathing/) on the same connection. It shows the filtered waveform, sampled every half second when available, and up to two candidate rates.
 
+On HT20 and VHT20, the C5 [tracks two frequencies](../../../../docs/FEATURES.md#shared-frequency-memory-on-c5) across three projections of the same packets. A pair needs at least a minute of quiet presence plus confirmation. The lower rate appears first. If either peak loses support, you may still see a single estimate. Wi-Fi Raw LLTF keeps its existing behavior.
+
 Movement outside the room can affect the radio path, and the detector can hold a result after motion stops. The estimates cannot locate or count people, assign a rate to a person, or monitor health.
 
 To reproduce the [5 GHz reference link](../../../../docs/FEATURES.md#stationary-presence-without-an-empty-room-reference), connect two ESP32-C5 boards to the same channel at 100 packets/s. Set the sender to **Wi-Fi Raw** with the receiver as its destination. Set the receiver to **External** and check for VHT20. Results varied widely at 2.4 GHz. Accuracy on Wi-Fi Raw LLTF and at other packet rates still needs validation.

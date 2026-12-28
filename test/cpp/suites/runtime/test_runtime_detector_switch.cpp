@@ -417,6 +417,7 @@ void test_c5_presence_tracks_ht20_vht20_and_lltf_profile_changes(void) {
     TEST_ASSERT_EQUAL(ESP_OK, pipeline.reconfigure_capture(profile));
     TEST_ASSERT_EQUAL(profile == CsiCaptureProfile::HT20, detector->clock_.c5_ht20);
     TEST_ASSERT_EQUAL(profile == CsiCaptureProfile::VHT20, detector->clock_.c5_vht20);
+    TEST_ASSERT_EQUAL(profile != CsiCaptureProfile::LLTF20, detector->shared_breathing_);
     TEST_ASSERT_EQUAL(0U, detector->clock_.core.memory.recovery);
     detector->clock_.core.memory.recovery = 12;
   }
@@ -450,6 +451,7 @@ void test_c5_budget_shortens_only_early_batches_and_prioritizes_a_due_heartbeat(
   TEST_ASSERT_TRUE(budget.reserve_step(24000U, 0U, 950U, false));
   TEST_ASSERT_TRUE(budget.reserve_step(27850U, 0U, 950U, false));
   TEST_ASSERT_FALSE(budget.reserve_step(28800U, 0U, 950U, false));
+  TEST_ASSERT_EQUAL(1U, budget.delay_ms(28800U));
   TEST_ASSERT_TRUE(budget.reserve_step(28800U, 320000U, 950U, false));
 
   budget.begin(30000U);
