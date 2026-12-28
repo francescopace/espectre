@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 - Audit [C5 STBC signaling](../tools/README.md#c5-stbc-diagnostics) on local V9 captures and inspect supplied association capabilities offline.
 - Compare paired periodic signals across [uncertain animal activity and empty controls](../tools/README.md#animal-activity-control) on the C5.
 - Compare [SOBI and five amplitude projections](../tools/README.md#c5-breathing-modes) offline on equal-duration C5 VHT20 and HT40 recordings.
+- Replay two candidate breathing rates on [Native waveforms](../tools/README.md#two-frequency-replay-on-native-display-waveforms) or [raw C5 subcarriers](../tools/README.md#two-frequency-replay-on-raw-c5-subcarriers). Compare independent and shared tracking across projections.
 - Verify the [C5 profile dataset](../tools/README.md#c5-profile-release-verification) and preview an append-only Hugging Face release before publishing reviewed session pairs.
 - Published the [C5, C6, and S3 presence dataset](https://huggingface.co/datasets/espectre-dev/presence) as GPLv3 Parquet files on Hugging Face. The [replay tools](../tools/README.md#frozen-c5-replay) download verified recordings on demand and reuse cached files.
 - Native ESP32-C5 now uses one [B/BOTH detector with Clocked](ALGORITHMS.md#experimental-stationary-presence) and a matching [Python replay](../tools/README.md#clocked-c5-replay). It reuses packet admission, amplitudes, and motion decisions. Detection can start in an occupied room and runs with the monitor closed.

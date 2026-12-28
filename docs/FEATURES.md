@@ -1121,6 +1121,23 @@ Across 41 complete five-second windows under simultaneous load, the 20,999 timed
 
 All runtime calls stayed below 8 ms and all active cycles stayed below 10 ms in these windows. The peaks during setup reached 10.166 ms and 25.655 ms before the simultaneous measurement interval. Runtime occupied 22.15% of elapsed time. Direct delivered 345 waveform samples in the timed windows. Ten messages repeated one 8 cycles/min candidate for about five seconds across a window boundary. This is the lower edge of the search band. With no independent reference and so little rate coverage, the trial verifies live publication but leaves accuracy and sustained rate reporting untested.
 
+#### Shared frequency memory on C5
+
+**Decision.** Select shared tracking for firmware evaluation on C5 HT20 and VHT20. The [raw C5 replay](../tools/README.md#two-frequency-replay-on-raw-c5-subcarriers) uses three projections of gain-normalized amplitude shares. The two outer bands and the adaptive contrast can expose different periodic components of the same channel. Start with a pair confirmed independently on a projection. During a handoff, search within 1.5 cycles/min of each stored rate, fit both sinusoids on the contributing waveforms, and check each component's unique power over 60 seconds and both 30-second halves. Reacquisition expires after 15 seconds. The projections are correlated. Without a fresh pair the original primary estimate can still appear.
+
+**Evaluation.** This deterministic comparison used the [pinned presence recordings](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201). No fitting or random split was used. Count five seconds per output in the presumed two-occupant intervals of sessions 06 and 09 (through 17,730.853 and 17,061.874313 seconds respectively). The 34,695 s denominator includes startup, movement, and gaps in availability within the scored blocks. Require a minute of presence and quiet High Accuracy history. Break a run at a missing update, a block boundary, or a change above 1.5 cycles/min in either sorted frequency.
+
+| Initial Python comparison | Paired seconds | Seconds in runs of at least 60 s | Longest run (s) |
+| --- | ---: | ---: | ---: |
+| Independent confirmation | 5,860 | 4,550 | 715 |
+| Pool from the first observation | 6,115 | 4,870 | 720 |
+| Share after confirmation, same projection per update | 6,560 | 4,910 | 715 |
+| Share after confirmation, separate projections allowed | 6,820 | 5,290 | 1,005 |
+
+The last policy gained 320 s on HT20 and 640 s on VHT20 across non-simultaneous blocks. It recovered 965 s and suppressed one discontinuous five-second update. The median run stayed at 20 s. The weakest block, session 09 block 3, yielded only 55 of 3,580 s. Across ten half-second shifts the paired-time gain ranged from 680 to 960 s. The longest run at the nominal offset joined two stretches across three freshly supported updates.
+
+**Controls.** Sessions 06 and 09 contributed 3,540 s with one presumed occupant, starting at 18,270.853 and 20,421.874313 seconds respectively. Sessions 01–05 contributed 5,720 s labeled empty. The shared policy yielded zero pairs across all ten alignments, including the open-gate control. Pooling from the start produced a five-second pair in session 09 at offset eight. Additional empty HT20 controls from the pinned motion dataset (C5 files 0006 and 0007) also yielded zero pairs. The separate LLTF and HT40 trials retained occasional pairs at shifted offsets in uncertain single-occupant intervals. Occupancy timing is approximate, particularly in session 09. No independent respiratory reference or device cost measurement is available for this experiment.
+
 #### C5 LLTF precision and channel width
 
 **Decision.** Keep 8-bit LLTF and VHT20 as the respective baselines. The extra LLTF precision did little for primary periodicity on identical packets. HT40 produced more rate estimates in the observed intervals, but the apparent presence advantage after tuning amounted to three five-second decisions. Neither comparison establishes a general improvement in sensitivity. Keep these alternatives in the [offline replay](../tools/README.md#c5-precision-and-bandwidth-replay).

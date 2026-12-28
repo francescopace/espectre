@@ -321,6 +321,26 @@ python tools/replay_lightweight_candidates.py \
 
 `fit_lightweight_detector.py --apply` and ML export change production. Run the real-data, long-recording, packet-rate, and C++/Python parity gates first.
 
+### Two-frequency replay on Native display waveforms
+
+Run `.venv/bin/python -m tools.analyze_breathing_tracks "$SESSION_DIR" --output "$SESSION_DIR/tracks.csv" --all-offsets` on a private directory of paired `*-rx.jsonl` and `*-tx.jsonl` Direct logs. Use a new output file. Each event needs `event`, host time in Unix seconds (`unix`), and the [Direct payload](../docs/API.md) in `data`. Both logs must include motion. The receiver must also include presence with a 2 Hz `wave_filtered` stream. Keep each profile in a separate pair of files.
+
+The [offline tracker](analyze_breathing_tracks.py) fits two frequencies over the last 60 seconds and checks each one's contribution in both 30-second halves. Movement or missing motion history suppresses the pair. Each track needs four consecutive observations and can reacquire a peak for up to 15 seconds. Only current observations count. The pair needs three consecutive joint updates. No earlier interval is filled retroactively.
+
+Compare `instant`, `per_track`, and `confirmed` on the same five-second decisions. Use `quiet` to count usable windows. With `--all-offsets`, analyze each `offset_samples` separately. Offset zero starts at the first full window. Compare against occupancy notes using `time_utc`. Two peaks cannot establish the number of people or identify them.
+
+### Two-frequency replay on raw C5 subcarriers
+
+Run `.venv/bin/python -m tools.analyze_raw_breathing --session 6 --output "$OUT/session-06.csv"` with a new file in an existing private directory. Use `--dataset-dir` for a local copy of the pinned presence dataset. Sessions 01–09 use the C5 Clocked replay with High Accuracy motion. Sessions 10–13 use the experimental profile replay without a motion veto. Keep the two HT40 views separate because they reuse the same packets. Each block restarts the trackers. Match `end_s` to the session clock and use occupancy annotations only for scoring.
+
+The [raw replay](analyze_raw_breathing.py) compares the original Clocked pair (`clocked_pair`, where available) with the 30/60-second tracker on a reconstructed single waveform (`selected`) and on simultaneous projections. Use `shared_pair` for the proposed C5 HT20 and VHT20 policy. Each five-second tracking decision needs a minute of presence and valid, quiet motion history where available. Use `--open-gate` to ignore presence for a negative control. The lower, upper, and noise-weighted adaptive projections form the compact set. The expanded set adds three quarter-band contrasts and three cosine projections. The selected waveform never adds a vote.
+
+Use `compact_votes` or `votes` to require support for both frequencies within 1.5 cycles per minute of the same candidate. Incompatible ties give no pair. Rate columns can contain a single vote. Filter them by the chosen vote count before scoring. The alternative `strict_start` requires three votes to start and accepts two for up to 15 seconds if both frequencies stay close to the last three-vote pair. Every accepted update needs current observations. Compare time with a pair per block, including periods with one occupant and an empty room. Projections of the same packet are correlated.
+
+Compare `compact_votes > 0` (three independent trackers), `pooled_pair` (one tracker from the first observation), `shared_same_view` (share only after confirmation and keep both peaks on one projection per update), and `shared_pair` (allow different projections for the two peaks). The shared variants start from a confirmed compact pair. They check current peaks near the two stored rates, refit both frequencies on each contributing waveform, and require unique power over the full minute and both halves. A gap can preserve the search for 15 seconds. Only a fresh pair produces `shared_low_cpm` and `shared_high_cpm`. A veto, missing observations on all three projections, or a conflict resets the search.
+
+Use `--offset-samples 0` through `9` in separate runs to check sensitivity to the five-second update grid. Each offset shifts the waveform endpoint by half a second per sample and uses the last completed presence and motion decisions. A partial final update is omitted. Keep offsets separate when counting durations. See the [C5 shared tracking results](../docs/FEATURES.md#shared-frequency-memory-on-c5) for the controls and continuity metrics.
+
 ### C5 LLTF precision trial
 
 Use two ESP32-C5 boards on one 20 MHz channel. The remote board keeps Native and sends direct Wi-Fi Raw frames to the USB board at 100 packets/s. It measures the returning ACKs at 8 bits. The [USB receiver](c5_lltf/firmware/main/receiver.cpp) requests the legacy training field of those HT20 (2.4 GHz) or VHT20 (5 GHz) frames with `acquire_csi_force_lltf`. It alternates 12-bit and 8-bit capture on the same board. [ESP-IDF documents this selection](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c5/api-guides/wifi-driver/wifi-vendor-features.html). Verify the received format and cadence separately on each band before relying on overnight data.
