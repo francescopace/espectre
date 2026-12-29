@@ -14791,6 +14791,22 @@ describe('USB firmware installer', () => {
         assert.equal(calls.filter(action => action === 'provision').length, 1);
     });
 
+    for (const firmware of ['ESPectre Native', 'ESPectre ESPHome']) {
+        it(`allows two minutes for a Wi-Fi network change on ${firmware}`, async () => {
+            const { runtime, flash, $, board, connect } = installer();
+            board.info.firmware = firmware;
+            board.state = ImprovSerialCurrentState.PROVISIONED;
+            await connect();
+            await runtime.flashConfigureWifi(true);
+            $('.js-flash-wifi-ssid').value = crypto.randomUUID();
+            let timeoutMs;
+            flash.improv.provision = async (_ssid, _password, timeout) => { timeoutMs = timeout; };
+            await runtime.flashProvision({ preventDefault() {} });
+            assert.equal(timeoutMs, 120_000);
+            assert.equal(flash.state, 'complete');
+        });
+    }
+
     it('returns to review after a failed Wi-Fi attempt without retaining a password', async () => {
         const { runtime, flash, $, document, events, connect } = installer();
         await connect();

@@ -17,6 +17,7 @@ namespace {
 
 struct NvsMockState {
   esp_err_t open_result{ESP_OK};
+  bool fail_next_open{false};
   std::map<std::string, std::string> strings;
   std::map<std::string, uint8_t> u8_values;
   std::map<std::string, uint16_t> u16_values;
@@ -31,6 +32,8 @@ extern "C" {
 void nvs_mock_reset(void) { g_nvs_mock = {}; }
 
 void nvs_mock_set_open_result(esp_err_t result) { g_nvs_mock.open_result = result; }
+
+void nvs_mock_fail_next_open(void) { g_nvs_mock.fail_next_open = true; }
 
 void nvs_mock_put_str(const char *key, const char *value) {
   if (key != nullptr && value != nullptr) {
@@ -55,6 +58,10 @@ esp_err_t nvs_open(const char *name, nvs_open_mode_t open_mode, nvs_handle_t *ou
   (void) open_mode;
   if (out_handle == nullptr) {
     return ESP_ERR_INVALID_ARG;
+  }
+  if (g_nvs_mock.fail_next_open) {
+    g_nvs_mock.fail_next_open = false;
+    return ESP_FAIL;
   }
   if (g_nvs_mock.open_result != ESP_OK) {
     return g_nvs_mock.open_result;

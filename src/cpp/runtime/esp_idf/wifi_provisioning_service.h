@@ -39,7 +39,8 @@ struct WifiProvisioningDefaults {
   WifiBandPolicy band_policy{WifiBandPolicy::BAND_2G};
   /**
    * Time allowed for a staged candidate to associate and obtain an address,
-   * and again for the rollback that follows a failure.
+   * and again to reconnect to a previous network after a failure. With no
+   * previous SSID, rollback ends as soon as the driver clears the settings.
    */
   uint32_t candidate_timeout_ms{30000U};
 };
@@ -54,7 +55,7 @@ enum class WifiProvisioningApplyState : uint8_t {
   ROLLING_BACK,
   /** The candidate connected and was saved. */
   APPLIED,
-  /** The candidate failed and the last-known-good settings are back. */
+  /** Previous settings were restored, or the driver cleared the failed first setup. */
   ROLLED_BACK,
   /** Rollback failed or timed out; reprovision over Improv Serial. */
   RECOVERY_REQUIRED,
@@ -91,15 +92,22 @@ class WifiProvisioningService {
    * Bracket every live station reconfiguration.
    *
    * `prepare_callback` runs before the station is reconfigured, for example to
-   * quiesce sensing, and `resume_callback` runs after the station reconnects
-   * or the reconfiguration fails.
+   * quiesce sensing. Candidate verification and rollback share one pause.
+   * When the driver starts restoring a previous network, `resume_callback`
+   * waits for reconnection, even if the change reaches `RECOVERY_REQUIRED`
+   * first. With no previous network, the pause ends when rollback finishes
+   * or fails.
    */
   void set_reconfigure_callbacks(ChangeCallback prepare_callback,
                                  ChangeCallback resume_callback);
   /** Bracket every access point scan, like set_reconfigure_callbacks(). */
   void set_scan_callbacks(ChangeCallback prepare_callback,
                           ChangeCallback resume_callback);
-  /** Called when a staged change ends as `APPLIED` or `ROLLED_BACK`. */
+  /**
+   * Called when a staged change ends as `APPLIED` or `ROLLED_BACK`.
+   * After a failed first setup, `ROLLED_BACK` leaves `config().ssid` empty
+   * and the station has no network connection.
+   */
   void set_apply_completed_callback(ChangeCallback callback);
   /**
    * Load the saved configuration, or adopt `defaults` when nothing is saved.
@@ -173,8 +181,9 @@ class WifiProvisioningService {
  private:
   bool apply_config_live_(const StoredWifiConfig &config, std::string *message);
   bool begin_candidate_apply_(StoredWifiConfig candidate, std::string *message);
-  void handle_connected_();
+  bool handle_connected_();
   void begin_rollback_(const char *reason);
+  void finish_rollback_();
   void set_apply_state_(WifiProvisioningApplyState state, const char *message);
   void resume_reconfigure_();
   void refresh_cached_strings_();

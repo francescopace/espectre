@@ -956,6 +956,7 @@ def test_improv_provision_usb_reenumeration_timeout(monkeypatch, chip, frontend,
 
 
 @pytest.mark.parametrize("timeout, uart_at, usb_at, selected, elapsed", [
+    (None, 0.0, None, "uart", 10.0),
     (10.0, 0.0, None, "uart", 5.0),
     (0.25, 0.0, None, "uart", 0.125),
     (60.0, 0.0, None, "uart", 10.0),
@@ -987,12 +988,14 @@ def test_improv_reserves_time_for_uart_without_abandoning_usb_discovery(
     provision.return_value = SimpleNamespace(endpoint=None)
     monkeypatch.setattr(device_control, "ImprovSerialClient", client)
 
-    assert app.main([
-        "provision", "--frontend", "esphome", "--chip", "s3", "--ssid", "lab", "--timeout", str(timeout),
-    ]) == 0
+    args = ["provision", "--frontend", "esphome", "--chip", "s3", "--ssid", "lab"]
+    if timeout is not None:
+        args.extend(["--timeout", str(timeout)])
+    assert app.main(args) == 0
     assert client.call_args.args[0] == selected
     assert clock[0] == pytest.approx(elapsed)
-    assert provision.call_args.kwargs["timeout"] == pytest.approx(timeout - elapsed)
+    budget = 120.0 if timeout is None else timeout
+    assert provision.call_args.kwargs["timeout"] == pytest.approx(budget - elapsed)
 
 
 @pytest.mark.parametrize("timeout", ["nan", "inf", "-inf", "0", "-1"])

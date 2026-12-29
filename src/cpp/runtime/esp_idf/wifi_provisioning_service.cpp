@@ -245,11 +245,13 @@ esp_err_t WifiProvisioningService::setup_station(const WifiProvisioningDefaults 
   wifi_config.band_policy = wifi_config_.band_policy;
   auto on_connected = [this, connected_cb]() {
     const bool transaction_pending = this->apply_pending();
-    this->handle_connected_();
+    const bool accepted = this->handle_connected_();
     if (connected_cb) {
       connected_cb();
     }
-    this->resume_reconfigure_();
+    if (accepted) {
+      this->resume_reconfigure_();
+    }
     if (!transaction_pending) {
       this->notify_changed_();
     }
@@ -470,7 +472,8 @@ bool WifiProvisioningService::apply_config_live_(const StoredWifiConfig &config,
     }
   }
   const esp_err_t err = wifi_manager_->update_station_config(wifi_config);
-  if (err != ESP_OK) {
+  // A rejected candidate goes straight into rollback under the same pause.
+  if (err != ESP_OK && apply_state_ != WifiProvisioningApplyState::VERIFYING) {
     resume_reconfigure_();
   }
   notify_changed_();
@@ -524,19 +527,21 @@ bool WifiProvisioningService::begin_serial_provisioning(const std::string &ssid,
   return begin_candidate_apply_(std::move(candidate), message);
 }
 
-void WifiProvisioningService::handle_connected_() {
-  if (candidate_apply_pending_) {
-    return;
+bool WifiProvisioningService::handle_connected_() {
+  // An IP queued before the driver switched networks belongs to the old settings.
+  if (candidate_apply_pending_ ||
+      (reconfigure_active_ && wifi_manager_->station_update_result() != ESP_OK)) {
+    return false;
   }
   if (apply_state_ == WifiProvisioningApplyState::VERIFYING) {
     if (!candidate_config_.bssid.empty()) {
       const DirectWifiSnapshot wifi = read_direct_wifi_snapshot();
-      if (!wifi.connected || wifi.bssid != candidate_config_.bssid) return;
+      if (!wifi.connected || wifi.bssid != candidate_config_.bssid) return false;
     }
     const esp_err_t save_err = save_stored_wifi_config(candidate_config_);
     if (save_err != ESP_OK) {
       begin_rollback_(esp_err_to_name(save_err));
-      return;
+      return false;
     }
     const esp_err_t clear_err = clear_pending_wifi_config();
     if (clear_err != ESP_OK) {
@@ -545,7 +550,7 @@ void WifiProvisioningService::handle_connected_() {
       refresh_cached_strings_();
       set_apply_state_(WifiProvisioningApplyState::RECOVERY_REQUIRED,
                        "Wi-Fi candidate was saved, but the pending journal could not be cleared");
-      return;
+      return true;
     }
     wifi_config_ = candidate_config_;
     refresh_cached_strings_();
@@ -554,17 +559,11 @@ void WifiProvisioningService::handle_connected_() {
     if (apply_completed_callback_) {
       apply_completed_callback_();
     }
-    return;
+  } else if (apply_state_ == WifiProvisioningApplyState::ROLLING_BACK) {
+    if (last_good_config_.ssid.empty()) return false;
+    finish_rollback_();
   }
-  if (apply_state_ == WifiProvisioningApplyState::ROLLING_BACK) {
-    wifi_config_ = last_good_config_;
-    refresh_cached_strings_();
-    set_apply_state_(WifiProvisioningApplyState::ROLLED_BACK,
-                     "Wi-Fi candidate failed; last-known-good configuration restored");
-    if (apply_completed_callback_) {
-      apply_completed_callback_();
-    }
-  }
+  return true;
 }
 
 void WifiProvisioningService::loop() {
@@ -575,21 +574,31 @@ void WifiProvisioningService::loop() {
     candidate_apply_pending_ = false;
     apply_started_ms_ = monotonic_now_ms();
     std::string apply_error;
-    if (!apply_config_live_(candidate_config_, &apply_error)) {
-      begin_rollback_(apply_error.c_str());
-    }
-    return;
-  }
-  const uint32_t elapsed_ms = monotonic_now_ms() - apply_started_ms_;
-  if (elapsed_ms < defaults_.candidate_timeout_ms) {
-    return;
-  }
-
-  if (apply_state_ == WifiProvisioningApplyState::VERIFYING) {
+    if (apply_config_live_(candidate_config_, &apply_error)) return;
+    begin_rollback_(apply_error.c_str());
+  } else if (apply_state_ == WifiProvisioningApplyState::VERIFYING) {
+    if (monotonic_now_ms() - apply_started_ms_ < defaults_.candidate_timeout_ms) return;
     begin_rollback_("candidate association or address acquisition timed out");
-    return;
   }
 
+  if (apply_state_ != WifiProvisioningApplyState::ROLLING_BACK) return;
+  if (last_good_config_.ssid.empty()) {
+    // No GOT_IP can complete first-time rollback. Wait only for the driver
+    // to clear the failed settings, so an immediate retry can use the radio.
+    const auto result = wifi_manager_->station_update_result();
+    if (result) {
+      if (*result == ESP_OK) {
+        finish_rollback_();
+        resume_reconfigure_();
+      } else {
+        set_apply_state_(WifiProvisioningApplyState::RECOVERY_REQUIRED,
+                         "Failed to clear the station settings after Wi-Fi setup failed");
+      }
+      return;
+    }
+  }
+
+  if (monotonic_now_ms() - apply_started_ms_ < defaults_.candidate_timeout_ms) return;
   set_apply_state_(WifiProvisioningApplyState::RECOVERY_REQUIRED,
                    "last-known-good Wi-Fi rollback timed out; use Improv Serial recovery");
 }
@@ -615,10 +624,23 @@ void WifiProvisioningService::begin_rollback_(const char *reason) {
   }
 }
 
+void WifiProvisioningService::finish_rollback_() {
+  wifi_config_ = last_good_config_;
+  refresh_cached_strings_();
+  set_apply_state_(WifiProvisioningApplyState::ROLLED_BACK,
+                   "Wi-Fi candidate failed; last-known-good configuration restored");
+  if (apply_completed_callback_) {
+    apply_completed_callback_();
+  }
+}
+
 void WifiProvisioningService::set_apply_state_(WifiProvisioningApplyState state, const char *message) {
   apply_state_ = state;
   apply_message_ = message != nullptr ? message : "";
   notify_changed_();
+  if (state == WifiProvisioningApplyState::RECOVERY_REQUIRED && last_good_config_.ssid.empty()) {
+    resume_reconfigure_();
+  }
 }
 
 bool WifiProvisioningService::apply_pending() const {

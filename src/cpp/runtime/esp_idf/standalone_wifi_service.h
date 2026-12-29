@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -147,6 +148,16 @@ class StandaloneWifiService {
    */
   esp_err_t update_station_config(const StandaloneWifiConfig &config);
   /**
+   * Driver result of the last accepted station update, including deferred work.
+   * Empty before the first update or while the driver is still switching settings.
+   * A successful reconnect clears a transient connect error for applied settings.
+   * Success does not imply association or address acquisition.
+   */
+  std::optional<esp_err_t> station_update_result() const {
+    if (station_reconfigure_pending_ || deferred_station_update_) return std::nullopt;
+    return station_update_result_;
+  }
+  /**
    * Defer a station reconfigure or scan while this returns false.
    *
    * The native frontend returns false while a traffic stop, or the CSI disable
@@ -237,6 +248,8 @@ class StandaloneWifiService {
   bool deferred_station_update_{false};
   bool deferred_station_connection_was_active_{false};
   bool deferred_scan_{false};
+  bool station_update_connect_failed_{false};
+  std::optional<esp_err_t> station_update_result_;
   std::function<bool()> radio_work_ready_callback_{};
   uint64_t deferred_connect_fallback_deadline_us_{0U};
   uint64_t reconnect_deadline_us_{0U};

@@ -30,7 +30,8 @@
     const FLASH_CATALOG_TIMEOUT_MS = 10000;
     const FLASH_SERIAL_SETTLE_MS = 250;
     const FLASH_SERIAL_REOPEN_DELAY_MS = 500;
-    const FLASH_PROVISION_TIMEOUT_MS = 45000;
+    // ESPHome can take 90 seconds to switch networks. Allow time for the USB reply.
+    const FLASH_PROVISION_TIMEOUT_MS = 120000;
     const FLASH_CONSOLE_LIMIT = 512 * 1024;
     const FLASH_PARTITION_TABLE_LENGTH = 0xC00;
     const FLASH_APP_DESCRIPTOR_LENGTH = 0x100;

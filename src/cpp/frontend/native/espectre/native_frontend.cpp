@@ -77,11 +77,12 @@ void NativeFrontend::set_device_config_change_callback(DeviceConfigChangeCallbac
 size_t NativeFrontend::direct_client_count() const { return direct_frontend_->client_count(); }
 
 void NativeFrontend::prepare_for_wifi_reconfigure() {
+  // A new operation can start before loop() consumes the previous resume.
+  wifi_reconfigure_resume_pending_ = false;
   if (wifi_reconfigure_quiesced_) {
     return;
   }
   wifi_reconfigure_quiesced_ = true;
-  wifi_reconfigure_resume_pending_ = false;
   if (ota_frontend_quiesced_) {
     wifi_reconfigure_sensing_requested_ = ota_services_were_armed_;
     return;
@@ -130,11 +131,15 @@ void NativeFrontend::loop() {
   runtime_.loop();
   if (wifi_reconfigure_resume_pending_) {
     wifi_reconfigure_resume_pending_ = false;
-    wifi_reconfigure_quiesced_ = false;
-    if (wifi_reconfigure_sensing_requested_ && !ota_frontend_quiesced_ && direct_frontend_->wifi_configured()) {
-      runtime_.set_services_armed(true);
+    // A failed first setup can finish with no network. Keep sensing paused
+    // and remember the user's request until a later attempt succeeds.
+    if (direct_frontend_->wifi_configured()) {
+      wifi_reconfigure_quiesced_ = false;
+      if (wifi_reconfigure_sensing_requested_ && !ota_frontend_quiesced_) {
+        runtime_.set_services_armed(true);
+      }
+      wifi_reconfigure_sensing_requested_ = false;
     }
-    wifi_reconfigure_sensing_requested_ = false;
   }
   drain_pending_runtime_events_();
   mqtt_frontend_->loop();
