@@ -76,7 +76,7 @@ Mutations return a result object:
 
 - `device_id`: stable identity, 16 lowercase hexadecimal characters.
 - `label`: the name set by the user; may be empty. `name` is the label, or a generated name when the label is empty.
-- `csi_profile`: the capture profile in use (`lltf20`, `ht20`, or `vht20`), when known. Read-only.
+- `csi_profile`: the capture profile in use (`lltf20`, `ht20`, `vht20`, or [experimental `ht40`](CSI.md#experimental-ht40)), when known. Read-only.
 
 ### `capabilities`
 
@@ -90,7 +90,7 @@ Mutations return a result object:
 | `events` | array of strings | Event names published by this frontend |
 | `features.wifi_band` | boolean, optional | Supports `set_wifi_band`. Check the advertised operation before sending a request. |
 | `features.band_rollback`, `features.band_rollback_seconds` | boolean, integer, optional | Local recovery and its association timeout in seconds. Native on ESP32-C5 reports `true` and `60`. Absence gives no rollback guarantee. |
-| `features.csi` | boolean | Whether `GET /csi` is available |
+| `features.csi` | boolean | Whether `GET /csi` is available. |
 | `features.traffic_generator_target_mac` | boolean, optional | Whether `update_sensing` accepts a raw destination MAC; absent means unsupported |
 | `features.csi_sample_spacing` | boolean, optional | Whether `update_sensing` accepts `csi_sample_spacing`; absent means unsupported |
 | `limits.motion_hits` | object, optional | `{min, max}`, the inclusive range that `update_sensing` accepts for both `motion_on_hits` and `motion_off_hits`. Use the advertised limits regardless of firmware version. If the device accepts both fields but omits the limits, use `1` through `20` |
@@ -449,21 +449,21 @@ The session ID is constant. `stream_sequence` starts at 1 and counts all offers,
 
 `record_len = header_len + csi_len_bytes`. Bits 0–3 of the common flags mark an invalid first word, valid Wi-Fi RX time, valid RX-start time, and a fresh record, respectively. `device_ticks_us` is a monotonic device clock. The optional 32-bit Wi-Fi RX clock wraps. RSSI and noise floor use signed dBm, with `-128` indicating an unavailable noise floor.
 
-For production capture, PHY codes `1`, `2`, and `3` mean legacy, HT, and VHT. LTF codes `1`, `2`, and `3` mean LLTF, HT-LTF, and VHT-LTF. Width `1` means 20 MHz. Read the PHY and the measured training field separately. Zero means unknown for each field.
+For production capture, PHY codes `1`, `2`, and `3` mean legacy, HT, and VHT. LTF codes `1`, `2`, and `3` mean LLTF, HT-LTF, and VHT-LTF. Width `1` means 20 MHz and `2` means 40 MHz. Read the PHY and the measured training field separately. Zero means unknown for each field.
 
-- **V8** has `header_len = 64` and a centered, 64-pair signed 8-bit estimate in Q/I order.
+- **V8** has `header_len = 64` and a centered, 64-pair signed 8-bit estimate in Q/I order. HT40 uses the [adjacent-pair projection](CSI.md#experimental-ht40) of the first estimate and retains width `2`.
 - **V9** has `header_len = 88`. The unmodified driver buffer follows the extension. `num_subcarriers` counts complete pairs per estimate, including DC when present. `csi_len_bytes` includes every estimate and any trailing bytes.
 
 | V9 fields | Interpretation |
 | --- | --- |
 | `band`, `precision`, `packing` | Band `2` or `5` for 2.4 or 5 GHz. Packing `1` uses signed 8-bit components. Packing `2` uses the signed low 12 bits of each little-endian 16-bit word. |
-| `layout` | `1` centered 64 pairs, `2` classic 64, `3` compact 57, `4` compact 53, `5` experimental 26 even tones, `6` HT40 with 117 pairs, or `7` HE20 SU with 245 pairs. Layout 5 uses packing 2. All others use packing 1. |
-| `estimate_count`, `estimate_bytes`, `estimate2_offset` | One or two contiguous estimates starting at byte zero. The second offset equals the first estimate's byte length, or zero when absent. Layouts 4, 5, and 7 allow one estimate only. Layout 5 uses 104 estimate bytes in a 104-, 106-, or 108-byte buffer. Keep any tail separate. |
+| `layout` | `1` centered 64 pairs, `2` classic 64, `3` compact 57, `4` compact 53, `5` experimental 26 even tones, `6` HT40 compact 117, `7` HE20 SU 245, `8` HT40 classic 128 (DC first), `9` HT40 centered 128 (−64 first), or `10` HT40 classic STBC 121. Layout 5 uses packing 2. All others use packing 1. |
+| `estimate_count`, `estimate_bytes`, `estimate2_offset` | One or two contiguous estimates starting at byte zero. The second offset equals the first estimate's byte length, or zero when absent. Layouts 4, 5, 7, and 10 allow one estimate only. Layout 5 uses 104 estimate bytes in a 104-, 106-, or 108-byte buffer. Layout 10 uses 242 estimate bytes in a 244-byte buffer. Keep any tail separate. |
 | `source` | `0` unknown, `1` unicast downlink from the associated AP, `2` direct peer, `3` ACK, or `4` other. This identifies the radio path independently of the packet's IP origin. |
 | `stbc`, `stbc_raw`, `mcs`, `rate` | STBC is `0` unknown, `1` absent, or `2` present. The raw STBC field and MCS use `255` when unavailable. Rate is the driver's raw value. Estimate count alone cannot establish STBC. |
 | `rx_flags`, `sig1`, `sig2`, `rx_estimate_len` | Bits 0–3 indicate available SIG, a valid channel estimate, a checked RX end, and an available classic STBC field. The last three fields preserve driver evidence, zero when unavailable. |
 
-The USB C5 lab uses layout 6 with HT, HT-LTF, and 40 MHz (codes `2/2/2`), and layout 7 with HE SU, HE-LTF, and 20 MHz (codes `4/4/1`). The receiver selects the first complete HE-LTF when STBC is present. Both layouts retain the original driver grid.
+HT40 uses layouts 6, 8, 9, and 10 with HT, HT-LTF, and 40 MHz (codes `2/2/2`). Native preserves up to 512 driver bytes in V9 over HTTP or supported USB. A single 256-byte HT40 estimate and two 128-byte HT20 estimates have the same payload length. Use the layout and width to distinguish them. The USB C5 lab also uses layout 6 for HT40 and layout 7 for HE SU, HE-LTF, and 20 MHz (codes `4/4/1`). The lab receiver selects the first complete HE-LTF when STBC is present.
 
 The production [capture profiles](CSI.md#capture-profiles) use 8-bit CSI. V9 describes the payload supplied by the device. See [private V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) for storage and replay.
 

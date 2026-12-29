@@ -420,6 +420,11 @@ class CsiPipeline {
   std::atomic<raw_csi_packet_callback_t> raw_packet_callback_{nullptr};
   void *raw_packet_context_{nullptr};
   std::array<uint8_t, 6> raw_ap_bssid_{};
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  // Fixed while capture is enabled, independent of raw session changes.
+  std::array<uint8_t, 6> ht40_ap_bssid_{};
+  uint8_t ht40_channel_{0U};
+#endif
   // Notifications are produced while the owning loop evaluates detector state
   // and are consumed after the pending CSI batch has been drained.
   PendingEvent<MotionState, float, float> motion_state_event_;

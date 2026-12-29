@@ -308,7 +308,7 @@ Use the streaming reader in capture order. The example reads a session saved wit
 
 ```python
 from pathlib import Path
-from tools.lib.csi_io import decode_v9, iter_v9_packets, normalize_v9
+from tools.lib.csi_io import decode_v9, iter_v9_packets, normalize_v9, project_v9_ht40_pairs
 
 for path in sorted(Path(".tmp/experiments/receiver").glob("capture-*.parquet")):
     for packet in iter_v9_packets(path):
@@ -316,9 +316,13 @@ for path in sorted(Path(".tmp/experiments/receiver").glob("capture-*.parquet")):
             components = decode_v9(packet, index)
             if packet.v9.layout in (1, 2, 3, 4) and packet.channel_width == "20":
                 centered = normalize_v9(packet, index)
+            elif packet.channel_width == "40":
+                centered = project_v9_ht40_pairs(packet, index)
 ```
 
-`decode_v9` returns signed components in driver order for one zero-based estimate. Experimental 12-bit samples use `int16` and exclude trailing bytes. The 108-byte layout needs independent validation before analysis. `normalize_v9` builds a separate 8-bit, 64-bin view with invalid components masked and no detector fills. The USB lab’s HT40 and HE20 SU records use raw-only layouts 6 and 7. Use `decode_v9` for these estimates and keep their frequency grids separate. The original bytes remain in `packet.raw_payload`.
+`decode_v9` returns signed components in driver order for one zero-based estimate. Experimental 12-bit samples use `int16` and exclude trailing bytes. The 108-byte layout needs independent validation before analysis. `normalize_v9` builds a separate 8-bit, 64-bin view of a 20 MHz estimate with invalid components masked and no detector fills.
+
+For HT40, `project_v9_ht40_pairs` averages adjacent I/Q pairs on each side of the center. Estimate zero reproduces the Native V8 grid. Keep the 40 MHz label when comparing with HT20. HE20 SU (layout 7) retains its own grid. The original bytes remain in `packet.raw_payload`, including alignment padding.
 
 To save packets from your own receiver, use `with V9ParquetWriter(path) as writer:` from `tools.lib.csi_io` and call `writer.write(packet)` for each V9 packet. The writer creates a new file and flushes bounded batches.
 

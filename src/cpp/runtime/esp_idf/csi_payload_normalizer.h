@@ -21,6 +21,7 @@ enum class NormalizedCSIPayloadTag : uint8_t {
   HT57_TO_64,
   DOUBLE_HT57_TO_64,
   LLTF53_TO_64,
+  HT40_PAIRS,
 };
 
 struct NormalizedCSIPayload {

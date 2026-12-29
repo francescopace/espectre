@@ -195,6 +195,16 @@ bool CsiCaptureService::accept_rx_timestamp_(const wifi_csi_info_t *data) {
 
 void CsiCaptureService::record_format_drop_(CsiFormatReasonCode reason_code) {
   filtered_packets_.fetch_add(1U, std::memory_order_relaxed);
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  // The HT40 configuration also delivers legacy and HT20 callbacks. A
+  // burst of unrelated frames says nothing about the next HT40 estimate.
+  // Malformed HT40 still counts, and the sampler handles real packet gaps.
+  if (capture_profile_ == CsiCaptureProfile::HT40 &&
+      (reason_code == CsiFormatReasonCode::UNSUPPORTED_PHY ||
+       reason_code == CsiFormatReasonCode::UNSUPPORTED_WIDTH)) {
+    return;
+  }
+#endif
   // Quality failures may belong to unrelated background traffic. Only format
   // failures participate in the existing format-change reset heuristic; gaps
   // in the selected valid stream are handled by the temporal sampler.
@@ -237,16 +247,31 @@ void CsiCaptureService::process_packet(wifi_csi_info_t *data) {
       consecutive_format_drops_ >= DETECTOR_RESET_DROP_STREAK ||
       (has_accepted_packet_ && assessment.normalization_tag != last_accepted_normalization_tag_);
   assessment.reset_detector_before_consume = should_reset_detector;
-  consecutive_format_drops_ = 0U;
 
   NormalizedCSIPayload normalized{data->buf, HT20_CSI_LEN, NormalizedCSIPayloadTag::NONE};
-  if (assessment.requires_normalization()) {
+  if (HT40_PAIRS_ENABLED && assessment.normalization_tag == NormalizedCSIPayloadTag::HT40_PAIRS) {
+    // The classifier checked the length. Fold only the first estimate.
+    normalized = {};
+    const size_t estimate_len = assessment.layout_id == CsiLayoutId::HT40_117 ? HT40_COMPACT_CSI_LEN :
+                                assessment.layout_id == CsiLayoutId::HT40_121 ? HT40_CLASSIC_STBC_LEN :
+                                HT40_FULL_CSI_LEN;
+#if CONFIG_IDF_TARGET_ESP32C6
+    constexpr bool verify_full_order = true;
+#else
+    constexpr bool verify_full_order = false;
+#endif
+    if (project_ht40_pairs(data->buf, estimate_len, remap_scratch_.data(), remap_scratch_.size(),
+                           verify_full_order)) {
+      normalized = {remap_scratch_.data(), HT20_CSI_LEN, assessment.normalization_tag};
+    }
+  } else if (assessment.requires_normalization()) {
     normalized = normalize_ht20_csi_payload(data->buf, data->len, remap_scratch_.data(), remap_scratch_.size());
   } else {
     normalized = {data->buf, HT20_CSI_LEN, NormalizedCSIPayloadTag::NONE};
   }
 
-  if (data->first_word_invalid && normalized.valid()) {
+  // On full HT40 the discarded first word contains guards or DC/+1.
+  if (data->first_word_invalid && normalized.valid() && normalized.tag != NormalizedCSIPayloadTag::HT40_PAIRS) {
     // Resolve source ordering before zeroing the invalid pairs. In classic
     // order they map to centered DC/+1, outside the default detector band.
     // Keep them missing in raw output and never mutate the driver buffer.
@@ -265,15 +290,16 @@ void CsiCaptureService::process_packet(wifi_csi_info_t *data) {
   // packet with a fully faded guard-adjacent tone cannot leave one frame
   // unrotated in an otherwise rotated stream.
   if (normalized.valid() && normalized.len == HT20_CSI_LEN) {
-    const bool compact_lltf = normalized.tag == NormalizedCSIPayloadTag::LLTF53_TO_64;
-    if (!compact_lltf && bin_layout_ == Ht20BinLayout::UNKNOWN) {
+    const bool centered = normalized.tag == NormalizedCSIPayloadTag::LLTF53_TO_64 ||
+                          normalized.tag == NormalizedCSIPayloadTag::HT40_PAIRS;
+    if (!centered && bin_layout_ == Ht20BinLayout::UNKNOWN) {
       const Ht20BinLayout detected =
           detect_ht20_bin_layout(normalized.data, normalized.len);
       if (detected != Ht20BinLayout::UNKNOWN) {
         bin_layout_ = detected;
       }
     }
-    if (!compact_lltf && bin_layout_ == Ht20BinLayout::CLASSIC) {
+    if (!centered && bin_layout_ == Ht20BinLayout::CLASSIC) {
       rotate_ht20_classic_to_centered(normalized.data, rotation_scratch_.data());
       normalized.data = rotation_scratch_.data();
       normalized.rotated_to_centered = true;
@@ -316,6 +342,7 @@ void CsiCaptureService::process_packet(wifi_csi_info_t *data) {
     return;
   }
 
+  consecutive_format_drops_ = 0U;
   if (!accept_rx_timestamp_(data)) {
     return;
   }

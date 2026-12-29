@@ -78,6 +78,12 @@ static constexpr uint8_t RAW_CSI_RECORD_VERSION_V9 = 9U;
 /** Default record version. */
 static constexpr uint8_t RAW_CSI_RECORD_VERSION = RAW_CSI_RECORD_VERSION_V8;
 
+/** V9 HT40 layout IDs. Layout 7 is reserved for HE20 SU. */
+static constexpr uint8_t RAW_CSI_LAYOUT_HT40_COMPACT = 6U;       // -58 through +58
+static constexpr uint8_t RAW_CSI_LAYOUT_HT40_CLASSIC = 8U;       // 128, DC first
+static constexpr uint8_t RAW_CSI_LAYOUT_HT40_CENTERED = 9U;      // 128, -64 first
+static constexpr uint8_t RAW_CSI_LAYOUT_HT40_CLASSIC_STBC = 10U; // 121 plus two padding bytes
+
 /**
  * Little-endian, 64-byte header of one raw CSI record, followed by
  * `csi_len_bytes` of interleaved I/Q payload.
@@ -139,7 +145,8 @@ struct RawCsiMetadataV9 {
   uint8_t precision;
   /** 1 for signed bytes, 2 for signed low 12 bits of little-endian 16-bit words. */
   uint8_t packing;
-  /** 1 centered 64, 2 classic 64, 3 compact 57, 4 compact 53, or 5 even 26. */
+  /** 1 centered 64, 2 classic 64, 3 compact 57, 4 compact 53, 5 even 26,
+   * 7 HE20 SU, or HT40 with layout 6, 8, 9, or 10. */
   uint8_t layout;
   /** Number of consecutive estimates, 1 or 2. */
   uint8_t estimate_count;

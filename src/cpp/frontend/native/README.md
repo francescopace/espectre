@@ -26,6 +26,19 @@ On ESP32-C3, ESP32-C5, ESP32-C6, and ESP32-S3, the defaults enable `ESPECTRE_EMU
 
 Per-chip settings live in `app/sdkconfig.defaults.<idf_target>`, which the CLI loads after the shared defaults. CPU frequency is explicit for every supported chip: 240 MHz on ESP32, ESP32-S2, ESP32-S3, and ESP32-C5, and 160 MHz on ESP32-C3 and ESP32-C6. Add future chip-specific overrides to these files.
 
+### Experimental HT40 sensing
+
+Select [HT40 sensing](../../../../docs/CSI.md#experimental-ht40) in the Native build configuration. Both options default to off. On ESP32-C5, you can enable either band or both.
+
+| Band | Build setting | Targets | Hardware testing |
+|---|---|---|---|
+| 2.4 GHz | `CONFIG_ESPECTRE_HT40_PAIRS_2G=y` | ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6 | Pending on all targets |
+| 5 GHz | `CONFIG_ESPECTRE_HT40_PAIRS_5G=y` | Targets with `SOC_WIFI_SUPPORT_5G`, currently ESP32-C5 | [C5 sensing trial](../../../../docs/FEATURES.md#c5-lltf-precision-and-channel-width) |
+
+Use an access point that negotiates HT40 on the selected band. Select **External** and send [unicast marker traffic](../../../../docs/CSI.md#external-sources) through the access point to the receiver at 100 packets/s. Check for `device.csi_profile=ht40`, a sustained `csi_accepted_pps` near the target, and `sensing.ready=true`. A 20 MHz peer sender cannot drive this profile.
+
+Use [`collect --record-version 9`](../../../../docs/CLI.md#collect) over HTTP or supported USB to save the original HT40 driver bytes. V8 remains the default and streams the averaged grid. Both versions report 40 MHz for HT40. Wi-Fi Raw still selects LLTF with the default capture policy.
+
 ### Binary CSI over USB
 
 Use the board’s native USB Serial/JTAG connector for CSI. In menuconfig, enable the USB Serial/JTAG driver, select UART as the primary console and no secondary console, then enable `CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG`. The UART remains available for logs and provisioning. Standard builds leave USB CSI disabled.

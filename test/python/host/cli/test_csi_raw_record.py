@@ -54,6 +54,7 @@ from tools.lib.csi_io import (
     load_parquet_as_packets,
     load_parquet_packet_view,
     normalize_stored_csi_bin_layout,
+    project_ht40_pairs,
 )
 
 from device_utils import (
@@ -72,6 +73,37 @@ def _layout_rows(null_bins, num_rows=3):
         rows[:, bin_index * 2] = 0
         rows[:, bin_index * 2 + 1] = 0
     return rows
+
+
+def test_ht40_pair_projection_matches_compact_classic_and_padded_stbc():
+    tones = np.r_[-58:-1, 2:59]
+    compact = np.zeros((1, 117, 2), dtype=np.int8)
+    compact[0, 58 + tones] = np.column_stack((tones, -2 * tones))
+    expected = project_ht40_pairs(compact.reshape(1, -1), layout="compact")
+    for n, layout in ((128, "classic"), (121, "classic_stbc")):
+        raw = np.full((1, n + n % 2, 2), 99, dtype=np.int8)
+        raw[:, :n] = 0
+        raw[0, tones % n] = compact[0, 58 + tones]
+        raw[0, :2] = 85  # DC, CSD, or an invalid first word.
+        original = raw.copy()
+        np.testing.assert_array_equal(project_ht40_pairs(raw.reshape(1, -1), layout=layout), expected)
+        np.testing.assert_array_equal(raw, original)
+        if n == 128:
+            both = np.concatenate((raw, np.roll(raw, 64, axis=1)))
+            np.testing.assert_array_equal(
+                project_ht40_pairs(both.reshape(2, -1), layout="full"), np.repeat(expected, 2, axis=0)
+            )
+    assert list(expected[0, 8:10]) == [-57, 113]
+    assert list(expected[0, 120:122]) == [57, -113]
+
+
+def test_ht40_projection_rejects_ambiguous_or_malformed_estimates():
+    with pytest.raises(ValueError, match="Ambiguous"):
+        project_ht40_pairs(np.zeros((1, 256), dtype=np.int8), layout="full")
+    with pytest.raises(ValueError, match="center"):
+        project_ht40_pairs(np.ones((1, 234), dtype=np.int8), layout="compact")
+    with pytest.raises(ValueError, match="size"):
+        project_ht40_pairs(np.zeros((1, 256), dtype=np.int8), layout="compact")
 
 
 def test_stored_classic_layout_is_rotated_to_centered():
@@ -275,7 +307,7 @@ def test_parse_packet_accepts_v8_transport_neutral_counters_byte_for_byte():
 
 
 def _v9_record(payload, *, layout=4, count=1, seq=1, flags=10, channel=6, phy=None, ltf=None, width=1, **changes):
-    pairs = {1: 64, 2: 64, 3: 57, 4: 53, 5: 26, 6: 117, 7: 245}[layout]
+    pairs = {1: 64, 2: 64, 3: 57, 4: 53, 5: 26, 6: 117, 7: 245, 8: 128, 9: 128, 10: 121}[layout]
     packed = layout == 5
     size = pairs * (4 if packed else 2)
     lltf = layout in (4, 5)
@@ -326,12 +358,19 @@ def test_v9_normalization_selects_an_estimate_without_losing_driver_bytes(layout
     (6, 1, 2, 2, 2, 117, ("ht", "ht-ltf", "40")),
     (6, 2, 2, 2, 2, 117, ("ht", "ht-ltf", "40")),
     (7, 1, 4, 4, 1, 245, ("he-su", "he-ltf", "20")),
+    (8, 1, 2, 2, 2, 128, ("ht", "ht-ltf", "40")),
+    (8, 2, 2, 2, 2, 128, ("ht", "ht-ltf", "40")),
+    (9, 1, 2, 2, 2, 128, ("ht", "ht-ltf", "40")),
+    (9, 2, 2, 2, 2, 128, ("ht", "ht-ltf", "40")),
+    (10, 1, 2, 2, 2, 121, ("ht", "ht-ltf", "40")),
 ])
 def test_v9_ht40_and_he20_keep_full_estimates_outside_detector_grid(
     tmp_path, layout, count, phy, ltf, width, pairs, expected,
 ):
     size = 2 * pairs
     raw = bytes(i % 256 for i in range(size * count))
+    if layout == 10:
+        raw += b"\x91\x82"
     record = _v9_record(
         raw, layout=layout, count=count, phy=phy, ltf=ltf, width=width, channel=40, band=5, source=1,
     )
@@ -358,6 +397,57 @@ def test_v9_ht40_and_he20_keep_full_estimates_outside_detector_grid(
         with pytest.raises(ValueError):
             csi_io.normalize_v9(stored, index)
     assert stored.raw_record == record
+
+
+@pytest.mark.parametrize("layout", [6, 8, 9, 10])
+def test_v9_ht40_explicit_projection_uses_declared_order_and_selected_estimate(layout):
+    tones = np.r_[-58:-1, 2:59]
+    n = {6: 117, 8: 128, 9: 128, 10: 121}[layout]
+    count = 1 if layout == 10 else 2
+    data = np.zeros((count, n, 2), dtype=np.int8)
+    indices = (tones + {6: 58, 9: 64}.get(layout, 0)) % n
+    data[0, indices] = np.column_stack((tones, -2 * tones))
+    if count == 2:
+        data[1] = -data[0]
+    payload = data.tobytes() + (b"\x91\x82" if layout == 10 else b"")
+    record = _v9_record(payload, layout=layout, count=count, width=2, source=1, flags=10 if layout == 6 else 11)
+    packet, _ = csi_io.parse_csi_record(record)
+    for i in range(count):
+        np.testing.assert_array_equal(csi_io.decode_v9(packet, i), data[i].ravel())
+        grid = csi_io.project_v9_ht40_pairs(packet, i).reshape(64, 2)
+        assert grid.dtype == np.int8
+        assert not grid[[0, 1, 2, 3, 32, 61, 62, 63]].any()
+        expected = np.array([[-57, 113], [-3, 5], [3, -5], [57, -113]])
+        np.testing.assert_array_equal(grid[[4, 31, 33, 60]], expected * (-1 if i else 1))
+    with pytest.raises(ValueError, match="estimate"):
+        csi_io.project_v9_ht40_pairs(packet, count)
+    assert packet.raw_record == record
+
+
+def test_v9_ht40_projection_rejects_ht20_and_bad_first_word_only_on_first_compact_estimate():
+    narrow, _ = csi_io.parse_csi_record(_v9_record(bytes(256), layout=1, count=2))
+    with pytest.raises(ValueError, match="HT40"):
+        csi_io.project_v9_ht40_pairs(narrow)
+    packet, _ = csi_io.parse_csi_record(_v9_record(bytes(468), layout=6, count=2, width=2, flags=11))
+    with pytest.raises(ValueError, match="first word"):
+        csi_io.project_v9_ht40_pairs(packet)
+    assert csi_io.project_v9_ht40_pairs(packet, 1).tobytes() == bytes(128)
+
+
+@pytest.mark.parametrize("layout,size,changes", [
+    (1, 256, {"count": 2}),  # Two HT20 estimates cannot be tagged as HT40.
+    (8, 256, {"width": 1}),
+    (8, 256, {"phy": 3}),
+    (9, 256, {"ltf": 1}),
+    (9, 512, {"count": 2, "estimate2_offset": 234}),
+    (9, 514, {"count": 2}),
+    (10, 242, {}),
+    (10, 244, {"estimate_bytes": 244}),
+    (10, 486, {"count": 2}),
+])
+def test_v9_rejects_inconsistent_ht40_metadata(layout, size, changes):
+    record = _v9_record(bytes(size), layout=layout, **{"width": 2, **changes})
+    assert csi_io.parse_csi_record(record) == (None, 0)
 
 
 @pytest.mark.parametrize("layout,phy,ltf,width,count", [
@@ -421,7 +511,12 @@ def test_v9_rejects_inconsistent_driver_metadata(invalid):
 
 
 @pytest.mark.parametrize("usb", [False, True])
-def test_v9_direct_negotiation_frame_version_and_parquet_round_trip(tmp_path, usb):
+@pytest.mark.parametrize("record", [
+    _v9_record(bytes(range(104)) + b"\0\0", layout=5, seq=4),
+    _v9_record(bytes(range(256)) + bytes(reversed(range(256))), layout=9, count=2, width=2, seq=4),
+    _v9_record(bytes(range(244)), layout=10, width=2, seq=4),
+], ids=["lltf12", "ht40_full_double", "ht40_padded"])
+def test_v9_direct_negotiation_frame_version_and_parquet_round_trip(tmp_path, usb, record):
     session = bytes(range(16))
     control = Mock()
     control.request.side_effect = [
@@ -446,7 +541,6 @@ def test_v9_direct_negotiation_frame_version_and_parquet_round_trip(tmp_path, us
         receiver._usb_input = Mock(path="test")
         receiver._ensure_raw_reader = Mock()
     path = tmp_path / "capture.parquet"
-    record = _v9_record(bytes(range(104)) + b"\0\0", layout=5, seq=4)
     frame = RAW_CSI_HTTP_FRAME_STRUCT.pack(
         RAW_CSI_RESPONSE_MAGIC, 1, 9, 60, session, 4, len(record), 0, 1, 3, 7,
     ) + record
@@ -514,6 +608,10 @@ def test_v9_parquet_preserves_mixed_lengths_and_both_estimates(tmp_path):
         _v9_record(bytes(range(106)), layout=4),
         _v9_record(bytes(range(106)), layout=5),
         _v9_record(bytes(104), layout=5),
+        _v9_record(bytes(range(234)), layout=6, width=2),
+        _v9_record(bytes(range(256)), layout=8, width=2),
+        _v9_record(bytes(range(256)) * 2, layout=9, width=2, count=2),
+        _v9_record(bytes(range(244)), layout=10, width=2),
     ]
     with csi_io.V9ParquetWriter(path, batch_size=3) as writer:
         for i, record in enumerate(records):
@@ -523,7 +621,7 @@ def test_v9_parquet_preserves_mixed_lengths_and_both_estimates(tmp_path):
     writer.close()
     packets = list(csi_io.iter_v9_packets(path))
     assert [packet.raw_record for packet in packets] == records
-    assert [packet.timestamp for packet in packets] == [0, 1, 2, 3]
+    assert [packet.timestamp for packet in packets] == list(range(len(records)))
     assert csi_io.decode_v9(packets[0], 1).tobytes() == bytes(range(114, 228))
     with pytest.raises(FileExistsError):
         csi_io.V9ParquetWriter(path)
@@ -4754,6 +4852,18 @@ def test_parse_packet_rejects_multi_record_datagram():
     datagram = build_packet(seq_num=1) + build_packet(seq_num=2)
 
     assert receiver._parse_packet(datagram) is None
+
+
+def test_v8_ht40_projected_grid_keeps_physical_width_outside_ht20_dataset(tmp_path, monkeypatch):
+    monkeypatch.setattr(dataset_metadata, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(dataset_metadata, "DATASET_INFO_FILE", tmp_path / "dataset_info.json")
+    grid = _layout_rows(HT20_CENTERED_ONLY_NULL_BINS, num_rows=1)[0]
+    packet, _ = csi_io.parse_csi_record(build_packet(payload=grid, channel_width=2))
+    path = CSICollector(label="motion", bind_host="127.0.0.1").save_sample([packet])
+    assert not load_parquet_packet_view(path)
+    stored, = load_parquet_packet_view(path, keep_all_phy=True)
+    assert stored["channel_width"] == "40"
+    np.testing.assert_array_equal(stored["csi_data"], grid)
 
 
 def test_save_sample_keeps_existing_schema_and_adds_optional_metadata(tmp_path, monkeypatch):

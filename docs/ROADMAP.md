@@ -24,7 +24,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [ ] Profile and split [spatial preparation on the C5](FEATURES.md#clocked-occupancy-comparison) into smaller steps. Run High Accuracy and shared two-frequency tracking at 100 packets/s on HT20 and VHT20 under sustained Direct and MQTT traffic. Verify CPU load, RAM headroom, and scan completion. Check that runtime stays below 8 ms and the full active cycle below 10 ms. Measure preemption, publication jitter, and missed bins.
 - [ ] Validate B/BOTH with Clocked on independent C5 links with motion enabled, including [HT20 Balance](FEATURES.md#ht20-balance-on-c5). Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
-- [ ] Implement and validate [HT40 capture](#r1--csi-capture-options) on C5 (2.4 and 5 GHz) and C6 (2.4 GHz). Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.
+- [ ] Validate [experimental HT40 sensing](#r1--csi-capture-options) at 2.4 GHz on all six Native targets and at 5 GHz on C5. Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.
 - [ ] Compare [12-bit and 8-bit LLTF sensitivity on C5](#r1--csi-capture-options). Record whether the gain in stationary presence detection justifies switching to 12 bits.
 - [ ] Validate space-time block coding (STBC) detection on C5 and C6 with a known STBC transmission. Record whether combining the two estimates reduces missed presence enough to justify adoption.
 - [ ] Validate the scale-invariant detector on paired, same-session recordings across representative hardware, packet rates, and environments. The detector must meet the limits for both false and missed presence.
@@ -214,13 +214,14 @@ Verify the received CSI format and measure processing, memory, and transport cos
 
 **Completed v3.3.0 capture trials**
 
-- [x] **HT40 at 5 GHz on C5.** [Compare VHT20, HT40, and both HT40 half-bands](FEATURES.md#c5-lltf-precision-and-channel-width). Keep VHT20 as the baseline pending independent validation.
+- [x] **HT40 at 5 GHz on C5.** [Compare VHT20, HT40, and both HT40 half-bands](FEATURES.md#c5-lltf-precision-and-channel-width). Test [adjacent averaging in Native](CSI.md#experimental-ht40) and keep VHT20 as the baseline pending independent validation.
 - [x] **LLTF on C5.** [Compare 8-bit and 12-bit precision at 5 GHz](FEATURES.md#c5-lltf-precision-and-channel-width) and verify the [capture format on both bands](../tools/README.md#c5-lltf-precision-trial).
 - [x] **STBC on C5.** [Check per-packet signaling](FEATURES.md#stbc-on-c5-access-point-downlinks) on access point downlinks at 2.4 and 5 GHz.
 
 **Remaining v3.3.0 capture trials**
 
-- [ ] **HT40 at 2.4 GHz on C5 and C6.** Compare with HT20 on each chip, including on weak links.
+- [ ] **HT40 at 2.4 GHz.** Verify the [driver layouts](CSI.md#experimental-ht40) on ESP32, S2, S3, C3, C5, and C6. Compare motion sensitivity and false alarms with HT20 on each chip, including on weak links. Check presence and breathing on C5.
+- [ ] **HT40 raw collection.** Validate [V9](API.md#csi-record-layout) over HTTP and supported USB on hardware. Check both estimates, compare the offline projection with V8, and measure queue drops and free heap on both bands.
 - [ ] **12-bit LLTF on C5.** Test controlled small movements and 2.4 GHz sensitivity, and validate [entry confirmation](FEATURES.md#lltf-entry-and-outside-activity-on-c5) on independent visits and outside passages.
 - [ ] **STBC on C5 and C6.** Validate per-packet signaling against a known STBC transmission before testing whether combining two estimates reduces missed presence.
 

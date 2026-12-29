@@ -260,6 +260,45 @@ target_compile_definitions(espectre_runtime_dual_band_testlib
         CONFIG_SOC_WIFI_SUPPORT_5G=1
 )
 
+# Keep the target RX metadata and HT40 policy consistent across runtime,
+# Wi-Fi mock, and test code. ESP32 represents the classic RX layout.
+function(add_ht40_runtime_testlib variant)
+    set(target "espectre_runtime_${variant}_ht40_testlib")
+    add_library(${target} STATIC
+        $<TARGET_PROPERTY:espectre_runtime_testlib,SOURCES>
+        "${ESPECTRE_TEST_ROOT}/mocks/esp_idf/esp_wifi_mock.cpp"
+    )
+    target_link_libraries(${target} PUBLIC
+        espectre_core_testlib improv_wifi_testlib OpenSSL::Crypto
+    )
+    target_compile_definitions(${target} PUBLIC
+        $<TARGET_PROPERTY:espectre_runtime_testlib,COMPILE_DEFINITIONS>
+        CONFIG_ESPECTRE_HT40_PAIRS_2G=1 ${ARGN}
+    )
+endfunction()
+
+add_ht40_runtime_testlib(c5
+    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1
+    CONFIG_SOC_WIFI_HE_SUPPORT=1 CONFIG_SOC_WIFI_SUPPORT_5G=1
+    CONFIG_ESPECTRE_HT40_PAIRS_5G=1
+)
+add_ht40_runtime_testlib(c6
+    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C6=1
+    CONFIG_SOC_WIFI_HE_SUPPORT=1
+)
+add_ht40_runtime_testlib(esp32 CONFIG_IDF_TARGET_ESP32=1)
+
+add_library(espectre_direct_ht40_testlib STATIC
+    $<TARGET_PROPERTY:espectre_direct_service_testlib,SOURCES>
+)
+target_compile_definitions(espectre_direct_ht40_testlib
+    PRIVATE ESPECTRE_TEST_REAL_MUTEX
+    PUBLIC CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG=1
+)
+target_link_libraries(espectre_direct_ht40_testlib
+    PUBLIC espectre_runtime_c6_ht40_testlib espectre_test_mocks
+)
+
 add_library(espectre_arduino_adapter_testlib STATIC
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/espectre_sensor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/support/frontend_runtime_shim.cpp"

@@ -29,8 +29,23 @@ namespace {
 
 constexpr uint16_t EXPECTED_PROTOCOL_2G =
     WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G
+constexpr wifi_bandwidth_t EXPECTED_WIDTH_2G = WIFI_BW_HT40;
+#else
+constexpr wifi_bandwidth_t EXPECTED_WIDTH_2G = WIFI_BW_HT20;
+#endif
+constexpr wifi_bandwidth_t OTHER_WIDTH_2G =
+    EXPECTED_WIDTH_2G == WIFI_BW_HT20 ? WIFI_BW_HT40 : WIFI_BW_HT20;
+#if CONFIG_SOC_WIFI_SUPPORT_5G && CONFIG_ESPECTRE_HT40_PAIRS_5G
+constexpr uint16_t EXPECTED_PROTOCOL_5G = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N;
+constexpr wifi_bandwidth_t EXPECTED_WIDTH_5G = WIFI_BW_HT40;
+#else
 constexpr uint16_t EXPECTED_PROTOCOL_5G =
     WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC;
+constexpr wifi_bandwidth_t EXPECTED_WIDTH_5G = WIFI_BW_HT20;
+#endif
+constexpr wifi_bandwidth_t OTHER_WIDTH_5G =
+    EXPECTED_WIDTH_5G == WIFI_BW_HT20 ? WIFI_BW_HT40 : WIFI_BW_HT20;
 
 }  // namespace
 
@@ -208,8 +223,8 @@ void test_late_registration_renegotiates_only_missing_station_capabilities(void)
   driver.band_mode = WIFI_BAND_MODE_AUTO;
   driver.protocols.ghz_2g = EXPECTED_PROTOCOL_2G;
   driver.protocols.ghz_5g = EXPECTED_PROTOCOL_5G;
-  driver.bandwidths.ghz_2g = WIFI_BW_HT20;
-  driver.bandwidths.ghz_5g = WIFI_BW_HT20;
+  driver.bandwidths.ghz_2g = EXPECTED_WIDTH_2G;
+  driver.bandwidths.ghz_5g = EXPECTED_WIDTH_5G;
   g_esp_netif_mock.ip_addr = 0x0101A8C0U;
   WiFiLifecycleManager manager;
   for (int attempt = 0; attempt < 2; ++attempt) {
@@ -229,8 +244,8 @@ void test_failed_late_disconnect_does_not_consume_vht_renegotiation(void) {
   driver.band_mode = WIFI_BAND_MODE_AUTO;
   driver.protocols.ghz_2g = EXPECTED_PROTOCOL_2G;
   driver.protocols.ghz_5g = EXPECTED_PROTOCOL_5G;
-  driver.bandwidths.ghz_2g = WIFI_BW_HT20;
-  driver.bandwidths.ghz_5g = WIFI_BW_HT20;
+  driver.bandwidths.ghz_2g = EXPECTED_WIDTH_2G;
+  driver.bandwidths.ghz_5g = EXPECTED_WIDTH_5G;
   driver.disconnect_result_count = 1;
   driver.disconnect_results[0] = ESP_FAIL;
   g_esp_netif_mock.ip_addr = 0x0101A8C0U;
@@ -286,10 +301,10 @@ void test_standalone_vht_mu_policy_respects_band_selection(void) {
 // The single-band esp_wifi_set_protocol and esp_wifi_set_bandwidth return
 // ESP_ERR_NOT_SUPPORTED while the radio may use either band, so the policy must
 // go through the per-band APIs and pin both bands in one call.
-void test_dual_band_policy_pins_ht20_on_both_bands(void) {
+void test_dual_band_policy_pins_bandwidth_per_band(void) {
   WiFiLifecycleManager manager;
-  g_esp_wifi_mock.bandwidths.ghz_2g = WIFI_BW_HT40;
-  g_esp_wifi_mock.bandwidths.ghz_5g = WIFI_BW_HT40;
+  g_esp_wifi_mock.bandwidths.ghz_2g = OTHER_WIDTH_2G;
+  g_esp_wifi_mock.bandwidths.ghz_5g = OTHER_WIDTH_5G;
 
   TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {},
                                                        WifiBandPolicy::AUTO));
@@ -301,8 +316,8 @@ void test_dual_band_policy_pins_ht20_on_both_bands(void) {
   TEST_ASSERT_EQUAL(EXPECTED_PROTOCOL_2G, g_esp_wifi_mock.last_protocols.ghz_2g);
   TEST_ASSERT_EQUAL(EXPECTED_PROTOCOL_5G, g_esp_wifi_mock.last_protocols.ghz_5g);
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_bandwidths_call_count);
-  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidths.ghz_2g == WIFI_BW_HT20);
-  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidths.ghz_5g == WIFI_BW_HT20);
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidths.ghz_2g == EXPECTED_WIDTH_2G);
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidths.ghz_5g == EXPECTED_WIDTH_5G);
 }
 
 // Both bands are opened explicitly rather than left to the SDK default, so the
@@ -354,8 +369,8 @@ void test_dual_band_policy_reports_band_mode_failure(void) {
   WiFiLifecycleManager manager;
   g_esp_wifi_mock.band_mode = WIFI_BAND_MODE_2G_ONLY;
   g_esp_wifi_mock.set_band_mode_result = ESP_FAIL;
-  g_esp_wifi_mock.bandwidths.ghz_2g = WIFI_BW_HT40;
-  g_esp_wifi_mock.bandwidths.ghz_5g = WIFI_BW_HT40;
+  g_esp_wifi_mock.bandwidths.ghz_2g = OTHER_WIDTH_2G;
+  g_esp_wifi_mock.bandwidths.ghz_5g = OTHER_WIDTH_5G;
 
   TEST_ASSERT_EQUAL(ESP_FAIL, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {},
                                                          WifiBandPolicy::AUTO));
@@ -367,8 +382,8 @@ void test_dual_band_policy_skips_matching_radio_settings(void) {
   WiFiLifecycleManager manager;
   g_esp_wifi_mock.protocols.ghz_2g = EXPECTED_PROTOCOL_2G;
   g_esp_wifi_mock.protocols.ghz_5g = EXPECTED_PROTOCOL_5G;
-  g_esp_wifi_mock.bandwidths.ghz_2g = WIFI_BW_HT20;
-  g_esp_wifi_mock.bandwidths.ghz_5g = WIFI_BW_HT20;
+  g_esp_wifi_mock.bandwidths.ghz_2g = EXPECTED_WIDTH_2G;
+  g_esp_wifi_mock.bandwidths.ghz_5g = EXPECTED_WIDTH_5G;
 
   TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {},
                                                        WifiBandPolicy::AUTO));
@@ -379,13 +394,13 @@ void test_dual_band_policy_skips_matching_radio_settings(void) {
 }
 
 // A 5 GHz-only protocol mismatch still has to be corrected: 11ax can replace
-// the VHT20 training field the detectors read.
+// the training field the detectors read.
 void test_dual_band_policy_repins_when_only_the_5ghz_band_drifts(void) {
   WiFiLifecycleManager manager;
   g_esp_wifi_mock.protocols.ghz_2g = EXPECTED_PROTOCOL_2G;
   g_esp_wifi_mock.protocols.ghz_5g = EXPECTED_PROTOCOL_5G | WIFI_PROTOCOL_11AX;
-  g_esp_wifi_mock.bandwidths.ghz_2g = WIFI_BW_HT20;
-  g_esp_wifi_mock.bandwidths.ghz_5g = WIFI_BW_HT20;
+  g_esp_wifi_mock.bandwidths.ghz_2g = EXPECTED_WIDTH_2G;
+  g_esp_wifi_mock.bandwidths.ghz_5g = EXPECTED_WIDTH_5G;
 
   TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {},
                                                        WifiBandPolicy::AUTO));
@@ -405,10 +420,10 @@ void test_dual_band_policy_reports_protocol_failure(void) {
   TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_bandwidths_call_count);
 }
 
-void test_dual_band_policy_defaults_to_2g_ht20(void) {
+void test_dual_band_policy_defaults_to_configured_2g_bandwidth(void) {
   WiFiLifecycleManager manager;
   g_esp_wifi_mock.band_mode = WIFI_BAND_MODE_AUTO;
-  g_esp_wifi_mock.bandwidth = WIFI_BW_HT40;
+  g_esp_wifi_mock.bandwidth = OTHER_WIDTH_2G;
 
   TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {}));
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
@@ -419,13 +434,13 @@ void test_dual_band_policy_defaults_to_2g_ht20(void) {
   TEST_ASSERT_EQUAL(EXPECTED_PROTOCOL_2G, g_esp_wifi_mock.last_protocol_bitmap);
   TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_protocols_call_count);
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_bandwidth_call_count);
-  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidth == WIFI_BW_HT20);
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidth == EXPECTED_WIDTH_2G);
 }
 
-void test_dual_band_policy_honors_explicit_5g_ht20(void) {
+void test_dual_band_policy_honors_explicit_5g_bandwidth(void) {
   WiFiLifecycleManager manager;
   g_esp_wifi_mock.band_mode = WIFI_BAND_MODE_2G_ONLY;
-  g_esp_wifi_mock.bandwidth = WIFI_BW_HT40;
+  g_esp_wifi_mock.bandwidth = OTHER_WIDTH_5G;
 
   TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {},
                                                        WifiBandPolicy::BAND_5G));
@@ -437,7 +452,7 @@ void test_dual_band_policy_honors_explicit_5g_ht20(void) {
   TEST_ASSERT_EQUAL(EXPECTED_PROTOCOL_5G, g_esp_wifi_mock.last_protocol_bitmap);
   TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_protocols_call_count);
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_bandwidth_call_count);
-  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidth == WIFI_BW_HT20);
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.last_bandwidth == EXPECTED_WIDTH_5G);
 }
 
 void test_dual_band_channel_lock_accepts_both_bands(void) {
@@ -768,7 +783,7 @@ int process(void) {
   RUN_TEST(test_failed_late_disconnect_does_not_consume_vht_renegotiation);
   RUN_TEST(test_vht_mu_policy_skips_a_2g_connection);
   RUN_TEST(test_standalone_vht_mu_policy_respects_band_selection);
-  RUN_TEST(test_dual_band_policy_pins_ht20_on_both_bands);
+  RUN_TEST(test_dual_band_policy_pins_bandwidth_per_band);
   RUN_TEST(test_dual_band_policy_opens_both_bands);
   RUN_TEST(test_dual_band_policy_opens_the_bands_before_pinning_protocols);
   RUN_TEST(test_dual_band_policy_skips_a_band_mode_already_open);
@@ -776,8 +791,8 @@ int process(void) {
   RUN_TEST(test_dual_band_policy_skips_matching_radio_settings);
   RUN_TEST(test_dual_band_policy_repins_when_only_the_5ghz_band_drifts);
   RUN_TEST(test_dual_band_policy_reports_protocol_failure);
-  RUN_TEST(test_dual_band_policy_defaults_to_2g_ht20);
-  RUN_TEST(test_dual_band_policy_honors_explicit_5g_ht20);
+  RUN_TEST(test_dual_band_policy_defaults_to_configured_2g_bandwidth);
+  RUN_TEST(test_dual_band_policy_honors_explicit_5g_bandwidth);
   RUN_TEST(test_dual_band_channel_lock_accepts_both_bands);
   RUN_TEST(test_band_selection_restarts_station_and_confirms_policy_only_after_ip);
   RUN_TEST(test_band_timeout_restores_auto_only_once_even_when_the_network_stays_down);

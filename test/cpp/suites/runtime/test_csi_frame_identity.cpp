@@ -12,10 +12,23 @@
 #include <utility>
 #include <vector>
 
+#include "csi_format_classifier.h"
 #include "csi_frame_identity.h"
+#include "csi_platform_config.h"
 #include "null_data_frame.h"
 #include "raw_csi_metadata.h"
 #include "lwip/inet.h"
+
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+#include "core/high_accuracy_detector.h"
+#include "csi_capture_service.h"
+#include "csi_traffic_fakes.h"
+#include "esp_event.h"
+#include "esp_idf_runtime.h"
+#include "esp_timer.h"
+#include "nvs.h"
+#include "wifi_lifecycle.h"
+#endif
 
 using namespace espectre;
 
@@ -198,6 +211,394 @@ CsiFrameFilterConfig filter(TrafficGeneratorMode mode) {
 
 void setUp(void) {}
 void tearDown(void) {}
+
+namespace {
+
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+constexpr uint16_t kHt40FrameLen = HT40_COMPACT_CSI_LEN;
+constexpr size_t kFirstToneOffset = 2U;  // -57 in the centered compact estimate.
+#else
+constexpr uint16_t kHt40FrameLen = 256U;
+constexpr size_t kFirstToneOffset = 2U * (128U - 57U);  // -57 in classic order.
+#endif
+
+void set_ht40_frame(wifi_csi_info_t &info, int8_t *payload, uint8_t channel) {
+  info.buf = payload;
+  info.len = kHt40FrameLen;
+  auto &rx = info.rx_ctrl;
+  rx.channel = channel;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  rx.cur_bb_format = RX_BB_FORMAT_HT;
+  rx.he_siga1 = 0x07006485U;
+  rx.rx_channel_estimate_info_vld = 1U;
+#else
+  rx.sig_mode = 1U;
+  rx.cwb = 1U;
+  rx.secondary_channel = WIFI_SECOND_CHAN_ABOVE;
+#endif
+}
+
+}  // namespace
+
+void test_ht40_requires_opt_in_and_matching_rx_metadata(void) {
+  TEST_ASSERT_EQUAL(HT40_PAIRS_2G_ENABLED ? CsiCaptureProfile::HT40 : CsiCaptureProfile::HT20,
+                    select_csi_capture_profile(6));
+  TEST_ASSERT_EQUAL(CsiCaptureProfile::LLTF20, select_csi_capture_profile(6, true));
+  TEST_ASSERT_EQUAL(CsiCaptureProfile::LLTF20, select_csi_capture_profile(6, false, CsiCapturePolicy::LLTF));
+#if CONFIG_IDF_TARGET_ESP32C5
+  TEST_ASSERT_EQUAL(HT40_PAIRS_5G_ENABLED ? CsiCaptureProfile::HT40 : CsiCaptureProfile::VHT20,
+                    select_csi_capture_profile(64));
+  TEST_ASSERT_EQUAL(CsiCaptureProfile::LLTF20, select_csi_capture_profile(64, true));
+  TEST_ASSERT_EQUAL(CsiCaptureProfile::LLTF20, select_csi_capture_profile(64, false, CsiCapturePolicy::LLTF));
+#endif
+  int8_t payload[512]{};
+  payload[kFirstToneOffset] = 16;
+  wifi_csi_info_t info{};
+  set_ht40_frame(info, payload, 6U);
+  const auto assess = [&]() { return assess_ht20_sensing_format(&info, CsiCaptureProfile::HT40); };
+  TEST_ASSERT_EQUAL(HT40_PAIRS_2G_ENABLED, assess().is_sensing_accepted());
+#if CONFIG_IDF_TARGET_ESP32C5
+  info.rx_ctrl.channel = 64U;
+  TEST_ASSERT_EQUAL(HT40_PAIRS_5G_ENABLED, assess().is_sensing_accepted());
+#endif
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  auto &rx = info.rx_ctrl;
+  rx.channel = HT40_PAIRS_5G_ENABLED ? 64U : 6U;
+  TEST_ASSERT_TRUE(csi_capture_profile_supported(CsiCaptureProfile::HT40));
+  const auto hw = build_csi_config(CsiCaptureProfile::HT40);
+  TEST_ASSERT_FALSE(hw.dump_ack_en);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  TEST_ASSERT_TRUE(hw.acquire_csi_ht40);
+#if CONFIG_IDF_TARGET_ESP32C5
+  TEST_ASSERT_EQUAL(!HT40_PAIRS_5G_ENABLED, csi_capture_profile_supported(CsiCaptureProfile::VHT20));
+  TEST_ASSERT_FALSE(hw.acquire_csi_vht);
+#else
+  TEST_ASSERT_FALSE(hw.acquire_csi_ht20 || hw.acquire_csi_legacy);
+#endif
+  TEST_ASSERT_FALSE(build_csi_config(CsiCaptureProfile::HT20).acquire_csi_ht40);
+  TEST_ASSERT_FALSE(build_csi_config(CsiCaptureProfile::LLTF20).acquire_csi_ht40);
+#else
+  TEST_ASSERT_TRUE(hw.htltf_en && !hw.lltf_en && !hw.stbc_htltf2_en);
+#endif
+  const auto result = assess();
+  TEST_ASSERT_TRUE(result.is_sensing_accepted());
+  TEST_ASSERT_EQUAL(CsiFormatId::HT40, result.format_id);
+  TEST_ASSERT_EQUAL(NormalizedCSIPayloadTag::HT40_PAIRS, result.normalization_tag);
+  TEST_ASSERT_EQUAL(HT20_CSI_LEN, result.normalized_len);
+  info.len = HT20_CSI_LEN_SHORT_DOUBLE;
+  TEST_ASSERT_EQUAL(CsiFormatReasonCode::UNKNOWN_LAYOUT, assess().reason_code);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  TEST_ASSERT_EQUAL(CsiLayoutId::HT40_117, result.layout_id);
+  info.len = 2U * kHt40FrameLen;
+  TEST_ASSERT_TRUE(assess().is_sensing_accepted());
+  info.len = kHt40FrameLen;
+  info.first_word_invalid = true;
+  TEST_ASSERT_EQUAL(CsiFormatReasonCode::INVALID_FIRST_WORD, assess().reason_code);
+  info.first_word_invalid = false;
+#if CONFIG_IDF_TARGET_ESP32C6
+  // The same byte count also describes two HT20 estimates.
+  info.len = 256U;
+  payload[kFirstToneOffset] = 0;
+  payload[2U * (64U - 57U)] = 16;
+  payload[2U * (64U + 57U)] = 16;
+  TEST_ASSERT_EQUAL(CsiLayoutId::HT40_128, assess().layout_id);
+#endif
+  rx.he_siga1 &= ~0x80U;
+  TEST_ASSERT_EQUAL(CsiFormatReasonCode::UNSUPPORTED_WIDTH, assess().reason_code);
+  rx.he_siga1 |= 0x80U;
+  rx.cur_bb_format = RX_BB_FORMAT_VHT;
+  TEST_ASSERT_EQUAL(CsiFormatReasonCode::UNSUPPORTED_PHY, assess().reason_code);
+  rx.cur_bb_format = RX_BB_FORMAT_HT;
+#else
+  TEST_ASSERT_EQUAL(CsiLayoutId::HT40_128, result.layout_id);
+  info.len = kHt40FrameLen;
+  info.first_word_invalid = true;
+  TEST_ASSERT_TRUE(assess().is_sensing_accepted());
+  info.first_word_invalid = false;
+  rx.secondary_channel = WIFI_SECOND_CHAN_NONE;
+  TEST_ASSERT_FALSE(assess().is_sensing_accepted());
+  rx.secondary_channel = WIFI_SECOND_CHAN_BELOW;
+  rx.stbc = 1U;
+  info.len = 244U;
+  TEST_ASSERT_EQUAL(CsiLayoutId::HT40_121, assess().layout_id);
+  rx.stbc = 0U;
+  info.len = kHt40FrameLen;
+  rx.cwb = 0U;
+  TEST_ASSERT_EQUAL(CsiFormatReasonCode::UNSUPPORTED_WIDTH, assess().reason_code);
+  rx.cwb = 1U;
+  rx.sig_mode = 0U;
+  TEST_ASSERT_EQUAL(CsiFormatReasonCode::UNSUPPORTED_PHY, assess().reason_code);
+  rx.sig_mode = 1U;
+#endif
+  rx.channel = HT40_PAIRS_5G_ENABLED ? 0U : 64U;
+  TEST_ASSERT_EQUAL(CsiFormatReasonCode::UNSUPPORTED_PHY, assess().reason_code);
+#else
+  TEST_ASSERT_FALSE(csi_capture_profile_supported(CsiCaptureProfile::HT40));
+  TEST_ASSERT_FALSE(assess().is_sensing_accepted());
+#endif
+}
+
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+void test_ht40_history_survives_other_phys_but_resets_after_malformed_estimates(void) {
+  esp_wifi_mock_reset();
+  CsiCaptureService capture;
+  capture.init();
+  std::vector<uint8_t> resets;
+  capture.set_packet_callback([](void *ctx, const wifi_csi_info_t *, const NormalizedCSIPayload &packet) {
+    static_cast<std::vector<uint8_t> *>(ctx)->push_back(packet.reset_detector_before_consume);
+  }, &resets);
+  TEST_ASSERT_EQUAL(ESP_OK, capture.enable(CsiCaptureProfile::HT40));
+
+  int8_t payload[kHt40FrameLen]{};
+  payload[kFirstToneOffset] = 16;
+  wifi_csi_info_t info{};
+  const auto receive = [&](bool ht, bool wide, uint16_t len) {
+    set_ht40_frame(info, payload, HT40_PAIRS_5G_ENABLED ? 64U : 6U);
+    info.rx_ctrl.timestamp += 1000U;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    if (!ht) info.rx_ctrl.cur_bb_format = RX_BB_FORMAT_11G;
+    if (!wide) info.rx_ctrl.he_siga1 &= ~0x80U;
+#else
+    info.rx_ctrl.sig_mode = ht;
+    info.rx_ctrl.cwb = wide;
+#endif
+    info.len = len;
+    capture.process_packet(&info);
+  };
+  const auto ht40 = [&]() { receive(true, true, kHt40FrameLen); };
+  ht40();
+  for (unsigned i = 0; i < 8; ++i) {
+    receive(false, false, LLTF20_CSI_LEN_SHORT);
+    receive(true, false, HT20_CSI_LEN_SHORT);
+  }
+  ht40();
+  TEST_ASSERT_EQUAL(16U, capture.filtered_packets());
+  TEST_ASSERT_EQUAL(2U, resets.size());
+  TEST_ASSERT_FALSE(resets[0]);
+  TEST_ASSERT_FALSE(resets[1]);
+
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  payload[116] = 1;  // Compact HT40 DC must be empty.
+  for (unsigned i = 0; i < 8; ++i) ht40();
+  payload[116] = 0;
+#else
+  for (unsigned i = 0; i < 8; ++i) receive(true, true, kHt40FrameLen - 2U);
+#endif
+  ht40();
+  ht40();
+  TEST_ASSERT_EQUAL(24U, capture.filtered_packets());
+  TEST_ASSERT_EQUAL(4U, resets.size());
+  TEST_ASSERT_TRUE(resets[2]);
+  TEST_ASSERT_FALSE(resets[3]);
+  TEST_ASSERT_EQUAL(ESP_OK, capture.disable());
+}
+
+void check_ht40_pipeline(uint8_t channel) {
+  esp_wifi_mock_reset();
+  esp_timer_mock::reset();
+  HighAccuracyDetector detector;
+  CsiPipeline pipeline;
+  pipeline.init(&detector);
+  auto &ap = g_esp_wifi_mock.current_ap_info;
+  std::memcpy(ap.bssid, kOtherMac, 6U);
+  ap.primary = HT40_PAIRS_5G_ENABLED ? 0U : 64U;
+  g_esp_wifi_mock.negotiated_phymode = WIFI_PHY_MODE_HT40;
+  TEST_ASSERT_EQUAL(ESP_ERR_NOT_SUPPORTED, pipeline.enable({}, CsiCaptureProfile::HT40));
+  ap.primary = channel;
+  g_esp_wifi_mock.negotiated_phymode = WIFI_PHY_MODE_HT20;
+  TEST_ASSERT_EQUAL(ESP_ERR_NOT_SUPPORTED, pipeline.enable({}, CsiCaptureProfile::HT40));
+  g_esp_wifi_mock.negotiated_phymode = WIFI_PHY_MODE_HT40;
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.enable({}, CsiCaptureProfile::HT40));
+
+  auto frame = radio_frame();
+  frame[0] = 0x08U;
+  frame[1] = 0x02U;
+  const auto body = ping_reply(kGateway, 0x1234U);
+  frame.insert(frame.end(), body.begin(), body.end());
+  auto info = radio_info(frame);
+  int8_t payload[RAW_CSI_MAX_PAYLOAD_BYTES]{};
+  payload[kFirstToneOffset] = -128;
+  payload[kFirstToneOffset + 2U] = -127;
+  set_ht40_frame(info, payload, channel);
+  const auto send = [&]() {
+    esp_timer_mock::advance(10000);
+    info.rx_ctrl.timestamp += 10000;
+    ++info.rx_seq;
+    g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
+    pipeline.loop();
+  };
+  send();  // No local identity yet.
+  pipeline.set_traffic_filter(filter(TrafficGeneratorMode::PING));
+  frame[10] ^= 0x02U;
+  send();  // Matching ICMP reply, but from a different AP.
+  frame[10] ^= 0x02U;
+  TEST_ASSERT_EQUAL(2U, pipeline.traffic_rejected_packets_total());
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  payload[116] = 1;
+#else
+  info.len -= 2U;
+#endif
+  send();
+  TEST_ASSERT_EQUAL(1U, pipeline.capture_filtered_packets_total());
+  TEST_ASSERT_EQUAL(0U, pipeline.accepted_packets_total());
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  payload[116] = 0;
+#else
+  info.len = kHt40FrameLen;
+  info.first_word_invalid = true;
+  payload[0] = 99;  // Unusable classic DC and +1 never enter the projected grid.
+  payload[2] = 99;
+#endif
+  unsigned seen = 0U;
+  pipeline.set_packet_interceptor([](void *ctx, const int8_t *grid, size_t len, int8_t, bool, uint32_t, bool) {
+    TEST_ASSERT_EQUAL(HT20_CSI_LEN, len);
+    TEST_ASSERT_EQUAL(-128, grid[8]);
+    ++*static_cast<unsigned *>(ctx);
+    return false;
+  }, &seen);
+  send();
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  info.len = 2U * kHt40FrameLen;
+#else
+  info.len = 244U;
+  info.rx_ctrl.stbc = 1U;
+  info.rx_ctrl.secondary_channel = WIFI_SECOND_CHAN_BELOW;
+  payload[2U * (121U - 57U)] = -128;
+  payload[2U * (121U - 56U)] = -127;
+#endif
+  send();
+  pipeline.flush_pending_candidate();
+  TEST_ASSERT_EQUAL(2U, pipeline.accepted_packets_total());
+  TEST_ASSERT_EQUAL(2U, seen);
+
+  struct RawCapture {
+    std::vector<int8_t> bytes;
+    RawCsiMetadataV9 meta{};
+    unsigned calls{0U};
+  } raw;
+  TEST_ASSERT_TRUE(pipeline.start_raw_capture([](void *ctx, const RawCsiPacketView &packet) {
+    auto &capture = *static_cast<RawCapture *>(ctx);
+    TEST_ASSERT_EQUAL(RawCsiPhyMode::HT, packet.phy_mode);
+    TEST_ASSERT_EQUAL(RawCsiLtfType::HT_LTF, packet.ltf_type);
+    TEST_ASSERT_EQUAL(RawCsiChannelWidth::MHZ_40, packet.channel_width);
+    TEST_ASSERT_EQUAL(HT20_CSI_LEN, packet.csi_len);
+    TEST_ASSERT_EQUAL(-128, packet.csi[8]);
+    TEST_ASSERT_EQUAL(1U, packet.driver_metadata.source);
+    TEST_ASSERT_EQUAL(packet.channel > 14U ? 5U : 2U, packet.driver_metadata.band);
+    capture.bytes.assign(packet.driver_csi, packet.driver_csi + packet.driver_len);
+    capture.meta = packet.driver_metadata;
+    ++capture.calls;
+    return true;
+  }, &raw));
+  frame[10] ^= 0x02U;
+  send();
+  frame[10] ^= 0x02U;
+  TEST_ASSERT_EQUAL(0U, raw.calls);
+  payload[info.len - 1U] = 77;  // Last byte of second estimate or alignment padding.
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  info.rx_ctrl.he_siga1 = 0x17006485U;
+  info.rx_ctrl.he_siga2 = 0x4321U;
+#endif
+  send();
+  TEST_ASSERT_EQUAL(1U, raw.calls);
+  TEST_ASSERT_EQUAL(info.len, raw.bytes.size());
+  TEST_ASSERT_EQUAL(0, std::memcmp(payload, raw.bytes.data(), info.len));
+  TEST_ASSERT_EQUAL(2U, raw.meta.stbc);
+  // Neither duplicate RX timestamps nor raw collection should feed the detector.
+  g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
+  TEST_ASSERT_EQUAL(1U, raw.calls);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  TEST_ASSERT_EQUAL(RAW_CSI_LAYOUT_HT40_COMPACT, raw.meta.layout);
+  TEST_ASSERT_EQUAL(2U, raw.meta.estimate_count);
+  TEST_ASSERT_EQUAL(HT40_COMPACT_CSI_LEN, raw.meta.estimate_bytes);
+  TEST_ASSERT_EQUAL(HT40_COMPACT_CSI_LEN, raw.meta.estimate2_offset);
+  TEST_ASSERT_EQUAL(0x17006485U, raw.meta.sig1);
+  TEST_ASSERT_EQUAL(0x4321U, raw.meta.sig2);
+  TEST_ASSERT_EQUAL(5U, raw.meta.mcs);
+  info.rx_ctrl.he_siga1 = 0x07006485U;
+  send();
+  TEST_ASSERT_EQUAL(0U, raw.meta.stbc);  // Two estimates contradict the SIG.
+  info.len = kHt40FrameLen;
+  send();
+  TEST_ASSERT_EQUAL(1U, raw.meta.stbc);
+  TEST_ASSERT_EQUAL(0U, raw.meta.estimate2_offset);
+  TEST_ASSERT_EQUAL(1U, raw.meta.estimate_count);
+#if CONFIG_IDF_TARGET_ESP32C6
+  std::memset(payload, 0, sizeof(payload));
+  for (size_t i = 2U; i <= 58U; ++i) {
+    payload[2U * i] = 22;
+    payload[2U * (128U - i)] = -128;
+  }
+  info.len = sizeof(payload);
+  info.rx_ctrl.he_siga1 |= 1U << 28U;
+  payload[511] = 99;
+  send();
+  TEST_ASSERT_EQUAL(RAW_CSI_LAYOUT_HT40_CLASSIC, raw.meta.layout);
+  TEST_ASSERT_EQUAL(256U, raw.meta.estimate2_offset);
+  TEST_ASSERT_EQUAL(512U, raw.bytes.size());
+  TEST_ASSERT_EQUAL(99, raw.bytes.back());
+  std::rotate(payload, payload + 128U, payload + 256U);
+  send();
+  TEST_ASSERT_EQUAL(RAW_CSI_LAYOUT_HT40_CENTERED, raw.meta.layout);
+  TEST_ASSERT_EQUAL(0, std::memcmp(payload, raw.bytes.data(), info.len));
+#endif
+#else
+  TEST_ASSERT_EQUAL(RAW_CSI_LAYOUT_HT40_CLASSIC_STBC, raw.meta.layout);
+  TEST_ASSERT_EQUAL(1U, raw.meta.estimate_count);
+  TEST_ASSERT_EQUAL(242U, raw.meta.estimate_bytes);
+  TEST_ASSERT_EQUAL(0U, raw.meta.estimate2_offset);
+  info.rx_ctrl.stbc = 0U;
+  info.len = kHt40FrameLen;
+  send();
+  TEST_ASSERT_EQUAL(RAW_CSI_LAYOUT_HT40_CLASSIC, raw.meta.layout);
+  TEST_ASSERT_EQUAL(1U, raw.meta.stbc);
+  TEST_ASSERT_EQUAL(HT40_FULL_CSI_LEN, raw.meta.estimate_bytes);
+#endif
+  TEST_ASSERT_EQUAL(2U, seen);
+  pipeline.stop_raw_capture();
+  send();
+  pipeline.flush_pending_candidate();
+  TEST_ASSERT_EQUAL(3U, seen);
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.disable());
+}
+
+void test_ht40_pipeline_requires_negotiated_ap_downlink_and_valid_layout(void) {
+  if (HT40_PAIRS_2G_ENABLED) check_ht40_pipeline(6U);
+  if (HT40_PAIRS_5G_ENABLED) check_ht40_pipeline(64U);
+}
+
+#if !CONFIG_SOC_WIFI_SUPPORT_5G
+void test_single_band_ht40_requests_11n_at_40_mhz(void) {
+  esp_event_mock_reset();
+  esp_netif_mock_reset();
+  esp_wifi_mock_reset();
+  WiFiLifecycleManager manager;
+  g_esp_wifi_mock.bandwidth = WIFI_BW_HT20;
+  TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers([](const esp_netif_ip_info_t &) {}, []() {}));
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+  TEST_ASSERT_EQUAL(WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N,
+                    g_esp_wifi_mock.last_protocol_bitmap);
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_bandwidth_call_count);
+  TEST_ASSERT_EQUAL(WIFI_BW_HT40, g_esp_wifi_mock.last_bandwidth);
+  TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_promiscuous_call_count);
+  manager.unregister_handlers();
+}
+#endif
+
+void test_ht40_runtime_advertises_raw_collection_but_requires_association(void) {
+  esp_event_mock_reset();
+  esp_netif_mock_reset();
+  esp_wifi_mock_reset();
+  nvs_mock_reset();
+  espectre::test::FakeCsiTrafficGenerator generator;
+  espectre::test::FakeCsiTrafficIngress ingress;
+  EspIdfRuntime runtime(RuntimeConfig{}, generator, ingress);
+  TEST_ASSERT_TRUE(runtime.setup());
+  TEST_ASSERT_TRUE(runtime.get_capabilities().supports_raw_csi);
+  TEST_ASSERT_FALSE(runtime.start_raw_collection([](void *, const RawCsiPacketView &) { return true; }, nullptr));
+  runtime.shutdown();
+}
+#endif
 
 void test_raw_csi_provenance_requires_local_unicast_and_the_associated_transmitter(void) {
   auto frame = radio_frame();
@@ -856,6 +1257,15 @@ void test_internal_ip_modes_accept_only_the_configured_target(void) {
 int main() {
   using namespace espectre::test;
   begin_suite();
+  RUN_TEST(test_ht40_requires_opt_in_and_matching_rx_metadata);
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  RUN_TEST(test_ht40_history_survives_other_phys_but_resets_after_malformed_estimates);
+  RUN_TEST(test_ht40_pipeline_requires_negotiated_ap_downlink_and_valid_layout);
+#if !CONFIG_SOC_WIFI_SUPPORT_5G
+  RUN_TEST(test_single_band_ht40_requests_11n_at_40_mhz);
+#endif
+  RUN_TEST(test_ht40_runtime_advertises_raw_collection_but_requires_association);
+#endif
   RUN_TEST(test_raw_csi_provenance_requires_local_unicast_and_the_associated_transmitter);
 #if CONFIG_SOC_WIFI_HE_SUPPORT
   RUN_TEST(test_raw_csi_ht_and_vht_require_matching_sig_and_estimate_evidence);

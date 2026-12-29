@@ -49,7 +49,8 @@ enum class RawCsiStopReason : uint8_t {
  * The struct and the bytes addressed by both pointers are valid only for the duration
  * of the capture callback. Copy them before returning if another task needs the
  * sample. The built-in capture pipeline supplies HT20_CSI_LEN bytes (64 complex
- * subcarriers) after LLTF, HT, or VHT normalization. This normalized capture
+ * subcarriers) after LLTF, HT, or VHT normalization, including the HT40
+ * adjacent-pair projection when enabled. This normalized capture
  * bound is independent of RAW_CSI_MAX_PAYLOAD_BYTES, the record-format limit.
  */
 struct RawCsiPacketView {
@@ -75,7 +76,7 @@ struct RawCsiPacketView {
   int8_t noise_floor_dbm{0};
   RawCsiPhyMode phy_mode{RawCsiPhyMode::UNKNOWN};
   RawCsiLtfType ltf_type{RawCsiLtfType::UNKNOWN};
-  /** Always 20 MHz from the built-in pipeline. */
+  /** Received frame width before normalization, including for V8. */
   RawCsiChannelWidth channel_width{RawCsiChannelWidth::UNKNOWN};
   /** Original driver bytes before rotation, padding, masking, or estimate selection. */
   const int8_t *driver_csi{nullptr};

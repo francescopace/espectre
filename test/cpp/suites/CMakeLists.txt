@@ -292,13 +292,15 @@ add_espectre_test(test_wifi_lifecycle_dual_band
     LIBRARIES espectre_runtime_dual_band_testlib
 )
 
-# Exercise the station hook explicitly on hosts without GNU ld --wrap.
-target_sources(test_wifi_lifecycle_dual_band PRIVATE
-    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_station_policy.cpp"
-    "${ESPECTRE_CPP_ROOT}/runtime/runtime_config_utils.cpp"
-    "${ESPECTRE_CPP_ROOT}/runtime/runtime_time.cpp"
-    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/standalone_wifi_service.cpp"
+add_espectre_test(test_wifi_lifecycle_c5_ht40
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_wifi_lifecycle_dual_band.cpp"
+    LIBRARIES espectre_runtime_c5_ht40_testlib
 )
+
+# Call the ESP-IDF connection hook explicitly on hosts without GNU ld --wrap.
+foreach(target IN ITEMS test_wifi_lifecycle_dual_band test_wifi_lifecycle_c5_ht40)
+    target_sources(${target} PRIVATE "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_station_policy.cpp")
+endforeach()
 
 add_espectre_test(test_mdns_discovery_service
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_mdns_discovery_service.cpp"
@@ -308,6 +310,11 @@ add_espectre_test(test_mdns_discovery_service
 add_espectre_test(test_direct_http_service
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_direct_http_service.cpp"
     LIBRARIES espectre_direct_service_testlib
+)
+
+add_espectre_test(test_direct_http_service_ht40
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_direct_http_service.cpp"
+    LIBRARIES espectre_direct_ht40_testlib
 )
 
 add_espectre_test(test_mqtt_transport_esp_idf
@@ -368,6 +375,13 @@ target_sources(test_csi_frame_identity_c5 PRIVATE
 target_compile_definitions(test_csi_frame_identity_c5 PRIVATE
     CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C5=1 CONFIG_SOC_WIFI_HE_SUPPORT=1
 )
+
+foreach(variant IN ITEMS c5 c6 esp32)
+    add_espectre_test(test_csi_frame_identity_${variant}_ht40
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_csi_frame_identity.cpp"
+        LIBRARIES espectre_runtime_${variant}_ht40_testlib
+    )
+endforeach()
 
 add_espectre_test(test_csi_traffic_service
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_csi_traffic_service.cpp"

@@ -473,6 +473,14 @@ void CsiPipeline::capture_packet_callback_(void *context,
     traffic_filter = pipeline->traffic_filter_;
     traffic_filter_configured = pipeline->traffic_filter_configured_;
   }
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  if (pipeline->capture_profile() == CsiCaptureProfile::HT40 &&
+      (!traffic_filter_configured || data->rx_ctrl.channel != pipeline->ht40_channel_ ||
+       raw_csi_source_v9(*data, traffic_filter.local_mac_addr, pipeline->ht40_ap_bssid_.data()) != 1U)) {
+    pipeline->traffic_rejected_packets_total_.fetch_add(1U, std::memory_order_relaxed);
+    return;
+  }
+#endif
   if (traffic_filter_configured) {
     if (!csi_frame_matches_traffic(data, traffic_filter, pipeline->capture_profile(),
                                    static_cast<uint32_t>(esp_timer_get_time()),
@@ -517,19 +525,24 @@ void CsiPipeline::capture_packet_callback_(void *context,
                           : (csi_capture_profile_uses_lltf(profile)
                                  ? RawCsiLtfType::LLTF
                                  : RawCsiLtfType::HT_LTF);
-    packet.channel_width = RawCsiChannelWidth::MHZ_20;
     packet.driver_csi = data->buf;
     packet.driver_len = data->len;
-    const bool doubled = normalized.tag == NormalizedCSIPayloadTag::DOUBLE_HT20 ||
-                         normalized.tag == NormalizedCSIPayloadTag::DOUBLE_HT57_TO_64;
-    const uint16_t estimate_bytes = doubled ? data->len / 2U : data->len;
-    const uint8_t layout = estimate_bytes == LLTF20_CSI_LEN_SHORT ? 4U
-                           : estimate_bytes == HT20_CSI_LEN_SHORT ? 3U
-                           : normalized.rotated_to_centered ? 2U : 1U;
-    const uint8_t source = raw_csi_source_v9(*data, traffic_filter.local_mac_addr,
-                                              pipeline->raw_ap_bssid_.data());
-    packet.driver_metadata = raw_csi_metadata_v9(*data, packet.phy_mode, layout, source, 1U,
-                                                 estimate_bytes, doubled ? 2U : 1U);
+    if (HT40_PAIRS_ENABLED && profile == CsiCaptureProfile::HT40) {
+      packet.channel_width = RawCsiChannelWidth::MHZ_40;
+      packet.driver_metadata = raw_ht40_metadata_v9(*data);
+    } else {
+      packet.channel_width = RawCsiChannelWidth::MHZ_20;
+      const bool doubled = normalized.tag == NormalizedCSIPayloadTag::DOUBLE_HT20 ||
+                           normalized.tag == NormalizedCSIPayloadTag::DOUBLE_HT57_TO_64;
+      const uint16_t estimate_bytes = doubled ? data->len / 2U : data->len;
+      const uint8_t layout = estimate_bytes == LLTF20_CSI_LEN_SHORT ? 4U
+                             : estimate_bytes == HT20_CSI_LEN_SHORT ? 3U
+                             : normalized.rotated_to_centered ? 2U : 1U;
+      const uint8_t source = raw_csi_source_v9(*data, traffic_filter.local_mac_addr,
+                                                pipeline->raw_ap_bssid_.data());
+      packet.driver_metadata = raw_csi_metadata_v9(*data, packet.phy_mode, layout, source, 1U,
+                                                   estimate_bytes, doubled ? 2U : 1U);
+    }
     (void) raw_callback(pipeline->raw_packet_context_, packet);
     return;
   }
@@ -564,12 +577,21 @@ void CsiPipeline::configure_presence_() {
 #if CONFIG_IDF_TARGET_ESP32C5
   if (!presence_) return;
   const auto profile = capture_profile();
-  presence_->set_shared_breathing(profile == CsiCaptureProfile::HT20 || profile == CsiCaptureProfile::VHT20);
-  if (profile == CsiCaptureProfile::HT20) {
+  // The HT40 projection changes the grid, not the physical band.
+  bool c5_5g = profile == CsiCaptureProfile::VHT20;
+  bool c5_2g = profile == CsiCaptureProfile::HT20;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  if (profile == CsiCaptureProfile::HT40) {
+    c5_5g = ht40_channel_ > 14U;
+    c5_2g = !c5_5g;
+  }
+#endif
+  presence_->set_shared_breathing(c5_2g || c5_5g);
+  if (c5_2g) {
     presence_->set_c5_ht20(true);
   } else {
     // LLTF on the same channel must keep the default entry policy.
-    presence_->set_c5_vht20(profile == CsiCaptureProfile::VHT20);
+    presence_->set_c5_vht20(c5_5g);
   }
   presence_->set_deferred(loop_budget_ != nullptr);
 #endif
@@ -581,6 +603,20 @@ esp_err_t CsiPipeline::enable(csi_processed_callback_t packet_callback,
     return ESP_OK;
   }
   
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  if (profile == CsiCaptureProfile::HT40) {
+    wifi_ap_record_t ap{};
+    wifi_phy_mode_t mode{};
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !ht40_pairs_on_channel(ap.primary) ||
+        esp_wifi_sta_get_negotiated_phymode(&mode) != ESP_OK || mode != WIFI_PHY_MODE_HT40) {
+      ESPECTRE_LOGW(TAG, "HT40 pairs require a negotiated HT40 association on an enabled band");
+      return ESP_ERR_NOT_SUPPORTED;
+    }
+    std::copy_n(ap.bssid, ht40_ap_bssid_.size(), ht40_ap_bssid_.begin());
+    ht40_channel_ = ap.primary;
+    ESPECTRE_LOGI(TAG, "HT40 pairs on channel %u, 56 tones", static_cast<unsigned>(ap.primary));
+  }
+#endif
   packet_callback_ = packet_callback;
   capture_service_.set_packet_callback(&CsiPipeline::capture_packet_callback_, this);
 

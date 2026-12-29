@@ -19,14 +19,17 @@
 #include <utility>
 
 #include "core/espectre_log.h"
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+#include "core/ht40_projection.h"
+#endif
 #include <esp_http_server.h>
 #include <esp_timer.h>
 #include <fcntl.h>
 #include <lwip/sockets.h>
-#if defined(ESP_PLATFORM)
 #if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
 #include <driver/usb_serial_jtag.h>
 #endif
+#if defined(ESP_PLATFORM)
 #include <lwip/tcp.h>
 #else
 #include <netinet/tcp.h>
@@ -42,6 +45,14 @@ namespace espectre {
 namespace {
 
 [[maybe_unused]] const char *const TAG = "espectre.http";
+// Only an HT40 session can carry two 128-pair estimates. Leave the
+// standard build's V9 allocation and all V8 allocations unchanged.
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+constexpr size_t kRawV9SlotBytes = 2U * HT40_FULL_CSI_LEN;
+#else
+constexpr size_t kRawV9SlotBytes = HT20_CSI_LEN_DOUBLE;
+#endif
+static_assert(kRawV9SlotBytes <= RAW_CSI_MAX_PAYLOAD_BYTES);
 #if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
 constexpr char kUsbCsiMediaType[] = "application/vnd.espectre.csi-usb";
 #endif
@@ -133,10 +144,31 @@ bool http_loopback_origin(const std::string &origin) {
   return false;
 }
 
-bool raw_csi_metadata_matches(const RawCsiMetadataV9 &meta, uint16_t length) {
-  if ((meta.band != 2U && meta.band != 5U) || meta.reserved || meta.stbc > 2U ||
+bool raw_csi_metadata_matches(const RawCsiPacketView &packet) {
+  const auto &meta = packet.driver_metadata;
+  const uint16_t length = packet.driver_len;
+  if (!packet.channel || meta.band != (packet.channel <= 14U ? 2U : 5U) || meta.reserved || meta.stbc > 2U ||
       meta.source > 4U || meta.rx_flags > 15U || !meta.estimate_count || meta.estimate_count > 2U ||
       meta.estimate2_offset != (meta.estimate_count == 2U ? meta.estimate_bytes : 0U)) return false;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  if (packet.channel_width == RawCsiChannelWidth::MHZ_40) {
+    if (packet.phy_mode != RawCsiPhyMode::HT || packet.ltf_type != RawCsiLtfType::HT_LTF ||
+        meta.precision != 8U || meta.packing != 1U) return false;
+    if (meta.layout == RAW_CSI_LAYOUT_HT40_CLASSIC_STBC) {
+      // The final two alignment bytes belong to the payload, not the estimate.
+      return meta.estimate_count == 1U && length == HT40_CLASSIC_STBC_LEN &&
+             meta.estimate_bytes == HT40_CLASSIC_STBC_LEN - 2U;
+    }
+    if (length != meta.estimate_count * meta.estimate_bytes) return false;
+    switch (meta.layout) {
+      case RAW_CSI_LAYOUT_HT40_COMPACT: return meta.estimate_bytes == HT40_COMPACT_CSI_LEN;
+      case RAW_CSI_LAYOUT_HT40_CLASSIC:
+      case RAW_CSI_LAYOUT_HT40_CENTERED: return meta.estimate_bytes == HT40_FULL_CSI_LEN;
+      default: return false;
+    }
+  }
+#endif
+  if (packet.channel_width != RawCsiChannelWidth::MHZ_20) return false;
   if (meta.layout == 5U) {
     return meta.precision == 12U && meta.packing == 2U && meta.estimate_count == 1U &&
            meta.estimate_bytes == 104U && (length == 104U || length == 106U || length == 108U);
@@ -582,7 +614,7 @@ void EspIdfDirectHttpService::set_raw_session_requested_callback(
 
 EspIdfDirectHttpService::RawBuffers::RawBuffers(uint8_t version)
     : record_version(version),
-      slot_bytes(version == RAW_CSI_RECORD_VERSION_V9 ? HT20_CSI_LEN_DOUBLE : HT20_CSI_LEN),
+      slot_bytes(version == RAW_CSI_RECORD_VERSION_V9 ? kRawV9SlotBytes : HT20_CSI_LEN),
       header_bytes(version == RAW_CSI_RECORD_VERSION_V9 ? sizeof(RawCsiRecordHeaderV9)
                                                         : sizeof(RawCsiRecordHeaderV8)) {
   const size_t queue_bytes = slot_bytes * ESPECTRE_RAW_CSI_QUEUE_DEPTH;
@@ -742,7 +774,7 @@ bool EspIdfDirectHttpService::offer_raw_packet(const RawCsiPacketView &packet) {
   const int8_t *payload = original ? packet.driver_csi : packet.csi;
   const uint16_t length = original ? packet.driver_len : packet.csi_len;
   if (payload == nullptr || length == 0U || length > raw_buffers_->slot_bytes ||
-      (length & 1U) != 0U || (original && !raw_csi_metadata_matches(packet.driver_metadata, length))) {
+      (length & 1U) != 0U || (original && !raw_csi_metadata_matches(packet))) {
     raw_drop_total_.fetch_add(1U, std::memory_order_relaxed);
     raw_producer_active_.fetch_sub(1U, std::memory_order_release);
     return false;

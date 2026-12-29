@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "core/csi_types.h"
+#include "core/ht40_projection.h"
 #include "csi_phy_filter.h"
 #include "runtime/csi_raw_record.h"
 #include "runtime/mac_address_helpers.h"
@@ -60,8 +61,11 @@ inline RawCsiMetadataV9 raw_csi_metadata_v9(const wifi_csi_info_t &info, RawCsiP
   result.estimate_bytes = estimate_bytes == 0U ? info.len : estimate_bytes;
   result.estimate2_offset = estimate_count == 2U ? result.estimate_bytes : 0U;
 
-  const bool ht = phy == RawCsiPhyMode::HT && csi_rx_is_ht20_sensing(rx);
+  const bool wide = layout == RAW_CSI_LAYOUT_HT40_COMPACT || layout == RAW_CSI_LAYOUT_HT40_CLASSIC ||
+                    layout == RAW_CSI_LAYOUT_HT40_CENTERED || layout == RAW_CSI_LAYOUT_HT40_CLASSIC_STBC;
 #if CONFIG_SOC_WIFI_HE_SUPPORT
+  const bool ht = phy == RawCsiPhyMode::HT &&
+                  (wide ? rx.cur_bb_format == RX_BB_FORMAT_HT : csi_rx_is_ht20_sensing(rx));
   result.rx_flags = 4U;
   if (rx.rx_channel_estimate_info_vld != 0U) result.rx_flags |= 2U;
   result.rx_estimate_len = rx.rx_channel_estimate_len;
@@ -78,8 +82,9 @@ inline RawCsiMetadataV9 raw_csi_metadata_v9(const wifi_csi_info_t &info, RawCsiP
   result.rx_flags |= 1U;
   if (ht) {
     result.stbc_raw = (sig >> 28U) & 3U;
-    // HT20, non-empty PSDU, mandatory reserved bit, and one spatial stream.
-    if ((sig & 0xFFU) > 7U || (sig & 0xFFFF00U) == 0U || (sig & (1U << 26U)) == 0U) {
+    // HT-SIG must agree with the captured width and describe one spatial stream.
+    if (((sig & 0x80U) != 0U) != wide || (sig & 0x7FU) > 7U ||
+        (sig & 0xFFFF00U) == 0U || (sig & (1U << 26U)) == 0U) {
       return result;
     }
     result.mcs = sig & 0x7FU;
@@ -101,7 +106,7 @@ inline RawCsiMetadataV9 raw_csi_metadata_v9(const wifi_csi_info_t &info, RawCsiP
   if (rx.rxend_state != 0U || rx.rx_channel_estimate_info_vld == 0U) return result;
   if (!forced_lltf && estimate_count != result.stbc_raw + 1U) return result;
 #else
-  if (!ht) return result;
+  if (phy != RawCsiPhyMode::HT || rx.sig_mode != 1U || (rx.cwb != 0U) != wide) return result;
   result.rx_flags = 8U;
   result.stbc_raw = rx.stbc;
   if (rx.mcs > 7U) return result;
@@ -114,7 +119,16 @@ inline RawCsiMetadataV9 raw_csi_metadata_v9(const wifi_csi_info_t &info, RawCsiP
       (estimate_count != 1U && estimate_count != 2U)) return result;
   const bool full = (layout == 1U || layout == 2U) && result.estimate_bytes == HT20_CSI_LEN;
   const bool exact = result.estimate_bytes * estimate_count == info.len;
-  if (forced_lltf) {
+  if (wide) {
+    if (forced_lltf || phy != RawCsiPhyMode::HT || packing != 1U) return result;
+    if (layout == RAW_CSI_LAYOUT_HT40_CLASSIC_STBC) {
+      if (result.stbc_raw != 1U || estimate_count != 1U || info.len != HT40_CLASSIC_STBC_LEN ||
+          result.estimate_bytes + 2U != info.len) return result;
+    } else {
+      const auto bytes = layout == RAW_CSI_LAYOUT_HT40_COMPACT ? HT40_COMPACT_CSI_LEN : HT40_FULL_CSI_LEN;
+      if (!exact || result.estimate_bytes != bytes) return result;
+    }
+  } else if (forced_lltf) {
 #if CONFIG_IDF_TARGET_ESP32C5
     const bool lltf8 = packing == 1U && exact &&
                        (full || (layout == 4U && result.estimate_bytes == LLTF20_CSI_LEN_SHORT));
@@ -130,6 +144,30 @@ inline RawCsiMetadataV9 raw_csi_metadata_v9(const wifi_csi_info_t &info, RawCsiP
   }
   result.stbc = result.stbc_raw + 1U;
   return result;
+}
+
+// Only called for frames admitted by the HT40 PHY, layout, and AP filters.
+// The compact and full estimates are contiguous. Classic STBC ends in two
+// alignment bytes, which belong to the driver payload but not the estimate.
+inline RawCsiMetadataV9 raw_ht40_metadata_v9(const wifi_csi_info_t &info) {
+  constexpr uint8_t ap_unicast = 1U;
+  const uint8_t count = info.len > HT40_FULL_CSI_LEN ? 2U : 1U;
+  const uint16_t bytes = count == 2U ? info.len / 2U : info.len;
+  uint8_t layout = RAW_CSI_LAYOUT_HT40_COMPACT;
+  if (bytes == HT40_CLASSIC_STBC_LEN) {
+    return raw_csi_metadata_v9(info, RawCsiPhyMode::HT, RAW_CSI_LAYOUT_HT40_CLASSIC_STBC,
+                               ap_unicast, 1U, bytes - 2U, 1U);
+  }
+  if (bytes == HT40_FULL_CSI_LEN) {
+    layout = RAW_CSI_LAYOUT_HT40_CLASSIC;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    bool centered = false;
+    // Admission has already checked these guards on the first estimate.
+    if (!ht40_full_order(info.buf, centered)) return {};
+    if (centered) layout = RAW_CSI_LAYOUT_HT40_CENTERED;
+#endif
+  }
+  return raw_csi_metadata_v9(info, RawCsiPhyMode::HT, layout, ap_unicast, 1U, bytes, count);
 }
 
 }  // namespace espectre

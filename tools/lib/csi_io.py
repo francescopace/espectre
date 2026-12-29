@@ -33,6 +33,8 @@ from .bootstrap import setup_paths
 from .csi_v9 import (
     CSI_V9_HEADER_SIZE,
     CSI_V9_METADATA_STRUCT,
+    HT40_LAYOUTS,
+    RAW_CSI_MAX_PAYLOAD_BYTES,
     RAW_CSI_RECORD_VERSION_V9,
     V9Metadata,
     V9ParquetWriter as V9ParquetWriter,
@@ -186,6 +188,44 @@ CHANNEL_WIDTH_CODES = {
     4: "160",
     5: "80+80",
 }
+
+
+def project_ht40_pairs(csi: np.ndarray, *, layout: str) -> np.ndarray:
+    """Fold verified HT40 estimates into the signed, centered detector grid.
+
+    Each row contains the first HT-LTF only. The caller must check the PHY
+    and width first because a double HT20 estimate can also occupy 256 bytes.
+    A classic STBC estimate includes two trailing alignment bytes.
+    """
+    sizes = {"compact": 234, "classic": 256, "centered": 256, "classic_stbc": 244, "full": 256}
+    if csi.ndim != 2 or csi.dtype != np.int8 or csi.shape[1] != sizes.get(layout):
+        raise ValueError("Invalid HT40 estimate size, layout, or precision")
+    iq = csi.reshape(len(csi), csi.shape[1] // 2, 2)
+    if layout == "compact":
+        if iq[:, 57:60].any():
+            raise ValueError("Invalid compact HT40 center")
+        lower, upper = iq[:, 1:57], iq[:, 60:116]
+    else:
+        n = 121 if layout == "classic_stbc" else 128
+        if layout == "centered":
+            iq = np.roll(iq, 64, axis=1)
+        elif layout == "full":
+            # Use only positions that are guards under exactly one ordering.
+            # Ignore DC, CSD, and the potentially invalid first word.
+            center = iq[:, [59, 60, 61, 62, 66, 67, 68, 69]].any(axis=2)
+            edges = iq[:, [2, 3, 4, 5, 123, 124, 125, 126]].any(axis=2)
+            classic = ~center.any(axis=1) & edges.all(axis=1)
+            centered = ~edges.any(axis=1) & center.all(axis=1)
+            if not (classic | centered).all():
+                raise ValueError("Ambiguous full HT40 layout")
+            iq = iq.copy()
+            iq[centered] = np.roll(iq[centered], 64, axis=1)
+        lower, upper = iq[:, n - 57:n - 1], iq[:, 2:58]
+    grid = np.zeros((len(iq), 64, 2), dtype=np.int8)
+    for start, half in ((4, lower), (33, upper)):
+        total = half[:, ::2].astype(np.int16) + half[:, 1::2]
+        grid[:, start:start + 28] = np.sign(total) * ((np.abs(total) + 1) // 2)
+    return grid.reshape(len(iq), HT20_CSI_LEN)
 
 
 def normalize_stored_csi_bin_layout(csi: np.ndarray) -> np.ndarray:
@@ -426,12 +466,14 @@ def parse_csi_record(
         metadata = V9Metadata(*CSI_V9_METADATA_STRUCT.unpack_from(data, offset + CSI_HEADER_STRUCT.size))
         if not metadata.valid(num_sc, csi_len_bytes, channel):
             return None, offset
-        # The lab's two extra grids are raw-only, with different training fields.
-        if metadata.layout in (6, 7):
-            expected = ("ht", "ht-ltf", "40") if metadata.layout == 6 else ("he-su", "he-ltf", "20")
-            if (PHY_MODE_CODES.get(phy_mode_code), LTF_TYPE_CODES.get(ltf_type_code),
-                    CHANNEL_WIDTH_CODES.get(channel_width_code)) != expected:
+        # A 256-byte record can be one HT40 estimate or two HT20 estimates.
+        phy = (PHY_MODE_CODES.get(phy_mode_code), LTF_TYPE_CODES.get(ltf_type_code),
+               CHANNEL_WIDTH_CODES.get(channel_width_code))
+        if metadata.layout in HT40_LAYOUTS:
+            if phy != ("ht", "ht-ltf", "40"):
                 return None, offset
+        elif phy[2] == "40" or (metadata.layout == 7 and phy != ("he-su", "he-ltf", "20")):
+            return None, offset
         raw_record = bytes(data[offset:offset + record_len])
         iq_raw = metadata.components(raw_record[header_len:], 0)
     else:
@@ -488,7 +530,7 @@ def parse_csi_record(
 def normalize_v9(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
     """Build an isolated V8-style view without quantizing or inventing 12-bit tones."""
     meta = packet.v9
-    if meta is None or meta.precision != 8 or packet.channel_width != "20" or meta.layout in (6, 7):
+    if meta is None or meta.precision != 8 or packet.channel_width != "20" or meta.layout == 7:
         raise ValueError("Only 8-bit 20 MHz V9 estimates have a normalized detector grid")
     raw = decode_v9(packet, estimate)
     if not estimate and packet.raw_flags & RAW_CSI_FLAG_FIRST_WORD_INVALID:
@@ -504,6 +546,23 @@ def normalize_v9(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
         for missing, _ in HT20_LLTF_DETECTOR_BIN_SOURCES:
             centered[2 * missing:2 * missing + 2] = 0
     return centered
+
+
+def project_v9_ht40_pairs(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
+    """Project one selected V9 HT40 estimate onto the 64-bin grid, keeping the driver bytes intact."""
+    meta = packet.v9
+    if (meta is None or meta.layout not in HT40_LAYOUTS
+            or (packet.phy_mode, packet.ltf_type, packet.channel_width) != ("ht", "ht-ltf", "40")):
+        raise ValueError("Expected an HT40 V9 record")
+    layout = HT40_LAYOUTS[meta.layout]
+    if estimate == 0 and layout == "compact" and packet.raw_flags & RAW_CSI_FLAG_FIRST_WORD_INVALID:
+        raise ValueError("Invalid first word on a compact V9 estimate")
+    if estimate == 0 and layout == "classic_stbc":
+        # This layout's projection expects the complete, word-aligned buffer.
+        raw = np.frombuffer(packet.raw_payload, dtype=np.int8)
+    else:
+        raw = decode_v9(packet, estimate)
+    return project_ht40_pairs(raw.reshape(1, -1), layout=layout)[0]
 
 
 def iter_v9_packets(path: Path | str):
@@ -1123,7 +1182,8 @@ class DirectRawCSIReceiver(CSIReceiver):
                 or stream_sequence <= self._stream_sequence
                 or flags != 0
                 or record_len == 0
-                or record_len > (CSI_V9_HEADER_SIZE if record_version == RAW_CSI_RECORD_VERSION_V9 else CSI_HEADER_STRUCT.size) + 512
+                or record_len > (CSI_V9_HEADER_SIZE if record_version == RAW_CSI_RECORD_VERSION_V9
+                                 else CSI_HEADER_STRUCT.size) + RAW_CSI_MAX_PAYLOAD_BYTES
                 or int(fresh_total) != self._fresh_record_total + 1
                 or int(raw_drop_total) < self.raw_drop_total
                 or int(backpressure_total) < self.raw_send_backpressure_total

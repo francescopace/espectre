@@ -75,6 +75,8 @@ const char *normalized_csi_payload_tag_to_string(NormalizedCSIPayloadTag tag) {
       return "ht57_to_64";
     case NormalizedCSIPayloadTag::DOUBLE_HT57_TO_64:
       return "double_ht57_to_64";
+    case NormalizedCSIPayloadTag::HT40_PAIRS:
+      return "ht40_pairs";
     case NormalizedCSIPayloadTag::LLTF53_TO_64:
       return "lltf53_to_64";
     default:

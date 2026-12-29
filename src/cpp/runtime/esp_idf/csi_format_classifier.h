@@ -14,9 +14,11 @@
 #include <cstdint>
 
 #include "core/csi_format.h"
+#include "core/ht40_projection.h"
 #include "runtime/csi_capture_profile.h"
 #include "csi_payload_normalizer.h"
 #include "csi_phy_filter.h"
+#include "csi_platform_config.h"
 #include "esp_wifi.h"
 
 namespace espectre {
@@ -25,6 +27,7 @@ enum class CsiFormatId : uint8_t {
   UNKNOWN = 0,
   HT20 = 1,
   VHT20 = 2,
+  HT40 = 3,
 };
 
 enum class CsiLayoutId : uint8_t {
@@ -34,6 +37,9 @@ enum class CsiLayoutId : uint8_t {
   HT20_64_DOUBLE = 3,
   HT20_57_DOUBLE = 4,
   LLTF20_53 = 5,
+  HT40_117 = 6,
+  HT40_128 = 7,
+  HT40_121 = 8,
 };
 
 enum class CsiPayloadView : uint8_t {
@@ -129,7 +135,7 @@ inline CsiFormatAssessment assess_ht20_sensing_format(
   }
 #endif
 
-  if (info->first_word_invalid) {
+  if (info->first_word_invalid && profile != CsiCaptureProfile::HT40) {
     const bool full_width = info->len == HT20_CSI_LEN || info->len == HT20_CSI_LEN * 2U;
     // Full-width layouts identify the invalid pairs without using their values.
     // Classic DC/+1 and centered guards can be marked missing; compact layouts
@@ -148,6 +154,60 @@ inline CsiFormatAssessment assess_ht20_sensing_format(
 
   if ((assessment.raw_len % 2U) != 0U) {
     assessment.reason_code = CsiFormatReasonCode::BAD_LENGTH;
+    return assessment;
+  }
+
+  if (profile == CsiCaptureProfile::HT40) {
+    assessment.reason_code = CsiFormatReasonCode::UNSUPPORTED_PHY;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    const auto &rx = info->rx_ctrl;
+    if (!ht40_pairs_on_channel(rx.channel)) return assessment;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    if (rx.cur_bb_format != RX_BB_FORMAT_HT) return assessment;
+    // HT-SIG bit 7 distinguishes HT40 from HT20 on the same association.
+    if ((rx.he_siga1 & 0x80U) == 0U) {
+      assessment.reason_code = CsiFormatReasonCode::UNSUPPORTED_WIDTH;
+      return assessment;
+    }
+    if (info->len == HT40_COMPACT_CSI_LEN || info->len == 2U * HT40_COMPACT_CSI_LEN) {
+      // The first word includes -57, which contributes to the very first pair.
+      if (info->first_word_invalid) {
+        assessment.reason_code = CsiFormatReasonCode::INVALID_FIRST_WORD;
+        return assessment;
+      }
+      assessment.layout_id = CsiLayoutId::HT40_117;
+#if CONFIG_IDF_TARGET_ESP32C6
+    } else if (info->len == HT40_FULL_CSI_LEN || info->len == 2U * HT40_FULL_CSI_LEN) {
+      // The projection also requires unambiguous per-packet guard positions.
+      assessment.layout_id = CsiLayoutId::HT40_128;
+#endif
+    }
+#else
+    if (rx.sig_mode != 1U) return assessment;
+    if (rx.cwb != 1U || (rx.secondary_channel != WIFI_SECOND_CHAN_ABOVE &&
+                         rx.secondary_channel != WIFI_SECOND_CHAN_BELOW)) {
+      assessment.reason_code = CsiFormatReasonCode::UNSUPPORTED_WIDTH;
+      return assessment;
+    }
+    // Classic acquisition enables HT-LTF only, with no LLTF or second STBC field.
+    if (rx.stbc == 0U && info->len == HT40_FULL_CSI_LEN) {
+      assessment.layout_id = CsiLayoutId::HT40_128;
+    } else if (rx.stbc == 1U && info->len == HT40_CLASSIC_STBC_LEN) {
+      assessment.layout_id = CsiLayoutId::HT40_121;
+    }
+#endif
+    if (assessment.layout_id == CsiLayoutId::UNKNOWN) {
+      assessment.reason_code = CsiFormatReasonCode::UNKNOWN_LAYOUT;
+      return assessment;
+    }
+    assessment.format_id = CsiFormatId::HT40;
+    assessment.payload_view = CsiPayloadView::NORMALIZED;
+    assessment.normalization_tag = NormalizedCSIPayloadTag::HT40_PAIRS;
+    assessment.disposition = CsiFormatDisposition::SENSE;
+    assessment.reason_code = CsiFormatReasonCode::NONE;
+    assessment.normalized_len = HT20_CSI_LEN;
+    assessment.normalized_num_subcarriers = HT20_NUM_SUBCARRIERS;
+#endif
     return assessment;
   }
 

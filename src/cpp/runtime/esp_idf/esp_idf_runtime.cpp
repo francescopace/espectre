@@ -114,7 +114,6 @@ void EspIdfRuntime::initialize_runtime_state_() {
   capabilities_.supports_traffic_target_mac = runtime_traffic_generator_mode_supported(TrafficGeneratorMode::WIFI_RAW);
   capabilities_.supports_csi_sample_spacing = true;
   capabilities_.supports_runtime_detector_selection = config_.runtime_detector_selection_enabled;
-  // Raw CSI uses the same ESP-IDF capture boundary on every supported chip.
   capabilities_.supports_raw_csi = true;
 }
 
@@ -850,7 +849,7 @@ bool EspIdfRuntime::finish_traffic_apply_(bool recalibrate_if_active) {
   }
   // A new profile is a new arm. LLTF20 callbacks at startup say nothing about
   // HT20, which can stay silent on S3 and C5 until the receive path refresh.
-  if (recovering_start || profile_changed || verify_vht_reception_()) {
+  if (recovering_start || profile_changed || verify_selected_phy_reception_()) {
     request_csi_receive_path_check_(false);
   }
   if (recalibrate_if_active && config_.detection_algorithm == DetectionAlgorithm::LIGHTWEIGHT) {
@@ -1081,11 +1080,12 @@ void EspIdfRuntime::request_csi_receive_path_check_(bool after_refresh) {
   arm_csi_receive_path_check_();
 }
 
-bool EspIdfRuntime::verify_vht_reception_() const {
-  // Only the C5 selects VHT20. Explicit profiles and raw ACK capture keep
-  // the existing callback-based startup check.
+bool EspIdfRuntime::verify_selected_phy_reception_() const {
+  // Other PHYs can keep callbacks active while the selected link
+  // supplies no usable CSI. Explicit profiles and ACKs keep the old check.
+  const auto profile = csi_pipeline_.capture_profile();
   return config_.csi_capture_policy == CsiCapturePolicy::AUTO &&
-         csi_pipeline_.capture_profile() == CsiCaptureProfile::VHT20;
+         (profile == CsiCaptureProfile::VHT20 || profile == CsiCaptureProfile::HT40);
 }
 
 uint64_t EspIdfRuntime::receive_path_traffic_() const {
@@ -1406,7 +1406,7 @@ void EspIdfRuntime::hold_pending_traffic_restart(bool hold) {
 void EspIdfRuntime::arm_csi_receive_path_check_() {
   end_csi_receive_path_check_();
   csi_receive_path_check_pending_ = csi_pipeline_.is_enabled() && csi_traffic_service_.source_is_active();
-  if (csi_receive_path_check_pending_ && verify_vht_reception_()) {
+  if (csi_receive_path_check_pending_ && verify_selected_phy_reception_()) {
     csi_receive_path_armed_ms_ = monotonic_now_ms();
     csi_receive_path_track_replies_ = csi_traffic_service_.track_replies(true);
   }

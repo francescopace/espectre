@@ -20,6 +20,10 @@ void copy_string(char *target, size_t capacity, const char *value) {
 }
 
 char *header_storage(const char *name, size_t *capacity) {
+  if (std::strcmp(name, "Accept") == 0) {
+    *capacity = sizeof(g_httpd_mock.accept);
+    return g_httpd_mock.accept;
+  }
   if (std::strcmp(name, "X-ESPectre-CSI-Version") == 0) {
     *capacity = sizeof(g_httpd_mock.csi_version);
     return g_httpd_mock.csi_version;

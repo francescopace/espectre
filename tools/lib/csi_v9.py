@@ -18,8 +18,11 @@ if TYPE_CHECKING:
 
 
 RAW_CSI_RECORD_VERSION_V9 = 9
+RAW_CSI_MAX_PAYLOAD_BYTES = 512
 CSI_V9_METADATA_STRUCT = struct.Struct("<12BHHIHH")
 CSI_V9_HEADER_SIZE = 88
+_PAIRS_PER_ESTIMATE = {1: 64, 2: 64, 3: 57, 4: 53, 5: 26, 6: 117, 7: 245, 8: 128, 9: 128, 10: 121}
+HT40_LAYOUTS = {6: "compact", 8: "classic", 9: "centered", 10: "classic_stbc"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +63,7 @@ class V9Metadata:
         """Check layout, packing, and byte boundaries before touching either estimate."""
         if (
             self.band not in (2, 5) or not channel or (self.band == 2) != (channel <= 14)
+            or not 0 < length <= RAW_CSI_MAX_PAYLOAD_BYTES or pairs != _PAIRS_PER_ESTIMATE.get(self.layout)
             or self.reserved or self.rx_flags & ~15 or self.source > 4 or self.stbc > 2
             or self.estimate_count not in (1, 2)
             or self.estimate2_offset != (self.estimate_bytes if self.estimate_count == 2 else 0)
@@ -68,14 +72,15 @@ class V9Metadata:
         if self.layout == 5:
             return (
                 (self.precision, self.packing, self.estimate_count) == (12, 2, 1)
-                and pairs == 26 and self.estimate_bytes == 104 and length in (104, 106, 108)
+                and self.estimate_bytes == 104 and length in (104, 106, 108)
             )
+        # Classic HT40 STBC ends with two alignment bytes outside its only estimate.
+        padding = 2 if self.layout == 10 else 0
         return (
             (self.precision, self.packing) == (8, 1)
-            and pairs == {1: 64, 2: 64, 3: 57, 4: 53, 6: 117, 7: 245}.get(self.layout)
-            and (self.layout not in (4, 7) or self.estimate_count == 1)
+            and (self.layout not in (4, 7, 10) or self.estimate_count == 1)
             and self.estimate_bytes == pairs * 2
-            and length == self.estimate_bytes * self.estimate_count
+            and length == self.estimate_bytes * self.estimate_count + padding
         )
 
     def components(self, payload: bytes, estimate: int) -> np.ndarray:

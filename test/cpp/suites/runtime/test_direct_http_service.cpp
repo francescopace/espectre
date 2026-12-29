@@ -26,6 +26,36 @@
 #include "esp_timer.h"
 #include "espectre_protocol.h"
 
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+#include "driver/usb_serial_jtag.h"
+
+namespace {
+bool raw_usb_installed = false;
+std::string raw_usb_bytes;
+}
+
+bool usb_serial_jtag_is_driver_installed() { return raw_usb_installed; }
+
+esp_err_t usb_serial_jtag_driver_install(usb_serial_jtag_driver_config_t *) {
+  raw_usb_installed = true;
+  raw_usb_bytes.clear();
+  return ESP_OK;
+}
+
+esp_err_t usb_serial_jtag_driver_uninstall() {
+  raw_usb_installed = false;
+  return ESP_OK;
+}
+
+esp_err_t usb_serial_jtag_wait_tx_done(uint32_t) { return ESP_OK; }
+
+int usb_serial_jtag_write_bytes(const void *data, size_t size, TickType_t) {
+  if (!raw_usb_installed) return -1;
+  raw_usb_bytes.append(static_cast<const char *>(data), size);
+  return static_cast<int>(size);
+}
+#endif
+
 namespace {
 bool reject_nothrow_allocation = false;
 bool count_allocations = false;
@@ -1171,6 +1201,104 @@ void test_raw_v9_preserves_driver_bytes_and_rejects_incomplete_estimates() {
   TEST_ASSERT_TRUE(service.stop_raw_session(RawCsiStopReason::REQUESTED));
 }
 
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+void test_raw_ht40_v9_preserves_both_estimates_and_alignment_over_http_and_usb() {
+  struct Layout {
+    uint8_t id;
+    uint16_t bytes;
+    uint8_t count;
+    uint16_t length;
+  };
+  constexpr Layout layouts[] = {{9, 256, 2, 512}, {6, 234, 2, 468}, {8, 256, 1, 256}, {10, 242, 1, 244}};
+  std::string http_bytes;
+  for (const bool usb : {false, true}) {
+    httpd_mock_reset();
+    EspIdfDirectHttpService service;
+    TEST_ASSERT_TRUE(service.setup(config(), [](const auto &) { return std::string{"{}"}; }, {}));
+    RawCsiSessionConfig session{};
+    session.chip = RawCsiChipType::C6;
+    session.session_id[0] = 12U;
+    accept_raw_open(&service, session);
+    httpd_mock_set_header("Origin", "https://espectre.dev");
+    httpd_mock_set_header("X-ESPectre-CSI-Version", "9");
+    if (usb) httpd_mock_set_header("Accept", "application/vnd.espectre.csi-usb");
+    httpd_req_t request = request_for(2U, 9);
+    TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+    service.loop();
+    TEST_ASSERT_TRUE(service.raw_diagnostics().binary_bound);
+    RawCsiPacketView packet{};
+    int8_t driver[512]{};
+    packet.driver_csi = driver;
+    packet.channel = 6U;
+    packet.phy_mode = RawCsiPhyMode::HT;
+    packet.ltf_type = RawCsiLtfType::HT_LTF;
+    packet.channel_width = RawCsiChannelWidth::MHZ_40;
+    packet.record_flags = RAW_CSI_FLAG_FRESH;
+    auto &meta = packet.driver_metadata;
+    meta.band = 2U;
+    meta.precision = 8U;
+    meta.packing = 1U;
+    for (const auto &layout : layouts) {
+      meta.layout = layout.id;
+      meta.estimate_count = layout.count;
+      meta.estimate_bytes = layout.bytes;
+      meta.estimate2_offset = layout.count == 2U ? layout.bytes : 0U;
+      packet.driver_len = layout.length;
+      std::memset(driver, layout.id, layout.length);
+      driver[layout.length - 1U] = -25;
+      auto invalid = packet;
+      invalid.channel_width = RawCsiChannelWidth::MHZ_20;
+      TEST_ASSERT_FALSE(service.offer_raw_packet(invalid));
+      invalid = packet;
+      invalid.phy_mode = RawCsiPhyMode::VHT;
+      TEST_ASSERT_FALSE(service.offer_raw_packet(invalid));
+      invalid = packet;
+      invalid.ltf_type = RawCsiLtfType::LLTF;
+      TEST_ASSERT_FALSE(service.offer_raw_packet(invalid));
+      invalid = packet;
+      invalid.driver_len -= 2U;
+      TEST_ASSERT_FALSE(service.offer_raw_packet(invalid));
+      TEST_ASSERT_TRUE(service.offer_raw_packet(packet));
+    }
+    std::memset(driver, 0, sizeof(driver));
+    service.loop();
+    TEST_ASSERT_EQUAL(1, g_httpd_mock.send_calls);
+    if (usb) {
+      TEST_ASSERT_TRUE(raw_usb_installed);
+      TEST_ASSERT_EQUAL(sizeof(session.session_id), g_httpd_mock.sent_lengths[0]);
+      TEST_ASSERT_EQUAL(0, std::memcmp(session.session_id, g_httpd_mock.sent_payloads[0], sizeof(session.session_id)));
+      TEST_ASSERT_TRUE(http_bytes == raw_usb_bytes);
+    } else {
+      http_bytes.assign(reinterpret_cast<const char *>(g_httpd_mock.sent_payloads[0]), g_httpd_mock.sent_lengths[0]);
+      const auto *frame = reinterpret_cast<const uint8_t *>(http_bytes.data());
+      size_t remaining = http_bytes.size();
+      for (const auto &layout : layouts) {
+        const size_t frame_size = 60U + 88U + layout.length;
+        TEST_ASSERT_TRUE(remaining >= frame_size);
+        const auto *prefix = reinterpret_cast<const RawCsiHttpFramePrefix *>(frame);
+        const auto *header = reinterpret_cast<const RawCsiRecordHeaderV9 *>(frame + 60U);
+        TEST_ASSERT_EQUAL(9, prefix->record_version);
+        TEST_ASSERT_EQUAL(88U + layout.length, prefix->record_len);
+        TEST_ASSERT_EQUAL(2, header->base.channel_width);
+        TEST_ASSERT_EQUAL(layout.length, header->base.csi_len_bytes);
+        TEST_ASSERT_EQUAL(layout.bytes / 2U, header->base.num_subcarriers);
+        TEST_ASSERT_EQUAL(layout.id, header->metadata.layout);
+        TEST_ASSERT_EQUAL(layout.count, header->metadata.estimate_count);
+        TEST_ASSERT_EQUAL(layout.count == 2U ? layout.bytes : 0U, header->metadata.estimate2_offset);
+        std::memset(driver, layout.id, layout.length);
+        driver[layout.length - 1U] = -25;
+        TEST_ASSERT_EQUAL(0, std::memcmp(frame + 60U + 88U, driver, layout.length));
+        frame += frame_size;
+        remaining -= frame_size;
+      }
+      TEST_ASSERT_EQUAL(0U, remaining);
+    }
+    TEST_ASSERT_TRUE(service.stop_raw_session(RawCsiStopReason::REQUESTED));
+    TEST_ASSERT_FALSE(raw_usb_installed);
+  }
+}
+#endif
+
 void test_raw_loopback_origin_survives_until_first_packet() {
   assert_raw_get_opens_automatic_session_and_emits_v2_frame("http://localhost:5173");
 }
@@ -1662,6 +1790,9 @@ int main() {
   RUN_TEST(test_response_completion_runs_after_send_and_reports_delivery);
   RUN_TEST(test_raw_get_opens_automatic_session_and_emits_v2_frame);
   RUN_TEST(test_raw_v9_preserves_driver_bytes_and_rejects_incomplete_estimates);
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+  RUN_TEST(test_raw_ht40_v9_preserves_both_estimates_and_alignment_over_http_and_usb);
+#endif
   RUN_TEST(test_raw_loopback_origin_survives_until_first_packet);
   RUN_TEST(test_raw_loopback_origin_is_sent_when_closed_before_first_packet);
   RUN_TEST(test_raw_stop_bounds_the_final_chunk_on_a_full_socket);

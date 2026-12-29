@@ -1,7 +1,7 @@
 /*
  * ESPectre - Wi-Fi Lifecycle Manager
  *
- * Controls STA lifecycle and HT20 CSI compatibility for sensing runtimes.
+ * Controls STA lifecycle and CSI compatibility for sensing runtimes.
  *
  * Author: Francesco Pace <francesco.pace@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-only
@@ -13,6 +13,7 @@
 #include "sdkconfig.h"
 #include "network_traffic.h"
 #include "wifi_band_helpers.h"
+#include "csi_platform_config.h"
 #include "wifi_station_policy.h"
 #include "esp_timer.h"
 
@@ -57,30 +58,45 @@ struct WiFiProtocolPolicyResult {
   WiFiProtocolPolicyPath path{WiFiProtocolPolicyPath::PINNED};
 };
 
-// The sensing contract uses one 20 MHz, 64-bin geometry across bands. The
-// lifecycle permits HT on 2.4 GHz and VHT on 5 GHz while keeping HE disabled.
+// HT40 is opt-in per band and requires 11n without 11ac or 11ax.
 //
 // ESP-IDF exposes 802.11n on 2.4 GHz through the supported b/g/n protocol
 // combination; WIFI_PROTOCOL_11N alone is not a valid station mode on the
 // published ESPectre targets. 802.11b/g do not exist on 5 GHz, where 802.11a is
 // the legacy OFDM floor under 802.11n.
 constexpr uint16_t WIFI_PROTOCOL_CSI_2G = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
-constexpr wifi_bandwidth_t WIFI_BANDWIDTH_CSI = WIFI_BW20;
+constexpr wifi_bandwidth_t WIFI_BANDWIDTH_CSI = HT40_PAIRS_2G_ENABLED ? WIFI_BW40 : WIFI_BW20;
 #if ESPECTRE_WIFI_DUAL_BAND
 constexpr uint16_t WIFI_PROTOCOL_CSI_5G =
-    WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC;
+    WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | (HT40_PAIRS_5G_ENABLED ? 0 : WIFI_PROTOCOL_11AC);
+constexpr wifi_bandwidth_t WIFI_BANDWIDTH_CSI_5G = HT40_PAIRS_5G_ENABLED ? WIFI_BW40 : WIFI_BW20;
 #endif
+
+constexpr wifi_bandwidth_t pinned_bandwidth_(WifiBandPolicy policy) {
+#if ESPECTRE_WIFI_DUAL_BAND
+  if (policy == WifiBandPolicy::BAND_5G) return WIFI_BANDWIDTH_CSI_5G;
+#else
+  (void) policy;
+#endif
+  return WIFI_BANDWIDTH_CSI;
+}
 
 const char *wifi_csi_policy_target_(WifiBandPolicy policy) {
   switch (policy) {
 #if ESPECTRE_WIFI_DUAL_BAND
     case WifiBandPolicy::BAND_5G:
+      if (HT40_PAIRS_5G_ENABLED) return "5 GHz HT40 11a/n";
       return "5 GHz VHT20 11a/n/ac (11ax disabled)";
     case WifiBandPolicy::AUTO:
+      if (HT40_PAIRS_2G_ENABLED) {
+        return HT40_PAIRS_5G_ENABLED ? "HT40 on both bands" : "2.4 GHz HT40 and 5 GHz VHT20";
+      }
+      if (HT40_PAIRS_5G_ENABLED) return "2.4 GHz HT20 and 5 GHz HT40";
       return "20 MHz on both bands (2.4 GHz 11b/g/n, 5 GHz 11a/n/ac; 11ax disabled)";
 #endif
     case WifiBandPolicy::BAND_2G:
     default:
+      if (HT40_PAIRS_2G_ENABLED) return "2.4 GHz HT40 11b/g/n";
       return "2.4 GHz HT20 11b/g/n (802.11ax disabled)";
   }
 }
@@ -192,19 +208,19 @@ esp_err_t set_wifi_bandwidth_for_csi_(WifiBandPolicy policy) {
   if (policy == WifiBandPolicy::AUTO) {
     wifi_bandwidths_t current{};
     if (esp_wifi_get_bandwidths(WIFI_IF_STA, &current) == ESP_OK &&
-        current.ghz_2g == WIFI_BANDWIDTH_CSI && current.ghz_5g == WIFI_BANDWIDTH_CSI) {
+        current.ghz_2g == WIFI_BANDWIDTH_CSI && current.ghz_5g == WIFI_BANDWIDTH_CSI_5G) {
       return ESP_OK;
     }
-    wifi_bandwidths_t bandwidths{WIFI_BANDWIDTH_CSI, WIFI_BANDWIDTH_CSI};
+    wifi_bandwidths_t bandwidths{WIFI_BANDWIDTH_CSI, WIFI_BANDWIDTH_CSI_5G};
     return esp_wifi_set_bandwidths(WIFI_IF_STA, &bandwidths);
   }
 #endif
   wifi_bandwidth_t current_bandwidth = WIFI_BW20;
   if (esp_wifi_get_bandwidth(WIFI_IF_STA, &current_bandwidth) == ESP_OK &&
-      current_bandwidth == WIFI_BANDWIDTH_CSI) {
+      current_bandwidth == pinned_bandwidth_(policy)) {
     return ESP_OK;
   }
-  return esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BANDWIDTH_CSI);
+  return esp_wifi_set_bandwidth(WIFI_IF_STA, pinned_bandwidth_(policy));
 }
 
 #if ESPECTRE_WIFI_DUAL_BAND
@@ -243,7 +259,7 @@ bool wifi_csi_policy_is_active_(WifiBandPolicy policy) {
            protocols.ghz_5g == WIFI_PROTOCOL_CSI_5G &&
            esp_wifi_get_bandwidths(WIFI_IF_STA, &bandwidths) == ESP_OK &&
            bandwidths.ghz_2g == WIFI_BANDWIDTH_CSI &&
-           bandwidths.ghz_5g == WIFI_BANDWIDTH_CSI;
+           bandwidths.ghz_5g == WIFI_BANDWIDTH_CSI_5G;
   }
   wifi_band_mode_t band_mode = WIFI_BAND_MODE_AUTO;
   if (esp_wifi_get_band_mode(&band_mode) != ESP_OK ||
@@ -263,7 +279,7 @@ bool wifi_csi_policy_is_active_(WifiBandPolicy policy) {
   return esp_wifi_get_protocol(WIFI_IF_STA, &protocol) == ESP_OK &&
          protocol == requested_protocol &&
          esp_wifi_get_bandwidth(WIFI_IF_STA, &bandwidth) == ESP_OK &&
-         bandwidth == WIFI_BANDWIDTH_CSI;
+         bandwidth == pinned_bandwidth_(policy);
 }
 
 void log_wifi_protocol_state_(const char *log_tag, WifiBandPolicy policy) {
@@ -351,7 +367,7 @@ esp_err_t WiFiLifecycleManager::apply_csi_wifi_policy(WifiBandPolicy band_policy
   }
   ESPECTRE_LOGI(WIFI_LIFECYCLE_TAG, "Wi-Fi CSI protocol policy: path=%s target=%s",
            protocol_policy_path_to_str_(protocol_result.path), wifi_csi_policy_target_(band_policy));
-  // HT20 bandwidth for 64 subcarriers
+  // Configure bandwidth after selecting the radio protocols.
   ret = set_wifi_bandwidth_for_csi_(band_policy);
   if (ret != ESP_OK) {
     ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Failed to set bandwidth: %s", esp_err_to_name(ret));

@@ -9,6 +9,7 @@
  */
 #include "test_harness.h"
 
+#include <array>
 #include <cmath>
 #include <initializer_list>
 #include <utility>
@@ -21,6 +22,7 @@
 #include "threshold.h"
 #include "temporal_csi_sampler.h"
 #include "csi_format.h"
+#include "ht40_projection.h"
 #include "utils.h"
 
 namespace espectre::test {
@@ -821,6 +823,95 @@ std::vector<int8_t> make_layout_packet(const uint8_t* null_bins, uint8_t null_co
 
 }  // namespace
 
+void test_ht40_pairs_preserve_signed_components_and_centered_layout(void) {
+    std::array<int8_t, HT40_COMPACT_CSI_LEN> raw{};
+    for (int tone = -58; tone <= 58; ++tone) {
+        if (std::abs(tone) < 2) continue;
+        const size_t byte = static_cast<size_t>(tone + 58) * 2;
+        raw[byte] = static_cast<int8_t>(tone);
+        raw[byte + 1] = static_cast<int8_t>(-2 * tone);
+    }
+    const auto original = raw;
+    std::array<int8_t, HT20_CSI_LEN + 1> grid;
+    grid.fill(99);
+    TEST_ASSERT_TRUE(project_ht40_pairs(raw.data(), raw.size(), grid.data(), grid.size()));
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(original.data(), raw.data(), raw.size());
+    TEST_ASSERT_EQUAL(99, grid.back());
+    for (int bin = 0; bin < 64; ++bin) {
+        const int tone = bin - 32;
+        const bool active = tone != 0 && std::abs(tone) <= 28;
+        const int sign = tone < 0 ? -1 : 1;
+        TEST_ASSERT_EQUAL(active ? 2 * tone + sign : 0, grid[2 * bin]);
+        TEST_ASSERT_EQUAL(active ? -4 * tone - sign : 0, grid[2 * bin + 1]);
+    }
+
+    // Both full-scale inputs and negative half ties must survive narrowing.
+    raw[2] = raw[4] = -128;
+    raw[3] = raw[5] = 127;
+    raw[6] = -128;
+    raw[8] = -127;
+    raw[7] = -128;
+    raw[9] = 127;
+    TEST_ASSERT_TRUE(project_ht40_pairs(raw.data(), raw.size(), grid.data(), HT20_CSI_LEN));
+    TEST_ASSERT_EQUAL(-128, grid[8]);
+    TEST_ASSERT_EQUAL(127, grid[9]);
+    TEST_ASSERT_EQUAL(-128, grid[10]);
+    TEST_ASSERT_EQUAL(-1, grid[11]);
+}
+
+void test_ht40_driver_orders_match_compact_projection(void) {
+    std::array<int8_t, HT40_COMPACT_CSI_LEN> compact{};
+    std::array<int8_t, HT40_FULL_CSI_LEN> classic{}, centered{};
+    std::array<int8_t, HT40_CLASSIC_STBC_LEN> stbc{};
+    for (int k = -58; k <= 58; ++k) {
+        if (std::abs(k) < 2) continue;
+        for (int component = 0; component < 2; ++component) {
+            const int8_t value = static_cast<int8_t>(component ? -2 * k : k);
+            compact[2 * (58 + k) + component] = value;
+            classic[2 * ((128 + k) % 128) + component] = value;
+            centered[2 * (64 + k) + component] = value;
+            stbc[2 * ((121 + k) % 121) + component] = value;
+        }
+    }
+    // Poison the first word and padding. No selected pair may read them.
+    for (size_t j = 0; j < 4; ++j) classic[j] = centered[j] = stbc[j] = -128;
+    stbc[242] = stbc[243] = 127;
+    std::array<int8_t, HT20_CSI_LEN> expected{}, grid{};
+    TEST_ASSERT_TRUE(project_ht40_pairs(compact.data(), compact.size(), expected.data(), expected.size()));
+    for (const auto *row : {&classic, &centered}) {
+        TEST_ASSERT_TRUE(project_ht40_pairs(row->data(), row->size(), grid.data(), grid.size(), true));
+        TEST_ASSERT_TRUE(grid == expected);
+    }
+    TEST_ASSERT_TRUE(project_ht40_pairs(classic.data(), classic.size(), grid.data(), grid.size()));
+    TEST_ASSERT_TRUE(grid == expected);
+    TEST_ASSERT_TRUE(project_ht40_pairs(stbc.data(), stbc.size(), grid.data(), grid.size()));
+    TEST_ASSERT_TRUE(grid == expected);
+    classic.fill(0);
+    TEST_ASSERT_FALSE(project_ht40_pairs(classic.data(), classic.size(), grid.data(), grid.size(), true));
+    centered[2 * 124] = 1;
+    TEST_ASSERT_FALSE(project_ht40_pairs(centered.data(), centered.size(), grid.data(), grid.size(), true));
+    TEST_ASSERT_TRUE(grid == expected);
+}
+
+void test_ht40_pairs_reject_malformed_input_before_writing(void) {
+    std::array<int8_t, HT40_COMPACT_CSI_LEN> raw{};
+    std::array<int8_t, HT20_CSI_LEN> grid;
+    grid.fill(42);
+    const auto previous = grid;
+    TEST_ASSERT_FALSE(project_ht40_pairs(nullptr, raw.size(), grid.data(), grid.size()));
+    TEST_ASSERT_FALSE(project_ht40_pairs(raw.data(), raw.size(), nullptr, grid.size()));
+    TEST_ASSERT_FALSE(project_ht40_pairs(raw.data(), raw.size(), raw.data(), raw.size()));
+    TEST_ASSERT_FALSE(project_ht40_pairs(raw.data(), raw.size() - 1, grid.data(), grid.size()));
+    TEST_ASSERT_FALSE(project_ht40_pairs(raw.data(), raw.size() + 1, grid.data(), grid.size()));
+    TEST_ASSERT_FALSE(project_ht40_pairs(raw.data(), raw.size(), grid.data(), grid.size() - 1));
+    for (size_t byte = 114; byte < 120; ++byte) {
+        auto corrupt = raw;
+        corrupt[byte] = 1;
+        TEST_ASSERT_FALSE(project_ht40_pairs(corrupt.data(), corrupt.size(), grid.data(), grid.size()));
+    }
+    TEST_ASSERT_TRUE(grid == previous);
+}
+
 void test_ht20_bin_layout_detection_requires_positive_evidence(void) {
     constexpr uint8_t kNullCount = static_cast<uint8_t>(sizeof(HT20_CLASSIC_ONLY_NULL_BINS));
 
@@ -1412,6 +1503,9 @@ int process(void) {
     RUN_TEST(test_temporal_csi_sampler_flush_does_not_reopen_a_committed_slot);
     RUN_TEST(test_temporal_csi_sampler_matches_python_cross_runtime_trace);
     RUN_TEST(test_utils_spatial_turbulence_handles_invalid_inputs);
+    RUN_TEST(test_ht40_pairs_preserve_signed_components_and_centered_layout);
+    RUN_TEST(test_ht40_driver_orders_match_compact_projection);
+    RUN_TEST(test_ht40_pairs_reject_malformed_input_before_writing);
     RUN_TEST(test_ht20_bin_layout_detection_requires_positive_evidence);
     RUN_TEST(test_ht20_rotation_maps_classic_onto_centered);
     RUN_TEST(test_threshold_helpers_cover_ranges);

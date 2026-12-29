@@ -15,14 +15,18 @@ namespace espectre {
 
 wifi_csi_config_t build_csi_config(CsiCaptureProfile profile) {
   const bool use_lltf = csi_capture_profile_uses_lltf(profile);
-#if CONFIG_IDF_TARGET_ESP32C5
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  const bool use_ht40 = HT40_PAIRS_ENABLED && profile == CsiCaptureProfile::HT40;
+  // Match the acquisition register layout in ESP-IDF's esp_wifi_he_types.h.
+  // Retain the C5 layout on older SDKs without a MAC version capability.
+#if CONFIG_SOC_WIFI_MAC_VERSION_NUM == 3 || (!defined(CONFIG_SOC_WIFI_MAC_VERSION_NUM) && CONFIG_IDF_TARGET_ESP32C5)
   const bool use_vht = profile == CsiCaptureProfile::VHT20;
   return wifi_csi_config_t{
       .enable = 1,
-      .acquire_csi_legacy = use_lltf,
+      .acquire_csi_legacy = use_lltf || use_ht40,
       .acquire_csi_force_lltf = 0,
       .acquire_csi_ht20 = !use_vht && !use_lltf,
-      .acquire_csi_ht40 = 0,
+      .acquire_csi_ht40 = use_ht40,
       .acquire_csi_vht = use_vht,
       .acquire_csi_su = 0,
       .acquire_csi_mu = 0,
@@ -31,15 +35,15 @@ wifi_csi_config_t build_csi_config(CsiCaptureProfile profile) {
       .acquire_csi_he_stbc_mode = 0,
       .val_scale_cfg = 0,
       .dump_ack_en = use_lltf,
-      .lltf_bit_mode = use_lltf,
+      .lltf_bit_mode = use_lltf || use_ht40,
       .reserved = 0,
   };
-#elif CONFIG_IDF_TARGET_ESP32C6
+#else
   return wifi_csi_config_t{
       .enable = 1,
       .acquire_csi_legacy = use_lltf,
-      .acquire_csi_ht20 = !use_lltf,
-      .acquire_csi_ht40 = 0,
+      .acquire_csi_ht20 = !use_lltf && !use_ht40,
+      .acquire_csi_ht40 = use_ht40,
       .acquire_csi_su = 0,
       .acquire_csi_mu = 0,
       .acquire_csi_dcm = 0,
@@ -49,6 +53,7 @@ wifi_csi_config_t build_csi_config(CsiCaptureProfile profile) {
       .dump_ack_en = use_lltf,
       .reserved = 0,
   };
+#endif
 #else
   return wifi_csi_config_t{
       .lltf_en = use_lltf,

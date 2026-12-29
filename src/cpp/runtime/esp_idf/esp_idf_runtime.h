@@ -103,7 +103,7 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   void request_csi_receive_path_check_(bool after_refresh);
   void arm_csi_receive_path_check_();
   void end_csi_receive_path_check_();
-  bool verify_vht_reception_() const;
+  bool verify_selected_phy_reception_() const;
   uint64_t receive_path_traffic_() const;
   uint64_t receive_path_losses_() const;
   CsiCaptureProfile sensing_capture_profile_() const;

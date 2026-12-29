@@ -162,7 +162,7 @@ At a target of 1 or 2 packets per second, the ESP-IDF runtime admits a fresh pen
 
 If traffic flows but CSI callbacks are missing at startup or after raw collection, the runtime tries one recovery scan on the current channel.
 
-On ESP32-C5 at 5 GHz, `csi_capture_profile: auto` also checks the rate of accepted VHT20 samples when a traffic source starts. With steady traffic, the runtime expects at least one accepted sample per ten matching ping replies, DNS replies, or external UDP markers over a detector window of at least one second. Unrelated frames can keep callbacks active, so the runtime allows a second window when callbacks keep pace but too few samples pass the filter. If reception still falls short, the runtime tries the same recovery once and keeps VHT20.
+With `csi_capture_profile: auto`, the runtime also checks the rate of accepted samples when a VHT20 or [experimental HT40](#experimental-ht40) traffic source starts. With steady traffic, the runtime expects at least one accepted sample per ten matching ping replies, DNS replies, or external UDP markers over a detector window of at least one second. Unrelated frames can keep callbacks active, so the runtime allows a second window when callbacks keep pace but too few samples pass the filter. If reception still falls short, the runtime tries the same recovery once and keeps the selected profile.
 
 Sending requests alone or waiting for an external sender does not trigger a scan. Direct peer traffic can supply CSI without UDP markers. Internal `wifi_raw` and explicit profiles keep their usual callback check.
 
@@ -201,7 +201,7 @@ These timings apply to the tested C5 and networks. Both tests used Native. ESPHo
 
 ### Capture profiles
 
-A capture profile decides which part of the Wi-Fi frame is measured. Set it at build time with `csi_capture_profile` in ESPHome YAML, the Kconfig option, or `RuntimeConfig::csi_capture_policy`. It cannot be changed at runtime. The read-only `csi_profile` diagnostic shows the profile in use.
+A capture profile decides which part of the Wi-Fi frame is measured. Set the policy at build time with `csi_capture_profile` in ESPHome YAML, the Kconfig option, or `RuntimeConfig::csi_capture_policy`. The read-only `csi_profile` diagnostic shows the profile in use. The table covers standard 20 MHz builds. Native also offers [experimental HT40](#experimental-ht40) per band at build time.
 
 | Setting | With internal `wifi_raw` | On a 5 GHz VHT link | Otherwise |
 |---------|--------------------------|---------------------|-----------|
@@ -212,11 +212,11 @@ A capture profile decides which part of the Wi-Fi frame is measured. Set it at b
 - `wifi_raw` needs `auto` or `lltf`. A saved `wifi_raw` selection that does not match the profile is ignored at startup.
 - `lltf20` measures an ACK only when it answers a frame that `wifi_raw` just sent, at most one per frame. ACKs for the device's own traffic, such as the CSI stream, are dropped in every mode. Other profiles drop all ACKs.
 - An access point retransmission of a frame already measured is dropped, so a weak link cannot multiply the samples.
-- With `auto`, switching away from `wifi_raw` returns to `ht20` or `vht20`. With `lltf`, the profile never changes.
+- With `auto`, switching away from `wifi_raw` restores the profile configured for the current band. With `lltf`, the profile never changes.
 - A profile change clears pending samples and detector history. Wi-Fi stays connected.
 - Changing the traffic mode restarts Lightweight calibration. High Accuracy keeps its threshold.
 
-The band is set separately to `2g`, `5g`, or `auto`. `auto`, the default, uses the bands the radio has, so it means 2.4 GHz on single-band chips. `5g` needs a dual-band chip such as ESP32-C5. Published ESP32-C5 firmware uses `auto`. Bandwidth is always 20 MHz. Direct C5 peer acquisition is also checked at 5 GHz; detector accuracy is validated by the 2.4 GHz dataset. See the [radio validation results](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#external-radio-and-peer-sensing-validation) for hardware coverage. The reasons for this design are in [2026-07-23-adopt-classifier-first-ht20-sensing-contract.md](adr/2026-07-23-adopt-classifier-first-ht20-sensing-contract.md).
+The band is set separately to `2g`, `5g`, or `auto`. `auto`, the default, uses the bands the radio has, so it means 2.4 GHz on single-band chips. `5g` needs a dual-band chip such as ESP32-C5. Published ESP32-C5 firmware uses `auto`. Published builds use 20 MHz on both bands. Direct C5 peer acquisition is also checked at 5 GHz; detector accuracy is validated by the 2.4 GHz dataset. See the [radio validation results](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#external-radio-and-peer-sensing-validation) for hardware coverage. The reasons for this design are in [2026-07-23-adopt-classifier-first-ht20-sensing-contract.md](adr/2026-07-23-adopt-classifier-first-ht20-sensing-contract.md).
 
 ## Capture quality
 
@@ -233,7 +233,7 @@ Many callbacks do not mean usable input. Check accepted packets, occupancy, and 
 
 ## Normalization
 
-The detector works on one layout: 64 subcarriers over 20 MHz, centered. The runtime accepts the `lltf20`, `ht20`, and `vht20` profiles and maps each known layout onto it. HE20 and wider channels are rejected. The current dataset validates only 2.4 GHz HT20.
+The detector uses a centered 64-bin grid. The default runtime accepts the `lltf20`, `ht20`, and `vht20` profiles and maps each known layout onto it. HE20 and wider channels are rejected. The current dataset validates only 2.4 GHz HT20.
 
 | Input | Raw size | Mapping | Output |
 |-------|----------|---------|--------|
@@ -245,14 +245,32 @@ The detector works on one layout: 64 subcarriers over 20 MHz, centered. The runt
 
 Compact LLTF also needs legacy LLTF capture. Full-width LLTF is accepted too. Missing bins stay zero. Production sensing requires 8-bit samples, including C5 LLTF. The LLTF ordering was confirmed on C5 hardware. See the [C5/C6 investigation](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5c6-short-frame-csi-investigation).
 
+<a id="experimental-ht40-on-esp32-c5"></a>
+
+### Experimental HT40
+
+The [Native build options](../src/cpp/frontend/native/README.md#experimental-ht40-sensing) independently replace HT20 at 2.4 GHz on all six Native targets and VHT20 on 5 GHz targets, currently ESP32-C5. Both default to off. Explicit LLTF and the automatic LLTF choice for Wi-Fi Raw stay unchanged. Both bands support [raw collection](#detector-input-and-raw-collection).
+
+HT40 requires a negotiated 40 MHz 802.11n link and unicast traffic from the associated access point. The receiver checks the PHY and width on each frame before accepting its CSI. A 20 MHz frame can arrive on a 40 MHz link. It cannot supply an HT40 sample. The usual hardware quality, source, and duplicate checks still apply.
+
+| Target | HT-LTF input | Layout check |
+|---|---|---|
+| ESP32, ESP32-S2, ESP32-S3, and ESP32-C3 | 256 B, or 244 B for a padded STBC estimate | Classic order starts at DC, followed by positive and then negative tones. The STBC layout has 121 I/Q pairs and two padding bytes. |
+| ESP32-C5 | 234 or 468 B | Compact estimates span −58 through +58 with three null center tones. |
+| ESP32-C6 | 234 or 468 B compact, or 256 or 512 B full width | Compact estimates use the same center check. Full-width estimates require unambiguous guard tones to identify the ordering. |
+
+Only the first estimate enters sensing. On each side of the center, the receiver averages adjacent signed I and Q components separately, from −57/−56 through −3/−2 and +2/+3 through +56/+57. Half ties round away from zero. The 56 results occupy bins 4–31 and 33–60 on the standard 64-bin grid. They cover a wider frequency range than a 20 MHz capture. Motion uses the same detector, weights, and thresholds. Only Native on C5 runs presence and breathing, using the HT20 Balance policy at 2.4 GHz and the VHT20 policy at 5 GHz.
+
+Only the [5 GHz C5 trial](FEATURES.md#c5-lltf-precision-and-channel-width) has run on hardware. The 2.4 GHz layouts and sensing performance still need hardware validation on each target.
+
 ## Detector input and raw collection
 
 Sensing and raw collection receive the same validated packets. The detector then works on its own copy, where missing LLTF edge tones are filled from -26/+26 and an invalid +1 tone from +2. Real zero values are kept. C++ and Python prepare data the same way.
 
 Both stream versions include packets that the detector would skip to hold its rate. Neither applies detector fills.
 
-- **V8** is the default. It contains one normalized 128-byte estimate and the hardware flags.
-- **V9** preserves the original driver bytes for each accepted packet, including both estimates when present, up to 256 bytes. It adds the layout, precision, radio source, and available STBC evidence. Selecting V9 leaves the capture profile, precision, and detector unchanged.
+- **V8** is the default. It contains one normalized 128-byte estimate and the hardware flags. HT40 yields the averaged grid with the original 40 MHz width in the header. Keep these records separate from HT20 datasets.
+- **V9** preserves the original driver bytes for each accepted packet, including both estimates when present and any padding. The maximum payload is 256 bytes on standard builds and 512 bytes on HT40 builds. It adds the layout, precision, radio source, and available STBC evidence. Selecting V9 leaves the capture profile and precision unchanged.
 
 In a [two-device setup](#two-device-sensing), the receiver measures direct data frames and the sender measures returning ACKs. Their directions, training fields, and receive chains differ. To isolate a precision change, compare repeated captures on the same receiver, keeping the source, band, channel, and training field fixed. Retain unknown STBC values when reporting the share of packets with usable evidence.
 
