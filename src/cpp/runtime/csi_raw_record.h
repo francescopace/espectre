@@ -37,6 +37,10 @@ enum RawCsiRecordFlags : uint8_t {
   RAW_CSI_FLAG_WIFI_RX_START_TS_NS_VALID = 1u << 2,
   /** Set on every emitted raw CSI record. */
   RAW_CSI_FLAG_FRESH = 1u << 3,
+  /** V9 only. The HT20 or HT40 smoothing recommendation is available. */
+  RAW_CSI_FLAG_HT_SMOOTHING_VALID = 1u << 4,
+  /** V9 only. HT smoothing is recommended when set. Requires RAW_CSI_FLAG_HT_SMOOTHING_VALID. */
+  RAW_CSI_FLAG_HT_SMOOTHING = 1u << 5,
 };
 
 /** PHY of the frame that produced the CSI. */
@@ -102,7 +106,7 @@ struct RawCsiRecordHeaderV8 {
 
   /** `RawCsiChipType` value. */
   uint8_t chip;
-  /** Bit set of `RawCsiRecordFlags`. */
+  /** Bit set of `RawCsiRecordFlags`. V8 omits the V9-only bits. */
   uint8_t flags;
   /** Stream sequence, saturated at `UINT32_MAX`. */
   uint32_t seq_num;

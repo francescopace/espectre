@@ -1,7 +1,7 @@
 /*
  * ESPectre - Wi-Fi Lifecycle Manager
  *
- * Controls STA lifecycle and HT20 CSI compatibility for sensing runtimes.
+ * Controls the station lifecycle, protocols, and bandwidth for CSI sensing.
  *
  * Author: Francesco Pace <francesco.pace@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-only

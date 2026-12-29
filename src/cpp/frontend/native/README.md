@@ -28,7 +28,7 @@ Per-chip settings live in `app/sdkconfig.defaults.<idf_target>`, which the CLI l
 
 ### Experimental HT40 sensing
 
-Select [HT40 sensing](../../../../docs/CSI.md#experimental-ht40) in the Native build configuration. Both options default to off. On ESP32-C5, you can enable either band or both.
+The SDK provides two [HT40 sensing](../../../../docs/CSI.md#experimental-ht40) options under **ESPectre Sensing**. Both default to off. For a local build, add the setting for each band you want to `src/cpp/frontend/native/app/sdkconfig.wifi` and rebuild with `--clean`, for example `./espectre native build --chip c5 --clean`. On ESP32-C5, you can enable either band or both.
 
 | Band | Build setting | Targets | Hardware testing |
 |---|---|---|---|

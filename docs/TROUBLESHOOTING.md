@@ -62,6 +62,8 @@ Keep `csi_target_pps` at its default of `100`. Changing it changes detector timi
 5. If `accepted` stays at zero while `cb` is high, check whether another sender is supplying the callbacks. On ESP32-C5 at 5 GHz, check the [startup recovery](CSI.md#wi-fi-and-capture-lifecycle) before changing the capture profile.
 6. If `accepted` falls and pending frame drops increase, look for a `Runtime loop took` warning in the log. It names the step that held the loop.
 
+On a [direct C5 peer link](CSI.md#two-device-sensing), compare the sender's generator rate, its accepted ACK rate, and the receiver's accepted CSI rate over the same interval. If the generator stays near 100 packets/s but both accepted rates fall, check the channel, associated AP, firmware, and [station feedback policy](CSI.md#station-beamforming-feedback). Record any reconnects or resets. A rate near 63 packets/s alone cannot identify sounding or channel congestion. Packet spacing only changes how the detector uses samples that arrived.
+
 If packets go out but the replies do not come back, [change the traffic source](#calibration-stalls-or-startup-quality-is-poor).
 
 If replies arrive but CSI callbacks stay at zero after the receive path refreshes, check the connected BSSID and its RSSI in Device settings. On a mesh network, try another access point for the same SSID and check the admitted rate and occupancy again. The Wi-Fi connection can carry traffic even when it provides no usable CSI.

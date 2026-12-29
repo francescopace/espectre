@@ -6,15 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Motion dataset and host tools
 
-- Opt in to [Raw CSI V9](API.md#csi-record-layout) with `collect --record-version 9` to save the complete admitted driver payload and per-packet STBC evidence over HTTP or USB. V8 remains the default. Detection still uses the normalized 64-bin view.
+- Opt in to [Raw CSI V9](API.md#csi-record-layout) with `collect --record-version 9` to save the complete admitted driver payload, per-packet STBC evidence, and the HT20 and HT40 smoothing recommendation over HTTP or USB. V8 remains the default. Detection still uses the normalized 64-bin view.
 - **Breaking change.** The collector, training tools, emulator, and host tests now use Parquet. Run `python -m tools.lib.motion_dataset` after installing the updated requirements to prepare the [motion dataset](https://huggingface.co/datasets/espectre-dev/motion). New captures and the local catalog stay outside Git.
 - C++ tests read Parquet directly with Carquet. Install the [host codec dependencies](../test/cpp/README.md#quick-start) before building the tests.
 - CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
 - Changes to CSI decoding now invalidate cached replays. Performance and dataset quality reports use project defaults, so local device settings and firmware builds no longer make them appear out of date.
 
 ### Experimental stationary presence on ESP32-C5
-
-- Added independent [HT40 build options](CSI.md#experimental-ht40) to Native at 2.4 GHz on all six targets and at 5 GHz on capable targets, currently ESP32-C5. Sensing and V8 use adjacent I/Q averages. On C5 and C6, the detector input also compensates for abrupt HT smoothing transitions after a quiet history. V9 preserves up to 512 driver bytes over HTTP or supported USB. Only the 5 GHz C5 sensing path has run on hardware. Published builds keep 20 MHz sensing.
 
 - The [C5 LLTF precision trial](../tools/README.md#c5-lltf-precision-trial) alternates 8-bit and 12-bit captures on a USB receiver at 2.4 or 5 GHz. A second C5 running Native provides a simultaneous 8-bit reference over Wi-Fi.
 - Compare [HT20 Balance and Clocked](../tools/README.md#ht20-balance-replay) offline on C5 recordings at 2.4 GHz, including cold starts and outside-room activity.
@@ -36,7 +34,7 @@ All notable changes to this project will be documented in this file.
 
 ### CSI reliability
 
-- Disable [station beamforming feedback](CSI.md#station-beamforming-feedback) on compatible radios to reduce gaps in CSI reception. On a 5 GHz VHT20 peer link, the C5 receiver recovered from 63 to 99 packets/s with the access point unchanged. HE feedback suppression on Wi-Fi 6 radios still needs hardware validation.
+- Disable [station beamforming feedback](CSI.md#station-beamforming-feedback) automatically on compatible radios. The policy covers VHT SU and MU on C5 and HE feedback on C5 and C6. The [5 GHz receiver tests](FEATURES.md#vht-feedback-and-csi-gaps-on-c5) isolate VHT MU on one C5 link. HE feedback suppression still needs hardware validation.
 
 ### Wi-Fi band on ESP32-C5
 
@@ -64,6 +62,7 @@ All notable changes to this project will be documented in this file.
 
 - Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
 - On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
+- The SDK adds independent [experimental HT40 build options](CSI.md#experimental-ht40) for Native, ESPHome, and Matter at 2.4 GHz on each frontend's supported chips and at 5 GHz on ESP32-C5. Both default to off. Sensing and V8 use adjacent I/Q averages. All six chips can compensate for abrupt HT40 smoothing transitions after a quiet history. The correction affects only detector input. V9 preserves up to 512 driver bytes. Only Native on C5 at 5 GHz has been tested on hardware.
 - The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
 - `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
 - Direct now supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.

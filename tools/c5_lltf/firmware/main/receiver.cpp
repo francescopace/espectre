@@ -248,6 +248,8 @@ bool send_v9(Frame &frame, const QueuedSample &queued) {
                                       he ? RawCsiLtfType::HE_LTF : RawCsiLtfType::VHT_LTF);
     h.channel_width = static_cast<uint8_t>(ht ? RawCsiChannelWidth::MHZ_40 : RawCsiChannelWidth::MHZ_20);
   }
+  h.flags |= raw_ht_smoothing_flags_v9(static_cast<RawCsiPhyMode>(h.phy_mode),
+                                       static_cast<RawCsiChannelWidth>(h.channel_width), queued.metadata);
   frame.record.metadata = queued.metadata;
   std::memcpy(frame.payload, s.payload, s.length);
   return send_usb(&frame, sizeof(p) + p.record_len);

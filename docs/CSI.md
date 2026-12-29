@@ -4,6 +4,24 @@ ESPectre senses motion from channel state information (CSI): a per-packet measur
 
 For settings and defaults, see [shared sensing options](SDK.md#shared-sensing-options). For external traffic and data formats, see [external CSI traffic](API.md#external-csi-traffic). For timing, see [detector timing](ALGORITHMS.md#detector-timing).
 
+## Firmware coverage
+
+This table describes builds from the 3.3.0 source tree. Check the SDK actually linked by the frontend and the capabilities advertised by the running device. The six targets are ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6. Only C5 supports 5 GHz in this set.
+
+| Frontend | Motion | Experimental HT40 build options | Raw V8 and V9 collection | Stationary presence and breathing |
+| --- | --- | --- | --- | --- |
+| [Native](../src/cpp/frontend/native/README.md) | Lightweight and High Accuracy, all six | 2.4 GHz on all six, 5 GHz on C5 | Direct | [Native C5 only](../src/cpp/frontend/native/README.md#experimental-stationary-presence), with shared scheduling |
+| [ESPHome](../src/cpp/frontend/esphome/README.md) | Both detectors, all six | Same bands as Native with an updated SDK | Requires the Direct add-on and a compatible SDK | Off |
+| [Matter](../src/cpp/frontend/matter/README.md) | Both detectors, all except S2 | 2.4 GHz on all five, 5 GHz on C5 | Direct after commissioning | Off. Matter occupancy reports motion |
+| [Arduino library](../src/cpp/frontend/arduino/README.md) | Both detectors, all six | No standard library build option | No bundled collection service | Off by default |
+| [Micro-ESPectre](../src/python/micro_espectre/README.md) | Lightweight only | 20 MHz only | No raw stream | Unavailable |
+
+An [SDK application](SDK.md#shared-sensing-options) using the ESP-IDF runtime can explicitly enable experimental presence on C5. This does not install Native's loop scheduling or Direct integration. If presence allocation fails, the runtime continues with motion only. The [two-frequency tracker](FEATURES.md#shared-frequency-memory-on-c5) uses the C5 HT20 and VHT20 policies, including the corresponding projected HT40 input. LLTF uses its own estimator.
+
+[Raw collection](API.md#csi-collection) uses HTTP for session control. Native USB Serial/JTAG delivery also requires a suitable peripheral (S3, C3, C5, or C6), the console and driver settings, and advertised `csi.usb_serial_jtag` support. Check `csi.record_versions` independently. The [experimental C5 USB receiver](../tools/README.md#c5-lltf-precision-trial) is a separate firmware. Selecting V9 does not enable its 12-bit mode.
+
+The table describes implementation coverage. [HT40 hardware validation](#experimental-ht40) and [station feedback measurements](#station-beamforming-feedback) cover fewer combinations.
+
 ## Traffic sources
 
 `traffic_generator_mode` chooses who sends the traffic: the device, with one of the packet types below, or another host (`external`). `csi_target_pps` sets the packet rate and the detector timing in both cases.
@@ -176,11 +194,17 @@ Released ESPHome and Native firmware also contains the CSI replay that CI runs i
 
 ### Station beamforming feedback
 
-ESPectre disables VHT single-user and multi-user beamformee support on compatible radios. On Wi-Fi 6 radios, it also disables HE single-user beamformee support and triggered single-user, partial-bandwidth multi-user, and channel quality feedback. This station policy applies across traffic sources and capture profiles, including direct peer traffic. It requires no user setting and leaves other clients on the access point unchanged.
+During association a station tells the access point which beamforming reports it can send. The [shared policy](../src/cpp/runtime/esp_idf/wifi_station_policy.h) restricts that feedback even when CSI comes from a peer. It has no user setting and leaves other clients unchanged.
 
-Native sets these flags when configuring the station. With ESP-IDF, the shared connection hook also checks station settings supplied by the framework before association. It preserves the configured network and storage mode and writes only when a flag changes. If this check fails, the connection attempt still proceeds. The runtime checks again on a new association. A late start, including Arduino after `WiFi.begin()`, can require one reconnect to renegotiate changed capabilities.
+| Radio capability | Current targets | Capabilities disabled on the sensing station |
+| --- | --- | --- |
+| `SOC_WIFI_SUPPORT_5G` | C5 | VHT single-user (SU) and multi-user (MU) beamformee |
+| `SOC_WIFI_HE_SUPPORT` | C5 and C6 | HE SU beamformee and triggered SU, partial-bandwidth MU, and channel quality feedback |
+| Neither | ESP32, S2, S3, C3 | No changes to these flags |
 
-The [C5 VHT20 trial](FEATURES.md#vht-feedback-and-csi-gaps-on-c5) measured the effect at 5 GHz. Hardware validation of HE feedback suppression is pending. The policy does not enable 802.11ax or change the channel width.
+Native sets the flags when creating its station configuration. The ESP-IDF connection hook checks settings before association for runtime users, including ESPHome with an updated SDK. Matter and Micro-ESPectre include the hook in their dedicated firmware. It writes only when needed and lets the connection proceed if the capability update fails. The C++ lifecycle rechecks on association. Arduino relies on this lifecycle check and may need a reconnect after `WiFi.begin()`.
+
+The C++ sensing policy requests 802.11b/g/n at 2.4 GHz and a/n/ac at 5 GHz, or a/n for experimental 5 GHz HT40. It excludes 802.11ax. [Receiver trials on C5](FEATURES.md#vht-feedback-and-csi-gaps-on-c5) recovered the VHT20 peer rate by disabling VHT MU alone. A separate experimental build also allowed HE20 association with the AP. Its peer packets were still VHT20. Actual HE sounding, the transmitting peer under HE association, and other radios remain [open questions](ROADMAP.md#r1--csi-capture-options).
 
 ### ESP32-C5 band selection on hardware
 
@@ -203,7 +227,7 @@ These timings apply to the tested C5 and networks. Both tests used Native. ESPHo
 
 ### Capture profiles
 
-A capture profile decides which part of the Wi-Fi frame is measured. Set the policy at build time with `csi_capture_profile` in ESPHome YAML, the Kconfig option, or `RuntimeConfig::csi_capture_policy`. The read-only `csi_profile` diagnostic shows the profile in use. The table covers standard 20 MHz builds. Native also offers [experimental HT40](#experimental-ht40) per band at build time.
+A capture profile decides which part of the Wi-Fi frame is measured. Set the policy at build time with `csi_capture_profile` in ESPHome YAML, the Kconfig option, or `RuntimeConfig::csi_capture_policy`. The read-only `csi_profile` diagnostic shows the profile in use. The table covers standard 20 MHz builds. The SDK also offers [experimental HT40](#experimental-ht40) per band at build time.
 
 | Setting | With internal `wifi_raw` | On a 5 GHz VHT link | Otherwise |
 |---------|--------------------------|---------------------|-----------|
@@ -251,9 +275,9 @@ Compact LLTF also needs legacy LLTF capture. Full-width LLTF is accepted too. Mi
 
 ### Experimental HT40
 
-The [Native build options](../src/cpp/frontend/native/README.md#experimental-ht40-sensing) independently replace HT20 at 2.4 GHz on all six Native targets and VHT20 on 5 GHz targets, currently ESP32-C5. Both default to off. Explicit LLTF and the automatic LLTF choice for Wi-Fi Raw stay unchanged. Both bands support [raw collection](#detector-input-and-raw-collection).
+The [SDK build options](SDK.md#shared-sensing-options) independently replace HT20 at 2.4 GHz on all six supported chips and VHT20 at 5 GHz on ESP32-C5. Both default to off. See the build instructions for [Native](../src/cpp/frontend/native/README.md#experimental-ht40-sensing), [ESPHome](../src/cpp/frontend/esphome/README.md#experimental-ht40-sensing), and [Matter](../src/cpp/frontend/matter/README.md#experimental-ht40-sensing). Explicit LLTF and the automatic LLTF choice for Wi-Fi Raw stay unchanged. Both bands support [raw collection](#detector-input-and-raw-collection).
 
-HT40 requires a negotiated 40 MHz 802.11n link and unicast traffic from the associated access point. The receiver checks the PHY and width on each frame before accepting its CSI. A 20 MHz frame can arrive on a 40 MHz link. It cannot supply an HT40 sample. The usual hardware quality, source, and duplicate checks still apply.
+HT40 requires a negotiated 40 MHz 802.11n link and unicast traffic from the associated access point. If the link negotiates only 20 MHz, HT40 sensing cannot start. Even on a 40 MHz link, the receiver rejects 20 MHz frames. The usual hardware quality, source, and duplicate checks still apply.
 
 | Target | HT-LTF input | Layout check |
 |---|---|---|
@@ -263,9 +287,13 @@ HT40 requires a negotiated 40 MHz 802.11n link and unicast traffic from the asso
 
 Only the first estimate enters sensing. On each side of the center, the receiver averages adjacent signed I and Q components separately, from −57/−56 through −3/−2 and +2/+3 through +56/+57. Half ties round away from zero. The 56 results occupy bins 4–31 and 33–60 on the standard 64-bin grid. They cover a wider frequency range than a 20 MHz capture. Motion uses the same detector, weights, and thresholds. Only Native on C5 runs presence and breathing, using the HT20 Balance policy at 2.4 GHz and the VHT20 policy at 5 GHz.
 
-On targets with a verified HT-SIG (currently C5 and C6), sensing can compensate for an abrupt change in that projected profile when the HT smoothing recommendation switches from 1 to 0. A single non-STBC estimate and a quiet recent history are required. The receiver aligns each amplitude to the preceding ten packets, preserves subsequent changes, and stops at the next high flag or after one second. Missing evidence, a busy history, and a continuously low flag leave samples unchanged. This runs before temporal sampling and only on the detector path. V8 retains the original projection and V9 retains the driver payload. See the [replay and limits](FEATURES.md#ht40-smoothing-transitions).
+All six chips can compensate for an abrupt change in the projected HT40 profile when the smoothing recommendation switches from 1 to 0. C5 and C6 read HT-SIG bit 24. ESP32, S2, S3, and C3 read `rx_ctrl.smoothing`. The receiver requires a verified single non-STBC estimate and a quiet recent history. It aligns each amplitude to the preceding ten packets, preserves subsequent changes, and stops at the next high flag or after one second. Missing evidence, a busy history, and a continuously low flag leave samples unchanged. See the [C5 replay and limits](FEATURES.md#ht40-smoothing-transitions).
 
-Only the [5 GHz C5 trial](FEATURES.md#c5-lltf-precision-and-channel-width) has run on hardware. The 2.4 GHz layouts and sensing performance still need hardware validation on each target.
+Enabling either HT40 option reserves [6,696 bytes of state](FEATURES.md#paired-ht40-hardware-cost) per runtime, shared across bands. The default 20 MHz build excludes this state.
+
+The correction runs before temporal sampling and only on the HT40 detector path. V8 retains the original projection and V9 retains the driver payload. [Offline replay](../tools/README.md#c5-precision-and-bandwidth-replay) leaves the projection unchanged when the smoothing recommendation is unknown.
+
+Hardware evidence for HT40 covers [Native sensing on C5 at 5 GHz](FEATURES.md#paired-ht40-hardware-cost) and a separate [C5 USB receiver](FEATURES.md#ht40-smoothing-transitions). ESPHome and Matter still need HT40 hardware validation on both bands, as does Native at 2.4 GHz on each target. Simulated layouts check replay parity without establishing detector accuracy on those radios.
 
 ## Detector input and raw collection
 
@@ -274,7 +302,9 @@ Sensing and raw collection receive the same validated packets. The detector then
 Both stream versions include packets that the detector would skip to hold its rate. Neither applies detector fills.
 
 - **V8** is the default. It contains one normalized 128-byte estimate and the hardware flags. HT40 yields the averaged grid with the original 40 MHz width in the header. Keep these records separate from HT20 datasets.
-- **V9** preserves the original driver bytes for each accepted packet, including both estimates when present and any padding. The maximum payload is 256 bytes on standard builds and 512 bytes on HT40 builds. It adds the layout, precision, radio source, and available STBC evidence. Selecting V9 leaves the capture profile and precision unchanged.
+- **V9** preserves the original driver bytes for each accepted packet, including both estimates when present and any padding. The maximum payload is 256 bytes on standard builds and 512 bytes on HT40 builds. It adds the layout, precision, radio source, available STBC evidence, and the [HT smoothing recommendation](API.md#csi-record-layout) for HT20 and HT40. Selecting V9 leaves the capture profile and precision unchanged.
+
+The HT smoothing flag describes a recommendation in the received HT frame. It can change with the shape of the amplitude profile. It does not identify a sounding exchange or a change in receiver gain. Never interpret bit 24 of a VHT or HE signal field as this recommendation. Legacy ACKs have no HT-SIG. Compare [profile shape and power](ML_DATA_COLLECTION.md#ht-shape-and-power-controls) separately from packet timing.
 
 In a [two-device setup](#two-device-sensing), the receiver measures direct data frames and the sender measures returning ACKs. Their directions, training fields, and receive chains differ. To isolate a precision change, compare repeated captures on the same receiver, keeping the source, band, channel, and training field fixed. Retain unknown STBC values when reporting the share of packets with usable evidence.
 

@@ -42,6 +42,8 @@ In firmware that can switch profiles at runtime, choosing Lightweight reduces wo
 
 ## Processing pipeline
 
+The diagrams below use the centered detector grid. For [experimental HT40](CSI.md#experimental-ht40), the capture path combines adjacent complex tones before computing magnitudes. Only this profile can apply selective amplitude realignment before temporal admission. The grid occupies a wider physical band. The motion models, selected bins, and thresholds stay the same. Raw records branch off before realignment.
+
 ```text
 CSI packet
   -> fixed 12-subcarrier amplitudes
@@ -367,6 +369,8 @@ Split admitted packets in each 500 ms bin into alternating groups. For each valu
 ### Clocked occupancy comparison
 
 The first admission starts a fixed five-second grid. Each group contains ten half-second bins. Each bin needs at least ten admitted packets and a subsequent sample to close it. The detector compares evidence on several time scales.
+
+**Band and width on C5.** The 2.4 GHz and 5 GHz rules below also apply to projected HT40 on the respective band. The physical profile remains HT40. [Replay agreement and resource measurements](FEATURES.md#paired-ht40-hardware-cost) do not establish equal sensitivity across widths. LLTF keeps its own breathing path.
 
 **Native C5 scheduling.** Each new packet enters the next bin while the previous bin finishes. The detector saves the completed group's motion vote and scans the same frequency bins in the same order across several loop cycles. Motion evaluations take priority. The waveform, rates, decision, and sequence become visible together. A reset discards unfinished work.
 

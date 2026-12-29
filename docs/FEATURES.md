@@ -93,6 +93,7 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Complementarity of turbulence autocorrelation and aggregated IQR](#lightweight-production-turbulence-pair) | Production | Promoted `turb_autocorr + turb_iqr_over_mean_aggr` for a better quiet tail at small cost. |
 | [Augmentation at the minimum valid occupancy](#occupancy-70-base-rate-scale-floor) | Production | In production; the training guide has the active recipe. |
 | [Occupancy as a validation boundary](#occupancy-70-promotion-gate) | Production | Occupancy-70% thinned replays now block promotion. |
+| [Automatic CSI packet spacing](#automatic-csi-packet-spacing) | Deferred | Keep manual selection. Switching recovered coverage under congestion but increased Lightweight alarms and made HT20 presence sensitive to startup history. |
 | [Lightweight feature selection under sparse sampling](#occupancy-70-lightweight-pair-rescreen) | Production | Retain `turb_autocorr + turb_iqr_over_mean_aggr`. |
 | [Relative phase in Lightweight](#relative-phase-in-lightweight) | Rejected | Normalized phase helped one weak C5 link at 70% occupancy, but replacing aggregated IQR increased empty-room alarms and reduced overall recall. |
 | [Excess path with the production Lightweight pair](#current-pair-classic-excess-path-triplet) | Rejected | Too permissive on an unseen stationary session. |
@@ -113,6 +114,9 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Effect of input compression on feature distributions](#high-accuracy-fit-recipe) | Production | Promoted `log1p` input compression with per-epoch reshuffling; rejected lineage early stopping, seed ensembles, and input clamps. |
 | [`gesture_random_kernel_ppv`](#gesture_random_kernel_ppv) | Planned | Keep host-only under `tools/` with `--no-export` after the high-rate path is stable. |
 | [Trusted profile-scale correction](#trusted-profile-scale-correction) | Deferred | Revisit only if a supported SDK and protocol expose the measured value consistently across chips. |
+| [ESP32-S3 power steps and HT20 link variation](#esp32-s3-power-steps-and-ht20-link-variation) | Research | Fourfold power steps occur at a steady HT smoothing flag. Measure profile variation and detector sensitivity separately on each link. |
+| [HT smoothing transitions](#ht40-smoothing-transitions) | Experimental | Preserve HT evidence across chips. Limit correction to optional HT40 pending brief-gesture validation. |
+| [VHT feedback and CSI gaps on C5](#vht-feedback-and-csi-gaps-on-c5) | Research | VHT MU accounts for the rate drop in the receiver comparison. HE sounding remains unverified. |
 | [Narrowband micro-motion energy](#narrowband-micro-motion-energy) | Deferred | The paired probe cannot separate presence from session drift; R0 needs empty, presence, empty sessions. |
 | [Relative phase for stationary presence](#relative-phase-for-stationary-presence) | Research | C5 phase is stable after slope correction. Adaptive fusion ranks empty above presence on the worst paired recording. |
 | [Motion features for stationary presence](#motion-features-for-stationary-presence) | Research | Slow variation in phase–amplitude correlation warrants a controlled repeat. Spatial coherence changed direction across devices. |
@@ -363,6 +367,30 @@ The first candidate occupancy gate was invalid because host column-cache identit
 **Evidence:** The previously exported seed-`656446646` artifact, trained at the 80 pps `base` floor, failed the new occupancy-70% quiet gate: one alarm and `0.41%` FP on selection `empty_s3_...20260713_002325`, with occupancy paired `5/5`, maximum FP `0.55%`, and worst recall `94.87%`. Clean selection gates still pass. The search therefore ranked in broken-baseline mode. `9/10` trials cleared occupancy quiet; seed `513858901` repeated the same S3 alarm. Ranked research winner `1653642150` reached blocked OOF F1 `99.1%`, worst-session recall / FP `92.4%` / `0.6%`, selection paired `5/5` with worst recall `97.70%` and maximum FP `0.14%`, quiet maximum FP `0.17%` with zero alarms, occupancy paired `5/5` with worst recall `96.41%` and maximum FP `0.55%`, and occupancy quiet `0.27%` with zero alarms. Sealed holdout stayed passing: paired `10/10`, worst recall `99.43%`, maximum FP `0.43%`, quiet `0.22%` with zero alarms, occupancy paired `10/10`, worst recall `98.70%`, maximum FP `0.71%`, occupancy quiet `0.12%` with zero alarms. Runtime artifacts were left unchanged during the search. The later occupancy-70% `base` export reused seed `656446646` rather than this ranked winner
 
 **Decision:** Ranking evidence for the occupancy-70% `base` recipe. Production export kept seed `656446646` after that candidate passed occupancy quiet
+
+### Automatic CSI packet spacing
+
+**Decision.** Keep [manual spacing](adr/2026-08-15-use-fixed-temporal-csi-admission.md) with `half_slot` as the default. The Python experiment changed only [temporal admission](ALGORITHMS.md#temporal-admission). It used timing and packet counts, so CSI gain cannot affect the switch. No model fitting, random split, or seed was involved.
+
+**Tested rule at 100 pps.** Bursts can leave slots empty even when enough packets arrive. The replay counted arrivals less than 5 ms after the preceding packet as close. It switched to `distinct` after two consecutive one-second intervals with 80–115 accepted packets, fewer than 85 admissions, excess packets covering at least 45% of the shortfall, at least six close arrivals, and at least 8% of arrivals less than 500 µs apart. It returned to `half_slot` after five consecutive intervals with fewer than 75 accepted packets, fewer than four close arrivals, or at least 93 admissions. Both switches preserved the sampling grid and pending candidate.
+
+**Recorded timing.** On the two ESP32-S3 captures from [issue 203](https://github.com/francescopace/espectre/issues/203), automatic spacing recovered nearly all the benefit of fixed `distinct`. Coverage counts complete one-second windows meeting the 70% occupancy floor.
+
+The [beacon interval test](https://github.com/francescopace/espectre/issues/203#issuecomment-6340063225) kept the 102.4 ms dip after the associated AP moved from 100 to 200 TU. This supports contention with neighboring networks on that 2.4 GHz link. It provides no evidence of local beamforming feedback. The [C5 VHT MU trial](#vht-feedback-and-csi-gaps-on-c5) measured a different effect before slot admission.
+
+| Spacing | Occupancy, 100 / 200 TU beacon interval | Coverage, 100 / 200 TU |
+| --- | --- | --- |
+| `half_slot` | 69.53% / 70.00% | 47.90% / 57.87% |
+| `distinct` | 75.99% / 76.53% | 86.11% / 93.80% |
+| Automatic | 75.76% / 76.30% | 85.55% / 93.29% |
+
+Across 112 eligible [motion recordings](../tools/lib/motion_dataset.py), only two stationary captures switched, recovering 8.36 s above the floor. None of the 41 [C5 presence blocks](../tools/README.md#clocked-c5-replay) switched on their original timestamps. These blocks cannot establish safety during a switch.
+
+**Simulated congestion.** Applying both timing traces to 20 selection and holdout motion pairs and 11 empty recordings raised High Accuracy evaluation coverage from 53.63% to 89.91%. Recall on scored evaluations rose from 99.12% to 99.22%, but the worst C3 comparison lost 2.71 percentage points. Two isolated empty-room positives on C6 produced no confirmed alarm. Lightweight alarms across stationary and empty replays rose from three to eight.
+
+On 20 C5 excerpts (64 min), the replay matched arrivals to unique CSI samples in time order to preserve the breathing time scale. With the room occupied, automatic spacing reduced ON decisions from 422 to 414 of 502. All eight net losses came from HT20. Both policies produced 273 primary estimates, with four lost and four gained. Paired estimates rose from 53 to 58 of 295 updates with two presumed occupants. Neither policy reported presence in 246 empty updates or a second rate in 118 presumed single-occupant updates. Rate coverage does not establish accuracy.
+
+**Failure mode.** On the same HT20 interval in session 09, block 6, automatic spacing lost 45 s of presence from a cold start, gained 75 s with three minutes of prior history, and broke even with that history and the congestion traces reversed. Motion votes matched. Swapping the alternating-sample noise estimate alone changed the verdicts. Feeding automatic High Accuracy votes to Clocked while retaining `half_slot` CSI preserved all 748 baseline presence and breathing outputs. This separate sampling path remains unvalidated on hardware.
 
 <a id="occupancy-70-lightweight-pair-rescreen"></a>
 
@@ -652,6 +680,36 @@ At `4 / 3`, the normal C5 replay has three post-acquisition interruptions lastin
 **Evidence:** Unavailable: current callbacks and captures expose acquisition configuration, RSSI, and noise floor, but no selected per-packet scale. The hardware-gain error model and correction motivation are catalogued in [Optimal Preprocessing of WiFi CSI for Sensing Applications](LITERATURE.md#optimal-preprocessing-of-wifi-csi-for-sensing-applications)
 
 **Decision:** Revisit only if a supported SDK and protocol expose the measured value consistently across chips
+
+### ESP32-S3 power steps and HT20 link variation
+
+**Decision.** Keep HT20 processing unchanged. A fourfold step in total CSI power can occur without a [smoothing transition](#ht40-smoothing-transitions). It cannot identify the per-packet gain, explain missing packets, or establish that the AP used beamforming.
+
+**Two measurements.** Within each recording, compare consecutive packets with contiguous sequence numbers and gaps of at most 50 ms. Count upward steps when the ratio of new to old CSI power is between 3 and 5. A common amplitude gain of two would quadruple power and leave the shape unchanged. Measure shape separately as the L2 distance between consecutive 56-tone magnitude vectors, each divided by its own L2 norm. This cancels a common packet gain but preserves changes in relative amplitudes.
+
+**Historical evidence.** The two HT20 V8 captures in [issue 203](https://github.com/francescopace/espectre/issues/203) contained 1,631 upward steps in 10,641 pairs (15.33%). The median ratios were 3.999 and 3.985. RSSI changed by at most 1 dB in 98.1% of the steps. Only 15 steps exceeded the HT40 shape threshold, and none of those passed its quietness check. V8 lacks the smoothing flag. Across 106 other overnight S3 recordings, 528,179 of 3,169,419 pairs (16.66%) met the power criterion, with individual recordings ranging from 5.87% to 23.96%.
+
+The same criterion counted 10,757/95,336 pairs in historical empty-room S3 captures, 6,794/69,876 during static presence, and 4,773/34,909 during movement. The step alone cannot label room state. For comparison, separate C5 V9 checks found 23/649,100 such steps on a direct HT20 link and none in 14,773 HT20 or 1,286,772 HT40 AP pairs. None coincided with a smoothing change. These counts use the power test's own eligible pairs.
+
+**V9 check.** One stationary S3 receiver recorded two associated unicast links at a target of 100 packets/s on the same 2.4 GHz channel. Both used HT20 HT-LTF without STBC and had no sequence loss. Changing the AP also changed the propagation path and MCS. The scheduled cues did not describe actual motion. Neither session has reliable movement labels.
+
+| Link | Duration | Packets | Upward power steps | Steps at a steady smoothing flag | Median shape distance |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stronger, −43 dBm | 424 s | 40,999 | 125/40,868 (0.31%) | 124/125 | 0.03006 |
+| Weaker, −68 dBm | 120 s | 11,534 | 1,339/11,505 (11.64%) | 1,339/1,339 | 0.3930 |
+
+The weaker link kept a low flag throughout. The roughly 13-fold difference in median shape distance persisted without the fourfold steps. Excluding three seconds on either side of detector activity also left the medians nearly unchanged (0.03007 and 0.3940). The power steps are consistent with per-packet scaling. Common gain alone cannot explain this shape variation, and the two links do not isolate the effect of RSSI.
+
+**Motion replay.** A causal Python replay used the original Wi-Fi timestamps, `half_slot`, the admitted packet's I/Q and RSSI, and continuous history across chunks. It admitted 37,571 and 10,102 packets, respectively. High Accuracy used threshold 0.5. Lightweight calibrated independently on each link. Both used the 250 ms policy with four hits to turn on and three to turn off. This was an exploratory comparison of complete recordings without a training split or random sampling.
+
+| Detector and link | Above threshold / ready evaluations, first 120 s | Confirmed episodes, full recording | Total time on |
+| --- | ---: | ---: | ---: |
+| High Accuracy, stronger | 9/386 (2.33%) | 1 | 0.78 s |
+| High Accuracy, weaker | 55/440 (12.50%) | 1 | 2.88 s |
+| Lightweight, stronger | 17/345 (4.93%) | 3 | 2.81 s |
+| Lightweight, weaker | 1/396 (0.25%) | 0 | 0 s |
+
+On the weaker link, six unevaluable updates prolonged the High Accuracy episode. Lightweight ended with a threshold of 0.87450 there versus 0.09501 on the stronger link. Fewer activations could reflect reduced sensitivity. Repeat both links with a verified empty room and independently timed gestures before estimating false alarms or missed motion.
 
 ### Narrowband micro-motion energy
 
@@ -1217,6 +1275,34 @@ The [host realigner](../tools/lib/ht40_realign.py) and the [firmware](../src/cpp
 
 In an exploratory 190-minute replay of eight complete night blocks, 104 packets changed in one block. The correction removed two suspected motion alerts during companion-link quiet and retained the third alert. All 2,274 presence decisions stayed identical. Primary reports increased from 1,496 to 1,500, and all 354 secondary reports stayed unchanged. The four additional rates were within 0.18 cycles/min of the companion estimate. No affected interval originally had two rates. In a separate stress test, replacing short stretches of dual-rate IQ with those recorded bursts preserved 134 of 139 reference pairs within 1.5 cycles/min during the first minute after each of 15 insertions. Five other windows acquired a pair. This simulation and the small number of observed transitions leave sensitivity during coincident movement open. The additional private traces are outside the pinned corpus.
 
+**Motion at the falling edge.** The offset uses the first low packet and can absorb motion that begins with the transition. A C5 HT40 stress test combined recorded motion, a simulated quiet lead-in with measured noise, and two profiles derived from real HT40 transitions. Of 32 selected episodes, 31 were fully usable. With 320 ms and approximately 520 ms steps, respectively, Lightweight lost 4/12 and 6–8/12 previously detected 500 ms gestures. It also lost 1/16 and 2/16 three-second gestures. In the latter case, neither recovered within 5.5 s. High Accuracy retained all nine previously detected three-second gestures. It had no baseline detections of the 500 ms gestures, so this test cannot establish preservation at that duration.
+
+In a separate HT20 simulation, 48 scenarios across ESP32, C3, C5, C6, and S3 used reconstructed motion onsets and synthetic steps modeled on forced LLTF. Both detectors retained all 48 three-second detections, sometimes up to a second later. With a 320 ms step and a 500 ms gesture, total detections rose from 12 to 18 for High Accuracy and from 32 to 42 for Lightweight. Yet four original High Accuracy detections and two Lightweight detections disappeared. Counting new activations can hide losses on the same gestures. These selected stress cases cannot estimate field recall. Validate simultaneous transitions and annotated brief gestures before widening the correction.
+
+**HT20 control on C5.** The public motion and presence recordings lack per-packet HT-SIG. A separate local V9 replay on channel 3 used fresh 8-bit HT-LTF packets with one estimate and [consistent non-STBC signaling](../tools/c5_lltf/stbc.py). The smoothing bit stayed high in all 649,119 direct peer packets across six blocks (108.3 minutes) and low in all 14,787 AP unicast packets across 11 blocks (2.5 minutes). Each block started with a new history. No transition occurred within a block. Joining peer and AP traffic would create a spurious edge.
+
+Of 663,873 consecutive pairs with no sequence loss or gap over 50 ms, 25,099 exceeded the HT40 jump threshold on unquantized unit-amplitude vectors across the 56 live tones. All had a steady flag. The [frozen High Accuracy replay](../tools/README.md#frozen-c5-replay) reported 46 motion episodes on the peer link and one on the AP link. Without independent motion labels these counts cannot establish a false alarm rate. The same flag extraction reproduced all six transitions in the HT40 control above.
+
+**V9 flag check on C5 USB.** In an independent receiver trial the flag in the record header agreed with bit 24 decoded directly from HT-SIG on 9,110/9,110 frames. The check bypassed the Python fallback. HT20 with forced LLTF contributed 2,472 eight-bit and 1,476 twelve-bit records (52 and 30 transitions). HT40 contributed 5,162 eight-bit HT-LTF records (38 transitions). The sequences were continuous. Replaying HT40 from either representation gave identical output, including 343 corrected packets. This checks metadata consistency, not detector accuracy.
+
+**HT-LTF transitions on C5 USB.** A temporary receiver used the Native HT20 acquisition settings for four 50-second AP downlink blocks, two per band. The 5 GHz HT20 test explicitly selected 802.11n to exclude VHT. Two 40-second HT40 blocks used the same 5 GHz AP and primary channel as HT20. Including the forced LLTF control below, all 29,350 records agreed with HT-SIG bit 24, including 19,571 HT20 HT-LTF packets. All packets had a single 8-bit non-STBC estimate. Compare consecutive sequence numbers within each block only when both clocks advanced by at most 50 ms. This excluded 23 HT20 pairs, including four flag changes. The distances below use 56 unit-normalized magnitudes before temporal sampling or correction, with complex pair averaging for HT40.
+
+| HT-LTF input | Median distance at a flag change | Median distance at a steady flag | Changes above the HT40 threshold | Steady pairs above the HT40 threshold |
+| --- | ---: | ---: | ---: | ---: |
+| HT20, 2.4 GHz | 0.332 | 0.037 | 144/144 | 58/9,618 |
+| HT20, 5 GHz | 0.295 | 0.031 | 169/169 | 7/9,613 |
+| HT40, 5 GHz | 0.369 | 0.028 | 6/6 | 0/7,851 |
+
+Across both bands, the median HT20 distance was 0.3140 on a flag change and 0.03364 at a steady flag. Only 65/19,231 steady pairs crossed the same threshold. All 313 eligible HT20 changes exceeded both neighboring distances. In 296 cases, only bit 24 changed across the two recorded SIG words. The median absolute RSSI change was 4 dB at 2.4 GHz and 1 dB at 5 GHz. The ratio of total CSI power after and before a change ranged from 0.895 to 1.658. The jumps therefore reflect a change in spectral shape, with no fourfold power step. The association does not identify the physical cause. On the original 114 HT40 tones, the same six changes gave the six largest distances.
+
+In an offline replay with the HT40 settings, 23 of 159 eligible HT20 falling edges had the required high-flag history. Only three passed the quietness check, all at 2.4 GHz. Realignment affected 125 HT20 packets. All three HT40 falling edges qualified, affecting 112 packets. These short captures lack independent movement labels, so they cannot establish whether correction reduces false alarms or preserves motion sensitivity. No controlled feedback comparison accompanied these HT trials.
+
+**Forced LLTF control.** Seven separate C5 lab captures measured the legacy field of 7,789 HT packets at 20 MHz. Nine flag changes occurred, four at the second packet of a capture. In one 601-packet 8-bit UDP capture, the six changes coincided with the six largest jumps (0.285–0.295, maximum 0.035 at a steady flag). High Accuracy reported no motion in that capture. A further 20-second USB control on the same 2.4 GHz link as the HT-LTF experiment exceeded the HT40 distance threshold at 31/31 changes and 9/1,881 steady pairs. These observations concern forced LLTF, separate from both HT-LTF sensing and legacy ACKs.
+
+**HT40 host parity.** A replay of 1,255 packets around the six C5 transitions used simulated receive metadata and the corresponding CSI layout for each chip. All six C++ configurations matched the Python output byte for byte, including the 104 corrected packets. The [V9 replay](../tools/README.md#c5-precision-and-bandwidth-replay) reproduced the same results after a Parquet round trip for each chip. Only C5 has HT40 hardware evidence. The [S3 recordings](#esp32-s3-power-steps-and-ht20-link-variation) exercised HT20 metadata.
+
+**Decision.** Use the same HT40 realignment and C5-derived thresholds on all six supported chips. The [runtime](../src/cpp/runtime/esp_idf/csi_phy_filter.h) reads the smoothing recommendation from HT-SIG on C5 and C6 and from the decoded RX field on ESP32, S2, S3, and C3. [V9 recordings](API.md#csi-record-layout) preserve this evidence for HT20 and HT40. The C5 USB observations confirm jumps at HT20 flag changes. Keep HT20 and LLTF detection unchanged pending [separate validation](ROADMAP.md#r1--csi-capture-options).
+
 #### Paired HT40 hardware cost
 
 Before smoothing compensation, a 240 MHz ESP32-C5 ran [Native HT40](CSI.md#experimental-ht40) with High Accuracy, presence, breathing, Direct events, one diagnostics request per second, and MQTT. A host sent UDP markers through the associated 5 GHz AP at a target of 100 packets/s. Over 355 s, the receiver accepted 99.54 packets/s and the sampler admitted an average of 97.11 packets/s across diagnostics reads. No CSI queue drops occurred. Direct and MQTT delivered the same 1,387 motion events in order. Filtering bursts of legacy and HT20 frames independently of malformed HT40 estimates preserved history through 13 such bursts during the timed windows.
@@ -1285,7 +1371,24 @@ These diagnostics are outside the public replay. Without a positive control we c
 
 **Timing.** Wi-Fi RX timestamps identified gaps between accepted frames. The receiver timed CSI callbacks and reads of the private cumulative `vht_bfrpt` counter on the same device clock. Each increment fell between two reads. The NDPA counter stayed at zero, so no announcement timestamps were available. Of 1,318 increments bounded to 5 ms or less, 1,306 midpoints fell in distinct gaps (99.1%). Requiring the entire read interval to fit inside one gap retained 1,257 matches. Across 1,024 circular time shifts of the feedback series (seed `421937`), median midpoint overlap was 60.0%.
 
-**Limits.** An exploratory timing analysis found no accepted CSI from 2 to 12 ms after any of those 1,318 midpoints. The aggregate rate recovered to 97.5 packets/s in the 16–18 ms bin. These estimates cannot establish the exact radio timing, distinguish SU from MU, or attribute the interruption to the AP, driver, or radio. The trial did not exercise triggered HE feedback or establish the same effect on HE, HT, or other chips.
+**Limits of the first comparison.** An exploratory timing analysis found no accepted CSI from 2 to 12 ms after any of those 1,318 midpoints. The aggregate rate recovered to 97.5 packets/s in the 16–18 ms bin. The combined switch left the individual effects of VHT SU and MU unresolved.
+
+**Isolating VHT MU.** The same receiver then ran four matched windows of about 62 seconds each. The sender, associated AP, channel, and VHT20 peer traffic stayed fixed. The receiver kept 802.11ax out of the protocol mask and HE SU feedback disabled. It read back station settings after each association. Gaps use the Wi-Fi RX clock before temporal admission. Overlap counts local VHT counter increments bracketed within 5 ms whose midpoints fell in a gap. The control column gives the median over 1,024 circular shifts with the same seed as above.
+
+| Receiver VHT support, in test order | Accepted packets/s | Lowest 5 s rate | Gaps ≥15 ms | VHT reports | Midpoints in gaps | Shift control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SU and MU | 63.23 | 61.37 | 1,419 | 1,403 | 1,309/1,315 (99.54%) | 59.39% |
+| SU only | 99.32 | 98.70 | 43 | 1,415 | 14/1,270 (1.10%) | 1.18% |
+| SU and MU again | 63.37 | 61.18 | 1,424 | 1,412 | 1,303/1,313 (99.24%) | 59.48% |
+| Neither | 99.37 | 98.71 | 44 | 0 | No reports | — |
+
+The feedback rate stayed close to 23 reports/s with SU alone. The extra gaps disappeared when the receiver disabled MU and returned when it enabled MU again. The private `polled_vht_bfrpt` field reached 255 early in both MU runs and stayed at zero with SU alone. Its plateau prevents counting MU exchanges from that field. All four traces had continuous serial sequences and zero probe queue drops. The rate contrast persisted with one counter read per second before and after the fast phase. Without fast polling, SU alone delivered 99.22 packets/s and the sender measured 99.18 ACKs/s.
+
+**HE association control.** A separate experimental Native C5 receiver enabled 802.11ax at 5 GHz, kept VHT SU and all four HE feedback capabilities enabled, and disabled only VHT MU. The driver reported HE20 with the AP on all 44 checks. The peer continued sending VHT20. Across 120 s the receiver accepted 99.41 packets/s (lowest five-second interval 98.24), the sender received 99.42 ACKs/s, and both were ready on all 25 samples. There were no queue drops or reported CSI errors. A subsequent uninterrupted 24-minute interval averaged 99.58 packets/s. Exclude the later USB firmware swaps and gaps in monitoring from stability claims.
+
+The HE association run recorded flags and aggregate packet counts. It cannot resolve 15 ms gaps, identify HE sounding, or establish that a transmitter associated in HE20 can generate the same VHT20 peer stream. Across the three VHT-only windows with feedback, 4,230 total reports matched 4,230 VHT reports. Three matched pairs straddled consecutive reads with overlapping time bounds. Subtracting counters one sample at a time would produce false candidates for HE feedback. The [paired HE test](ML_DATA_COLLECTION.md#station-feedback-and-csi-gaps) remains open.
+
+**Scope.** These are repeated measurements on one link without a training split. The evidence supports disabling VHT MU on this C5 receiver. The [shared policy](CSI.md#station-beamforming-feedback) remains broader pending replication on other APs, weak links, and supported frontends. The trials cannot localize the interruption to the AP, driver, or radio. Neither the [HT smoothing changes](#ht40-smoothing-transitions) nor the [S3 power steps](#esp32-s3-power-steps-and-ht20-link-variation) establish sounding.
 
 #### Animal activity on two C5 links
 

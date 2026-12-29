@@ -33,7 +33,7 @@
 #include "runtime/runtime_sensing_schema.h"
 #include "core/temporal_csi_sampler.h"
 #include "wifi_csi_interface.h"
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
 #include "ht40_realigner.h"
 #endif
 
@@ -342,8 +342,8 @@ class CsiPipeline {
     uint32_t callback_time_us{0U};
     uint16_t len{0U};
     bool reset_detector_before_consume{false};
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
-    bool verified_ht40_sig{false};
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    bool has_ht40_smoothing_flag{false};
 #endif
   };
 
@@ -430,9 +430,7 @@ class CsiPipeline {
   // Fixed while capture is enabled, independent of raw session changes.
   std::array<uint8_t, 6> ht40_ap_bssid_{};
   uint8_t ht40_channel_{0U};
-#if CONFIG_SOC_WIFI_HE_SUPPORT
   Ht40Realigner ht40_realigner_;
-#endif
 #endif
   // Notifications are produced while the owning loop evaluates detector state
   // and are consumed after the pending CSI batch has been drained.

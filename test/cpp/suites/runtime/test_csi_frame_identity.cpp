@@ -7,6 +7,7 @@
 #include "test_harness.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -26,6 +27,7 @@
 #include "esp_event.h"
 #include "esp_idf_runtime.h"
 #include "esp_timer.h"
+#include "ht40_realigner.h"
 #include "nvs.h"
 #include "wifi_lifecycle.h"
 #endif
@@ -218,7 +220,7 @@ namespace {
 constexpr uint16_t kHt40FrameLen = HT40_COMPACT_CSI_LEN;
 constexpr size_t kFirstToneOffset = 2U;  // -57 in the centered compact estimate.
 #else
-constexpr uint16_t kHt40FrameLen = 256U;
+constexpr uint16_t kHt40FrameLen = HT40_FULL_CSI_LEN;
 constexpr size_t kFirstToneOffset = 2U * (128U - 57U);  // -57 in classic order.
 #endif
 
@@ -393,7 +395,6 @@ void test_ht40_history_survives_other_phys_but_resets_after_malformed_estimates(
   TEST_ASSERT_EQUAL(ESP_OK, capture.disable());
 }
 
-#if CONFIG_SOC_WIFI_HE_SUPPORT
 void test_ht40_compensates_a_quiet_smoothing_edge_once(void) {
   Ht40Realigner guard;
   uint32_t now = UINT32_MAX - 1505000U;
@@ -454,9 +455,13 @@ void test_ht40_compensates_a_quiet_smoothing_edge_once(void) {
   TEST_ASSERT_FALSE(guard.process(empty.data(), now += 10000U, false));
   TEST_ASSERT_FALSE(guard.process(low.data(), now += 10000U, false));
 }
-#endif
 
 void check_ht40_pipeline(uint8_t channel) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  constexpr size_t kFirstStbcToneOffset = kFirstToneOffset;
+#else
+  constexpr size_t kFirstStbcToneOffset = 2U * (121U - 57U);
+#endif
   esp_wifi_mock_reset();
   esp_timer_mock::reset();
   HighAccuracyDetector detector;
@@ -523,11 +528,11 @@ void check_ht40_pipeline(uint8_t channel) {
 #if CONFIG_SOC_WIFI_HE_SUPPORT
   info.len = 2U * kHt40FrameLen;
 #else
-  info.len = 244U;
+  info.len = HT40_CLASSIC_STBC_LEN;
   info.rx_ctrl.stbc = 1U;
   info.rx_ctrl.secondary_channel = WIFI_SECOND_CHAN_BELOW;
-  payload[2U * (121U - 57U)] = -128;
-  payload[2U * (121U - 56U)] = -127;
+  payload[kFirstStbcToneOffset] = -128;
+  payload[kFirstStbcToneOffset + 2U] = -127;
 #endif
   send();
   pipeline.flush_pending_candidate();
@@ -537,6 +542,7 @@ void check_ht40_pipeline(uint8_t channel) {
   struct RawCapture {
     std::vector<int8_t> bytes;
     RawCsiMetadataV9 meta{};
+    uint8_t smoothing_flags{0U};
     unsigned calls{0U};
   } raw;
   TEST_ASSERT_TRUE(pipeline.start_raw_capture([](void *ctx, const RawCsiPacketView &packet) {
@@ -550,6 +556,7 @@ void check_ht40_pipeline(uint8_t channel) {
     TEST_ASSERT_EQUAL(packet.channel > 14U ? 5U : 2U, packet.driver_metadata.band);
     capture.bytes.assign(packet.driver_csi, packet.driver_csi + packet.driver_len);
     capture.meta = packet.driver_metadata;
+    capture.smoothing_flags = packet.record_flags & (RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING);
     ++capture.calls;
     return true;
   }, &raw));
@@ -577,11 +584,18 @@ void check_ht40_pipeline(uint8_t channel) {
   TEST_ASSERT_EQUAL(HT40_COMPACT_CSI_LEN, raw.meta.estimate2_offset);
   TEST_ASSERT_EQUAL(0x17006485U, raw.meta.sig1);
   TEST_ASSERT_EQUAL(0x4321U, raw.meta.sig2);
+  TEST_ASSERT_EQUAL(RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING, raw.smoothing_flags);
   TEST_ASSERT_EQUAL(5U, raw.meta.mcs);
   info.rx_ctrl.he_siga1 = 0x07006485U;
   send();
   TEST_ASSERT_EQUAL(0U, raw.meta.stbc);  // Two estimates contradict the SIG.
   info.len = kHt40FrameLen;
+  info.rx_ctrl.he_siga1 = 0x07000085U;  // High smoothing bit, but zero HT length.
+  send();
+  TEST_ASSERT_EQUAL(0U, raw.smoothing_flags);
+  TEST_ASSERT_EQUAL(0x07000085U, raw.meta.sig1);
+  TEST_ASSERT_EQUAL(0x4321U, raw.meta.sig2);
+  info.rx_ctrl.he_siga1 = 0x07006485U;
   send();
   TEST_ASSERT_EQUAL(1U, raw.meta.stbc);
   TEST_ASSERT_EQUAL(0U, raw.meta.estimate2_offset);
@@ -622,36 +636,55 @@ void check_ht40_pipeline(uint8_t channel) {
   send();
   pipeline.flush_pending_candidate();
   TEST_ASSERT_EQUAL(3U, seen);
-#if CONFIG_SOC_WIFI_HE_SUPPORT
+
   // Use two projected tones and exercise the real capture, queue, and sampler.
   std::vector<int8_t> first;
   pipeline.set_packet_interceptor([](void *ctx, const int8_t *grid, size_t, int8_t, bool, uint32_t, bool) {
     static_cast<std::vector<int8_t> *>(ctx)->push_back(grid[8]);
     return false;
   }, &first);
-  std::memset(payload, 0, sizeof(payload));
+  info.first_word_invalid = false;
   set_ht40_frame(info, payload, channel);
+  size_t offset = kFirstToneOffset;
+  const auto set_flags = [&](bool smoothing, bool stbc = false) {
+    offset = stbc ? kFirstStbcToneOffset : kFirstToneOffset;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    info.rx_ctrl.he_siga1 = 0x06005683U | (smoothing ? 1U << 24U : 0U) | (stbc ? 1U << 28U : 0U);
+    info.len = stbc ? 2U * kHt40FrameLen : kHt40FrameLen;
+#else
+    info.rx_ctrl.smoothing = smoothing;
+    info.rx_ctrl.stbc = stbc;
+    info.len = stbc ? HT40_CLASSIC_STBC_LEN : kHt40FrameLen;
+#endif
+  };
   const auto tone_pair = [&](int8_t a, int8_t b) {
-    payload[2] = payload[4] = a;
-    payload[6] = payload[8] = b;
+    std::memset(payload, 0, sizeof(payload));
+    payload[offset] = payload[offset + 2U] = a;
+    payload[offset + 4U] = payload[offset + 6U] = b;
     send();
   };
   const auto stable = [&]() {
-    info.rx_ctrl.he_siga1 = 0x07005683U;
+    set_flags(true);
     for (unsigned i = 0; i < 160; ++i) tone_pair(50, 20);
+    set_flags(false);
   };
-  const auto edge = [&](uint32_t sig = 0x06005683U) {
-    info.rx_ctrl.he_siga1 = sig;
+  const auto low = [&]() {
     const auto count = first.size();
     tone_pair(20, 60);
     pipeline.flush_pending_candidate();
     TEST_ASSERT_TRUE(first.size() > count);
-    TEST_ASSERT_EQUAL(20, payload[2]);
+    TEST_ASSERT_EQUAL(20, payload[offset]);
     return static_cast<int>(first.back());
   };
   stable();
-  TEST_ASSERT_EQUAL(50, edge());
+  TEST_ASSERT_EQUAL(50, low());
+  // STBC must stop an active correction, including for the next single estimate.
+  set_flags(false, true);
+  TEST_ASSERT_EQUAL(20, low());
+  set_flags(false);
+  TEST_ASSERT_EQUAL(20, low());
   stable();
+#if CONFIG_SOC_WIFI_HE_SUPPORT
   // Invalid estimates never reach sensing. A valid estimate with an
   // inconsistent HT-SIG (zero length) reaches it without correction.
   const auto rejected = pipeline.capture_filtered_packets_total();
@@ -659,11 +692,45 @@ void check_ht40_pipeline(uint8_t channel) {
   tone_pair(20, 60);
   TEST_ASSERT_EQUAL(rejected + 1U, pipeline.capture_filtered_packets_total());
   info.rx_ctrl.rx_channel_estimate_info_vld = 1U;
-  TEST_ASSERT_EQUAL(20, edge(0x06000083U));
+  info.rx_ctrl.he_siga1 = 0x06000083U;
+#else
+  info.rx_ctrl.mcs = 8U;  // Outside the single-stream range.
+#endif
+  TEST_ASSERT_EQUAL(20, low());
+#if !CONFIG_SOC_WIFI_HE_SUPPORT
+  info.rx_ctrl.mcs = 0U;
+#endif
   stable();
   pipeline.clear_detector_buffer();
-  TEST_ASSERT_EQUAL(20, edge());
+  TEST_ASSERT_EQUAL(20, low());
+
+  // Switching to raw collection at the edge preserves the V8 grid and V9 bytes.
+  stable();
+  std::vector<uint8_t> raw_flags;
+  const auto capture_edge = [](void *ctx, const RawCsiPacketView &packet) {
+    auto &flags = *static_cast<std::vector<uint8_t> *>(ctx);
+    TEST_ASSERT_EQUAL(20, packet.csi[8]);
+    TEST_ASSERT_EQUAL(60, packet.csi[10]);
+    TEST_ASSERT_EQUAL(20, packet.driver_csi[kFirstToneOffset]);
+    TEST_ASSERT_EQUAL(60, packet.driver_csi[kFirstToneOffset + 4U]);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    TEST_ASSERT_EQUAL(flags.empty() ? 0x06005683U : 0x07005683U, packet.driver_metadata.sig1);
+    TEST_ASSERT_EQUAL(0x4321U, packet.driver_metadata.sig2);
+#else
+    TEST_ASSERT_EQUAL(0U, packet.driver_metadata.sig1);
+    TEST_ASSERT_EQUAL(0U, packet.driver_metadata.sig2);
 #endif
+    flags.push_back(packet.record_flags & (RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING));
+    return true;
+  };
+  TEST_ASSERT_TRUE(pipeline.start_raw_capture(capture_edge, &raw_flags));
+  tone_pair(20, 60);
+  set_flags(true);
+  tone_pair(20, 60);
+  TEST_ASSERT_EQUAL(2U, raw_flags.size());
+  TEST_ASSERT_EQUAL(RAW_CSI_FLAG_HT_SMOOTHING_VALID, raw_flags[0]);
+  TEST_ASSERT_EQUAL(RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING, raw_flags[1]);
+  pipeline.stop_raw_capture();
   TEST_ASSERT_EQUAL(ESP_OK, pipeline.disable());
 }
 
@@ -671,6 +738,58 @@ void test_ht40_pipeline_requires_negotiated_ap_downlink_and_valid_layout(void) {
   if (HT40_PAIRS_2G_ENABLED) check_ht40_pipeline(6U);
   if (HT40_PAIRS_5G_ENABLED) check_ht40_pipeline(64U);
 }
+
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+void test_raw_ht20_on_he_reports_only_verified_smoothing_and_preserves_sig(void) {
+  esp_wifi_mock_reset();
+  esp_timer_mock::reset();
+  HighAccuracyDetector detector;
+  CsiPipeline pipeline;
+  pipeline.init(&detector);
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.enable({}, CsiCaptureProfile::HT20));
+  struct Capture {
+    uint32_t sig1{};
+    uint16_t sig2{};
+    uint8_t smoothing_flags{};
+    unsigned calls{};
+  } capture;
+  TEST_ASSERT_TRUE(pipeline.start_raw_capture([](void *ctx, const RawCsiPacketView &packet) {
+    auto &last = *static_cast<Capture *>(ctx);
+    last.sig1 = packet.driver_metadata.sig1;
+    last.sig2 = packet.driver_metadata.sig2;
+    last.smoothing_flags = packet.record_flags & (RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING);
+    ++last.calls;
+    return true;
+  }, &capture));
+  int8_t payload[HT20_CSI_LEN_SHORT]{};
+  wifi_csi_info_t info{};
+  info.buf = payload;
+  info.len = sizeof(payload);
+  info.rx_ctrl.channel = 6U;
+  info.rx_ctrl.cur_bb_format = RX_BB_FORMAT_HT;
+  info.rx_ctrl.rx_channel_estimate_info_vld = 1U;
+  info.rx_ctrl.he_siga2 = 0x1234U;
+  const auto check = [&](uint32_t sig, uint8_t expected) {
+    const unsigned before = capture.calls;
+    info.rx_ctrl.he_siga1 = sig;
+    info.rx_ctrl.timestamp += 10000U;
+    ++info.rx_seq;
+    g_esp_wifi_mock.csi_callback(g_esp_wifi_mock.csi_callback_context, &info);
+    TEST_ASSERT_EQUAL(before + 1U, capture.calls);
+    TEST_ASSERT_EQUAL(sig, capture.sig1);
+    TEST_ASSERT_EQUAL(0x1234U, capture.sig2);
+    TEST_ASSERT_EQUAL(expected, capture.smoothing_flags);
+  };
+  check(0x07006405U, RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING);
+  check(0x06006405U, RAW_CSI_FLAG_HT_SMOOTHING_VALID);
+  check(0x07000005U, 0U);  // Zero HT length.
+  check(0x03006405U, 0U);  // Missing reserved bit.
+  check(0x07006408U, 0U);  // Unsupported MCS.
+  check(0x27006405U, 0U);  // Unsupported STBC field.
+  check(0x07006485U, 0U);  // HT40 indication on HT20 capture.
+  TEST_ASSERT_EQUAL(ESP_OK, pipeline.disable());
+}
+#endif
 
 #if !CONFIG_SOC_WIFI_SUPPORT_5G
 void test_single_band_ht40_requests_11n_at_40_mhz(void) {
@@ -762,6 +881,11 @@ void test_raw_csi_ht_and_vht_require_matching_sig_and_estimate_evidence(void) {
       info.len = count * 114U;
       return raw_csi_metadata_v9(info, sample.phy, 3U, 1U, 1U, 114U, count);
     };
+    const auto smoothing = [&](const RawCsiMetadataV9 &meta) {
+      return raw_ht_smoothing_flags_v9(sample.phy, RawCsiChannelWidth::MHZ_20, meta);
+    };
+    const uint8_t high = sample.phy == RawCsiPhyMode::HT
+                             ? RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING : 0U;
     const auto record = metadata(dual);
     TEST_ASSERT_EQUAL(2U, record.stbc);
     TEST_ASSERT_EQUAL(1U, record.stbc_raw);
@@ -771,6 +895,20 @@ void test_raw_csi_ht_and_vht_require_matching_sig_and_estimate_evidence(void) {
     TEST_ASSERT_EQUAL(dual, record.sig1);
     TEST_ASSERT_EQUAL(0x1234U, record.sig2);
     TEST_ASSERT_EQUAL(228U, record.rx_estimate_len);
+    TEST_ASSERT_EQUAL(high, smoothing(record));
+    TEST_ASSERT_EQUAL(0U, smoothing(metadata(0U)));
+    if (sample.phy == RawCsiPhyMode::HT) {
+      // The SIG, estimate validity, and RX end check are all needed.
+      for (const uint8_t missing : {1U, 2U, 4U}) {
+        auto incomplete = record;
+        incomplete.rx_flags &= ~missing;
+        TEST_ASSERT_EQUAL(0U, smoothing(incomplete));
+      }
+      TEST_ASSERT_EQUAL(0U, raw_ht_smoothing_flags_v9(sample.phy, RawCsiChannelWidth::MHZ_40, record));
+      TEST_ASSERT_EQUAL(0U, raw_ht_smoothing_flags_v9(sample.phy, RawCsiChannelWidth::UNKNOWN, record));
+      TEST_ASSERT_EQUAL(0U, raw_ht_smoothing_flags_v9(RawCsiPhyMode::LEGACY, RawCsiChannelWidth::MHZ_20, record));
+      TEST_ASSERT_EQUAL(0U, raw_ht_smoothing_flags_v9(RawCsiPhyMode::VHT, RawCsiChannelWidth::MHZ_20, record));
+    }
     TEST_ASSERT_EQUAL(1U, metadata(sample.single, 1U).stbc);
     TEST_ASSERT_EQUAL(0U, metadata(dual, 1U).stbc);
     TEST_ASSERT_EQUAL(0U, metadata(sample.single).stbc);
@@ -798,6 +936,12 @@ void test_raw_csi_ht_and_vht_require_matching_sig_and_estimate_evidence(void) {
       TEST_ASSERT_EQUAL(2U, forced(dual).stbc);
       TEST_ASSERT_EQUAL(1U, forced(dual).stbc_raw);
       TEST_ASSERT_EQUAL(1U, forced(sample.single).stbc);
+      TEST_ASSERT_EQUAL(high, smoothing(forced(dual)));
+      TEST_ASSERT_EQUAL(high, smoothing(forced(sample.single)));
+      TEST_ASSERT_EQUAL(0U, smoothing(forced(dual | sample.width_mask)));
+      if (sample.phy == RawCsiPhyMode::HT) {
+        TEST_ASSERT_EQUAL(RAW_CSI_FLAG_HT_SMOOTHING_VALID, smoothing(forced(sample.single & ~(1U << 24U))));
+      }
       TEST_ASSERT_EQUAL(0U, forced(dual | sample.width_mask).stbc);
       TEST_ASSERT_EQUAL(0U, forced(0U).stbc);
     }
@@ -813,6 +957,7 @@ void test_raw_csi_ht_and_vht_require_matching_sig_and_estimate_evidence(void) {
   rx.cur_bb_format = RX_BB_FORMAT_11G;
   info.len = 108U;
   const auto legacy = raw_csi_metadata_v9(info, RawCsiPhyMode::LEGACY, 5U, 3U, 2U, 104U);
+  TEST_ASSERT_EQUAL(0U, raw_ht_smoothing_flags_v9(RawCsiPhyMode::LEGACY, RawCsiChannelWidth::MHZ_20, legacy));
   TEST_ASSERT_EQUAL(0U, legacy.stbc);
   TEST_ASSERT_EQUAL(255U, legacy.stbc_raw);
   TEST_ASSERT_EQUAL(255U, legacy.mcs);
@@ -1364,11 +1509,12 @@ int main() {
   begin_suite();
   RUN_TEST(test_ht40_requires_opt_in_and_matching_rx_metadata);
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
-#if CONFIG_SOC_WIFI_HE_SUPPORT
   RUN_TEST(test_ht40_compensates_a_quiet_smoothing_edge_once);
-#endif
   RUN_TEST(test_ht40_history_survives_other_phys_but_resets_after_malformed_estimates);
   RUN_TEST(test_ht40_pipeline_requires_negotiated_ap_downlink_and_valid_layout);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  RUN_TEST(test_raw_ht20_on_he_reports_only_verified_smoothing_and_preserves_sig);
+#endif
 #if !CONFIG_SOC_WIFI_SUPPORT_5G
   RUN_TEST(test_single_band_ht40_requests_11n_at_40_mhz);
 #endif

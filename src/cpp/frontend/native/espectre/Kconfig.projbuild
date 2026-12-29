@@ -2,26 +2,6 @@ rsource "../../Kconfig.projbuild"
 
 menu "ESPectre Native Frontend"
 
-    config ESPECTRE_HT40_PAIRS_2G
-        bool "Experimental 2.4 GHz HT40 sensing"
-        depends on IDF_TARGET_ESP32 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32C5 || IDF_TARGET_ESP32C6
-        default n
-        help
-            Use 11b/g/n and 40 MHz on 2.4 GHz. Requires HT40 unicast
-            traffic from the associated access point. Fold adjacent I/Q
-            pairs onto the 64-bin detector grid. V8 streams that grid,
-            and V9 preserves driver bytes. The 5 GHz setting is independent.
-
-    config ESPECTRE_HT40_PAIRS_5G
-        bool "Experimental 5 GHz HT40 sensing"
-        depends on SOC_WIFI_SUPPORT_5G
-        default n
-        help
-            Use 11a/n and 40 MHz on 5 GHz. Requires HT40 unicast traffic
-            from the associated access point. Fold adjacent I/Q pairs onto
-            the 64-bin detector grid. V8 streams that grid, and V9
-            preserves driver bytes. The 2.4 GHz setting is independent.
-
     config ESPECTRE_DIRECT_DEV_ORIGINS_ENABLED
         bool "Allow loopback development portal origins"
         default n

@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-15
-- Updated: 2026-10-22
+- Updated: 2026-12-30
 
 ## Context
 
@@ -67,6 +67,7 @@ Raw HTTP sends every provenance-classified frame before admission. The collector
 | 2026-10-22 | Distinct timestamps instead of half-slot spacing | Accepted as an opt-in rule; half-slot spacing stays the default |
 | 2026-10-22 | Resync after a run of advancing backward timestamps | Accepted: a silence of 35.8–71.6 minutes had stalled admission for up to 36 more minutes |
 | 2026-10-24 | Distinct spacing for every traffic source instead of external traffic only | Accepted: ping and DNS also arrive in pairs, and DNS over TCP and raw Wi-Fi traffic are unaffected, so a per-source gate only adds cases |
+| 2026-12-30 | Switch spacing automatically when short bursts reduce occupancy | Defer. Keep the configured rule until explicitly changed. |
 
 ## Evidence
 
@@ -80,6 +81,8 @@ Raw HTTP sends every provenance-classified frame before admission. The collector
 Denser occupancy can complete one four-hit Lightweight debounce burst on a short empty S3 recording. Lightweight's empty-room budget is therefore one alarm per recording; alarm budgets are owned by the [host-side validation ADR](2026-03-08-use-host-side-validation-gates-for-detector-promotion.md).
 
 ## Alternatives considered
+
+- **Switch automatically between `half_slot` and `distinct`.** The [timing replay](../FEATURES.md#automatic-csi-packet-spacing) recovered coverage on congested S3 traces but increased Lightweight alarms and lost some C5 HT20 presence decisions under simulated congestion. A separate motion-only sampling path still lacks hardware validation. Spacing can recover a displaced packet only if the receiver captured it.
 
 - **Fixed 100-sample window.** The physical interval depends on generator throughput, and device, replay, and augmentation cannot share one timing contract.
 - **Rebuild the detector from measured rate.** Detector and calibration follow network jitter and keep losing valid state (the 2026-08-10 approach).

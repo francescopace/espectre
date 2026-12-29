@@ -449,6 +449,12 @@ The session ID is constant. `stream_sequence` starts at 1 and counts all offers,
 
 `record_len = header_len + csi_len_bytes`. Bits 0–3 of the common flags mark an invalid first word, valid Wi-Fi RX time, valid RX-start time, and a fresh record, respectively. `device_ticks_us` is a monotonic device clock. The optional 32-bit Wi-Fi RX clock wraps. RSSI and noise floor use signed dBm, with `-128` indicating an unavailable noise floor.
 
+V9 uses the same common header `flags` on all six chips and in the USB C5 lab receiver. The smoothing recommendation describes the received HT20 or HT40 frame, even when the receiver measures LLTF. Legacy frames (including ACKs), VHT, and HE carry no HT recommendation. V8 and both header sizes are unchanged.
+
+Bit 4 marks availability and bit 5 carries the value. Read `flags & 0x30` as `0x00` for unavailable, `0x10` for off, or `0x30` for on. Ignore the value when bit 4 is clear. ESP32, S2, S3, and C3 use `rx_ctrl.smoothing`. C5 and C6 use bit 24 of a verified HT-SIG and preserve the original `sig1` and `sig2` fields.
+
+The [Python reader](../tools/lib/csi_io.py) checks the common flags first. When older C5 or C6 recordings lack the flag, it can recover the value from a verified HT-SIG. Older ESP32, S2, S3, and C3 recordings have no such evidence.
+
 For production capture, PHY codes `1`, `2`, and `3` mean legacy, HT, and VHT. LTF codes `1`, `2`, and `3` mean LLTF, HT-LTF, and VHT-LTF. Width `1` means 20 MHz and `2` means 40 MHz. Read the PHY and the measured training field separately. Zero means unknown for each field.
 
 - **V8** has `header_len = 64` and a centered, 64-pair signed 8-bit estimate in Q/I order. HT40 uses the [adjacent-pair projection](CSI.md#experimental-ht40) of the first estimate and retains width `2`.
@@ -463,7 +469,7 @@ For production capture, PHY codes `1`, `2`, and `3` mean legacy, HT, and VHT. LT
 | `stbc`, `stbc_raw`, `mcs`, `rate` | STBC is `0` unknown, `1` absent, or `2` present. The raw STBC field and MCS use `255` when unavailable. Rate is the driver's raw value. Estimate count alone cannot establish STBC. |
 | `rx_flags`, `sig1`, `sig2`, `rx_estimate_len` | Bits 0–3 indicate available SIG, a valid channel estimate, a checked RX end, and an available classic STBC field. The last three fields preserve driver evidence, zero when unavailable. |
 
-HT40 uses layouts 6, 8, 9, and 10 with HT, HT-LTF, and 40 MHz (codes `2/2/2`). Native preserves up to 512 driver bytes in V9 over HTTP or supported USB. A single 256-byte HT40 estimate and two 128-byte HT20 estimates have the same payload length. Use the layout and width to distinguish them. The USB C5 lab also uses layout 6 for HT40 and layout 7 for HE SU, HE-LTF, and 20 MHz (codes `4/4/1`). The lab receiver selects the first complete HE-LTF when STBC is present.
+HT40 uses layouts 6, 8, 9, and 10 with HT, HT-LTF, and 40 MHz (codes `2/2/2`). [HT40 builds](CSI.md#experimental-ht40) preserve up to 512 driver bytes in V9 over Direct HTTP or supported USB. A single 256-byte HT40 estimate and two 128-byte HT20 estimates have the same payload length. Use the layout and width to distinguish them. The USB C5 lab also uses layout 6 for HT40 and layout 7 for HE SU, HE-LTF, and 20 MHz (codes `4/4/1`). The lab receiver selects the first complete HE-LTF when STBC is present.
 
 The production [capture profiles](CSI.md#capture-profiles) use 8-bit CSI. V9 describes the payload supplied by the device. See [private V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) for storage and replay.
 

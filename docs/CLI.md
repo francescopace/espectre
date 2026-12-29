@@ -347,7 +347,7 @@ Run `collect` against the receiver with `--no-udp` and set `--pps` to the sender
 
 Use `--preserve-traffic` on the sender so that it keeps transmitting. With `--no-udp` the receiver stays in `external` mode after collection. Omit both flags to send host UDP markers. Only the host sender accepts `--source-ip` in V9.
 
-For [Native HT40](CSI.md#experimental-ht40), use host UDP markers through the associated access point. Check that the receiver reports `csi_profile=ht40`. Selecting V9 saves the original HT40 estimates over HTTP or supported USB. The default V8 stream contains the averaged grid. Both versions retain the 40 MHz width.
+For [experimental HT40](CSI.md#experimental-ht40), send unicast UDP markers through the associated access point. Check that the receiver reports `csi_profile=ht40`. Selecting V9 saves the original HT40 estimates over HTTP or supported USB. The default V8 stream contains the averaged grid. Both versions retain the 40 MHz width.
 
 V9 opens the stream without waiting for accepted CSI or detector readiness. Its duration starts when the stream opens. The CLI writes each delivered record, rotates files on packet arrival, and saves counts in `summary.json`. A run with zero records fails. Use Ctrl+C to close the active file early. V9 excludes `--info`, dataset labels, contributor and description fields, and detector options.
 

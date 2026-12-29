@@ -40,7 +40,7 @@ enum class CsiCapturePolicy : uint8_t {
   AUTO = 0,
   /** Always LLTF20. */
   LLTF = 1,
-  /** VHT20 on a supported 5 GHz link, HT20 otherwise. */
+  /** VHT20 on a supported 5 GHz link, HT20 otherwise. ESP-IDF builds can opt into HT40 per band. */
   HT_VHT = 2,
 };
 
@@ -64,7 +64,7 @@ constexpr bool csi_capture_profile_uses_lltf(CsiCaptureProfile profile) {
   return profile == CsiCaptureProfile::LLTF20;
 }
 
-/** Resolve the configured capture policy from target capabilities and link channel. */
+/** Resolve the base 20 MHz profile before the ESP-IDF runtime applies per-band HT40 options. */
 constexpr CsiCaptureProfile resolve_csi_capture_profile(bool prefers_lltf20,
                                                         bool supports_vht20,
                                                         uint8_t wifi_channel,

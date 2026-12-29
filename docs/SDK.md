@@ -330,12 +330,16 @@ Keep these integration details in mind.
 
 Set these `RuntimeConfig` fields before setup. The defaults are those of a plain `RuntimeConfig{}`. To start from menuconfig, call `make_runtime_sensing_config_from_kconfig()` and override what you need. The options are under **ESPectre Sensing**. Kconfig choices match the C++ values, such as `CONFIG_ESPECTRE_CSI_CAPTURE_PROFILE_HT_VHT=y` for `CsiCapturePolicy::HT_VHT`. The one exception is `CONFIG_ESPECTRE_TRAFFIC_GENERATOR_MODE_EXTERNAL`, which means `TrafficGeneratorMode::EXTERNAL_HOST`.
 
+[Experimental HT40](CSI.md#experimental-ht40) is a build-time option under **ESPectre Sensing**. Set `CONFIG_ESPECTRE_HT40_PAIRS_2G=y` for 2.4 GHz or `CONFIG_ESPECTRE_HT40_PAIRS_5G=y` for 5 GHz (ESP32-C5). You can enable both on C5. Both default to off and apply independently of how you construct `RuntimeConfig`. See [firmware coverage](CSI.md#firmware-coverage) for the frontends that expose these options and the hardware combinations tested.
+
+The ESP-IDF runtime applies [station feedback policy](CSI.md#station-beamforming-feedback) according to radio capabilities. A client that connects before starting the runtime may need a fresh association. The policy has no `RuntimeConfig` switch.
+
 | `RuntimeConfig` field | Type and values | Default | Notes |
 |-----------------------|-----------------|---------|-------|
 | `wifi_band_policy` | `WifiBandPolicy`: `BAND_2G`, `BAND_5G`, or `AUTO` | `AUTO` | `AUTO` uses every band the chip has. `BAND_5G` needs ESP32-C5 and fails setup elsewhere |
 | `detection_algorithm` | `DetectionAlgorithm`: `LIGHTWEIGHT` or `HIGH_ACCURACY` | `LIGHTWEIGHT` | See [choosing a detection profile](#choosing-a-detection-profile) |
 | `threshold` | `float` | `RUNTIME_THRESHOLD_DETECTOR_DEFAULT` | `0-1`. The default follows the detector: Lightweight calibrates it, High Accuracy uses a fixed value |
-| `experimental_presence` | `bool` | `false` | Enables B/BOTH with Clocked on ESP32-C5 with LLTF, HT20, or VHT20 capture. Native sets it automatically |
+| `experimental_presence` | `bool` | `false` | Enables B/BOTH with Clocked on ESP32-C5 with LLTF, HT20, VHT20, or experimental HT40 capture. Native sets it automatically |
 | `runtime_detector_selection_enabled` | `bool` | `false` | Allows `set_detection_algorithm()` at runtime; both detectors are then built into flash |
 | `window_size_ms` | `uint32_t` | `1000` | `1000-2000` ms detector window |
 | `csi_target_pps` | `uint32_t` | `100` | `1-500` packets per second the detector and managed traffic aim for |

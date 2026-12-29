@@ -22,7 +22,7 @@ namespace espectre {
 static const char *TAG = "CsiPipeline";
 
 void CsiPipeline::init(BaseDetector* detector, IWiFiCSI* wifi_csi) {
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   ht40_realigner_.reset();
 #endif
   detector_ = detector;
@@ -129,7 +129,7 @@ void CsiPipeline::stop_raw_capture() {
 }
 
 void CsiPipeline::clear_detector_state_(bool preserve_presence) {
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   ht40_realigner_.reset();
 #endif
   if (!preserve_presence) reset_presence();
@@ -238,7 +238,7 @@ void CsiPipeline::heartbeat_if_due(uint32_t now_ms) {
 }
 
 void CsiPipeline::set_traffic_filter(const CsiFrameFilterConfig &config) {
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   ht40_realigner_.reset();
 #endif
   reset_presence();
@@ -324,12 +324,12 @@ void CsiPipeline::process_pending_frame_(PendingCsiFrame &frame) {
   if (sampler_.gap_reset_required()) {
     apply_gap_history_reset_();
   }
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   // The smoothing history uses the full accepted stream, even when the
   // temporal sampler replaces or skips the current candidate.
-  if (frame.verified_ht40_sig) {
+  if (frame.has_ht40_smoothing_flag) {
     ht40_realigner_.process(frame.csi.data(), frame.callback_time_us,
-                            (frame.rx_ctrl.he_siga1 & (1U << 24U)) != 0U);
+                            csi_rx_ht_smoothing_recommended(frame.rx_ctrl));
   } else {
     ht40_realigner_.reset();
   }
@@ -371,7 +371,7 @@ void CsiPipeline::drain_pending_frames_() {
 }
 
 void CsiPipeline::apply_gap_history_reset_() {
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   ht40_realigner_.reset();
 #endif
   reset_presence();
@@ -565,6 +565,14 @@ void CsiPipeline::capture_packet_callback_(void *context,
       packet.driver_metadata = raw_csi_metadata_v9(*data, packet.phy_mode, layout, source, 1U,
                                                    estimate_bytes, doubled ? 2U : 1U);
     }
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    packet.record_flags |= raw_ht_smoothing_flags_v9(packet.phy_mode, packet.channel_width,
+                                                     packet.driver_metadata);
+#else
+    if (packet.phy_mode == RawCsiPhyMode::HT) {
+      packet.record_flags |= raw_ht_smoothing_flags_v9(csi_rx_ht_smoothing_recommended(data->rx_ctrl));
+    }
+#endif
     (void) raw_callback(pipeline->raw_packet_context_, packet);
     return;
   }
@@ -575,11 +583,11 @@ void CsiPipeline::capture_packet_callback_(void *context,
       static_cast<uint32_t>(static_cast<uint64_t>(esp_timer_get_time()));
   frame.len = static_cast<uint16_t>(normalized.len);
   frame.reset_detector_before_consume = normalized.reset_detector_before_consume;
-#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
-  // Reuse V9 validation for a complete, non-STBC HT-SIG. Raw capture
-  // returns above and always sees the uncorrected projection and bytes.
-  frame.verified_ht40_sig = normalized.tag == NormalizedCSIPayloadTag::HT40_PAIRS &&
-                            raw_ht40_metadata_v9(*data).stbc == 1U;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  // V9 validates one non-STBC estimate using HT-SIG or the classic RX fields.
+  // Raw capture returns above and always sees the uncorrected projection and bytes.
+  frame.has_ht40_smoothing_flag = normalized.tag == NormalizedCSIPayloadTag::HT40_PAIRS &&
+                                  raw_ht40_metadata_v9(*data).stbc == 1U;
 #endif
   std::copy_n(normalized.data, normalized.len, frame.csi.begin());
   (void) prepare_ht20_detector_input(

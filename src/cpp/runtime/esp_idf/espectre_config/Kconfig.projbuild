@@ -105,11 +105,10 @@ choice ESPECTRE_CSI_CAPTURE_PROFILE
     prompt "CSI capture profile"
     default ESPECTRE_CSI_CAPTURE_PROFILE_AUTO
     help
-        Build-time capture selection. AUTO uses VHT20 on a supported 5 GHz
-        link and HT20 otherwise, including on ESP32 and S2. Internal wifi_raw
-        uses LLTF20 in AUTO. LLTF always uses LLTF20. HT-VHT uses VHT20 on a
-        supported 5 GHz link and HT20 otherwise, including on ESP32 and S2.
-        Changing this selection requires a rebuild.
+        HT-VHT uses VHT20 on a supported 5 GHz link and HT20 otherwise.
+        The experimental HT40 options replace these profiles on the
+        selected bands. AUTO follows HT-VHT except for internal wifi_raw,
+        which uses LLTF20. LLTF always uses LLTF20.
 
     config ESPECTRE_CSI_CAPTURE_PROFILE_AUTO
         bool "Automatic"
@@ -120,6 +119,24 @@ choice ESPECTRE_CSI_CAPTURE_PROFILE
     config ESPECTRE_CSI_CAPTURE_PROFILE_HT_VHT
         bool "HT-VHT (selected by chip and band)"
 endchoice
+
+config ESPECTRE_HT40_PAIRS_2G
+    bool "Experimental 2.4 GHz HT40 sensing"
+    depends on IDF_TARGET_ESP32 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32C5 || IDF_TARGET_ESP32C6
+    default n
+    help
+        Request 11b/g/n and 40 MHz on 2.4 GHz. HT40 replaces HT20 on
+        this band and requires HT40 unicast traffic from the associated
+        access point. LLTF selection and the 5 GHz setting are unchanged.
+
+config ESPECTRE_HT40_PAIRS_5G
+    bool "Experimental 5 GHz HT40 sensing"
+    depends on SOC_WIFI_SUPPORT_5G
+    default n
+    help
+        Request 11a/n and 40 MHz on 5 GHz. HT40 replaces VHT20 on this
+        band and requires HT40 unicast traffic from the associated
+        access point. LLTF selection and the 2.4 GHz setting are unchanged.
 
 choice ESPECTRE_TRAFFIC_GENERATOR_MODE
     prompt "Traffic generator mode"

@@ -1,8 +1,7 @@
 /*
  * ESPectre - CSI PHY Filter
  *
- * 20 MHz sensing gates shared by ESP-IDF sensing runtimes (ESPHome, native,
- * and Matter).
+ * Shared ESP-IDF PHY checks and receive metadata for CSI sensing.
  *
  * Author: Francesco Pace <francesco.pace@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-only
@@ -16,6 +15,19 @@
 #include "sdkconfig.h"
 
 namespace espectre {
+
+// Only read this after verifying HT metadata. VHT-SIG uses a different layout.
+inline bool ht_sig_smoothing_recommended(uint32_t sig1) {
+  return (sig1 & (1U << 24U)) != 0U;
+}
+
+inline bool csi_rx_ht_smoothing_recommended(const wifi_pkt_rx_ctrl_t &rx_ctrl) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  return ht_sig_smoothing_recommended(rx_ctrl.he_siga1);
+#else
+  return rx_ctrl.smoothing != 0U;
+#endif
+}
 
 /**
  * Return true when RX control metadata matches the HT20 sensing contract.

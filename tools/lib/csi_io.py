@@ -119,6 +119,8 @@ RAW_CSI_FLAG_FIRST_WORD_INVALID = 1 << 0
 RAW_CSI_FLAG_WIFI_RX_TS_VALID = 1 << 1
 RAW_CSI_FLAG_WIFI_RX_START_TS_NS_VALID = 1 << 2
 RAW_CSI_FLAG_FRESH = 1 << 3
+RAW_CSI_FLAG_HT_SMOOTHING_VALID = 1 << 4
+RAW_CSI_FLAG_HT_SMOOTHING = 1 << 5
 # Low 16 bits of U+1F47B GHOST (0xF47B), shared by all Direct frontends.
 DIRECT_HTTP_PORT = 62587
 # Firmware older than the capability-based noise-floor read reported this
@@ -525,6 +527,38 @@ def parse_csi_record(
         _phases=phases,
     )
     return packet, offset + record_len
+
+
+def ht_sig_smoothing(sig1: int, *, wide: bool) -> bool | None:
+    """Read HT-SIG bit 24 after checking width, length, reserved bit, MCS, and STBC."""
+    if (
+        bool(sig1 & 0x80) != wide or not sig1 & 0xFFFF00 or not sig1 & (1 << 26)
+        or (sig1 & 0x7F) > 7 or ((sig1 >> 28) & 3) > 1
+    ):
+        return None
+    return bool(sig1 & (1 << 24))
+
+
+def ht_smoothing_recommended(packet: CSIPacket) -> bool | None:
+    """Read the common V9 HT flags, falling back to checked HT-SIG on older captures."""
+    meta = packet.v9
+    if (
+        meta is None or packet.record_version != RAW_CSI_RECORD_VERSION_V9 or not packet.csi_fresh
+        or packet.phy_mode != "ht" or packet.channel_width not in ("20", "40")
+    ):
+        return None
+    if packet.raw_flags & RAW_CSI_FLAG_HT_SMOOTHING_VALID:
+        return bool(packet.raw_flags & RAW_CSI_FLAG_HT_SMOOTHING)
+
+    # Older C5/C6 records supplied only the SIG evidence. Classic receivers
+    # had no SIG words, so an absent flag there remains unknown.
+    if meta.rx_flags != 7:  # Require SIG, a valid estimate, and a checked RX end.
+        return None
+    # Early captures can carry the original SIG without decoded MCS or STBC.
+    stbc = (meta.sig1 >> 28) & 3
+    if meta.mcs not in (255, meta.sig1 & 0x7F) or meta.stbc_raw not in (255, stbc) or meta.stbc not in (0, stbc + 1):
+        return None
+    return ht_sig_smoothing(meta.sig1, wide=packet.channel_width == "40")
 
 
 def normalize_v9(packet: CSIPacket, estimate: int = 0) -> np.ndarray:

@@ -6,10 +6,10 @@ from collections import deque
 
 import numpy as np
 
+from .csi_io import CSIPacket, ht_sig_smoothing, ht_smoothing_recommended, project_v9_ht40_pairs
 from .ml_feature_trackers import HT20_CSI_LEN, HT20_LIVE_BINS
 
 
-_SMOOTHING = 1 << 24
 _LIVE = np.asarray(HT20_LIVE_BINS)
 _HISTORY = 150
 _WINDOW = 25
@@ -28,9 +28,9 @@ def _elapsed(now: int, then: int) -> int:
 class Ht40Realigner:
     """Keep one instance per HT40 link and reset it on channel or source changes.
 
-    Feed single-estimate project_v9_ht40_pairs outputs in arrival order before
-    temporal admission, with receiver timestamps in microseconds. Pass None for
-    sig1 if HT-SIG is unavailable, unverified, or inconsistent with the estimate.
+    Feed V9 HT40 packets to process_v9 in arrival order before temporal admission,
+    with receiver timestamps in microseconds. Use process for projected grids
+    with independently verified HT-SIG evidence.
     """
 
     def __init__(self) -> None:
@@ -70,25 +70,35 @@ class Ht40Realigner:
         self._start_us = now
         self._offset = previous.cumsum(axis=0)[-1] / _ANCHOR - magnitude[-1]
 
+    def process_v9(self, packet: CSIPacket, timestamp_us: int) -> np.ndarray:
+        """Project the first estimate and realign only verified non-STBC HT40 AP frames."""
+        iq = project_v9_ht40_pairs(packet)
+        meta = packet.v9
+        smoothing = ht_smoothing_recommended(packet)
+        if (
+            meta.source != 1 or meta.estimate_count != 1 or meta.layout == 10
+            or meta.stbc != 1 or meta.stbc_raw != 0 or meta.mcs > 7
+        ):
+            smoothing = None
+        return self.process_smoothing(iq, timestamp_us, smoothing)
+
     def process(self, iq: np.ndarray, timestamp_us: int, sig1: int | None) -> np.ndarray:
-        """Return a signed 128-byte detector grid without altering the input or raw CSI."""
+        """Check the HT-SIG word before using its smoothing recommendation."""
+        smoothing = None if sig1 is None or sig1 & (3 << 28) else ht_sig_smoothing(sig1, wide=True)
+        return self.process_smoothing(iq, timestamp_us, smoothing)
+
+    def process_smoothing(
+        self, iq: np.ndarray, timestamp_us: int, smoothing: bool | None
+    ) -> np.ndarray:
+        """Use a verified single-estimate, non-STBC HT40 flag or reset on unknown evidence."""
         if iq.dtype != np.int8 or iq.shape != (HT20_CSI_LEN,):
             raise ValueError("Expected one projected HT40 detector grid")
         now = int(timestamp_us)
         live = iq.reshape(-1, 2)[_LIVE]
-        # Require valid HT40 with a nonzero length, one spatial stream, and no STBC.
-        if (
-            sig1 is None
-            or not sig1 & 0x80
-            or not sig1 & 0xFFFF00
-            or not sig1 & (1 << 26)
-            or (sig1 & 0x7F) > 7
-            or sig1 & (3 << 28)
-            or not live.any()
-        ):
+        if smoothing is None or not live.any():
             self.reset()
             return iq
-        if sig1 & _SMOOTHING:
+        if smoothing:
             self._offset = None
             self._history.append((now, live))
             return iq

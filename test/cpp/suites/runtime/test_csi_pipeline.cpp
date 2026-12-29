@@ -1408,6 +1408,7 @@ void test_csi_pipeline_raw_branch_runs_before_sampler_and_resets_cleanly(void) {
     csi_buf[116] = 31;
     csi_buf[117] = -32;
     csi_info.rx_ctrl.sig_mode = 0U;
+    csi_info.rx_ctrl.smoothing = 1U;  // A legacy frame has no HT smoothing indication.
     for (uint32_t packet = 0U; packet < 3U; ++packet) {
         csi_info.rx_ctrl.timestamp = 100000U + packet * 10000U;
         g_wifi_mock.trigger_callback(&csi_info);
@@ -1420,6 +1421,7 @@ void test_csi_pipeline_raw_branch_runs_before_sampler_and_resets_cleanly(void) {
     TEST_ASSERT_EQUAL(csi_buf[0], probe.first_byte);
     TEST_ASSERT_TRUE(probe.phy_mode == RawCsiPhyMode::LEGACY);
     TEST_ASSERT_TRUE(probe.ltf_type == RawCsiLtfType::LLTF);
+    TEST_ASSERT_EQUAL(0U, probe.record_flags & (RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING));
     TEST_ASSERT_TRUE(probe.missing_lltf_bins_zero);
     TEST_ASSERT_EQUAL(1U, probe.metadata.layout);
     TEST_ASSERT_EQUAL(0U, probe.metadata.stbc);
@@ -1461,6 +1463,7 @@ void test_csi_pipeline_raw_driver_payload_keeps_both_estimates_and_compact_layou
         for (const uint8_t count : {1U, 2U}) {
             info.len = bytes * count;
             info.rx_ctrl.stbc = count - 1U;
+            info.rx_ctrl.smoothing = bytes == HT20_CSI_LEN;
             info.rx_ctrl.timestamp = timestamp;
             timestamp += 10000U;
             const auto original = source;
@@ -1477,6 +1480,9 @@ void test_csi_pipeline_raw_driver_payload_keeps_both_estimates_and_compact_layou
             TEST_ASSERT_EQUAL(bytes, probe.metadata.estimate_bytes);
             TEST_ASSERT_EQUAL(count == 1U ? 0U : bytes, probe.metadata.estimate2_offset);
             TEST_ASSERT_EQUAL(8U, probe.metadata.rx_flags);
+            TEST_ASSERT_TRUE(probe.record_flags & RAW_CSI_FLAG_HT_SMOOTHING_VALID);
+            TEST_ASSERT_EQUAL(info.rx_ctrl.smoothing, (probe.record_flags & RAW_CSI_FLAG_HT_SMOOTHING) != 0U);
+            TEST_ASSERT_EQUAL(0U, probe.metadata.sig1);
             TEST_ASSERT_EQUAL(count, probe.metadata.stbc);
             TEST_ASSERT_EQUAL(count - 1U, probe.metadata.stbc_raw);
             TEST_ASSERT_EQUAL(5U, probe.metadata.mcs);
@@ -1486,11 +1492,24 @@ void test_csi_pipeline_raw_driver_payload_keeps_both_estimates_and_compact_layou
     TEST_ASSERT_EQUAL(4U, probe.packets);
     TEST_ASSERT_EQUAL(ESP_OK, manager.reconfigure_capture(CsiCaptureProfile::LLTF20));
     TEST_ASSERT_TRUE(manager.start_raw_capture(&raw_capture_probe_, &probe));
+    // The training field is LLTF, but an HT frame still carries the indication.
+    info.len = HT20_CSI_LEN;
+    info.rx_ctrl.stbc = 0U;
+    info.rx_ctrl.smoothing = 1U;
+    info.rx_ctrl.timestamp = timestamp;
+    timestamp += 10000U;
+    g_wifi_mock.trigger_callback(&info);
+    TEST_ASSERT_EQUAL(5U, probe.packets);
+    TEST_ASSERT_EQUAL(RawCsiPhyMode::HT, probe.phy_mode);
+    TEST_ASSERT_EQUAL(RawCsiLtfType::LLTF, probe.ltf_type);
+    TEST_ASSERT_TRUE(probe.record_flags & RAW_CSI_FLAG_HT_SMOOTHING_VALID);
+    TEST_ASSERT_TRUE(probe.record_flags & RAW_CSI_FLAG_HT_SMOOTHING);
     info.len = LLTF20_CSI_LEN_SHORT;
     info.rx_ctrl.sig_mode = 0U;
     info.rx_ctrl.timestamp = timestamp;
     g_wifi_mock.trigger_callback(&info);
-    TEST_ASSERT_EQUAL(5U, probe.packets);
+    TEST_ASSERT_EQUAL(6U, probe.packets);
+    TEST_ASSERT_EQUAL(0U, probe.record_flags & (RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING));
     TEST_ASSERT_EQUAL(4U, probe.metadata.layout);
     TEST_ASSERT_EQUAL(106U, probe.driver_length);
     TEST_ASSERT_EQUAL(0U, probe.metadata.stbc);

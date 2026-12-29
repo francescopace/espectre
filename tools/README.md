@@ -431,7 +431,11 @@ On an ESP32-C5 with ESP-IDF 6.1.1 on channel 40, short AP downlink checks return
 
 ### C5 precision and bandwidth replay
 
-To reproduce HT40 detector input from a V9 stream, create one [Ht40Realigner](lib/ht40_realign.py) per link and call `process(project_v9_ht40_pairs(packet), timestamp_us, verified_sig1)` on each accepted HT40 packet before temporal sampling. Supply a monotonic microsecond clock. Use `packet.v9.sig1` for a verified single non-STBC HT estimate and `None` if that evidence is unavailable. Reset on a source, channel, or stream change. [Raw collection](../docs/CSI.md#experimental-ht40) and the historical width comparison keep the unadjusted projection.
+For HT20 and HT40 on all supported chips, use `ht_smoothing_recommended(packet)` from [csi_io.py](lib/csi_io.py) to read the [V9 smoothing recommendation](../docs/API.md#csi-record-layout). The reader checks the common flags first, then verifies HT-SIG when reading older C5 or C6 captures without the flag. It returns `True` for on, `False` for off, and `None` for unknown, including older ESP32, S2, S3, and C3 captures. HT20 replay uses the original samples.
+
+To reproduce HT40 detector input, create one [Ht40Realigner](lib/ht40_realign.py) per link and call `process_v9(packet, timestamp_us)` on each HT40 packet in capture order before temporal sampling. Use a monotonic receiver clock in microseconds and reset the instance on a source, channel, or stream change. The method projects the first estimate and checks for a fresh AP downlink with one verified non-STBC estimate. Missing evidence clears the history and leaves the projection unchanged.
+
+For already projected HT40 grids with independently verified evidence, use `process(grid, timestamp_us, sig1)` for a complete HT-SIG word or `process_smoothing(grid, timestamp_us, smoothing)` for the decoded flag. Pass `None` when unavailable. [Raw collection](../docs/CSI.md#experimental-ht40) and the historical width comparison keep the unadjusted projection.
 
 Use the [public C5 profiles](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201/c5-profiles) to repeat the [LLTF and HT40 comparisons](../docs/FEATURES.md#c5-lltf-precision-and-channel-width). Run from the repository root with Python 3.14. The host analysis uses SciPy from the ML requirements. For a smaller standalone installation, use the following commands and choose a new output file.
 

@@ -43,6 +43,8 @@ from tools.lib.csi_io import (
     CSIReceiver,
     DirectRawCSIReceiver,
     CSI_HEADER_STRUCT,
+    RAW_CSI_FLAG_HT_SMOOTHING,
+    RAW_CSI_FLAG_HT_SMOOTHING_VALID,
     RAW_CSI_FLAG_WIFI_RX_START_TS_NS_VALID,
     RAW_CSI_FLAG_WIFI_RX_TS_VALID,
     RAW_CSI_RECORD_MAGIC,
@@ -307,7 +309,9 @@ def test_parse_packet_accepts_v8_transport_neutral_counters_byte_for_byte():
     )
 
 
-def _v9_record(payload, *, layout=4, count=1, seq=1, flags=10, channel=6, phy=None, ltf=None, width=1, **changes):
+def _v9_record(
+    payload, *, layout=4, count=1, seq=1, flags=10, chip_code=5, channel=6, phy=None, ltf=None, width=1, **changes,
+):
     pairs = {1: 64, 2: 64, 3: 57, 4: 53, 5: 26, 6: 117, 7: 245, 8: 128, 9: 128, 10: 121}[layout]
     packed = layout == 5
     size = pairs * (4 if packed else 2)
@@ -321,11 +325,82 @@ def _v9_record(payload, *, layout=4, count=1, seq=1, flags=10, channel=6, phy=No
     )
     fields.update(changes)
     header = CSI_HEADER_STRUCT.pack(
-        RAW_CSI_RECORD_MAGIC, 9, 88, 5, flags, seq, pairs, len(payload),
+        RAW_CSI_RECORD_MAGIC, 9, 88, chip_code, flags, seq, pairs, len(payload),
         0x112233445566, 100000 * seq, 75000, 0, channel, -42, -96, 7, 1, seq,
         phy if phy is not None else (1 if lltf else 2), ltf if ltf is not None else (1 if lltf else 2), width,
     )
     return header + csi_io.CSI_V9_METADATA_STRUCT.pack(*fields.values()) + payload
+
+
+@pytest.mark.parametrize("chip_code", [1, 2, 3, 4])
+@pytest.mark.parametrize("layout,ltf,width,size", [(2, 2, 1, 128), (2, 1, 1, 128), (8, 2, 2, 256)])
+def test_v9_classic_ht_smoothing_survives_parquet_without_synthesizing_sig(
+    tmp_path, chip_code, layout, ltf, width, size,
+):
+    path = tmp_path / "classic.parquet"
+    records = [
+        _v9_record(
+            bytes(range(size)), chip_code=chip_code, layout=layout, ltf=ltf, width=width, seq=i, flags=flags,
+            rx_flags=8, source=1, stbc=1, stbc_raw=0, mcs=3, sig1=0, sig2=0, rx_estimate_len=0,
+        )
+        for i, flags in enumerate((0x0A, 0x1A, 0x3A), start=1)
+    ]
+    with csi_io.V9ParquetWriter(path) as writer:
+        for record in records:
+            packet, _ = csi_io.parse_csi_record(record)
+            writer.write(packet)
+    for packet, record, expected in zip(csi_io.iter_v9_packets(path), records, (None, False, True), strict=True):
+        assert packet.raw_record == record
+        assert packet.csi_fresh and packet.wifi_rx_ts_us == 75000
+        assert packet.v9.rx_flags == 8 and packet.v9.sig1 == packet.v9.sig2 == 0
+        assert csi_io.ht_smoothing_recommended(packet) is expected
+
+
+def test_ht_smoothing_requires_v9_ht_evidence():
+    flags = 10 | RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING
+    for record in (
+        build_packet(version=RAW_CSI_RECORD_VERSION_V8, chip_code=1, flags=flags),
+        _v9_record(bytes(128), layout=2, chip_code=1, flags=0x2A, rx_flags=8, sig1=0, sig2=0),
+        _v9_record(bytes(106), chip_code=1, flags=flags, rx_flags=8, sig1=0, sig2=0),
+        _v9_record(bytes(114), layout=3, phy=3, ltf=3, sig1=0x07005603, stbc=1, stbc_raw=0, mcs=3),
+        _v9_record(bytes(114), layout=3, phy=3, ltf=3, flags=flags),
+        _v9_record(bytes(114), layout=3, sig1=0x07005683, stbc=1, stbc_raw=0, mcs=3),
+        _v9_record(bytes(114), layout=3, flags=2, sig1=0x07005603, stbc=1, stbc_raw=0, mcs=3),
+        _v9_record(bytes(114), layout=3, flags=flags & ~csi_io.RAW_CSI_FLAG_FRESH),
+        _v9_record(bytes(114), layout=3, sig1=0x07005603, stbc=1, stbc_raw=0, mcs=4),
+        _v9_record(bytes(114), layout=3, sig1=0x07005603, stbc=2, stbc_raw=1, mcs=3),
+    ):
+        packet, _ = csi_io.parse_csi_record(record)
+        assert csi_io.ht_smoothing_recommended(packet) is None
+
+
+@pytest.mark.parametrize("chip_code", [5, 6])
+@pytest.mark.parametrize("layout,width,size,low_sig", [(3, 1, 114, 0x06005603), (6, 2, 234, 0x06005683)])
+def test_v9_ht_smoothing_prefers_common_flags_and_recovers_older_sig_from_parquet(
+    tmp_path, chip_code, layout, width, size, low_sig,
+):
+    high_sig = low_sig | (1 << 24)
+    cases = [
+        # Older captures can lack both the common flags and decoded MCS/STBC.
+        (0x0A, low_sig, False), (0x0A, high_sig, True),
+        # A valid common flag wins even if HT-SIG disagrees or is unavailable.
+        (0x1A, high_sig, False), (0x3A, low_sig, True),
+        (0x1A, 0, False), (0x3A, 0, True),
+    ]
+    path = tmp_path / "smoothing.parquet"
+    records = []
+    with csi_io.V9ParquetWriter(path) as writer:
+        for i, (flags, sig1, _) in enumerate(cases, start=1):
+            record = _v9_record(
+                bytes(size), chip_code=chip_code, layout=layout, width=width, seq=i, flags=flags,
+                rx_flags=7 if sig1 else 6, sig1=sig1, sig2=0, mcs=255, stbc_raw=255, stbc=0,
+            )
+            records.append(record)
+            packet, _ = csi_io.parse_csi_record(record)
+            writer.write(packet)
+    for packet, record, (_, sig1, expected) in zip(csi_io.iter_v9_packets(path), records, cases, strict=True):
+        assert packet.raw_record == record and packet.v9.sig1 == sig1
+        assert csi_io.ht_smoothing_recommended(packet) is expected
 
 
 @pytest.mark.parametrize("layout,count", [(1, 1), (2, 2), (3, 2), (4, 1)])
@@ -442,6 +517,63 @@ def _ht40_grid(lower, upper):
     return project_ht40_pairs(estimate.reshape(1, -1), layout="compact")[0]
 
 
+@pytest.mark.parametrize("chip_code,common_flags,interruption", [
+    (1, True, "missing"), (2, True, "stbc"), (3, True, "peer"), (4, True, "invalid_mcs"),
+    (5, False, "invalid_sig"), (6, False, "stbc"), (5, True, "stbc"), (6, True, "invalid_mcs"),
+])
+def test_ht40_v9_replay_corrects_verified_edges_and_resets_on_ineligible_packets(
+    chip_code, common_flags, interruption,
+):
+    def packet(high, reason=None):
+        stbc = reason == "stbc"
+        lower, upper = ((0, 5), (0, 5)) if high else ((0, 1), (0, 13))
+        flags = 10
+        if common_flags and reason != "missing":
+            flags |= RAW_CSI_FLAG_HT_SMOOTHING_VALID
+            if high:
+                flags |= RAW_CSI_FLAG_HT_SMOOTHING
+        if chip_code <= 4:
+            layout = 10 if stbc else 8
+            n = 121 if stbc else 128
+            iq = np.zeros((n + n % 2, 2), dtype=np.int8)
+            iq[n - 58:n - 1], iq[2:59] = lower, upper
+            count, rx_flags, sig1, estimate_len = 1, 8, 0, 0
+        else:
+            layout = 6
+            iq = np.zeros((117, 2), dtype=np.int8)
+            iq[:57], iq[60:] = lower, upper
+            count, rx_flags = (2 if stbc else 1), 7
+            estimate_len = count * iq.nbytes
+            sig1 = 0x07005683 if high else 0x06005683
+            if stbc:
+                sig1 |= 1 << 28
+            if reason == "invalid_sig":
+                sig1 &= ~(1 << 26)
+        record = _v9_record(
+            iq.tobytes() * count, chip_code=chip_code, width=2, layout=layout, count=count,
+            source=2 if reason == "peer" else 1, flags=flags, rx_flags=rx_flags, sig1=sig1, sig2=0,
+            rx_estimate_len=estimate_len,
+            stbc=2 if stbc else 1, stbc_raw=int(stbc), mcs=255 if reason == "invalid_mcs" else 3,
+        )
+        return csi_io.parse_csi_record(record)[0]
+
+    guard = Ht40Realigner()
+    high, low = packet(True), packet(False)
+    assert csi_io.ht_smoothing_recommended(high) is True
+    assert csi_io.ht_smoothing_recommended(low) is False
+    original = low.raw_record
+    for i in range(150):
+        guard.process_v9(high, i * 10_000)
+    np.testing.assert_array_equal(guard.process_v9(low, 1_500_000), csi_io.project_v9_ht40_pairs(high))
+    assert low.raw_record == original
+    interrupted = packet(False, interruption)
+    if interruption == "stbc":
+        assert csi_io.ht_smoothing_recommended(interrupted) is False
+    unchanged = csi_io.project_v9_ht40_pairs(low)
+    np.testing.assert_array_equal(guard.process_v9(interrupted, 1_510_000), unchanged)
+    np.testing.assert_array_equal(guard.process_v9(low, 1_520_000), unchanged)
+
+
 def test_ht40_realignment_tracks_changes_in_amplitude_and_preserves_phase_and_raw_bytes():
     guard = Ht40Realigner()
     steady = _ht40_grid((3, 4), (0, 5))
@@ -466,6 +598,24 @@ def test_ht40_realignment_tracks_changes_in_amplitude_and_preserves_phase_and_ra
     )
     np.testing.assert_array_equal(guard.process(steady, 1_520_000, 0x07005683), steady)
     np.testing.assert_array_equal(guard.process(first, 1_530_000, 0x06005683), first)
+
+
+def test_ht40_verified_smoothing_flag_matches_ht_sig_and_resets_on_unknown():
+    flags = Ht40Realigner()
+    words = Ht40Realigner()
+    steady = _ht40_grid((0, 5), (0, 5))
+    changed = _ht40_grid((0, 1), (0, 13))
+    for i in range(150):
+        flags.process_smoothing(steady, i * 10_000, True)
+        words.process(steady, i * 10_000, 0x07005683)
+    for i, (flag, sig1, expected) in enumerate([
+        (False, 0x06005683, steady),
+        (None, None, changed),
+        (False, 0x06005683, changed),
+    ], start=150):
+        result = flags.process_smoothing(changed, i * 10_000, flag)
+        np.testing.assert_array_equal(result, words.process(changed, i * 10_000, sig1))
+        np.testing.assert_array_equal(result, expected)
 
 
 @pytest.mark.parametrize("reason", [

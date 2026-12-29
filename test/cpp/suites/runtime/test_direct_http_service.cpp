@@ -1136,6 +1136,70 @@ void test_raw_get_opens_automatic_session_and_emits_v2_frame() {
   assert_raw_get_opens_automatic_session_and_emits_v2_frame("https://test.espectre.dev");
 }
 
+void test_raw_classic_ht_smoothing_flags_are_v9_only() {
+  for (const bool v9 : {false, true}) {
+    httpd_mock_reset();
+    EspIdfDirectHttpService service;
+    TEST_ASSERT_TRUE(service.setup(config(), [](const auto &) { return std::string{"{}"}; }, {}));
+    RawCsiSessionConfig session{};
+    session.chip = RawCsiChipType::C3;
+    session.session_id[0] = 4U;
+    accept_raw_open(&service, session);
+    httpd_mock_set_header("Origin", "https://espectre.dev");
+    httpd_mock_set_header("X-ESPectre-CSI-Version", v9 ? "9" : "8");
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+    httpd_mock_set_header("Accept", "application/vnd.espectre.csi-usb");
+#endif
+    httpd_req_t request = request_for(2U, 9);
+    TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+    service.loop();
+    int8_t payload[HT20_CSI_LEN]{};
+    RawCsiPacketView packet{};
+    packet.csi = payload;
+    packet.csi_len = sizeof(payload);
+    packet.driver_csi = payload;
+    packet.driver_len = sizeof(payload);
+    packet.channel = 6U;
+    packet.phy_mode = RawCsiPhyMode::HT;
+    packet.ltf_type = RawCsiLtfType::HT_LTF;
+    packet.channel_width = RawCsiChannelWidth::MHZ_20;
+    auto &meta = packet.driver_metadata;
+    meta.band = 2U;
+    meta.precision = 8U;
+    meta.packing = 1U;
+    meta.layout = 2U;
+    meta.estimate_count = 1U;
+    meta.estimate_bytes = sizeof(payload);
+    meta.rx_flags = 8U;
+    meta.stbc = 1U;
+    for (const bool high : {false, true}) {
+      packet.wifi_rx_ts_us += 10000U;
+      packet.record_flags = RAW_CSI_FLAG_FRESH | RAW_CSI_FLAG_WIFI_RX_TS_VALID | RAW_CSI_FLAG_HT_SMOOTHING_VALID;
+      if (high) packet.record_flags |= RAW_CSI_FLAG_HT_SMOOTHING;
+      TEST_ASSERT_TRUE(service.offer_raw_packet(packet));
+    }
+    service.loop();
+    const size_t header_size = v9 ? sizeof(RawCsiRecordHeaderV9) : sizeof(RawCsiRecordHeaderV8);
+    const size_t frame_size = sizeof(RawCsiHttpFramePrefix) + header_size + sizeof(payload);
+#if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG
+    TEST_ASSERT_EQUAL(2U * frame_size, raw_usb_bytes.size());
+    const auto *frame = raw_usb_bytes.data();
+#else
+    TEST_ASSERT_EQUAL(1, g_httpd_mock.send_calls);
+    TEST_ASSERT_EQUAL(2U * frame_size, g_httpd_mock.sent_lengths[0]);
+    const auto *frame = g_httpd_mock.sent_payloads[0];
+#endif
+    // Both versions retain freshness and the RX timestamp. V9 adds bits 4 and 5.
+    for (const uint8_t expected : {0x1AU, 0x3AU}) {
+      const auto *base = reinterpret_cast<const RawCsiRecordHeaderV8 *>(frame + sizeof(RawCsiHttpFramePrefix));
+      TEST_ASSERT_EQUAL(v9 ? 9U : 8U, base->version);
+      TEST_ASSERT_EQUAL(v9 ? expected : 0x0AU, base->flags);
+      frame += frame_size;
+    }
+    TEST_ASSERT_TRUE(service.stop_raw_session(RawCsiStopReason::REQUESTED));
+  }
+}
+
 void test_raw_v9_preserves_driver_bytes_and_rejects_incomplete_estimates() {
   httpd_mock_reset();
   EspIdfDirectHttpService service;
@@ -1191,6 +1255,7 @@ void test_raw_v9_preserves_driver_bytes_and_rejects_incomplete_estimates() {
   TEST_ASSERT_EQUAL(1, prefix->raw_drop_total);
   const auto *header = reinterpret_cast<const RawCsiRecordHeaderV9 *>(frame + 60);
   TEST_ASSERT_EQUAL(9, header->base.version);
+  TEST_ASSERT_EQUAL(RAW_CSI_FLAG_FRESH, header->base.flags);
   TEST_ASSERT_EQUAL(88, header->base.header_len);
   TEST_ASSERT_EQUAL(64, header->base.num_subcarriers);
   TEST_ASSERT_EQUAL(256, header->base.csi_len_bytes);
@@ -1233,12 +1298,21 @@ void test_raw_ht40_v9_preserves_both_estimates_and_alignment_over_http_and_usb()
     packet.phy_mode = RawCsiPhyMode::HT;
     packet.ltf_type = RawCsiLtfType::HT_LTF;
     packet.channel_width = RawCsiChannelWidth::MHZ_40;
-    packet.record_flags = RAW_CSI_FLAG_FRESH;
     auto &meta = packet.driver_metadata;
     meta.band = 2U;
     meta.precision = 8U;
     meta.packing = 1U;
     for (const auto &layout : layouts) {
+      // Include a verified C6 HT-SIG in the compact record of this mixed batch.
+      const bool compact = layout.id == RAW_CSI_LAYOUT_HT40_COMPACT;
+      packet.record_flags = RAW_CSI_FLAG_FRESH;
+      if (compact) packet.record_flags |= RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING;
+      meta.rx_flags = compact ? 7U : 0U;
+      meta.sig1 = compact ? 0x17006485U : 0U;
+      meta.sig2 = compact ? 0x4321U : 0U;
+      meta.mcs = compact ? 5U : 255U;
+      meta.stbc = compact ? 2U : 0U;
+      meta.stbc_raw = compact ? 1U : 255U;
       meta.layout = layout.id;
       meta.estimate_count = layout.count;
       meta.estimate_bytes = layout.bytes;
@@ -1283,6 +1357,10 @@ void test_raw_ht40_v9_preserves_both_estimates_and_alignment_over_http_and_usb()
         TEST_ASSERT_EQUAL(layout.length, header->base.csi_len_bytes);
         TEST_ASSERT_EQUAL(layout.bytes / 2U, header->base.num_subcarriers);
         TEST_ASSERT_EQUAL(layout.id, header->metadata.layout);
+        const bool compact = layout.id == RAW_CSI_LAYOUT_HT40_COMPACT;
+        TEST_ASSERT_EQUAL(compact ? 0x38U : 0x08U, header->base.flags);
+        TEST_ASSERT_EQUAL(compact ? 0x17006485U : 0U, header->metadata.sig1);
+        TEST_ASSERT_EQUAL(compact ? 0x4321U : 0U, header->metadata.sig2);
         TEST_ASSERT_EQUAL(layout.count, header->metadata.estimate_count);
         TEST_ASSERT_EQUAL(layout.count == 2U ? layout.bytes : 0U, header->metadata.estimate2_offset);
         std::memset(driver, layout.id, layout.length);
@@ -1789,6 +1867,7 @@ int main() {
   RUN_TEST(test_discovery_releases_its_socket_and_other_resources_keep_alive);
   RUN_TEST(test_response_completion_runs_after_send_and_reports_delivery);
   RUN_TEST(test_raw_get_opens_automatic_session_and_emits_v2_frame);
+  RUN_TEST(test_raw_classic_ht_smoothing_flags_are_v9_only);
   RUN_TEST(test_raw_v9_preserves_driver_bytes_and_rejects_incomplete_estimates);
 #if CONFIG_ESPECTRE_RAW_USB_SERIAL_JTAG && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
   RUN_TEST(test_raw_ht40_v9_preserves_both_estimates_and_alignment_over_http_and_usb);

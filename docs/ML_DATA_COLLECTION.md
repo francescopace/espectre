@@ -322,13 +322,31 @@ for path in sorted(Path(".tmp/experiments/receiver").glob("capture-*.parquet")):
 
 `decode_v9` returns signed components in driver order for one zero-based estimate. Experimental 12-bit samples use `int16` and exclude trailing bytes. The 108-byte layout needs independent validation before analysis. `normalize_v9` builds a separate 8-bit, 64-bin view of a 20 MHz estimate with invalid components masked and no detector fills.
 
-For HT40, `project_v9_ht40_pairs` averages adjacent I/Q pairs on each side of the center. Estimate zero reproduces the Native V8 grid. Keep the 40 MHz label when comparing with HT20. HE20 SU (layout 7) retains its own grid. The original bytes remain in `packet.raw_payload`, including alignment padding.
+For HT40, `project_v9_ht40_pairs` averages adjacent I/Q pairs on each side of the center. Estimate zero reproduces the V8 grid. Keep the 40 MHz label when comparing with HT20. HE20 SU (layout 7) retains its own grid. The original bytes remain in `packet.raw_payload`, including alignment padding.
+
+Use `ht_smoothing_recommended(packet)` from `tools.lib.csi_io` to read the [HT smoothing recommendation](API.md#csi-record-layout) on any supported chip. Keep `None` (unknown) separate from `False` (off). For [HT40 detector replay](../tools/README.md#c5-precision-and-bandwidth-replay), call `process_v9(packet, timestamp_us)` on a separate `Ht40Realigner` instance for each link. HT20 and LLTF detection stay unchanged.
 
 To save packets from your own receiver, use `with V9ParquetWriter(path) as writer:` from `tools.lib.csi_io` and call `writer.write(packet)` for each V9 packet. The writer creates a new file and flushes bounded batches.
 
 Use `device_ticks_us` for elapsed time on one device. The optional `wifi_rx_ts_us` wraps at 32 bits. Host `timestamp` (wall-clock seconds) and `host_monotonic_ns` measure receipt, including buffering delays. Device clocks and stream sequences are local to each board. Matching sequence numbers do not establish that two boards measured the same transmission.
 
 Check `summary.json` for completion status, per-file counts, sequence gaps, device drops, and send backpressure. A device drop can also appear as a sequence gap, so avoid adding these counts. Check the STBC counts by source, band, and PHY, keeping unknown observations separate. Compare like sources and layouts. Automatic gain control makes absolute amplitudes unreliable across packets.
+
+#### Station feedback and CSI gaps
+
+Use a private diagnostic receiver associated with the test AP. Keep the sender, source, band, channel, bandwidth, placement, and offered rate fixed. Record AP association mode and peer CSI profile separately. A receiver can negotiate HE20 with its AP while measuring VHT20 peer frames. Neither the association nor a [V9 record](API.md#csi-record-layout) proves that the AP requested sounding. Stay associated and keep promiscuous mode off.
+
+1. For the [HE comparison](FEATURES.md#vht-feedback-and-csi-gaps-on-c5), hold VHT SU enabled and VHT MU disabled on the C5 receiver. Alternate HE feedback enabled, disabled, and enabled again. Switch HE SU and all three triggered feedback flags together. Verify the four flags and HE20 negotiation after each association. Discard comparisons where the PHY or source changed. Check a separate 2.4 GHz link for C6.
+2. Count the sender's attempts, the receiver's accepted CSI before temporal sampling, and return ACKs where supported. Record Wi-Fi RX timestamps and callback times separately. Use the RX clock for gaps of at least 15 ms at 100 packets/s. Use the receiver's monotonic clock for callbacks and both sides of each counter read. Never compare absolute timestamps across devices or clock domains.
+3. On the tested C5 driver, the private `esp_test_get_hw_tb_statistics` fields include `tx_bfrpt`, `vht_bfrpt`, `polled_vht_bfrpt`, `rx_trig`, and `tb_times`. Cross-check with `esp_test_get_rx_ctrls` fields such as `ndpa_su`, `ndpa_mu`, `ndpa_cqi`, and `bfrp` where available. Start with one read per second. Check return codes, counter width, wrap, saturation, read cost, and actual intervals before sampling from a separate task at about 2 ms. Count queue drops and serial gaps. Repeat with slow polling to control for measurement effects.
+4. Match total and VHT increments one to one across overlapping read intervals. Treat any residual as a candidate only. Require corroboration and a response to the HE switch before attributing it to HE. An announcement may target another station. Flat or saturated counters can leave the result unknown.
+5. For intervals bounded to 5 ms, report both the share of feedback midpoints inside a CSI gap and the share of gaps containing one or more midpoints. Repeat with the entire interval inside the gap and compare with circular time shifts. Exclude resets, reassociations, firmware changes, and missing observations. Preserve separate counts for each condition.
+
+#### HT shape and power controls
+
+Keep independent histories by receiver, AP or peer, PHY, LTF, width, and recording session. Preserve history across file chunks within the same recording. For the [HT transition comparison](FEATURES.md#ht40-smoothing-transitions), use consecutive packets with contiguous sequence numbers, a single verified non-STBC estimate, and positive intervals of at most 50 ms on both device clocks. Keep unknown flags separate. Measure changes in normalized spectral shape, total power ratios, and elapsed time independently before temporal sampling. Report excluded transitions and compare against steady-flag pairs.
+
+For [link variation](FEATURES.md#esp32-s3-power-steps-and-ht20-link-variation), repeat each link in verified quiet conditions and with independently timed movements. Include short gestures at a falling edge and away from any edge. Replay the same packets with and without correction, preserving detector history. Report detections lost, gained, and delayed on the same gestures. A scheduled cue or a second link alone cannot establish what moved.
 
 ### Collection notes
 

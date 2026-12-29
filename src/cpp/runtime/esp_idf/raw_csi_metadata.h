@@ -146,6 +146,24 @@ inline RawCsiMetadataV9 raw_csi_metadata_v9(const wifi_csi_info_t &info, RawCsiP
   return result;
 }
 
+inline uint8_t raw_ht_smoothing_flags_v9(bool recommended) {
+  uint8_t flags = RAW_CSI_FLAG_HT_SMOOTHING_VALID;
+  if (recommended) flags |= RAW_CSI_FLAG_HT_SMOOTHING;
+  return flags;
+}
+
+// Use the checked HT-SIG from raw_csi_metadata_v9. The decoder leaves MCS
+// unknown if the width, length, reserved bit, or spatial stream is invalid.
+// The recommendation belongs to the HT frame even when measuring its LLTF.
+inline uint8_t raw_ht_smoothing_flags_v9(RawCsiPhyMode phy, RawCsiChannelWidth width,
+                                          const RawCsiMetadataV9 &meta) {
+  if (phy != RawCsiPhyMode::HT || meta.source == 3U || meta.rx_flags != 7U || !meta.sig1 ||
+      meta.mcs > 7U || meta.stbc_raw > 1U) return 0U;
+  const auto sig_width = (meta.sig1 & 0x80U) ? RawCsiChannelWidth::MHZ_40 : RawCsiChannelWidth::MHZ_20;
+  if (width != sig_width) return 0U;
+  return raw_ht_smoothing_flags_v9(ht_sig_smoothing_recommended(meta.sig1));
+}
+
 // Only called for frames admitted by the HT40 PHY, layout, and AP filters.
 // The compact and full estimates are contiguous. Classic STBC ends in two
 // alignment bytes, which belong to the driver payload but not the estimate.

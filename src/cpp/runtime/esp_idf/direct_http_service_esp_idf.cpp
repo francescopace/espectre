@@ -1553,6 +1553,9 @@ bool EspIdfDirectHttpService::service_raw_stream_() {
     header.header_len = static_cast<uint8_t>(raw_buffers_->header_bytes);
     header.chip = static_cast<uint8_t>(config.chip);
     header.flags = sample.metadata.record_flags;
+    if (!original) {
+      header.flags &= ~(RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING);
+    }
     header.seq_num = static_cast<uint32_t>(std::min<uint64_t>(sequence, UINT32_MAX));
     const auto &metadata = sample.metadata.driver_metadata;
     header.num_subcarriers = original ? metadata.estimate_bytes / (metadata.packing == 2U ? 4U : 2U)

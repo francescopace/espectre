@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-23
-- Updated: 2026-12-29
+- Updated: 2026-12-30
 
 ## Context
 
@@ -33,6 +33,8 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 **Station TX rate.** `CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS` defaults to Auto (`0`) on every target except classic ESP32, which uses HT20 MCS0 with long GI (`6.5`); legacy OFDM `6` is also available. Raw injection to the AP stays at OFDM 6 Mbps regardless. One shared rate component applies the station rate before connected services start and re-checks it after reconnects and roams; Micro-ESPectre reuses it through a native binding. If the AP cannot use the selected rate, or TX A-MPDU is on, the firmware uses automatic rates. A driver error is not hidden: if the driver rejects the station rate, connected services do not start, and `wifi_raw` fails to start on a raw-rate error.
 
 **Station beamforming feedback.** Before association, disable the station's VHT single-user and multi-user beamformee capabilities where supported. On HE radios, disable the single-user beamformee capability and triggered feedback for single-user sounding, partial-bandwidth multi-user sounding, and channel quality indication. Apply this policy by radio capability across all CSI profiles and traffic sources. It requires no user setting or access point change.
+
+Keep station feedback policy separate from the protocol mask, CSI profile, and packet spacing. A peer can supply the measured packets while the AP schedules feedback with that receiver. Changing temporal admission cannot recover frames the receiver never observed. Use the shared [station policy](../../src/cpp/runtime/esp_idf/wifi_station_policy.h) at connection time and recheck after association. A failed capability update must leave the connection attempt available.
 
 **Timing.** CSI goes onto the detector grid by its Wi-Fi RX timestamp (`rx_ctrl.timestamp`). Callback-to-loop queue age is measured in `esp_timer` and only that duration is translated into the MAC clock domain; the two absolute clocks are never compared. Raw HTTP keeps every classified frame, including those the sensing view treats as same-slot excess.
 
@@ -67,6 +69,7 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 | 2026-12-13 | Include ESP-IDF 5.5.3 and 5.5.4 in the C5 workaround | Both releases required the fallback on channel 48 |
 | 2026-12-15 | Retain the older AP-directed raw TX rate setter | On ESP-IDF 6.1.1 the newer API still left the tested radios at 1 Mbps |
 | 2026-12-29 | Leave beamforming feedback at driver defaults | Disable it before association because local VHT feedback coincided with gaps even in direct peer traffic |
+| 2026-12-30 | Disable only VHT MU or enable 802.11ax in the sensing protocol mask | Retain the broader policy. The receiver trial isolates VHT MU on one link. HE sounding and the transmitting peer still need independent validation. |
 
 ## Evidence
 
@@ -209,7 +212,7 @@ Still unverified: external LLTF reception of Null Data and ESP-NOW on C5 and C6.
 
 ### Station beamforming feedback
 
-On a C5 VHT20 peer link, disabling beamformee capabilities on the receiver restored the accepted CSI rate from 62.83 to 99.44 packets/s on the same channel. The [feedback timing trial](../FEATURES.md#vht-feedback-and-csi-gaps-on-c5) supports the VHT decision. Extending the policy to HE is precautionary and still needs hardware validation.
+In a [C5 receiver comparison](../FEATURES.md#vht-feedback-and-csi-gaps-on-c5), enabling VHT MU twice reduced reception to about 63 packets/s. Keeping SU alone restored about 99 packets/s even as feedback continued. The result supports a narrower policy on this link. An experimental HE20 association also sustained VHT20 peer reception, but the test did not observe HE feedback events. Suppression on HE radios remains precautionary.
 
 ## Alternatives considered
 
@@ -223,7 +226,7 @@ On a C5 VHT20 peer link, disabling beamformee capabilities on the receiver resto
 
 ## Consequences
 
-The access point can still use beamforming with other clients. The sensing station gives up potential downlink gains from explicit beamforming. The trial did not measure throughput or range at weak signal levels.
+The access point can still use beamforming with other clients. The sensing station gives up potential downlink gains from explicit beamforming. The trial did not measure throughput or range at weak signal levels. The C5 [direct peer TX compatibility path](../../src/cpp/runtime/esp_idf/wifi_tx_rate.cpp) checks for negotiated VHT20. A receiver-only result cannot establish that the transmitter can switch its association to HE20.
 
 Users can pick stateless ICMP, DNS over UDP, or DNS over TCP without any extra service, plus `wifi_raw` and `external` where the hardware supports them. Each target can follow its measured behavior without removing options elsewhere. Generators no longer emit catch-up bursts, every production path uses the same physical-time grid, and raw capture loses nothing to admission except counted ring drops. The detector sees one explicit, deterministic source: in `lltf20`, ACKs count only when they answer an injected `wifi_raw` frame, so the device's own Direct or MQTT traffic and AP retransmissions cannot add samples. In `external`, the sender is responsible for how it mixes the accepted frame types.
 
@@ -234,4 +237,6 @@ The limits: DNS/TCP needs TCP/53 and keeps socket state; DNS/UDP can hit a legac
 - [`2026-08-15-use-fixed-temporal-csi-admission.md`](2026-08-15-use-fixed-temporal-csi-admission.md)
 - [`2026-07-03-unify-raw-csi-collection-over-http.md`](2026-07-03-unify-raw-csi-collection-over-http.md)
 - [CSI acquisition](../CSI.md), [troubleshooting](../TROUBLESHOOTING.md), [setup](../SETUP.md), [algorithms](../ALGORITHMS.md), [CLI guide](../CLI.md), and [API reference](../API.md)
+- [Radio and frontend validation plan](../ROADMAP.md#r1--csi-capture-options)
+- Commit `604dd566` (shared station feedback policy)
 - Commits `bab99c24` (pacing), `02e3c531` (explicit generators), `c2837c7b` (external ICMP), `3f027508` (Micro generator), `6f729fc2` (`ping` default), `12075d57` (station rate policy), `d8721300` (C6 `wifi_raw` disabled), `ca2a6a60` (explicit peer), `5d789e9c` (`wifi_raw` ACK capture), `b27f5432` (ACK credit and retry check), `8985ecb7` (Null Data and ESP-NOW in `external`)

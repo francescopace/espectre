@@ -38,6 +38,15 @@ The first build downloads and compiles the managed `esp_matter` dependency; no m
 
 Per-chip settings live in `app/sdkconfig.defaults.<idf_target>`, which the CLI loads after the shared defaults. CPU frequency is explicit for every supported chip: 240 MHz on ESP32, ESP32-S3, and ESP32-C5, and 160 MHz on ESP32-C3 and ESP32-C6. Add future chip-specific overrides to these files; ESP32-S2 is not supported by this frontend.
 
+### Experimental HT40 sensing
+
+The SDK provides two [HT40 sensing](../../../../docs/CSI.md#experimental-ht40) options under **ESPectre Sensing**. Both default to off. For a local build, add the setting for each band you want to `src/cpp/frontend/matter/app/sdkconfig.wifi` and rebuild with `--clean`, for example `./espectre matter build --chip c5 --clean`.
+
+- `CONFIG_ESPECTRE_HT40_PAIRS_2G=y` enables 2.4 GHz HT40 on all five Matter targets.
+- `CONFIG_ESPECTRE_HT40_PAIRS_5G=y` enables 5 GHz HT40 on ESP32-C5 only.
+
+After commissioning, check `device.csi_profile=ht40` and `sensing.ready=true` through Direct. The access point must negotiate HT40 and send 40 MHz unicast traffic to the device. With the default capture policy, Wi-Fi Raw still selects LLTF20. Matter hardware validation is pending for both bands.
+
 ### Commissioning window behavior
 
 An uncommissioned device opens a 300-second window with BLE discovery. Removing the last fabric stops ESPectre services and schedules a restart after two seconds to restore BLE. The device reuses its persisted onboarding codes; the restart is canceled if a fabric exists when the timer expires. Pairing and fabric-management screens depend on the controller.

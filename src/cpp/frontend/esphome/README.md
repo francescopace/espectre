@@ -54,6 +54,23 @@ espectre:
 
 The profile cannot be changed from Home Assistant or Direct. The `wifi_raw` source needs `auto` or `lltf`. See [capture profiles](../../../../docs/CSI.md#capture-profiles) for what each value selects.
 
+### Experimental HT40 sensing
+
+Use an SDK that includes the [HT40 options](../../../../docs/CSI.md#experimental-ht40). The [Direct API add-on](#the-direct-api-add-on) uses the SDK from its checkout by default. With the built-in component alone, check the SDK version ESPHome selects and override `francescopace/espectre` in `esp32.framework.components` if needed.
+
+Both bands default to 20 MHz. Merge the lines for the bands you want into your YAML and rebuild. On ESP32-C5, you can enable either band or both.
+
+```yaml
+esp32:
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESPECTRE_HT40_PAIRS_2G: y  # All supported chips
+      CONFIG_ESPECTRE_HT40_PAIRS_5G: y  # ESP32-C5 only
+```
+
+Keep `csi_capture_profile: auto` and use an access point that sends HT40 unicast traffic to the sensor. With `wifi_raw`, `auto` still selects LLTF20. Hardware validation for HT40 on ESPHome is pending.
+
 ### Diagnostic telemetry
 
 In the examples, the diagnostic sensors update only when you press `Refresh Diagnostics`. Direct also reports performance, memory, and detector timing; see [API diagnostics](../../../../docs/API.md#diagnostics). To read the rates, see [check the sensing input](../../../../docs/TROUBLESHOOTING.md#check-the-sensing-input).
