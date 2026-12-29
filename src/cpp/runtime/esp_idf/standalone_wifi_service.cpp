@@ -283,9 +283,7 @@ esp_err_t StandaloneWifiService::configure_station_() {
   sta_cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   sta_cfg.sta.pmf_cfg.capable = true;
   sta_cfg.sta.pmf_cfg.required = false;
-#if ESPECTRE_WIFI_DUAL_BAND
-  if (config_.band_policy != WifiBandPolicy::BAND_2G) station_policy::disable_vht_mu(sta_cfg.sta);
-#endif
+  station_policy::suppress_sounding(sta_cfg.sta);
 
   if (config_.channel > 0U) {
     sta_cfg.sta.channel = config_.channel;

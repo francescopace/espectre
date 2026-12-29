@@ -59,7 +59,7 @@ set(ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS
     "LINKER:--wrap=esp_netif_receive"
     "LINKER:--wrap=esp_netif_transmit_wrap"
 )
-if(CONFIG_SOC_WIFI_SUPPORT_5G)
+if(CONFIG_SOC_WIFI_SUPPORT_5G OR CONFIG_SOC_WIFI_HE_SUPPORT)
     list(APPEND ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS "LINKER:--wrap=esp_wifi_connect")
 endif()
 

@@ -60,7 +60,7 @@ void setUp(void) {
 
 void tearDown(void) {}
 
-void test_vht_mu_policy_follows_framework_station_replacement(void) {
+void test_sounding_policy_follows_framework_station_replacement(void) {
   g_esp_netif_mock.ip_addr = 0U;
   auto &driver = g_esp_wifi_mock;
   auto &sta = driver.current_config.sta;
@@ -70,23 +70,28 @@ void test_vht_mu_policy_follows_framework_station_replacement(void) {
   sta.bssid[5] = 37;
   sta.channel = 48;
   sta.pmf_cfg.required = true;
-  sta.he_trig_cqi_feedback_disabled = 1;
+  sta.vht_su_beamformee_disabled = 1;
   const wifi_config_t original = driver.current_config;
+#ifndef ESPECTRE_DEDICATED_STATION
   WiFiLifecycleManager manager;
   // Merely linking the SDK must leave unrelated station users alone.
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
   TEST_ASSERT_EQUAL(0, driver.get_config_call_count);
   TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers({}, {}, WifiBandPolicy::AUTO));
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+#endif
   const int attempts = driver.connect_call_count;
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
   TEST_ASSERT_EQUAL(1, driver.set_config_call_count);
   TEST_ASSERT_TRUE(driver.set_config_sequences[0] < driver.connect_sequences[attempts]);
-  TEST_ASSERT_TRUE(sta.vht_mu_beamformee_disabled);
-  TEST_ASSERT_FALSE(sta.vht_su_beamformee_disabled);
+  TEST_ASSERT_TRUE(sta.vht_su_beamformee_disabled && sta.vht_mu_beamformee_disabled);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  TEST_ASSERT_TRUE(sta.he_su_beamformee_disabled && sta.he_trig_su_bmforming_feedback_disabled);
+  TEST_ASSERT_TRUE(sta.he_trig_mu_bmforming_partial_feedback_disabled && sta.he_trig_cqi_feedback_disabled);
+#else
   TEST_ASSERT_FALSE(sta.he_su_beamformee_disabled || sta.he_trig_su_bmforming_feedback_disabled);
-  TEST_ASSERT_FALSE(sta.he_trig_mu_bmforming_partial_feedback_disabled);
-  TEST_ASSERT_TRUE(sta.he_trig_cqi_feedback_disabled);
+  TEST_ASSERT_FALSE(sta.he_trig_mu_bmforming_partial_feedback_disabled || sta.he_trig_cqi_feedback_disabled);
+#endif
   TEST_ASSERT_EQUAL('a', sta.ssid[0]);
   TEST_ASSERT_EQUAL('p', sta.password[0]);
   TEST_ASSERT_TRUE(sta.bssid_set && sta.pmf_cfg.required);
@@ -95,28 +100,26 @@ void test_vht_mu_policy_follows_framework_station_replacement(void) {
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
   TEST_ASSERT_EQUAL(1, driver.set_config_call_count);
   driver.current_config = original;
-  sta.vht_su_beamformee_disabled = 1;
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
-  TEST_ASSERT_TRUE(sta.vht_su_beamformee_disabled);
-  TEST_ASSERT_TRUE(sta.vht_mu_beamformee_disabled);
   TEST_ASSERT_EQUAL(2, driver.set_config_call_count);
   TEST_ASSERT_EQUAL(0, driver.set_storage_call_count);
+#ifndef ESPECTRE_DEDICATED_STATION
   manager.unregister_handlers();
   driver.current_config = original;
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
   TEST_ASSERT_EQUAL(2, driver.set_config_call_count);
+#endif
 }
 
 void test_connection_hook_preserves_empty_station_and_real_connect_result(void) {
   g_esp_netif_mock.ip_addr = 0U;
   WiFiLifecycleManager manager;
-  TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers({}, {}, WifiBandPolicy::AUTO));
+  TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers({}, {}));
   auto &driver = g_esp_wifi_mock;
   driver.connect_results[0] = ESP_FAIL;
   driver.connect_result_count = 1;
   TEST_ASSERT_EQUAL(ESP_FAIL, __wrap_esp_wifi_connect());
   TEST_ASSERT_EQUAL(0, driver.set_config_call_count);
-  driver.primary_channel = 48;
   driver.current_config.sta.ssid[0] = 'a';
   driver.get_config_result = ESP_ERR_INVALID_STATE;
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
@@ -127,10 +130,10 @@ void test_connection_hook_preserves_empty_station_and_real_connect_result(void) 
   driver.connect_results[2] = ESP_ERR_WIFI_CONN;
   driver.connect_result_count = 3;
   TEST_ASSERT_EQUAL(ESP_ERR_WIFI_CONN, __wrap_esp_wifi_connect());
-  TEST_ASSERT_FALSE(driver.current_config.sta.vht_mu_beamformee_disabled);
+  TEST_ASSERT_FALSE(driver.current_config.sta.vht_su_beamformee_disabled);
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
   TEST_ASSERT_EQUAL(4, driver.connect_call_count);
-  TEST_ASSERT_TRUE(driver.current_config.sta.vht_mu_beamformee_disabled);
+  TEST_ASSERT_TRUE(driver.current_config.sta.vht_su_beamformee_disabled);
   manager.unregister_handlers();
 }
 
@@ -142,7 +145,6 @@ void test_replaced_station_configuration_restarts_once_outside_event_handler(voi
       [&](const esp_netif_ip_info_t &) { ++connections; }, {}, WifiBandPolicy::AUTO));
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
   auto &driver = g_esp_wifi_mock;
-  driver.primary_channel = 48;
   driver.current_config.sta.ssid[0] = 'a';
   ip_event_got_ip_t ip{};
   ip.ip_info.ip.addr = 0x0101A8C0U;
@@ -156,8 +158,8 @@ void test_replaced_station_configuration_restarts_once_outside_event_handler(voi
   TEST_ASSERT_EQUAL(1, driver.connect_call_count);
   TEST_ASSERT_EQUAL(0, connections);
 
-  // An owner that discards the flag must not trigger a reconnect loop.
-  driver.current_config.sta.vht_mu_beamformee_disabled = 0;
+  // An owner that discards the flags must not trigger a reconnect loop.
+  driver.current_config.sta.vht_su_beamformee_disabled = 0;
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
   esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
   TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
@@ -218,7 +220,6 @@ void test_vht_reconnect_retries_synchronous_failures_without_an_ap_refusal(void)
 
 void test_late_registration_renegotiates_only_missing_station_capabilities(void) {
   auto &driver = g_esp_wifi_mock;
-  driver.primary_channel = 48;
   driver.current_config.sta.ssid[0] = 'a';
   driver.band_mode = WIFI_BAND_MODE_AUTO;
   driver.protocols.ghz_2g = EXPECTED_PROTOCOL_2G;
@@ -237,7 +238,7 @@ void test_late_registration_renegotiates_only_missing_station_capabilities(void)
   }
 }
 
-void test_failed_late_disconnect_does_not_consume_vht_renegotiation(void) {
+void test_failed_late_disconnect_does_not_consume_sounding_renegotiation(void) {
   auto &driver = g_esp_wifi_mock;
   driver.primary_channel = 48;
   driver.current_config.sta.ssid[0] = 'a';
@@ -263,7 +264,7 @@ void test_failed_late_disconnect_does_not_consume_vht_renegotiation(void) {
   manager.unregister_handlers();
 }
 
-void test_vht_mu_policy_skips_a_2g_connection(void) {
+void test_sounding_policy_avoids_restarting_a_preconfigured_2g_connection(void) {
   g_esp_netif_mock.ip_addr = 0U;
   auto &driver = g_esp_wifi_mock;
   driver.current_config.sta.ssid[0] = 'a';
@@ -271,18 +272,18 @@ void test_vht_mu_policy_skips_a_2g_connection(void) {
   TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers({}, {}, WifiBandPolicy::BAND_2G));
   esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
   TEST_ASSERT_EQUAL(ESP_OK, __wrap_esp_wifi_connect());
-  TEST_ASSERT_EQUAL(0, driver.get_config_call_count);
+  TEST_ASSERT_EQUAL(1, driver.set_config_call_count);
   driver.primary_channel = 6;
   ip_event_got_ip_t ip{};
   ip.ip_info.ip.addr = 0x0101A8C0U;
   esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
   TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
-  TEST_ASSERT_EQUAL(0, driver.set_config_call_count);
+  TEST_ASSERT_EQUAL(1, driver.set_config_call_count);
   TEST_ASSERT_EQUAL(0, driver.disconnect_call_count);
   manager.unregister_handlers();
 }
 
-void test_standalone_vht_mu_policy_respects_band_selection(void) {
+void test_standalone_sounding_policy_applies_across_bands(void) {
   for (const auto band : {WifiBandPolicy::BAND_2G, WifiBandPolicy::BAND_5G, WifiBandPolicy::AUTO}) {
     StandaloneWifiConfig config;
     config.ssid = "TestSSID";
@@ -291,10 +292,14 @@ void test_standalone_vht_mu_policy_respects_band_selection(void) {
     StandaloneWifiService service;
     TEST_ASSERT_EQUAL(ESP_OK, service.setup(config));
     const auto &sta = g_esp_wifi_mock.last_config.sta;
-    TEST_ASSERT_EQUAL(band != WifiBandPolicy::BAND_2G, sta.vht_mu_beamformee_disabled);
-    TEST_ASSERT_FALSE(sta.vht_su_beamformee_disabled);
+    TEST_ASSERT_TRUE(sta.vht_su_beamformee_disabled && sta.vht_mu_beamformee_disabled);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+    TEST_ASSERT_TRUE(sta.he_su_beamformee_disabled && sta.he_trig_su_bmforming_feedback_disabled);
+    TEST_ASSERT_TRUE(sta.he_trig_mu_bmforming_partial_feedback_disabled && sta.he_trig_cqi_feedback_disabled);
+#else
     TEST_ASSERT_FALSE(sta.he_su_beamformee_disabled || sta.he_trig_su_bmforming_feedback_disabled);
     TEST_ASSERT_FALSE(sta.he_trig_mu_bmforming_partial_feedback_disabled || sta.he_trig_cqi_feedback_disabled);
+#endif
   }
 }
 
@@ -557,6 +562,8 @@ struct BandStation {
 void test_band_selection_restarts_station_and_confirms_policy_only_after_ip(void) {
   BandStation wifi;
   wifi.start();
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.current_config.sta.vht_su_beamformee_disabled);
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.current_config.sta.vht_mu_beamformee_disabled);
   wifi.change("2g", WIFI_BAND_MODE_2G_ONLY);
   TEST_ASSERT_TRUE(wifi.service.config().band_policy == WifiBandPolicy::AUTO);
   wifi.got_ip(6, 0U);
@@ -566,6 +573,8 @@ void test_band_selection_restarts_station_and_confirms_policy_only_after_ip(void
   TEST_ASSERT_TRUE(wifi.service.config().band_policy == WifiBandPolicy::BAND_2G);
   TEST_ASSERT_EQUAL_STRING("applied", wifi.service.band_change_result());
   wifi.change("5g", WIFI_BAND_MODE_5G_ONLY);
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.current_config.sta.vht_su_beamformee_disabled);
+  TEST_ASSERT_TRUE(g_esp_wifi_mock.current_config.sta.vht_mu_beamformee_disabled);
   wifi.got_ip(36);
   TEST_ASSERT_TRUE(wifi.service.config().band_policy == WifiBandPolicy::BAND_5G);
   wifi.change("auto", WIFI_BAND_MODE_AUTO);
@@ -775,14 +784,14 @@ void test_band_selection_preserves_incompatible_pins_and_channel_hints(void) {
 
 int process(void) {
   UNITY_BEGIN();
-  RUN_TEST(test_vht_mu_policy_follows_framework_station_replacement);
+  RUN_TEST(test_sounding_policy_follows_framework_station_replacement);
   RUN_TEST(test_connection_hook_preserves_empty_station_and_real_connect_result);
   RUN_TEST(test_replaced_station_configuration_restarts_once_outside_event_handler);
   RUN_TEST(test_vht_reconnect_retries_synchronous_failures_without_an_ap_refusal);
   RUN_TEST(test_late_registration_renegotiates_only_missing_station_capabilities);
-  RUN_TEST(test_failed_late_disconnect_does_not_consume_vht_renegotiation);
-  RUN_TEST(test_vht_mu_policy_skips_a_2g_connection);
-  RUN_TEST(test_standalone_vht_mu_policy_respects_band_selection);
+  RUN_TEST(test_failed_late_disconnect_does_not_consume_sounding_renegotiation);
+  RUN_TEST(test_sounding_policy_avoids_restarting_a_preconfigured_2g_connection);
+  RUN_TEST(test_standalone_sounding_policy_applies_across_bands);
   RUN_TEST(test_dual_band_policy_pins_bandwidth_per_band);
   RUN_TEST(test_dual_band_policy_opens_both_bands);
   RUN_TEST(test_dual_band_policy_opens_the_bands_before_pinning_protocols);

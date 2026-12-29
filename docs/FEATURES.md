@@ -1272,6 +1272,21 @@ Using all 242 HE20 tones with phase differences adjusted for their frequency spa
 
 These diagnostics are outside the public replay. Without a positive control we cannot establish decoder sensitivity, assess combining or relative phase, or generalize to other access points or C6.
 
+#### VHT feedback and CSI gaps on C5
+
+**Decision.** Suppress beamforming feedback [before station association](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#decision). The gaps occurred before temporal sampling, so changing the detector would leave the missing observations unresolved.
+
+**Local trial.** One C5 sent direct VHT20 Null Data frames at a target of 100 packets/s to a second C5 in `external` mode on 5 GHz channel 64. The receiver ran ESP-IDF 6.1.1. Two separate 62-second windows used the same access point and sender. For the second window, the receiver disabled VHT SU, VHT MU, and HE SU beamformee support together. The protocol policy excluded 802.11ax in both windows.
+
+| Receiver beamformee capabilities | Accepted CSI (packets/s) | Gaps ≥15 ms | Local VHT reports |
+| --- | ---: | ---: | ---: |
+| Default | 62.83 | 1,426 | 1,418 |
+| Disabled in trial | 99.44 | 35 | 0 |
+
+**Timing.** Wi-Fi RX timestamps identified gaps between accepted frames. The receiver timed CSI callbacks and reads of the private cumulative `vht_bfrpt` counter on the same device clock. Each increment fell between two reads. The NDPA counter stayed at zero, so no announcement timestamps were available. Of 1,318 increments bounded to 5 ms or less, 1,306 midpoints fell in distinct gaps (99.1%). Requiring the entire read interval to fit inside one gap retained 1,257 matches. Across 1,024 circular time shifts of the feedback series (seed `421937`), median midpoint overlap was 60.0%.
+
+**Limits.** An exploratory timing analysis found no accepted CSI from 2 to 12 ms after any of those 1,318 midpoints. The aggregate rate recovered to 97.5 packets/s in the 16–18 ms bin. These estimates cannot establish the exact radio timing, distinguish SU from MU, or attribute the interruption to the AP, driver, or radio. The trial did not exercise triggered HE feedback or establish the same effect on HE, HT, or other chips.
+
 #### Animal activity on two C5 links
 
 **Decision.** Keep animal activity as an uncertain interference control. A resting cat was found after the first two public intervals, with no independent arrival time or respiratory measurement. The links shared a rhythm in part of the recording. Neither its origin nor the occupant's species can be inferred from this result.

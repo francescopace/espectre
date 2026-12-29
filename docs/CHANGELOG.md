@@ -34,6 +34,10 @@ All notable changes to this project will be documented in this file.
 - The experimental [Breathing tool](https://espectre.dev/roadmap/#research-breathing) shares the monitor’s [Direct event](API.md#events) and Demo session. It displays a filtered waveform and up to two candidate rates, with optional full-screen viewing.
 - **Core SDK preview migration.** Replace the share and profile helpers with [shared packet amplitudes](SDK.md#experimental-stationary-presence), `PresenceDetector::process_packet()`, and `observe_motion()`. The runtime manages this handoff automatically. Direct clients should read `state` and accept missing spectral readings. The experimental comparison fields and the Python Clocked replay’s `baseline` column have been removed.
 
+### CSI reliability
+
+- Disable [station beamforming feedback](CSI.md#station-beamforming-feedback) on compatible radios to reduce gaps in CSI reception. On a 5 GHz VHT20 peer link, the C5 receiver recovered from 63 to 99 packets/s with the access point unchanged. HE feedback suppression on Wi-Fi 6 radios still needs hardware validation.
+
 ### Wi-Fi band on ESP32-C5
 
 - Choose **Auto**, **2.4 GHz**, or **5 GHz** in ESPectre Manager 0.5.3. It shows the connected band and channel separately and warns about incompatible Wi-Fi Raw destinations.
@@ -44,7 +48,7 @@ All notable changes to this project will be documented in this file.
 
 - The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. During the upload, Native rejects Wi-Fi changes over Direct and Improv Serial. Connected browser tools receive the result if the upload fails. Older official builds can gain local upload support through a [newer catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads).
 - Only repository administrators can create, update, or delete single-level `release/*` branches. Pushes to these branches produce [officially signed Native and ESPHome artifacts](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
-- On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability. After setup, the runtime retries with increasing delays if the driver rejects a reconnect request during renegotiation.
+- If a late Wi-Fi policy change fails to disconnect the station, the next setup attempt retries negotiation of the saved capabilities. After setup, the runtime retries with increasing delays if the driver rejects a reconnect request during renegotiation.
 - Complete Direct diagnostics requests use fewer copies and avoid unnecessary field comparisons. The response fields and number formatting stay the same.
 
 ### ESPHome

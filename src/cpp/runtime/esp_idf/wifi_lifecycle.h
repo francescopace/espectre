@@ -198,7 +198,7 @@ class WiFiLifecycleManager {
   bool late_policy_leave_pending_{false};
   // A station flag already saved by the driver may not have been negotiated
   // if the late policy failed before disconnecting. Retain it across retries.
-  bool vht_renegotiation_pending_{false};
+  bool sounding_renegotiation_pending_{false};
   uint64_t late_policy_reconnect_delay_us_{0U};
   uint64_t late_policy_reconnect_due_us_{0U};
   bool ready_{false};

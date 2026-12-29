@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-23
-- Updated: 2026-12-30
+- Updated: 2026-12-29
 
 ## Context
 
@@ -30,9 +30,9 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 
 **Pacing.** Internal traffic and the standalone external tool request DSCP 46, without assuming any particular WMM TID or occupancy gain. Generators keep their send phase through normal scheduler jitter, but restart from the actual send time when the next deadline would be less than half a period away, so no generator sends a close catch-up pair. The same rule lives in the shared C++ generator, the Micro-ESPectre native generator, and `tools/home_assistant_addon/espectre_traffic_generator.py`. Pacing multicast stays on the local link, and unicast or the joined group is preferred over broadcast. Occupancy is diagnostic only: the send rate never chases it.
 
-**Station feedback.** When 5 GHz is allowed, disable only the VHT multi-user beamformee capability before association. Preserve VHT single-user and HE settings, credentials, the BSSID, and the existing protocol masks. If an active 5 GHz station missed the policy, apply it on the owner task and reconnect once when the flag changes. Failure to update the flag must leave the normal connection attempt available.
-
 **Station TX rate.** `CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS` defaults to Auto (`0`) on every target except classic ESP32, which uses HT20 MCS0 with long GI (`6.5`); legacy OFDM `6` is also available. Raw injection to the AP stays at OFDM 6 Mbps regardless. One shared rate component applies the station rate before connected services start and re-checks it after reconnects and roams; Micro-ESPectre reuses it through a native binding. If the AP cannot use the selected rate, or TX A-MPDU is on, the firmware uses automatic rates. A driver error is not hidden: if the driver rejects the station rate, connected services do not start, and `wifi_raw` fails to start on a raw-rate error.
+
+**Station beamforming feedback.** Before association, disable the station's VHT single-user and multi-user beamformee capabilities where supported. On HE radios, disable the single-user beamformee capability and triggered feedback for single-user sounding, partial-bandwidth multi-user sounding, and channel quality indication. Apply this policy by radio capability across all CSI profiles and traffic sources. It requires no user setting or access point change.
 
 **Timing.** CSI goes onto the detector grid by its Wi-Fi RX timestamp (`rx_ctrl.timestamp`). Callback-to-loop queue age is measured in `esp_timer` and only that duration is translated into the MAC clock domain; the two absolute clocks are never compared. Raw HTTP keeps every classified frame, including those the sensing view treats as same-slot excess.
 
@@ -66,7 +66,7 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 | 2026-12-12 | Extend the same C5 workaround to ESP-IDF 6.1.1 | Validated with two Native C5 boards on channel 48 |
 | 2026-12-13 | Include ESP-IDF 5.5.3 and 5.5.4 in the C5 workaround | Both releases required the fallback on channel 48 |
 | 2026-12-15 | Retain the older AP-directed raw TX rate setter | On ESP-IDF 6.1.1 the newer API still left the tested radios at 1 Mbps |
-| 2026-12-30 | Disable VHT multi-user feedback on 5 GHz-capable stations | Native C5 recovered both peer and AP traffic with VHT single-user feedback retained |
+| 2026-12-29 | Leave beamforming feedback at driver defaults | Disable it before association because local VHT feedback coincided with gaps even in direct peer traffic |
 
 ## Evidence
 
@@ -131,12 +131,6 @@ The failure follows received frame length, not frame type. Data and Null Data fr
 | OFDM 54 Mbps / LLTF | 22 bytes | 50 bytes |
 
 At 54 Mbps validity was mixed between 18 and 21 bytes of padding, so there is no sharp cutoff there. These results do not establish the hardware mechanism or a rule for other chips or rates. Padding the request cannot lengthen the AP's 14-byte ACK, so C6 `wifi_raw` stays disabled; the two-byte HT20 form was adopted for direct peer traffic.
-
-### C5 VHT multi-user feedback
-
-With a fixed mesh node on channel 64, one Native C5 receiver accepted 63.23, 99.32, 63.37, and 99.37 VHT20 packets/s over four matched windows of about 62 s. The receiver advertised both VHT capabilities, single-user only, both again, and neither, in that order. The peer targeted 100 packets/s throughout. Single-user feedback still produced about 23 reports/s, but gaps of at least 15 ms fell from 1,419 to 43 before temporal admission.
-
-A separate AP downlink comparison in the same order measured 62.49, 99.99, 63.42, and 99.63 accepted packets/s. This reproduced the loss independently of the direct peer generator. In a separate experimental HE20 association with VHT multi-user feedback disabled, toggling HE feedback on, off, on, and off kept direct VHT20 reception between 99.61 and 99.78 packets/s. These observations cover one receiver, mesh node, and channel. They do not establish the cause of other CSI gaps.
 
 ### C5 raw VHT20 driver compatibility
 
@@ -213,6 +207,10 @@ With padding in production `wifi_raw`, C5 → C6 and C6 → C5 (from a temporary
 
 Still unverified: external LLTF reception of Null Data and ESP-NOW on C5 and C6. Setup instructions are in [CSI acquisition](../CSI.md#external-sources).
 
+### Station beamforming feedback
+
+On a C5 VHT20 peer link, disabling beamformee capabilities on the receiver restored the accepted CSI rate from 62.83 to 99.44 packets/s on the same channel. The [feedback timing trial](../FEATURES.md#vht-feedback-and-csi-gaps-on-c5) supports the VHT decision. Extending the policy to HE is precautionary and still needs hardware validation.
+
 ## Alternatives considered
 
 - **DNS/UDP as the universal default.** On the C3 it triggered legacy PHY, RTS/CTS, retries, and broken cadence; on classic ESP32 it was fine. Neither result makes it portable.
@@ -222,9 +220,10 @@ Still unverified: external LLTF reception of Null Data and ESP-NOW on C5 and C6.
 - **Admit all valid local traffic.** Valid is not the same as useful: on the S3, extra callbacks mostly became excess instead of new slots, and the generator could not drop to 90 pps.
 - **Admit every received packet.** A burst would fill a window without covering its physical time. Raw HTTP still keeps the excess for research.
 - **Timestamp by AP send time or processing time.** The device does not know the AP's send time, and processing time measures software delay after the PHY observation.
-- **Disable all beamforming feedback.** Suppressing single-user or HE feedback provided no sustained rate advantage in the C5 comparisons. Retain the caller's settings for both.
 
 ## Consequences
+
+The access point can still use beamforming with other clients. The sensing station gives up potential downlink gains from explicit beamforming. The trial did not measure throughput or range at weak signal levels.
 
 Users can pick stateless ICMP, DNS over UDP, or DNS over TCP without any extra service, plus `wifi_raw` and `external` where the hardware supports them. Each target can follow its measured behavior without removing options elsewhere. Generators no longer emit catch-up bursts, every production path uses the same physical-time grid, and raw capture loses nothing to admission except counted ring drops. The detector sees one explicit, deterministic source: in `lltf20`, ACKs count only when they answer an injected `wifi_raw` frame, so the device's own Direct or MQTT traffic and AP retransmissions cannot add samples. In `external`, the sender is responsible for how it mixes the accepted frame types.
 

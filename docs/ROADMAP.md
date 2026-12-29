@@ -21,6 +21,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 ### Remaining work
 
+- [ ] Verify [station beamforming feedback suppression](CSI.md#station-beamforming-feedback) on C5 and C6 across frontends, including commissioning, reconnects, and weak signal conditions. Validate HE separately on a link that negotiates 802.11ax.
 - [ ] Profile and split [spatial preparation on the C5](FEATURES.md#clocked-occupancy-comparison) into smaller steps. Run High Accuracy and shared two-frequency tracking at 100 packets/s on HT20 and VHT20 under sustained Direct and MQTT traffic. Verify CPU load, RAM headroom, and scan completion. Check that runtime stays below 8 ms and the full active cycle below 10 ms. Measure preemption, publication jitter, and missed bins.
 - [ ] Validate B/BOTH with Clocked on independent C5 links with motion enabled, including [HT20 Balance](FEATURES.md#ht20-balance-on-c5). Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
@@ -39,7 +40,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [ ] Repeat the Native catalog upgrade and local upload on Xtensa hardware.
 - [ ] Interrupt a Native OTA transfer and verify recovery on hardware before relying on remote-only updates.
 - [ ] Measure HTTP server stack headroom during successful and rejected local uploads on Xtensa and RISC-V.
-- [ ] Repeat the [C5 feedback comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-vht-multi-user-feedback) on other access points and frontends. Check CSI rate and reconnection after provisioning and roaming.
+- [ ] Repeat the [C5 feedback comparison](CSI.md#station-beamforming-feedback) on other access points. Check CSI rate and reconnection after provisioning and roaming.
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release.
 
 ### Completed for v3.3.0
@@ -48,7 +49,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Restrict creation, updates, and deletion of single-level `release/*` branches to repository administrators.
 - [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
 - [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
-- [x] Suppress VHT multi-user feedback on 5 GHz capable stations and include the Wi-Fi association wrapper in host coverage. Keep the existing single-user and HE settings.
+- [x] Suppress station beamforming feedback on compatible VHT and HE radios, retry failed renegotiation, and include the Wi-Fi association wrapper in host coverage.
 - [x] Reduce the cost of full Direct diagnostics reads, preserve the shared response format, and verify simultaneous motion event delivery over Direct and MQTT on Native C5.
 - [x] Use the [motion Parquet dataset](https://huggingface.co/datasets/espectre-dev/motion) for training, validation, and Python and C++ replay. Verify packet and detector parity across the migration.
 - [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.

@@ -253,7 +253,7 @@ add_espectre_test(test_wifi_lifecycle
 )
 
 # Station rates belong to Wi-Fi startup, independently of traffic generation.
-foreach(variant IN ITEMS s2 auto ampdu 6m)
+foreach(variant IN ITEMS s2 auto ampdu 6m c6)
     add_espectre_test(test_wifi_lifecycle_${variant}
         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_wifi_lifecycle.cpp"
         LIBRARIES espectre_runtime_testlib
@@ -265,6 +265,13 @@ foreach(variant IN ITEMS s2 auto ampdu 6m)
 endforeach()
 target_compile_definitions(test_wifi_lifecycle_s2 PRIVATE
     CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32S2=1
+)
+target_compile_definitions(test_wifi_lifecycle_c6 PRIVATE
+    CONFIG_IDF_TARGET_ESP32=0 CONFIG_IDF_TARGET_ESP32C6=1 CONFIG_SOC_WIFI_HE_SUPPORT=1
+)
+target_sources(test_wifi_lifecycle_c6 PRIVATE
+    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/standalone_wifi_service.cpp"
+    "${ESPECTRE_TEST_ROOT}/mocks/esp_idf/esp_wifi_mock.cpp"
 )
 target_compile_definitions(test_wifi_lifecycle_auto PRIVATE
     CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS=\"0\"
@@ -278,7 +285,7 @@ target_compile_definitions(test_wifi_lifecycle_6m PRIVATE
 
 # Exercise the MicroPython Wi-Fi bridge against the same station-rate policy.
 foreach(target IN ITEMS test_wifi_lifecycle test_wifi_lifecycle_s2 test_wifi_lifecycle_auto
-                        test_wifi_lifecycle_ampdu test_wifi_lifecycle_6m)
+                        test_wifi_lifecycle_ampdu test_wifi_lifecycle_6m test_wifi_lifecycle_c6)
     target_sources(${target} PRIVATE
         "${ESPECTRE_REPO_ROOT}/src/python/micro_espectre/firmware/native_components/native_wifi.cpp"
     )
@@ -301,6 +308,7 @@ add_espectre_test(test_wifi_lifecycle_c5_ht40
 foreach(target IN ITEMS test_wifi_lifecycle_dual_band test_wifi_lifecycle_c5_ht40)
     target_sources(${target} PRIVATE "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_station_policy.cpp")
 endforeach()
+target_compile_definitions(test_wifi_lifecycle_c5_ht40 PRIVATE ESPECTRE_DEDICATED_STATION)
 
 add_espectre_test(test_mdns_discovery_service
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_mdns_discovery_service.cpp"

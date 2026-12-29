@@ -174,11 +174,13 @@ ESPectre captures CSI only while connected to an access point and never uses pro
 
 Released ESPHome and Native firmware also contains the CSI replay that CI runs in Espressif's emulator. It starts only when the factory MAC carries a marker that real chips cannot have, so on a device it stays off. See [emulator CSI replay](../tools/README.md#emulator-csi-replay).
 
-### VHT feedback on 5 GHz
+### Station beamforming feedback
 
-On 5 GHz-capable targets (currently ESP32-C5), ESPectre disables the station's VHT multi-user beamformee capability when 5 GHz is allowed. This prevents a sustained drop from about 100 to 63 accepted packets/s observed on one mesh network. VHT single-user feedback, HE settings, and the protocol masks retain their existing policy. A 2.4 GHz-only connection needs no change.
+ESPectre disables VHT single-user and multi-user beamformee support on compatible radios. On Wi-Fi 6 radios, it also disables HE single-user beamformee support and triggered single-user, partial-bandwidth multi-user, and channel quality feedback. This station policy applies across traffic sources and capture profiles, including direct peer traffic. It requires no user setting and leaves other clients on the access point unchanged.
 
-The policy runs automatically before association. If the framework has already joined on 5 GHz, the runtime can reconnect once to negotiate the updated capability. The [C5 receiver trials](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-vht-multi-user-feedback) used Native firmware. Other access points and frontends still need hardware validation.
+Native sets these flags when configuring the station. With ESP-IDF, the shared connection hook also checks station settings supplied by the framework before association. It preserves the configured network and storage mode and writes only when a flag changes. If this check fails, the connection attempt still proceeds. The runtime checks again on a new association. A late start, including Arduino after `WiFi.begin()`, can require one reconnect to renegotiate changed capabilities.
+
+The [C5 VHT20 trial](FEATURES.md#vht-feedback-and-csi-gaps-on-c5) measured the effect at 5 GHz. Hardware validation of HE feedback suppression is pending. The policy does not enable 802.11ax or change the channel width.
 
 ### ESP32-C5 band selection on hardware
 
