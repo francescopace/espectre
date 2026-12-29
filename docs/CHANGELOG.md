@@ -14,7 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Experimental stationary presence on ESP32-C5
 
-- Added independent [HT40 build options](CSI.md#experimental-ht40) to Native at 2.4 GHz on all six targets and at 5 GHz on capable targets, currently ESP32-C5. Motion and V8 use adjacent I/Q averages. V9 preserves up to 512 driver bytes over HTTP or supported USB. Only the 5 GHz C5 sensing path has run on hardware. Published builds keep 20 MHz sensing.
+- Added independent [HT40 build options](CSI.md#experimental-ht40) to Native at 2.4 GHz on all six targets and at 5 GHz on capable targets, currently ESP32-C5. Sensing and V8 use adjacent I/Q averages. On C5 and C6, the detector input also compensates for abrupt HT smoothing transitions after a quiet history. V9 preserves up to 512 driver bytes over HTTP or supported USB. Only the 5 GHz C5 sensing path has run on hardware. Published builds keep 20 MHz sensing.
 
 - The [C5 LLTF precision trial](../tools/README.md#c5-lltf-precision-trial) alternates 8-bit and 12-bit captures on a USB receiver at 2.4 or 5 GHz. A second C5 running Native provides a simultaneous 8-bit reference over Wi-Fi.
 - Compare [HT20 Balance and Clocked](../tools/README.md#ht20-balance-replay) offline on C5 recordings at 2.4 GHz, including cold starts and outside-room activity.

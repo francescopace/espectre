@@ -221,6 +221,7 @@ Verify the received CSI format and measure processing, memory, and transport cos
 **Remaining v3.3.0 capture trials**
 
 - [ ] **HT40 at 2.4 GHz.** Verify the [driver layouts](CSI.md#experimental-ht40) on ESP32, S2, S3, C3, C5, and C6. Compare motion sensitivity and false alarms with HT20 on each chip, including on weak links. Check presence and breathing on C5.
+- [ ] **HT40 smoothing transitions.** Validate [selective realignment](FEATURES.md#ht40-smoothing-transitions) during real movement and simultaneous respiratory rhythms. Profile the [C5 timing peaks](FEATURES.md#paired-ht40-hardware-cost) with sustained 100 packets/s, including the two-rate scan. Measure the transition cost on C6. Verify the 8 ms runtime and 10 ms active-cycle targets on both chips.
 - [ ] **HT40 raw collection.** Validate [V9](API.md#csi-record-layout) over HTTP and supported USB on hardware. Check both estimates, compare the offline projection with V8, and measure queue drops and free heap on both bands.
 - [ ] **12-bit LLTF on C5.** Test controlled small movements and 2.4 GHz sensitivity, and validate [entry confirmation](FEATURES.md#lltf-entry-and-outside-activity-on-c5) on independent visits and outside passages.
 - [ ] **STBC on C5 and C6.** Validate per-packet signaling against a known STBC transmission before testing whether combining two estimates reduces missed presence.

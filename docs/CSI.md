@@ -261,6 +261,8 @@ HT40 requires a negotiated 40 MHz 802.11n link and unicast traffic from the asso
 
 Only the first estimate enters sensing. On each side of the center, the receiver averages adjacent signed I and Q components separately, from −57/−56 through −3/−2 and +2/+3 through +56/+57. Half ties round away from zero. The 56 results occupy bins 4–31 and 33–60 on the standard 64-bin grid. They cover a wider frequency range than a 20 MHz capture. Motion uses the same detector, weights, and thresholds. Only Native on C5 runs presence and breathing, using the HT20 Balance policy at 2.4 GHz and the VHT20 policy at 5 GHz.
 
+On targets with a verified HT-SIG (currently C5 and C6), sensing can compensate for an abrupt change in that projected profile when the HT smoothing recommendation switches from 1 to 0. A single non-STBC estimate and a quiet recent history are required. The receiver aligns each amplitude to the preceding ten packets, preserves subsequent changes, and stops at the next high flag or after one second. Missing evidence, a busy history, and a continuously low flag leave samples unchanged. This runs before temporal sampling and only on the detector path. V8 retains the original projection and V9 retains the driver payload. See the [replay and limits](FEATURES.md#ht40-smoothing-transitions).
+
 Only the [5 GHz C5 trial](FEATURES.md#c5-lltf-precision-and-channel-width) has run on hardware. The 2.4 GHz layouts and sensing performance still need hardware validation on each target.
 
 ## Detector input and raw collection

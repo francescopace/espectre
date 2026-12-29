@@ -33,6 +33,9 @@
 #include "runtime/runtime_sensing_schema.h"
 #include "core/temporal_csi_sampler.h"
 #include "wifi_csi_interface.h"
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+#include "ht40_realigner.h"
+#endif
 
 namespace espectre {
 
@@ -339,6 +342,9 @@ class CsiPipeline {
     uint32_t callback_time_us{0U};
     uint16_t len{0U};
     bool reset_detector_before_consume{false};
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+    bool verified_ht40_sig{false};
+#endif
   };
 
   struct PendingCsiCandidate {
@@ -350,7 +356,7 @@ class CsiPipeline {
     uint8_t channel{0};
   };
 
-  void process_pending_frame_(const PendingCsiFrame &frame);
+  void process_pending_frame_(PendingCsiFrame &frame);
   void drain_pending_frames_();
   bool has_sparse_candidate_() const {
     return sampler_.target_pps() <= 2U && pending_candidate_valid_;
@@ -424,6 +430,9 @@ class CsiPipeline {
   // Fixed while capture is enabled, independent of raw session changes.
   std::array<uint8_t, 6> ht40_ap_bssid_{};
   uint8_t ht40_channel_{0U};
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  Ht40Realigner ht40_realigner_;
+#endif
 #endif
   // Notifications are produced while the owning loop evaluates detector state
   // and are consumed after the pending CSI batch has been drained.

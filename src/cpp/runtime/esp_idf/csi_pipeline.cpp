@@ -22,6 +22,9 @@ namespace espectre {
 static const char *TAG = "CsiPipeline";
 
 void CsiPipeline::init(BaseDetector* detector, IWiFiCSI* wifi_csi) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+  ht40_realigner_.reset();
+#endif
   detector_ = detector;
   last_heartbeat_ms_ = 0U;
   has_detector_input_ = false;
@@ -126,6 +129,9 @@ void CsiPipeline::stop_raw_capture() {
 }
 
 void CsiPipeline::clear_detector_state_(bool preserve_presence) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+  ht40_realigner_.reset();
+#endif
   if (!preserve_presence) reset_presence();
   has_detector_input_ = false;
   if (detector_) {
@@ -232,6 +238,9 @@ void CsiPipeline::heartbeat_if_due(uint32_t now_ms) {
 }
 
 void CsiPipeline::set_traffic_filter(const CsiFrameFilterConfig &config) {
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+  ht40_realigner_.reset();
+#endif
   reset_presence();
   std::lock_guard<detail::PendingEventLock> lock(traffic_filter_lock_);
   traffic_filter_ = config;
@@ -287,7 +296,7 @@ bool CsiPipeline::flush_pending_candidate() {
   return true;
 }
 
-void CsiPipeline::process_pending_frame_(const PendingCsiFrame &frame) {
+void CsiPipeline::process_pending_frame_(PendingCsiFrame &frame) {
   if (detector_ == nullptr || frame.len == 0U || frame.len > frame.csi.size()) {
     return;
   }
@@ -315,6 +324,16 @@ void CsiPipeline::process_pending_frame_(const PendingCsiFrame &frame) {
   if (sampler_.gap_reset_required()) {
     apply_gap_history_reset_();
   }
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+  // The smoothing history uses the full accepted stream, even when the
+  // temporal sampler replaces or skips the current candidate.
+  if (frame.verified_ht40_sig) {
+    ht40_realigner_.process(frame.csi.data(), frame.callback_time_us,
+                            (frame.rx_ctrl.he_siga1 & (1U << 24U)) != 0U);
+  } else {
+    ht40_realigner_.reset();
+  }
+#endif
   if (sampler_.selected_current()) {
     // Reconstruct the selected frame's full arrival time across low-word wrap.
     // A later frame or flush can commit it long after this loop iteration.
@@ -352,6 +371,9 @@ void CsiPipeline::drain_pending_frames_() {
 }
 
 void CsiPipeline::apply_gap_history_reset_() {
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+  ht40_realigner_.reset();
+#endif
   reset_presence();
   if (detector_ == nullptr) {
     return;
@@ -553,6 +575,12 @@ void CsiPipeline::capture_packet_callback_(void *context,
       static_cast<uint32_t>(static_cast<uint64_t>(esp_timer_get_time()));
   frame.len = static_cast<uint16_t>(normalized.len);
   frame.reset_detector_before_consume = normalized.reset_detector_before_consume;
+#if CONFIG_SOC_WIFI_HE_SUPPORT && (CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G)
+  // Reuse V9 validation for a complete, non-STBC HT-SIG. Raw capture
+  // returns above and always sees the uncorrected projection and bytes.
+  frame.verified_ht40_sig = normalized.tag == NormalizedCSIPayloadTag::HT40_PAIRS &&
+                            raw_ht40_metadata_v9(*data).stbc == 1U;
+#endif
   std::copy_n(normalized.data, normalized.len, frame.csi.begin());
   (void) prepare_ht20_detector_input(
       frame.csi.data(), frame.len,

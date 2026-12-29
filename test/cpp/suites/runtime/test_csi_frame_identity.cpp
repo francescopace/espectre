@@ -393,6 +393,69 @@ void test_ht40_history_survives_other_phys_but_resets_after_malformed_estimates(
   TEST_ASSERT_EQUAL(ESP_OK, capture.disable());
 }
 
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+void test_ht40_compensates_a_quiet_smoothing_edge_once(void) {
+  Ht40Realigner guard;
+  uint32_t now = UINT32_MAX - 1505000U;
+  std::array<int8_t, HT20_CSI_LEN> reference{};
+  reference[8] = 50;
+  reference[10] = 20;
+  const auto train = [&](unsigned n) {
+    for (unsigned i = 0; i < n; ++i) {
+      auto high = reference;
+      now += 10000U;
+      TEST_ASSERT_FALSE(guard.process(high.data(), now, true));
+      TEST_ASSERT_TRUE(high == reference);
+    }
+  };
+  auto low = reference;
+  low[8] = 0;
+  low[9] = -20;
+  low[10] = 60;
+  auto sample = low;
+  train(150);
+  now += 10000U;  // Callback timestamp wraps at this edge.
+  TEST_ASSERT_TRUE(guard.process(sample.data(), now, false));
+  TEST_ASSERT_EQUAL(0, sample[8]);
+  TEST_ASSERT_EQUAL(-50, sample[9]);
+  TEST_ASSERT_EQUAL(20, sample[10]);
+  sample = low;
+  sample[9] = -24;
+  sample[10] = 58;
+  TEST_ASSERT_TRUE(guard.process(sample.data(), now + 999999U, false));
+  TEST_ASSERT_EQUAL(-54, sample[9]);
+  TEST_ASSERT_EQUAL(18, sample[10]);
+  sample = low;
+  TEST_ASSERT_FALSE(guard.process(sample.data(), now + 1000000U, false));
+  TEST_ASSERT_TRUE(sample == low);
+  now += 1010000U;
+  train(149);
+  TEST_ASSERT_FALSE(guard.process(sample.data(), now += 10000U, false));
+  train(150);
+  TEST_ASSERT_FALSE(guard.process(sample.data(), now += 50001U, false));
+  train(150);
+  guard.reset();
+  TEST_ASSERT_FALSE(guard.process(sample.data(), now += 10000U, false));
+  train(150);
+  auto unchanged = reference;
+  TEST_ASSERT_FALSE(guard.process(unchanged.data(), now += 10000U, false));
+  TEST_ASSERT_FALSE(guard.process(sample.data(), now += 10000U, false));
+  // One brief disturbance in the preceding scores vetoes a correction.
+  train(160);
+  auto disturbed = low;
+  TEST_ASSERT_FALSE(guard.process(disturbed.data(), now += 10000U, true));
+  train(60);
+  TEST_ASSERT_FALSE(guard.process(sample.data(), now += 10000U, false));
+  TEST_ASSERT_TRUE(sample == low);
+  // A new stable run can arm the guard after the previous rejection.
+  train(300);
+  TEST_ASSERT_TRUE(guard.process(sample.data(), now += 10000U, false));
+  std::array<int8_t, HT20_CSI_LEN> empty{};
+  TEST_ASSERT_FALSE(guard.process(empty.data(), now += 10000U, false));
+  TEST_ASSERT_FALSE(guard.process(low.data(), now += 10000U, false));
+}
+#endif
+
 void check_ht40_pipeline(uint8_t channel) {
   esp_wifi_mock_reset();
   esp_timer_mock::reset();
@@ -559,6 +622,48 @@ void check_ht40_pipeline(uint8_t channel) {
   send();
   pipeline.flush_pending_candidate();
   TEST_ASSERT_EQUAL(3U, seen);
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  // Use two projected tones and exercise the real capture, queue, and sampler.
+  std::vector<int8_t> first;
+  pipeline.set_packet_interceptor([](void *ctx, const int8_t *grid, size_t, int8_t, bool, uint32_t, bool) {
+    static_cast<std::vector<int8_t> *>(ctx)->push_back(grid[8]);
+    return false;
+  }, &first);
+  std::memset(payload, 0, sizeof(payload));
+  set_ht40_frame(info, payload, channel);
+  const auto tone_pair = [&](int8_t a, int8_t b) {
+    payload[2] = payload[4] = a;
+    payload[6] = payload[8] = b;
+    send();
+  };
+  const auto stable = [&]() {
+    info.rx_ctrl.he_siga1 = 0x07005683U;
+    for (unsigned i = 0; i < 160; ++i) tone_pair(50, 20);
+  };
+  const auto edge = [&](uint32_t sig = 0x06005683U) {
+    info.rx_ctrl.he_siga1 = sig;
+    const auto count = first.size();
+    tone_pair(20, 60);
+    pipeline.flush_pending_candidate();
+    TEST_ASSERT_TRUE(first.size() > count);
+    TEST_ASSERT_EQUAL(20, payload[2]);
+    return static_cast<int>(first.back());
+  };
+  stable();
+  TEST_ASSERT_EQUAL(50, edge());
+  stable();
+  // Invalid estimates never reach sensing. A valid estimate with an
+  // inconsistent HT-SIG (zero length) reaches it without correction.
+  const auto rejected = pipeline.capture_filtered_packets_total();
+  info.rx_ctrl.rx_channel_estimate_info_vld = 0U;
+  tone_pair(20, 60);
+  TEST_ASSERT_EQUAL(rejected + 1U, pipeline.capture_filtered_packets_total());
+  info.rx_ctrl.rx_channel_estimate_info_vld = 1U;
+  TEST_ASSERT_EQUAL(20, edge(0x06000083U));
+  stable();
+  pipeline.clear_detector_buffer();
+  TEST_ASSERT_EQUAL(20, edge());
+#endif
   TEST_ASSERT_EQUAL(ESP_OK, pipeline.disable());
 }
 
@@ -1259,6 +1364,9 @@ int main() {
   begin_suite();
   RUN_TEST(test_ht40_requires_opt_in_and_matching_rx_metadata);
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  RUN_TEST(test_ht40_compensates_a_quiet_smoothing_edge_once);
+#endif
   RUN_TEST(test_ht40_history_survives_other_phys_but_resets_after_malformed_estimates);
   RUN_TEST(test_ht40_pipeline_requires_negotiated_ap_downlink_and_valid_layout);
 #if !CONFIG_SOC_WIFI_SUPPORT_5G

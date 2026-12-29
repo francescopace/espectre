@@ -431,6 +431,8 @@ On an ESP32-C5 with ESP-IDF 6.1.1 on channel 40, short AP downlink checks return
 
 ### C5 precision and bandwidth replay
 
+To reproduce HT40 detector input from a V9 stream, create one [Ht40Realigner](lib/ht40_realign.py) per link and call `process(project_v9_ht40_pairs(packet), timestamp_us, verified_sig1)` on each accepted HT40 packet before temporal sampling. Supply a monotonic microsecond clock. Use `packet.v9.sig1` for a verified single non-STBC HT estimate and `None` if that evidence is unavailable. Reset on a source, channel, or stream change. [Raw collection](../docs/CSI.md#experimental-ht40) and the historical width comparison keep the unadjusted projection.
+
 Use the [public C5 profiles](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201/c5-profiles) to repeat the [LLTF and HT40 comparisons](../docs/FEATURES.md#c5-lltf-precision-and-channel-width). Run from the repository root with Python 3.14. The host analysis uses SciPy from the ML requirements. For a smaller standalone installation, use the following commands and choose a new output file.
 
 ```bash

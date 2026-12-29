@@ -36,6 +36,7 @@ from tools.home_assistant_addon import ha_client, panel
 from tools.traffic_generator_docker import devices as standalone_devices
 from tools.traffic_generator_docker import server as standalone
 from tools.lib import csi_io, dataset_metadata
+from tools.lib.ht40_realign import Ht40Realigner
 from espectre_cli.device_transport import DirectProtocolError, DirectRequestError
 from tools.lib.csi_io import (
     CSICollector,
@@ -432,6 +433,88 @@ def test_v9_ht40_projection_rejects_ht20_and_bad_first_word_only_on_first_compac
     with pytest.raises(ValueError, match="first word"):
         csi_io.project_v9_ht40_pairs(packet)
     assert csi_io.project_v9_ht40_pairs(packet, 1).tobytes() == bytes(128)
+
+
+def _ht40_grid(lower, upper):
+    estimate = np.zeros((1, 117, 2), dtype=np.int8)
+    estimate[:, :57] = lower
+    estimate[:, 60:] = upper
+    return project_ht40_pairs(estimate.reshape(1, -1), layout="compact")[0]
+
+
+def test_ht40_realignment_tracks_changes_in_amplitude_and_preserves_phase_and_raw_bytes():
+    guard = Ht40Realigner()
+    steady = _ht40_grid((3, 4), (0, 5))
+    for i in range(150):
+        np.testing.assert_array_equal(guard.process(steady, i * 10_000, 0x07005683), steady)
+    payload = np.zeros((117, 2), dtype=np.int8)
+    payload[:57], payload[60:] = (0, -1), (5, 12)
+    record = _v9_record(
+        payload.tobytes(), layout=6, width=2, source=1,
+        sig1=0x06005683, stbc=1, stbc_raw=0, mcs=3,
+    )
+    packet, _ = csi_io.parse_csi_record(record)
+    first = csi_io.project_v9_ht40_pairs(packet)
+    corrected = guard.process(first, 1_500_000, packet.v9.sig1)
+    np.testing.assert_array_equal(corrected, _ht40_grid((0, -5), (2, 5)))
+    np.testing.assert_array_equal(first, _ht40_grid((0, -1), (5, 12)))
+    assert packet.raw_record == record
+    # Keep the initial offsets (+4 and -8), even if the MCS changes.
+    following = _ht40_grid((6, 8), (0, -4))
+    np.testing.assert_array_equal(
+        guard.process(following, 1_510_000, 0x06005682), _ht40_grid((8, 11), (0, 0))
+    )
+    np.testing.assert_array_equal(guard.process(steady, 1_520_000, 0x07005683), steady)
+    np.testing.assert_array_equal(guard.process(first, 1_530_000, 0x06005683), first)
+
+
+@pytest.mark.parametrize("reason", [
+    "short", "stale", "gap", "reset", "unknown", "ht20", "stbc", "zero", "no_jump", "motion",
+])
+def test_ht40_realignment_requires_a_valid_transition_and_recent_quiet_history(reason):
+    guard = Ht40Realigner()
+    steady = _ht40_grid((3, 4), (0, 5))
+    changed = _ht40_grid((0, -1), (5, 12))
+    period = 15_000 if reason == "stale" else 10_000
+    for i in range(1 if reason == "short" else 0, 150):
+        # Activity outside the ten-packet anchor must still inhibit correction.
+        sample = changed if reason == "motion" and 30 <= i < 55 else steady
+        guard.process(sample, i * period, 0x07005683)
+    if reason == "reset":
+        guard.reset()
+    timestamp = 150 * period + (41_000 if reason == "gap" else 0)
+    sig1 = {"unknown": None, "ht20": 0x06005603, "stbc": 0x16005683}.get(reason, 0x06005683)
+    # Uniform gain alone leaves the normalized shape intact.
+    first = 2 * steady if reason == "no_jump" else changed
+    if reason == "zero":
+        first = np.zeros_like(steady)
+    np.testing.assert_array_equal(guard.process(first, timestamp, sig1), first)
+    np.testing.assert_array_equal(guard.process(changed, timestamp + period, 0x06005683), changed)
+
+
+@pytest.mark.parametrize("first_low_us", [1_500_000, 2**32 - 200_000, 2**32 + 100_000])
+def test_ht40_realignment_expires_after_one_second_without_retriggering(first_low_us):
+    guard = Ht40Realigner()
+    steady = _ht40_grid((0, 5), (0, 5))
+    changed = _ht40_grid((0, 1), (0, 13))
+    for i in range(-150, 0):
+        guard.process(steady, (first_low_us + i * 10_000) % 2**32, 0x07005683)
+    for i in range(102):
+        result = guard.process(changed, (first_low_us + i * 10_000) % 2**32, 0x06005683)
+        np.testing.assert_array_equal(result, steady if i < 100 else changed)
+
+
+def test_ht40_realignment_reconstructs_nulls_and_saturates_signed_components():
+    guard = Ht40Realigner()
+    steady = _ht40_grid((0, 100), (0, 100))
+    for i in range(150):
+        guard.process(steady, i * 10_000, 0x07005683)
+    first = _ht40_grid((0, 0), (0, 30))
+    np.testing.assert_array_equal(guard.process(first, 1_500_000, 0x06005683), steady)
+    following = _ht40_grid((-50, 0), (0, 60))
+    np.testing.assert_array_equal(
+        guard.process(following, 1_510_000, 0x06005683), _ht40_grid((-128, 0), (0, 127))
+    )
 
 
 @pytest.mark.parametrize("layout,size,changes", [
