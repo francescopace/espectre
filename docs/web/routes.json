@@ -154,7 +154,7 @@
       "group": "tools",
       "pathLabel": "Motion & presence",
       "title": "Motion & presence | ESPectre",
-      "description": "Monitor motion live. Try experimental presence detection in Demo or on an ESP32-C5 running Native firmware from the Develop channel.",
+      "description": "Monitor motion live. Try experimental presence detection in Demo or on an ESP32-C5 running Native firmware with presence support.",
       "staticPath": "/tools/monitor/",
       "analyticsName": "monitor"
     },
@@ -163,7 +163,7 @@
       "group": "tools",
       "pathLabel": "Breathing",
       "title": "Breathing | ESPectre",
-      "description": "Explore a Wi-Fi waveform and estimated breathing rhythms in Demo. Live readings require an ESP32-C5 running Native firmware from the Develop channel.",
+      "description": "Explore a Wi-Fi waveform and estimated breathing rhythms in Demo. Live readings require an ESP32-C5 running Native firmware with presence support.",
       "staticPath": "/tools/breathing/",
       "analyticsName": "breathing"
     },

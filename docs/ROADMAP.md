@@ -17,14 +17,18 @@
 
 It also moves official ESPHome images to the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API, and removes the external component.
 
-Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. Live presence detection and breathing estimates require an ESP32-C5 running Native firmware from the Develop channel. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
+Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
 
 **Items**:
 
-- [x] Sign Native and ESPHome CI artifacts on internal `release/*` pushes independently of catalog publication.
-- [ ] Restrict signing branch creation and updates to authorized maintainers before using official keys on release branches.
+- [x] Verify [official signatures](RELEASING.md#release-validation) for Native and ESPHome on all six targets and confirm that the release branch build leaves all three OTA catalogs unchanged.
+- [x] Restrict creation, updates, and deletion of single-level `release/*` branches to repository administrators.
 - [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
-- [ ] Verify the first signed catalog upgrade, local upload, interrupted transfer, and recovery on hardware before relying on remote-only upgrades. Measure HTTP server stack headroom during successful and rejected uploads on Xtensa and RISC-V.
+- [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
+- [ ] Verify that testers can install the Native ESP32-C5 presence build from [Device settings](https://espectre.dev/tools/device-settings/) over OTA, without downloading a firmware file or using the CLI.
+- [ ] Repeat the Native catalog upgrade and local upload on Xtensa hardware.
+- [ ] Interrupt a Native OTA transfer and verify recovery on hardware before relying on remote-only updates.
+- [ ] Measure HTTP server stack headroom during successful and rejected local uploads on Xtensa and RISC-V.
 - [x] Suppress VHT multi-user feedback on 5 GHz capable stations and include the Wi-Fi association wrapper in host coverage. Keep the existing single-user and HE settings.
 - [ ] Repeat the [C5 feedback comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-vht-multi-user-feedback) on other access points and frontends. Check CSI rate and reconnection after provisioning and roaming.
 - [x] Reduce the cost of full Direct diagnostics reads while preserving the shared response format.

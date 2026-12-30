@@ -29,7 +29,7 @@ Commit only [firmware-signing-keys.json](web/assets/firmware-signing-keys.json),
 
 Keep an encrypted backup of both private keys under maintainer control, separate from GitHub, and record the custodians and recovery location in the project's private operational records. Never place private keys in issues, build logs, caches, firmware artifacts, or the repository.
 
-Protect `main`, `develop`, `release/*`, release tags, workflows, signing scripts, and the public-key registry. Restrict creation and updates of release branches to maintainers authorized to issue firmware. The signing jobs run build scripts from the pushed commit.
+Protect `main`, `develop`, `release/*`, release tags, workflows, signing scripts, and the public-key registry. The upstream [release branch ruleset](https://github.com/francescopace/espectre/rules/30901289) reserves creation, updates, and deletion of single-level `release/*` branches for repository administrators. The signing jobs run build scripts from the pushed commit.
 
 - CI uses the official keys for publication builds and pushes to internal `release/*` branches. All other builds use disposable test keys.
 - The build wrapper keeps temporary key files out of caches and uploads, and deletes them on exit.
@@ -42,6 +42,10 @@ Catalog verification accepts every explicitly enrolled RSA public key. Add a rep
 OTA key rotation requires USB installation. The v2 software verifier trusts the running application's first signature block; adding another signature is not a supported rotation procedure. The classic ESP32 verifier embeds its verification key in the app. After a loss or compromise, provision replacement secrets, publish newly signed full images, and install them via USB. Keep the old signing key only for explicitly authorized migration work; continued acceptance of compromised keys does not restore trust.
 
 ### Release validation
+
+For the [`release/3.3.0` CI run](https://github.com/francescopace/espectre/actions/runs/52769540803) at `5ada1501`, all 12 Native and ESPHome OTA applications passed verification with the enrolled public keys. Each USB image contained the same signed application as its OTA counterpart. CI skipped publication, and the `release`, `preview`, and `develop` catalogs stayed unchanged.
+
+Two Native ESP32-C5 devices reached `develop` build `18e9f275`, one through the signed catalog and one over USB. Both then installed the signed branch build through [local OTA](../src/cpp/frontend/native/README.md#local-ota-uploads), retained their settings, and resumed sensing. These checks cover successful upgrades. See the [roadmap](ROADMAP.md) for the remaining hardware tests.
 
 For ESPHome, the version must fit in 31 UTF-8 bytes. CI rejects longer values before building and checks the signed OTA application descriptor against the requested version.
 

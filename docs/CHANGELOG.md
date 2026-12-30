@@ -6,14 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ### Firmware updates, Wi-Fi, and diagnostics
 
-- The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. The running firmware must advertise local upload support. Older devices need a compatible firmware update through an existing channel or USB first.
-- Internal pushes to a single-level `release/*` branch produce officially signed Native and ESPHome CI artifacts without publishing a catalog or changing an OTA channel.
+- The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. The running firmware must advertise local upload support. Older official builds can gain this support through a [newer catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads).
+- Only repository administrators can create, update, or delete single-level `release/*` branches. Pushes to these branches produce [officially signed Native and ESPHome artifacts](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
 - On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability.
 - Complete Direct diagnostics requests use fewer copies and avoid unnecessary field comparisons. The response fields and number formatting stay the same.
 
 ### Browser tools and USB installation
 
-- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. Live presence detection and breathing estimates require an ESP32-C5 running Native firmware from the Develop channel. Devices running 3.2.3 retain their motion controls.
+- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
 - The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
 - Lost serial bytes no longer stop the USB installer or close its console. If a board drops its USB port when the installer restarts it, the installer shows the boot mode steps. Error messages distinguish a port that cannot be opened from a disconnected board.
 - If the first Wi-Fi connection fails, Native now reports the error over USB as soon as it clears the failed settings. You can retry immediately. When the retry succeeds, sensing resumes unless you stopped it.

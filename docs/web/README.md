@@ -118,7 +118,7 @@ Level hazards and boss attacks are scheduled in seconds, so every screen size gi
 
 ### Presence and breathing in the browser
 
-Live presence detection and breathing estimates require an ESP32-C5 running Native firmware from the Develop channel. Connect over Direct, or choose **Demo** to try both tools without a device.
+For live presence detection and breathing estimates, use [Native firmware for ESP32-C5](../SETUP.md#official-images-and-personal-builds) that advertises the `presence` event. Connect over Direct, or choose **Demo** to try both tools without a device.
 
 [Motion & presence](https://espectre.dev/tools/monitor/) plots the motion score and threshold over the last 60 seconds. In Demo or when a Direct device advertises the `presence` event, the Monitor shows separate **Motion** and **Presence** states. A green band below the time axis marks intervals when the detector reported `ON`. Gaps can mean missing data, so they do not establish that the room was empty. The presence `score` remains available over Direct. The Monitor draws the band from `state` alone.
 

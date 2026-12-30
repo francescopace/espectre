@@ -126,17 +126,18 @@ Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA upd
 
 OTA selects the application-only image for the device chip from the chosen channel's firmware manifest. Missing or ambiguous matches fail the check. The service is frontend code, outside the sensing SDK; see the [architecture overview](../../../../docs/ARCHITECTURE.md) for layer ownership.
 
-Device settings checks for updates when you connect. If the check fails, the device reports an OTA error and keeps running the installed firmware.
+[Device settings](https://espectre.dev/tools/device-settings/) checks for updates when you connect. For a test build on a published channel, follow the [web update steps](../../../../docs/SETUP.md#official-images-and-personal-builds). If the check fails, the device reports an OTA error and keeps running the installed firmware.
 
 Official images accept only signed OTA updates. There is no automatic rollback yet: if a new image fails to start properly, reflash over USB. See [official images and personal builds](../../../../docs/SETUP.md#official-images-and-personal-builds) for USB versus OTA when switching between official and personal builds, and [firmware signing](../../../../docs/RELEASING.md#firmware-signing) for key custody.
 
 ### Local OTA uploads
 
-Use [`native ota`](../../../../docs/CLI.md#native-ota) to install a signed application directly from your computer without publishing an OTA catalog. This requires a trusted local network. Direct HTTP is unencrypted, and the device verifies the firmware signature without authenticating the person sending it.
+Maintainers can use [`native ota`](../../../../docs/CLI.md#native-ota) to validate a signed application on a device before publishing it to an OTA channel. This requires a trusted local network. Direct HTTP is unencrypted, and the device verifies the firmware signature without authenticating the person sending it.
 
 1. Find the device with `./espectre devices --frontend native`. Use the reported host and port to [read the OTA status](../../../../docs/API.md#ota).
-2. If `local_upload` is absent or false on older official firmware, first install a newer signed build containing this feature through a [published channel](#published-channels). For example, once that build is published on `develop`, select `develop` in Device settings, install the update, and verify `local_upload: true` after reboot. If no compatible channel build is available, wait for publication or install the full official factory image over USB.
-3. Choose an officially signed Native `-ota.bin` for the exact chip from a trusted release or [signed CI build](../../../../docs/RELEASING.md#ci-and-publication). Stop raw CSI collection. Use the CLI to check the selected device and confirm the installation.
+2. If older official firmware omits `local_upload` or reports `false`, check the [published channels](#published-channels) for a newer build with upload support. On ESP32-C5, the `develop` catalog upgrade has been [verified on hardware](../../../../docs/RELEASING.md#release-validation). After reboot, confirm the device ID, installed version, and `local_upload: true`. If no newer compatible build is available, wait for publication or install the full official factory image over USB.
+3. Choose the signed Native `-ota.bin` for the exact chip from a trusted release or [signed CI build](../../../../docs/RELEASING.md#ci-and-publication). The USB factory image is for serial installation only.
+4. Stop raw CSI collection and run [`native ota`](../../../../docs/CLI.md#native-ota). Check the device ID and version before confirming. After reboot, verify that sensing has resumed with the expected settings.
 
 Native requires a strictly newer application version. For two `git describe` builds based on the same tag, the candidate must have a larger commit distance. Different hashes at equal distance are unordered. A later build date alone does not qualify. Check that the chosen build also supports local upload if you will need it for the next update.
 
