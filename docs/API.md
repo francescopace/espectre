@@ -7,7 +7,7 @@ This reference defines the ESPectre messages and operations used over Direct HTT
 - The protocol version is `1.0`, and the Direct base path is `/espectre/v1`.
 - HTTP and MQTT share the same message definitions, operation names, validation, and result codes. Each transport exposes a subset of operations and has its own framing and delivery rules.
 - `protocol_version` appears only in `capabilities` and discovery data.
-- `device_id` appears only in `device`, in discovery results, and in binary CSI records.
+- Read `device_id` from `device`, discovery results, or binary CSI records. A [local OTA upload](#local-ota-upload) echoes the target ID in an HTTP header.
 - There are no legacy routes, commands, topics, or aliases.
 
 ## Direct HTTP
@@ -26,6 +26,7 @@ Direct HTTP uses TCP port `62587` by default. The ESPHome Direct add-on can use 
 | `POST` | `/sensing/calibrations` | yes | yes | yes | yes |
 | `POST` | `/wifi/scans` | yes | yes | yes | no |
 | `POST` | `/ota/checks`, `/ota/updates` | yes | no | no | no |
+| `PUT` | [`/ota/image`](#local-ota-upload) | when `ota.local_upload` is true | no | no | no |
 | `PUT` | `/wifi/bssid` | yes | yes | yes | no |
 | `DELETE` | `/wifi/bssid` | yes | yes | yes | no |
 | `DELETE` | `/wifi/credentials`, `/mqtt` | yes | no | no | no |
@@ -33,6 +34,8 @@ Direct HTTP uses TCP port `62587` by default. The ESPHome Direct add-on can use 
 Unsupported combinations return HTTP `404`. A custom build can disable features listed here, so always check `capabilities`. Micro-ESPectre limits are in its [supported Direct HTTP operations](../src/python/micro_espectre/README.md#supported-direct-http-operations) section.
 
 ### Request and response framing
+
+The following rules apply to JSON operations. [Local OTA uploads](#local-ota-upload) use a binary request and an empty success response.
 
 - A successful `GET` returns the resource object itself.
 - A request body must be a JSON object; an empty body means `{}`. Send `Content-Type: application/json` with any non-empty body.
@@ -155,12 +158,15 @@ OTA is available only on Native. It is a frontend extension: the sensing SDK doe
 | --- | --- | --- |
 | `state` | string | `idle`, `checking`, `update_available`, `up_to_date`, `downloading`, `applying`, `reboot_scheduled`, `error`, or `unknown` |
 | `timestamp_ms` | integer | Monotonic snapshot timestamp |
-| `busy` | boolean | An OTA check or update is running |
+| `busy` | boolean | An OTA check, download, or local upload is in progress |
+| `local_upload` | boolean, optional | The running firmware supports [local OTA upload](#local-ota-upload). Treat an absent field as false. |
 | `update_available` | boolean | The latest completed check found a newer image |
 | `current_version`, `target_version` | string | Running and candidate firmware versions |
 | `manifest_url`, `image_url` | string | Resolved release artifacts; empty before resolution |
 | `default_channel`, `channel` | string | Build default and channel used by the current or latest attempt |
 | `message` | string | Current status or failure detail |
+
+Direct HTTP and the retained MQTT `ota` topic share this status. During a local upload, `channel`, `manifest_url`, and `image_url` are empty. The build's `default_channel` still applies to future catalog requests.
 
 ### `diagnostics`
 
@@ -317,6 +323,24 @@ Success returns HTTP `200`. `DELETE /mqtt` takes no parameters, clears the broke
 
 `channel` is `release`, `preview`, or `develop`; the default is the firmware's build channel. Clients cannot pass a URL or version. A started check or update returns `202`; if one is already running, the result is `409` with code `busy`. Progress is published as `ota` events and on the retained MQTT `ota` topic.
 
+### Local OTA upload
+
+On Native, read `GET /ota` and check for `local_upload: true` and `busy: false`. Finish any raw CSI collection first. Send the signed application bytes directly to `PUT /espectre/v1/ota/image` over Direct HTTP on a trusted LAN. This transfer uses neither an OTA channel nor an MQTT command.
+
+| HTTP header | Required value |
+| --- | --- |
+| `Origin` | An allowed Direct origin. The CLI uses `https://test.espectre.dev`. |
+| `Content-Type` | `application/octet-stream` |
+| `Content-Length` | Exact positive byte count of the complete signed application. Omit `Transfer-Encoding`. |
+| `X-ESPectre-Device-ID` | Exact `device_id` from `GET /device` |
+| `X-ESPectre-SHA256` | 64 lowercase hexadecimal digits, computed over the entire body including padding and signature |
+
+Native checks that the image fits the inactive slot, targets the device chip, identifies the `espectre-native` project, and has a strictly newer version. It verifies the full upload digest, image length, and application signature before selecting that slot for boot. Use an application-only OTA image. Factory images contain additional partitions.
+
+HTTP `202` with an empty body means verification passed and a reboot is scheduled. Confirm the same device ID, chip, frontend, and expected firmware version with `GET /device` after reboot. If the connection drops before the response, check the installed version before deciding whether to try again. Never replay the PUT automatically.
+
+The upload can return `400` for invalid framing, an incomplete transfer, or a rejected image, `409` for a mismatched device ID or a busy device, and `415` for the wrong content type. [Direct HTTP errors](#errors) also apply. Read the status before parsing a response body.
+
 ## Events
 
 `GET /espectre/v1/events` is the SSE stream. C++ frontends publish `health`, `device`, `sensing`, `wifi`, `ota`, `motion`, and `fault`, as listed in `capabilities`. Resource events carry the full resource. MQTT settings, diagnostics, discovery, and CSI never appear here.
@@ -429,7 +453,7 @@ The HTTP server can also reject a request before it reaches the application. The
 | `404` | No route exists for the method and path |
 | `409` | The HTTP service detected a CSI collection conflict |
 | `413` | The body exceeds the frontend request limit |
-| `415` | A non-empty body does not declare JSON content |
+| `415` | The content type does not match the requested operation |
 | `429` | The request or mutation rate limit was reached |
 | `503` | The service is stopping, its queue is full, or request handling cannot start |
 
@@ -437,6 +461,6 @@ Rate limiting is reported only as HTTP `429` (there is no `rate_limited` result 
 
 ## Security and versioning
 
-Direct HTTP is meant for a trusted local network. The firmware accepts only listed browser origins, requires the Private Network Access preflight, and limits body size, queues, clients, and request rate. It listens only on the Wi-Fi station interface and never returns stored passwords. Any extra protection for `/mqtt` would come as an additive extension.
+Direct HTTP is meant for a trusted local network. The firmware accepts only listed browser origins, requires the Private Network Access preflight, and limits body size, queues, clients, and request rate. It listens only on the Wi-Fi station interface and never returns stored passwords. Direct HTTP is unencrypted. The origin and target ID checks do not authenticate the operator. Restrict network access to trusted clients, especially when local uploads are enabled. Any extra protection for `/mqtt` would come as an additive extension.
 
 Clients check `capabilities.protocol_version` once. Version `1.0` can gain resources, fields, operations, and events; clients must ignore what they do not know. After the stable release, a breaking change needs a new base path and discovery protocol version.

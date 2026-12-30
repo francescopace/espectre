@@ -35,3 +35,18 @@ inline int mbedtls_sha256(const unsigned char* input, size_t input_len,
   }
   return g_mbedtls_sha256_mock.result;
 }
+
+struct mbedtls_sha256_context { std::vector<unsigned char> bytes; };
+inline void mbedtls_sha256_init(mbedtls_sha256_context *ctx) { ctx->bytes.clear(); }
+inline void mbedtls_sha256_free(mbedtls_sha256_context *ctx) { ctx->bytes.clear(); }
+inline int mbedtls_sha256_starts(mbedtls_sha256_context *ctx, int is224) {
+  ctx->bytes.clear();
+  return is224 == 0 ? g_mbedtls_sha256_mock.result : -1;
+}
+inline int mbedtls_sha256_update(mbedtls_sha256_context *ctx, const unsigned char *data, size_t size) {
+  ctx->bytes.insert(ctx->bytes.end(), data, data + size);
+  return 0;
+}
+inline int mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char output[32]) {
+  return mbedtls_sha256(ctx->bytes.data(), ctx->bytes.size(), output, 0);
+}

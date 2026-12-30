@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <string>
 
@@ -43,6 +44,13 @@ class IOtaService {
   using StatusCallback = std::function<void(const EspectreOtaStatus &)>;
   /** Last chance to quiesce before the download starts. See below. */
   using PrepareForUpdateCallback = std::function<void()>;
+
+  /** Read at most the requested number of bytes, or return <= 0 on interruption. */
+  using ImageReader = std::function<int(char *, size_t)>;
+  /** Reserve sensing resources on the frontend loop while keeping Direct available. */
+  using PrepareLocalCallback = std::function<bool()>;
+  /** Optional firmware upload, mutually exclusive with catalog operations. */
+  enum class UploadResult { ACCEPTED, BUSY, REJECTED };
 
   virtual ~IOtaService() = default;
 
@@ -108,6 +116,17 @@ class IOtaService {
       return false;
     }
     return start_update(current_version);
+  }
+  /** Register the loop-side admission hook before exposing a local upload route. */
+  virtual void set_prepare_local_callback(PrepareLocalCallback) {}
+  /**
+   * Stream a signed image on the calling transport task. Optional and disabled
+   * by default. Implementations advertise support through status().local_upload.
+   * Accepted means the boot partition was selected and a reboot was scheduled.
+   */
+  virtual UploadResult upload_image(size_t, const std::string &, const std::string &,
+                                    const ImageReader &, std::string &) {
+    return UploadResult::REJECTED;
   }
   /** Current status. Safe to call from any task, including while an update runs. */
   virtual EspectreOtaStatus status() const = 0;

@@ -110,6 +110,15 @@ bool NativeFrontend::setup() {
   }
   if (ota_service_ != nullptr) {
     ota_service_->set_prepare_for_update_callback([this]() { this->prepare_for_ota_(); });
+    ota_service_->set_prepare_local_callback([this]() {
+      if (ota_frontend_quiesced_ || wifi_reconfigure_quiesced_ || !direct_frontend_->can_upload()) return false;
+      // A Direct Wi-Fi change may still be waiting for its ACK. Share its
+      // exclusion with raw collection until upload failure or reboot.
+      local_upload_reservation_ = runtime_.try_reserve_wifi_update();
+      if (!local_upload_reservation_) return false;
+      prepare_for_ota_();
+      return true;
+    });
     ota_service_->set_status_callback([this](const EspectreOtaStatus &status) {
       if (this->ota_frontend_quiesced_) {
         if (status.state == EspectreOtaState::ERROR) {
@@ -411,7 +420,8 @@ void NativeFrontend::prepare_for_ota_() {
   ota_services_were_armed_ =
       wifi_reconfigure_quiesced_ ? wifi_reconfigure_sensing_requested_ : runtime_.services_armed();
   mqtt_frontend_->shutdown();
-  direct_frontend_->shutdown();
+  // The local image is read by HTTPD, which must stay alive through the response.
+  if (!local_upload_reservation_) direct_frontend_->shutdown();
   runtime_.quiesce();
 }
 
@@ -420,12 +430,14 @@ void NativeFrontend::resume_after_ota_error_() {
     return;
   }
   ota_frontend_quiesced_ = false;
+  local_upload_reservation_.reset();
   if (ota_services_were_armed_ && !wifi_reconfigure_quiesced_ && direct_frontend_->wifi_configured()) {
     runtime_.set_services_armed(true);
   }
   ota_services_were_armed_ = false;
   mqtt_frontend_->setup();
   direct_frontend_->refresh();
+  update_live_telemetry_enabled_();
 }
 
 uint32_t NativeFrontend::now_ms_() { return monotonic_now_ms(); }

@@ -52,6 +52,8 @@ std::string espectre_ota_status_payload(const EspectreDeviceConfig &config,
   out += std::to_string(static_cast<unsigned>(timestamp_ms));
   out += ",\"busy\":";
   out += status.busy ? "true" : "false";
+  out += ",\"local_upload\":";
+  out += status.local_upload ? "true" : "false";
   out += ",\"update_available\":";
   out += status.update_available ? "true" : "false";
   append_json_pair(&out, "current_version", status.current_version.empty() ? "unknown" : status.current_version.c_str());

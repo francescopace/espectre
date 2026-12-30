@@ -59,6 +59,19 @@ struct DirectHttpServiceConfig {
   bool allow_http_loopback_origins{false};
   /** Optional frontend routes. The immutable catalog must outlive this service. */
   const EspectreProtocolExtension *protocol_extension{nullptr};
+
+  /** A binary PUT bypasses JSON parsing only at this exact, opt-in path. */
+  std::string upload_path;
+  /** Read from the current request. A nonpositive result aborts the upload. */
+  using UploadReader = std::function<int(char *, size_t)>;
+  /** Outcome of an optional binary transfer. */
+  enum class UploadResult { ACCEPTED, BUSY, REJECTED };
+  /**
+   * Synchronous HTTP task callback. Arguments are the content length, lowercase
+   * SHA-256, bounded reader, and error text. Validate and consume the image
+   * before returning ACCEPTED. Never retain the reader or stop HTTPD here.
+   */
+  std::function<UploadResult(size_t, const std::string &, const UploadReader &, std::string &)> upload_handler;
 };
 
 /** Counters of an IDirectHttpService since its last setup(). */

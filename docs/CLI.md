@@ -92,7 +92,7 @@ The virtual environment is `.venv/`, and each frontend keeps its own build direc
 | Namespace | Purpose |
 |-----------|---------|
 | `esphome` | Build, flash, validate, or monitor the ESPHome frontend |
-| `native` | Build or flash the Native frontend |
+| `native` | Build, flash, or [upload signed Native firmware](#native-ota) |
 | `matter` | Build, flash, or read the pairing codes of the Matter frontend |
 | [`micro`](../src/python/micro_espectre/README.md#commands) | Build, flash, deploy, run, and verify Micro-ESPectre |
 | `monitor` | Show serial logs, reconnecting automatically |
@@ -156,6 +156,7 @@ If you set `esphome.build_path` in your YAML, give each profile its own director
 |---------|---------|
 | `build` | Build the firmware for one chip |
 | `flash` | Flash the last successful build over serial |
+| [`ota`](#native-ota) | Install a signed application over Direct HTTP (Native only) |
 
 `build` flags:
 
@@ -197,6 +198,21 @@ Examples:
 ./espectre matter flash --chip c6 --port /dev/cu.usbmodemXXXX
 ./espectre matter qr --chip c6 --port /dev/cu.usbmodemXXXX
 ```
+
+#### `native ota`
+
+Use an explicit hostname or IPv4 address on a trusted LAN. Direct HTTP defaults to port `62587`. Replace the address and filename below with your target and the signed Native OTA application for its chip. See [setting up local uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) if the running firmware lacks this feature.
+
+```bash
+./espectre direct get ota --endpoint http://192.168.1.50:62587
+./espectre native ota --target 192.168.1.50 --firmware ./espectre-native-ci-esp32c5-ota.bin
+```
+
+- `--target` accepts `host` or `host:port`. The CLI resolves the address once and uses it throughout the update.
+- `--firmware` selects a local application-only `.bin` file. The CLI checks the chip, Native project, and signature against the repository's enrolled public keys before sending the image.
+- Review the device ID and version change, then confirm installation and reboot. Scripts must pass `--yes` to skip the prompt.
+
+The CLI requires `ota.local_upload` to be true, no active OTA job, and no raw CSI collection. The device enforces a strictly newer firmware version. The CLI sends [one binary PUT](API.md#local-ota-upload) and, after HTTP `202`, polls for up to 90 seconds to confirm the same device is running the expected version. The CLI never repeats the upload automatically. If confirmation fails, use `./espectre devices --frontend native` to locate the device and check its ID and version before trying again.
 
 ## Device and host commands
 

@@ -100,4 +100,6 @@ Official Native and ESPHome images accept only signed OTA updates. This affects 
 - **ESPHome Device Builder:** after adopting an official image, install the first Builder image over USB. Later Builder updates can use the network.
 - **Matter:** has no OTA. Always update over USB. Matter firmware does not verify image signatures. Field updates are part of [building a certified product](../src/cpp/frontend/matter/README.md#building-a-certified-product).
 
+A Native device that reports local upload support can also install a [newer signed application over Direct HTTP](CLI.md#native-ota) from a computer on a trusted LAN.
+
 The installer checks each published download before it writes flash. OTA details are in each frontend guide. Signing keys, rotation, and recovery are in [firmware signing](RELEASING.md#firmware-signing).

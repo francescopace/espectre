@@ -37,6 +37,7 @@ from .micro import (
     verify_installation,
 )
 from .mqtt_shell import EspectreMQTTShell
+from .native_ota import run_native_ota
 from .serial_monitor import run_serial_monitor
 from .targets import ESPHOME_CONFIGS, IDF_FRONTENDS
 
@@ -467,6 +468,15 @@ def _add_idf_namespace(subparsers, frontend: str) -> None:
                 help="Print final machine-readable onboarding data",
             )
         command_parser.set_defaults(handler=lambda args, current_frontend=frontend: run_idf_command(current_frontend, args))
+
+    if frontend == "native":
+        ota = idf_subparsers.add_parser(
+            "ota", allow_abbrev=False, help="Install a signed Native application over Direct on a trusted LAN"
+        )
+        ota.add_argument("--target", required=True, help="Explicit Direct host or IPv4 address, optionally with a port")
+        ota.add_argument("--firmware", type=Path, required=True, help="Signed Native OTA application (.bin)")
+        ota.add_argument("--yes", action="store_true", help="Confirm installation and reboot without a prompt")
+        ota.set_defaults(handler=run_native_ota)
 
 
 def build_parser() -> argparse.ArgumentParser:

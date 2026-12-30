@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Firmware updates, Wi-Fi, and diagnostics
 
+- The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. The running firmware must advertise local upload support. Older devices need a compatible firmware update through an existing channel or USB first.
 - Internal pushes to a single-level `release/*` branch produce officially signed Native and ESPHome CI artifacts without publishing a catalog or changing an OTA channel.
 
 ### Browser tools and USB installation
@@ -32,6 +33,7 @@ All notable changes to this project will be documented in this file.
 ### ESPHome and SDK
 
 - Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
+- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK.
 - Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
 - The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
 - `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.

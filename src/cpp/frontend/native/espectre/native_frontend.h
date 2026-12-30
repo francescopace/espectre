@@ -115,6 +115,7 @@ class NativeFrontend : public IRuntimeListener {
   std::unique_ptr<NativeDirectFrontend> direct_frontend_;
   std::unique_ptr<NativeMqttFrontend> mqtt_frontend_;
   bool ota_frontend_quiesced_{false};
+  std::shared_ptr<void> local_upload_reservation_{};
   bool ota_services_were_armed_{false};
   bool wifi_reconfigure_quiesced_{false};
   bool wifi_reconfigure_resume_pending_{false};

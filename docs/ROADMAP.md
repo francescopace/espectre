@@ -23,6 +23,8 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](htt
 
 - [x] Sign Native and ESPHome CI artifacts on internal `release/*` pushes independently of catalog publication.
 - [ ] Restrict signing branch creation and updates to authorized maintainers before using official keys on release branches.
+- [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
+- [ ] Verify the first signed catalog upgrade, local upload, interrupted transfer, and recovery on hardware before relying on remote-only upgrades. Measure HTTP server stack headroom during successful and rejected uploads on Xtensa and RISC-V.
 - [ ] Ship the capture profile, CSI rate, and window changes that the presence detector depends on (R1 to R3 in the [research pipeline](#research-pipeline)), with C++/Python parity
 - [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
 - [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates

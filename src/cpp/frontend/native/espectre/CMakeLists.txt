@@ -20,6 +20,8 @@ set(espectre_native_requires
     esp_timer
     mqtt
     app_update
+    bootloader_support
+    esp_app_format
     esp_http_client
     esp_http_server
     esp_https_ota

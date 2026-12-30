@@ -126,6 +126,98 @@ void accept_raw_open(EspIdfDirectHttpService *service,
       });
 }
 
+void test_binary_upload_checks_origin_target_framing_and_rate_before_streaming() {
+  httpd_mock_reset();
+  EspIdfDirectHttpService service;
+  auto cfg = config();
+  cfg.device_id = 0x1234U;
+  cfg.upload_path = "/espectre/v1/ota/image";
+  const std::string digest(64U, 'b');
+  std::string image(6000U, 'x');
+  image[10] = '\0';
+  unsigned calls = 0;
+  using Result = DirectHttpServiceConfig::UploadResult;
+  cfg.upload_handler = [&](size_t length, const std::string &hash, const auto &read, std::string &error) {
+    ++calls;
+    if (calls == 1) return Result::BUSY;
+    if (length != image.size() || hash != digest) return Result::REJECTED;
+    std::string received;
+    while (received.size() < length) {
+      char chunk[99];
+      int n = read(chunk, sizeof(chunk));
+      if (n <= 0) {
+        error = "interrupted";
+        return Result::REJECTED;
+      }
+      received.append(chunk, n);
+    }
+    return received == image ? Result::ACCEPTED : Result::REJECTED;
+  };
+  TEST_ASSERT_TRUE(service.setup(cfg, [](const DirectRequest &) { return std::string("{}"); }, {}));
+  TEST_ASSERT_TRUE(g_httpd_mock.last_config.stack_size >= 8192U);
+  httpd_mock_set_incoming_bytes(image.data(), image.size());
+  auto send = [&](const char *expected, const char *path = "/espectre/v1/ota/image") {
+    auto request = request_for_route(HTTP_PUT, path);
+    const auto result = dispatch_request(&request);
+    TEST_ASSERT_EQUAL_STRING(expected, g_httpd_mock.response_status);
+    TEST_ASSERT_EQUAL(expected[0] == '2' ? ESP_OK : ESP_FAIL, result);
+    TEST_ASSERT_EQUAL(expected[0] == '2' ? image.size() : 0U, request.receive_offset);
+  };
+  send("403 Forbidden");
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  send("415 Unsupported Media Type");
+  httpd_mock_set_header("Content-Type", "application/octet-stream");
+  send("409 Conflict");
+  httpd_mock_set_header("X-ESPectre-Device-ID", "0000000000001234");
+  httpd_mock_set_header("X-ESPectre-SHA256", std::string(64U, 'z').c_str());
+  send("400 Bad Request");
+  httpd_mock_set_header("X-ESPectre-SHA256", digest.c_str());
+  httpd_mock_set_header("Transfer-Encoding", "chunked");
+  send("400 Bad Request");
+  httpd_mock_set_header("Transfer-Encoding", "");
+  send("415 Unsupported Media Type", "/espectre/v1/ota/image?force=true");
+  TEST_ASSERT_EQUAL(0, calls);
+  send("409 Conflict");
+  send("202 Accepted");
+  send("429 Too Many Requests");
+  TEST_ASSERT_EQUAL(2, calls);
+  TEST_ASSERT_EQUAL(1, service.diagnostics().rate_limited_requests);
+}
+
+void test_binary_upload_rejects_pending_raw_open_and_incomplete_body() {
+  httpd_mock_reset();
+  EspIdfDirectHttpService service;
+  auto cfg = config();
+  cfg.device_id = 1U;
+  cfg.upload_path = "/espectre/v1/ota/image";
+  unsigned calls = 0;
+  cfg.upload_handler = [&](size_t, const std::string &, const auto &read, std::string &) {
+    ++calls;
+    char data[5];
+    read(data, sizeof(data));
+    return DirectHttpServiceConfig::UploadResult::ACCEPTED;
+  };
+  TEST_ASSERT_TRUE(service.setup(cfg, [](const DirectRequest &) { return std::string("{}"); }, {}));
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  httpd_mock_set_header("Content-Type", "application/octet-stream");
+  httpd_mock_set_header("X-ESPectre-Device-ID", "0000000000000001");
+  httpd_mock_set_header("X-ESPectre-SHA256", std::string(64U, 'a').c_str());
+  httpd_mock_set_incoming("bytes");
+  auto put = request_for_route(HTTP_PUT, cfg.upload_path.c_str());
+  put.content_len++;
+  TEST_ASSERT_EQUAL(ESP_FAIL, dispatch_request(&put));
+  TEST_ASSERT_EQUAL_STRING("400 Bad Request", g_httpd_mock.response_status);
+  httpd_mock_set_incoming("");
+  accept_raw_open(&service, RawCsiSessionConfig{});
+  auto raw = request_for(2U);
+  TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&raw));
+  httpd_mock_set_incoming("bytes");
+  put = request_for_route(HTTP_PUT, cfg.upload_path.c_str());
+  TEST_ASSERT_EQUAL(ESP_FAIL, dispatch_request(&put));
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", g_httpd_mock.response_status);
+  TEST_ASSERT_EQUAL(1, calls);
+}
+
 void test_idle_loop_does_not_allocate() {
   httpd_mock_reset();
   EspIdfDirectHttpService service;
@@ -1425,6 +1517,8 @@ int main() {
   RUN_TEST(test_idle_loop_does_not_allocate);
   RUN_TEST(test_raw_storage_failure_and_repeated_sessions_preserve_capacity);
   RUN_TEST(test_setup_registers_http_post_sse_raw_and_preflight);
+  RUN_TEST(test_binary_upload_checks_origin_target_framing_and_rate_before_streaming);
+  RUN_TEST(test_binary_upload_rejects_pending_raw_open_and_incomplete_body);
   RUN_TEST(test_setup_failure_releases_server_and_allows_retry);
   RUN_TEST(test_empty_and_oversized_application_responses_return_bounded_command_errors);
   RUN_TEST(test_incomplete_request_never_reaches_application_handler);

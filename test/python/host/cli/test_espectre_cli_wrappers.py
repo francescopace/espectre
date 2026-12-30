@@ -36,6 +36,7 @@ from espectre_cli import (
     idf_container,
     micro,
     mqtt_shell,
+    native_ota,
     serial_monitor,
     targets,
 )
@@ -3412,6 +3413,193 @@ def test_native_build_parser_accepts_ota_channel() -> None:
     )
 
     assert args.ota_channel == "develop"
+
+
+def test_native_ota_requires_explicit_target_and_application() -> None:
+    parser = app.build_parser()
+    for argv in (["native", "ota", "--firmware", "app.bin"], ["native", "ota", "--target", "sensor.local"],
+                 ["native", "ota", "--firmware", "app.bin", "--target", "sensor.local", "--y"],
+                 ["matter", "ota", "--firmware", "app.bin", "--target", "sensor.local"]):
+        with pytest.raises(SystemExit) as error:
+            parser.parse_args(argv)
+        assert error.value.code == 2
+
+
+@pytest.fixture
+def native_upload(monkeypatch, tmp_path):
+    device = {"device_id": "1234567890abcdef", "chip": "esp32c5", "frontend": "native", "firmware": "3.2.3"}
+    ota = {"local_upload": True, "busy": False}
+    sensing = {"mode": "sensing"}
+    rebooted = {**device, "firmware": "3.3.0"}
+    client = MagicMock(origin="https://test.espectre.dev")
+    client.__enter__.return_value = client
+    client.request.side_effect = [device, ota, sensing, OSError(), device, rebooted]
+    direct = MagicMock(return_value=client)
+    connection = MagicMock()
+    connection.getresponse.return_value.__enter__.return_value.status = 202
+    connection.getresponse.return_value.__enter__.return_value.read.return_value = b""
+    http = MagicMock(return_value=connection)
+    resolver = MagicMock(return_value="192.0.2.1")
+    monkeypatch.setattr(native_ota, "DirectClient", direct)
+    monkeypatch.setattr(native_ota.socket, "gethostbyname", resolver)
+    monkeypatch.setattr(native_ota.http.client, "HTTPConnection", http)
+    monkeypatch.setattr(native_ota.time, "sleep", lambda seconds: None)
+    image = tmp_path / "app-ota.bin"
+    argv = ["native", "ota", "--target", "sensor.local:62587", "--firmware", str(image), "--yes"]
+    return SimpleNamespace(device=device, ota=ota, sensing=sensing, rebooted=rebooted, client=client,
+                           http=http, connection=connection, direct=direct, resolver=resolver, image=image, argv=argv)
+
+
+def _native_application(chip_id=23):
+    image = bytearray(4096)
+    image[0:2] = bytes([0xE9, 1])
+    image[12:14] = chip_id.to_bytes(2, "little")
+    image[28:32] = (256).to_bytes(4, "little")
+    image[32:36] = (0xABCD5432).to_bytes(4, "little")
+    image[48:53] = b"3.3.0"
+    image[80:95] = b"espectre-native"
+    return image
+
+
+@pytest.mark.parametrize(("chip", "chip_id"), [("esp32c5", 23), ("esp32", 0)])
+def test_native_ota_verifies_signature_and_uploads_exact_snapshot(monkeypatch, native_upload, chip, chip_id):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
+    run = native_upload
+    run.device["chip"] = run.rebooted["chip"] = chip
+    signing = native_ota._signing_tools()
+    registry = run.image.with_name("public.json")
+    monkeypatch.setattr(signing, "PUBLIC_KEYS", registry)
+    monkeypatch.setattr(native_ota, "_signing_tools", lambda: signing)
+    legacy = chip == "esp32"
+    key = ec.generate_private_key(ec.SECP256R1()) if legacy else rsa.generate_private_key(65537, 3072)
+    private = run.image.with_name("test.pem")
+    private.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+    registry.write_text(json.dumps({"schema_version": 1, "keys": [signing.key_record(key)]}))
+    run.image.write_bytes(_native_application(chip_id))
+    subprocess.run([sys.executable, "-m", "espsecure", "sign-data", str(run.image), "--version",
+                    "1" if legacy else "2", "--keyfile", str(private)], check=True, capture_output=True)
+    signed = run.image.read_bytes()
+
+    def confirm(_prompt):
+        run.image.write_bytes(b"replaced")
+        return "yes"
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", confirm)
+    assert app.main(run.argv[:-1]) == 0
+    run.http.assert_called_once_with("192.0.2.1", 62587, timeout=90)
+    run.connection.request.assert_called_once_with(
+        "PUT", "/espectre/v1/ota/image", body=signed, headers={
+            "Content-Type": "application/octet-stream", "Content-Length": str(len(signed)),
+            "Origin": run.client.origin, "X-ESPectre-Device-ID": run.device["device_id"],
+            "X-ESPectre-SHA256": hashlib.sha256(signed).hexdigest(),
+        })
+    assert all(c.args[0] == "http://192.0.2.1:62587/espectre/v1" for c in run.direct.call_args_list)
+    assert run.client.request.call_args_list == [call("get", "device"), call("get", "ota"), call("get", "sensing"),
+                                                 *([call("get", "device")] * 3)]
+    run.connection.close.assert_called_once()
+    run.resolver.assert_called_once_with("sensor.local")
+
+    run.image.write_bytes(signed)
+    enrolled = registry.read_text()
+    registry.write_text(json.dumps({"schema_version": 1, "keys": []}))
+    run.client.request.side_effect = [run.device, run.ota, run.sensing]
+    assert app.main(run.argv) == 1
+    run.connection.request.assert_called_once()
+    registry.write_text(enrolled)
+    changed = bytearray(signed)
+    changed[600] ^= 1
+    run.image.write_bytes(changed)
+    run.client.request.side_effect = [run.device, run.ota, run.sensing]
+    assert app.main(run.argv) == 1
+    run.connection.request.assert_called_once()
+
+
+@pytest.mark.parametrize("target", ["", "http://user:secret@host", "host/other", "host?token=abc", "host:0"])
+def test_native_ota_rejects_ambiguous_targets(native_upload, target):
+    native_upload.argv[3] = target
+    assert app.main(native_upload.argv) == 1
+    native_upload.resolver.assert_not_called()
+    native_upload.direct.assert_not_called()
+
+
+@pytest.mark.parametrize(("resource", "change"), [
+    ("device", {"frontend": "esphome"}), ("device", {"device_id": ""}),
+    ("device", {"chip": "esp8266"}), ("ota", {"busy": True}),
+    ("ota", {"local_upload": False}), ("sensing", {"mode": "csi_collection"}),
+])
+def test_native_ota_rejects_incompatible_or_busy_target(native_upload, resource, change, monkeypatch):
+    getattr(native_upload, resource).update(change)
+    native_upload.image.write_bytes(_native_application())
+    verifier = MagicMock()
+    monkeypatch.setattr(native_ota, "_signing_tools", verifier)
+    assert app.main(native_upload.argv) == 1
+    verifier.assert_not_called()
+    native_upload.http.assert_not_called()
+
+
+@pytest.mark.parametrize(("offset", "value"), [
+    (0, b"\xff"), (12, b"\x0d"), (32, b"\0"), (48, b"v" * 32), (80, b"esphome\0"),
+])
+def test_native_ota_rejects_wrong_application_before_signature_check(native_upload, monkeypatch, offset, value):
+    image = _native_application()
+    image[offset:offset + len(value)] = value
+    native_upload.image.write_bytes(image)
+    verifier = MagicMock()
+    monkeypatch.setattr(native_ota, "_signing_tools", verifier)
+    assert app.main(native_upload.argv) == 1
+    verifier.assert_not_called()
+    native_upload.http.assert_not_called()
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_native_ota_needs_confirmation(native_upload, monkeypatch, interactive):
+    monkeypatch.setattr(native_ota, "_verified_image", lambda path, chip: (b"signed", "3.3.0"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: interactive)
+    monkeypatch.setattr("builtins.input", lambda prompt: "" if interactive else pytest.fail("unexpected prompt"))
+    assert app.main(native_upload.argv[:-1]) == 1
+    native_upload.http.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "wrong_id", "wrong_version", "same_version", "redirect", "reject"])
+def test_native_ota_verifies_reboot_and_never_retries_upload(native_upload, monkeypatch, failure):
+    run = native_upload
+    monkeypatch.setattr(native_ota, "_verified_image", lambda path, chip: (b"signed", "3.3.0"))
+    if failure == "same_version":
+        run.device["firmware"] = run.rebooted["firmware"]
+    elif failure == "timeout":
+        run.connection.getresponse.side_effect = TimeoutError()
+    elif failure == "wrong_id":
+        run.rebooted["device_id"] = "0000000000000001"
+    elif failure == "wrong_version":
+        clock = iter([0.0, 0.1, 0.2, 91.0])
+        monkeypatch.setattr(native_ota.time, "monotonic", lambda: next(clock))
+        run.client.request.side_effect = [run.device, run.ota, run.sensing, run.device]
+    else:
+        run.connection.getresponse.return_value.__enter__.return_value.status = 307 if failure == "redirect" else 403
+    assert app.main(run.argv) == 1
+    assert run.connection.request.call_count == (0 if failure == "same_version" else 1)
+
+
+@pytest.mark.parametrize("detail", [b"OTA version is not newer", b"\x1b[31munsafe", None])
+def test_native_ota_reports_rejection_without_resending(native_upload, monkeypatch, capsys, detail):
+    run = native_upload
+    monkeypatch.setattr(native_ota, "_verified_image", lambda path, chip: (b"signed", "3.3.0"))
+    response = run.connection.getresponse.return_value.__enter__.return_value
+    response.status = 400
+    if detail is None:
+        response.read.side_effect = ConnectionResetError()
+    else:
+        response.read.return_value = detail
+    assert app.main(run.argv) == 1
+    error = capsys.readouterr().err
+    assert "HTTP 400" in error and "unsafe" not in error
+    if detail == b"OTA version is not newer":
+        assert detail.decode() in error
+    assert run.connection.request.call_count == 1
 
 
 def test_run_native_build_passes_ota_channel_to_cmake(monkeypatch, tmp_path: Path, idf_publication_stub) -> None:

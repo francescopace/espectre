@@ -54,6 +54,8 @@ struct EspectreOtaStatus {
   std::string channel;
   bool busy{false};
   bool update_available{false};
+  /** A signed Native image can be streamed over Direct HTTP. */
+  bool local_upload{false};
 };
 
 /** OTA progress payload, for each `IOtaService` status callback worth publishing. */

@@ -1,6 +1,6 @@
 # ESPectre Native frontend
 
-Native is the standalone ESP-IDF firmware for Direct HTTP, optional MQTT, Home Assistant MQTT Discovery, and HTTPS OTA. This guide covers its provisioning, integrations, build options, and recovery.
+Native is the standalone ESP-IDF firmware for Direct HTTP, optional MQTT, Home Assistant MQTT Discovery, and firmware updates through a published channel or a local upload. This guide covers its provisioning, integrations, build options, and recovery.
 
 ## Getting started
 
@@ -113,6 +113,8 @@ Set build-time defaults in menuconfig; see [shared sensing options](../../../../
 
 ## OTA
 
+### Published channels
+
 Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA updates. [OTA actions](../../../../docs/API.md#ota-actions) defines the operations. Native pauses sensing and stops its transports during the download.
 
 - `release`, `preview`, and `develop` select the corresponding publication channel.
@@ -127,6 +129,20 @@ OTA selects the application-only image for the device chip from the chosen chann
 Device settings checks for updates when you connect. If the check fails, the device reports an OTA error and keeps running the installed firmware.
 
 Official images accept only signed OTA updates. There is no automatic rollback yet: if a new image fails to start properly, reflash over USB. See [official images and personal builds](../../../../docs/SETUP.md#official-images-and-personal-builds) for USB versus OTA when switching between official and personal builds, and [firmware signing](../../../../docs/RELEASING.md#firmware-signing) for key custody.
+
+### Local OTA uploads
+
+Use [`native ota`](../../../../docs/CLI.md#native-ota) to install a signed application directly from your computer without publishing an OTA catalog. This requires a trusted local network. Direct HTTP is unencrypted, and the device verifies the firmware signature without authenticating the person sending it.
+
+1. Find the device with `./espectre devices --frontend native`. Use the reported host and port to [read the OTA status](../../../../docs/API.md#ota).
+2. If `local_upload` is absent or false on older official firmware, first install a newer signed build containing this feature through a [published channel](#published-channels). For example, once that build is published on `develop`, select `develop` in Device settings, install the update, and verify `local_upload: true` after reboot. If no compatible channel build is available, wait for publication or install the full official factory image over USB.
+3. Choose an officially signed Native `-ota.bin` for the exact chip from a trusted release or [signed CI build](../../../../docs/RELEASING.md#ci-and-publication). Stop raw CSI collection. Use the CLI to check the selected device and confirm the installation.
+
+Native requires a strictly newer application version. For two `git describe` builds based on the same tag, the candidate must have a larger commit distance. Different hashes at equal distance are unordered. A later build date alone does not qualify. Check that the chosen build also supports local upload if you will need it for the next update.
+
+While receiving an image, Native pauses sensing and MQTT and keeps Direct running. Other HTTP requests may have to wait. If verification fails, the running application resumes the previous sensing state. The signed build reserves an 8 KiB HTTP server task stack instead of the ESP-IDF 6.1.1 default of 4 KiB. The writer allocates a 2 KiB buffer during the transfer.
+
+The [local upload protocol](../../../../docs/API.md#local-ota-upload) schedules a reboot only after image verification. Keep USB recovery available for experimental builds. There is no automatic rollback if the new firmware fails to boot.
 
 ## Troubleshooting
 

@@ -9,13 +9,16 @@
 
 #include <atomic>
 #include <array>
+#include <cstring>
 #include <memory>
 #include "esp_http_client.h"
 #include <new>
+#include <openssl/evp.h>
 #include <string>
 
 // Load shared dependencies before exposing HttpsOtaService internals.
 #include "frontend/ota_service.h"
+#include "frontend/ota_image_upload.h"
 
 #define private public
 #include "frontend/ota_service_https.h"
@@ -23,6 +26,7 @@
 
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
+#include "esp_timer.h"
 
 using namespace espectre;
 
@@ -67,13 +71,18 @@ void test_legacy_ota_service_rejects_channels_it_cannot_honor(void) {
 }
 
 void setUp(void) {
+  g_esp_ota = {};
   fail_buffer_allocation = false;
   largest_buffer_allocation = 0U;
   esp_http_client_mock_reset();
   g_esp_https_ota_calls = 0;
   g_esp_https_ota_result = ESP_OK;
 }
-void tearDown(void) {}
+void tearDown(void) {
+  g_freertos_track_binary_semaphores = false;
+  esp_timer_mock::clock_us = nullptr;
+  esp_timer_mock::reset();
+}
 
 namespace {
 
@@ -348,8 +357,280 @@ void test_https_ota_fetch_releases_client_after_transport_error(void) {
   TEST_ASSERT_EQUAL(1, g_esp_http_client_mock.cleanup_calls);
 }
 
+namespace {
+
+// ESP-IDF headers are 24 + 8 bytes. The mock supplies the outcome of IDF's
+// signature verification independently of the transport digest.
+std::string upload_image() {
+  std::string image(8192, '\0');
+  image[0] = static_cast<char>(ESP_IMAGE_HEADER_MAGIC);
+  image[1] = 2;
+  image[12] = CONFIG_IDF_FIRMWARE_CHIP_ID;
+  image[29] = 1;  // 256-byte first segment.
+  std::memcpy(&image[32], &ESP_APP_DESC_MAGIC_WORD, sizeof(uint32_t));
+  image.replace(48, 5, "3.3.0");
+  image.replace(80, 15, "espectre-native");
+  image.back() = 'x';
+  return image;
+}
+
+std::string upload_sha256(const std::string &image) {
+  unsigned char digest[32];
+  unsigned length = 0;
+  if (EVP_Digest(image.data(), image.size(), digest, &length, EVP_sha256(), nullptr) != 1) return {};
+  std::string result;
+  constexpr char hex[] = "0123456789ABCDEF";
+  for (auto byte : digest) {
+    result += hex[byte >> 4U];
+    result += hex[byte & 15U];
+  }
+  return result;
+}
+
+struct TestUpload {
+  std::string image = upload_image();
+  std::string hash = upload_sha256(image);
+  size_t length = image.size();
+  std::string current{"3.2.3"}, target{"stale"}, error{"stale"};
+  int stop_result{0};
+  size_t offset{0};
+
+  IOtaService::ImageReader reader() {
+    offset = 0;
+    return [this](char *dst, size_t count) -> int {
+      if (offset >= image.size()) return stop_result;
+      const size_t n = std::min({count, image.size() - offset, size_t{53}});
+      std::memcpy(dst, image.data() + offset, n);
+      offset += n;
+      return static_cast<int>(n);
+    };
+  }
+  bool install() {
+    return install_local_ota_image(length, hash, current, reader(), target, error);
+  }
+  IOtaService::UploadResult upload(IOtaService &service) {
+    return service.upload_image(length, hash, current, reader(), error);
+  }
+};
+
+// Hand control to the frontend once the transport has posted its request.
+// The mock timer supplies the next scheduling point without sleeping.
+void run_prepare_loop(HttpsOtaService &service) {
+  static HttpsOtaService *frontend;
+  frontend = &service;
+  esp_timer_mock::clock_us = []() -> int64_t {
+    esp_timer_mock::clock_us = nullptr;
+    frontend->loop();
+    return esp_timer_mock::time_us;
+  };
+}
+
+using UploadResult = IOtaService::UploadResult;
+
+}  // namespace
+
+void test_local_ota_streams_fragmented_image_and_selects_verified_slot(void) {
+  TestUpload req;
+  TEST_ASSERT_TRUE(req.install());
+  TEST_ASSERT_TRUE(req.error.empty());
+  TEST_ASSERT_EQUAL_STRING("3.3.0", req.target.c_str());
+  TEST_ASSERT_TRUE(g_esp_ota.bytes == req.image);
+  TEST_ASSERT_TRUE(g_esp_ota.max_write <= 2048U);
+  TEST_ASSERT_EQUAL(1, g_esp_ota.end_calls);
+  TEST_ASSERT_EQUAL(1, g_esp_ota.boot_calls);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.abort_calls);
+  TEST_ASSERT_FALSE(g_esp_ota.active);
+}
+
+void test_local_ota_checks_slot_size_digest_and_descriptor_before_erase(void) {
+  TestUpload req;
+  g_esp_ota.missing_slot = true;
+  TEST_ASSERT_FALSE(req.install());
+  g_esp_ota.missing_slot = false;
+  g_esp_ota.running_slot = true;
+  TEST_ASSERT_FALSE(req.install());
+  g_esp_ota.running_slot = false;
+  req.length = g_esp_ota.slot.size + 1U;
+  TEST_ASSERT_FALSE(req.install());
+  req.length = 287;
+  TEST_ASSERT_FALSE(req.install());
+  req.length = req.image.size();
+  req.hash = "bad";
+  TEST_ASSERT_FALSE(req.install());
+  req.hash = std::string(64, 'g');
+  TEST_ASSERT_FALSE(req.install());
+  req.hash = upload_sha256(req.image);
+  TEST_ASSERT_EQUAL(0, req.offset);
+  req.image.resize(287);
+  TEST_ASSERT_FALSE(req.install());
+  for (const int at : {0, 1, 12, 29, 32, 48, 80}) {
+    req.image = upload_image();
+    req.image[at] = 0;
+    TEST_ASSERT_FALSE(req.install());
+  }
+  req.image.replace(48, 32, 32, '9');
+  req.image.replace(80, 15, "espectre-native");
+  TEST_ASSERT_FALSE(req.install());
+  req.image = upload_image();
+  for (const char *current : {"3.3.0", "3.3.1", "invalid"}) {
+    req.current = current;
+    TEST_ASSERT_FALSE(req.install());
+  }
+  req.current = "3.2.3";
+  fail_buffer_allocation = true;
+  TEST_ASSERT_FALSE(req.install());
+  fail_buffer_allocation = false;
+  TEST_ASSERT_TRUE(req.target.empty());
+  TEST_ASSERT_FALSE(req.error.empty());
+  TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.boot_calls);
+}
+
+void test_local_ota_aborts_partial_writes_cancellation_and_digest_mismatch(void) {
+  TestUpload req;
+  g_esp_ota.begin = ESP_FAIL;
+  TEST_ASSERT_FALSE(req.install());
+  TEST_ASSERT_EQUAL(0, g_esp_ota.abort_calls);
+  g_esp_ota.begin = ESP_OK;
+  g_esp_ota.write = ESP_FAIL;
+  TEST_ASSERT_FALSE(req.install());
+  g_esp_ota.write = ESP_OK;
+  req.image.back() ^= 1;
+  TEST_ASSERT_FALSE(req.install());
+  TEST_ASSERT_TRUE(req.error.find("SHA-256") != std::string::npos);
+  req.image.resize(3100);
+  for (int result : {0, -1, 4096}) {
+    req.stop_result = result;
+    TEST_ASSERT_FALSE(req.install());
+    TEST_ASSERT_FALSE(g_esp_ota.active);
+  }
+  TEST_ASSERT_EQUAL(5, g_esp_ota.abort_calls);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.end_calls);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.boot_calls);
+}
+
+void test_local_ota_rejects_bad_signatures_and_trailing_data_before_boot_selection(void) {
+  TestUpload req;
+  g_esp_ota.end = ESP_FAIL;
+  TEST_ASSERT_FALSE(req.install());
+  TEST_ASSERT_FALSE(g_esp_ota.active);
+  g_esp_ota.end = ESP_OK;
+  g_esp_ota.verify = ESP_FAIL;
+  TEST_ASSERT_FALSE(req.install());
+  g_esp_ota.verify = ESP_OK;
+  g_esp_ota.image_len = req.image.size() - 1;
+  TEST_ASSERT_FALSE(req.install());
+  TEST_ASSERT_EQUAL(0, g_esp_ota.boot_calls);
+  g_esp_ota.image_len = 0;
+  g_esp_ota.boot = ESP_FAIL;
+  TEST_ASSERT_FALSE(req.install());
+  TEST_ASSERT_TRUE(req.target.empty());
+  TEST_ASSERT_EQUAL(1, g_esp_ota.boot_calls);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.abort_calls);
+}
+
+void test_local_ota_service_requires_native_admission_and_known_version(void) {
+  HttpsOtaService matter("matter", "esp32c5", OtaReleaseChannel::RELEASE);
+  HttpsOtaService service("native", "esp32c5", OtaReleaseChannel::RELEASE);
+  TestUpload req;
+  matter.set_prepare_local_callback([] { return true; });
+  TEST_ASSERT_FALSE(matter.status().local_upload);
+  TEST_ASSERT_TRUE(req.upload(matter) == UploadResult::REJECTED);
+  TEST_ASSERT_FALSE(service.status().local_upload);
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::REJECTED);
+  service.set_prepare_local_callback([] { return true; });
+  TEST_ASSERT_TRUE(service.status().local_upload);
+  req.current = "unknown";
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::REJECTED);
+  service.set_prepare_local_callback({});
+  TEST_ASSERT_FALSE(service.status().local_upload);
+  TEST_ASSERT_EQUAL(0, req.offset);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
+}
+
+void test_local_ota_service_releases_denied_and_expired_requests_on_loop(void) {
+  g_freertos_track_binary_semaphores = true;
+  HttpsOtaService service("native", "esp32c5", OtaReleaseChannel::DEVELOP);
+  TestUpload req;
+  int prepares = 0;
+  service.set_prepare_local_callback([&] { ++prepares; return false; });
+  run_prepare_loop(service);
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::BUSY);
+  TEST_ASSERT_EQUAL(1, prepares);
+  TEST_ASSERT_FALSE(service.status().busy);
+  TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::ERROR);
+  TEST_ASSERT_FALSE(service.start_update(req.current));
+  service.loop();
+  // No loop call while waiting. The expired request must never run later.
+  esp_timer_mock::reset(0, 1000000);
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::BUSY);
+  service.loop();
+  TEST_ASSERT_EQUAL(1, prepares);
+  TEST_ASSERT_EQUAL(0, req.offset);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
+  TEST_ASSERT_TRUE(service.start_check(req.current));
+}
+
+void test_local_ota_service_delivers_failure_then_excludes_other_updates_until_reboot(void) {
+  g_freertos_track_binary_semaphores = true;
+  HttpsOtaService service("native", "esp32c5", OtaReleaseChannel::PREVIEW);
+  TestUpload req, other;
+  bool excluded = false;
+  int errors = 0, ready = 0, catalog_prepares = 0;
+  service.set_status_callback([&](const EspectreOtaStatus &status) {
+    if (status.state == EspectreOtaState::ERROR) ++errors;
+    if (status.state == EspectreOtaState::REBOOT_SCHEDULED) ++ready;
+  });
+  service.set_prepare_for_update_callback([&] { ++catalog_prepares; });
+  service.set_prepare_local_callback([&] {
+    excluded = service.status().busy && !service.start_check(req.current) &&
+               !service.start_update(req.current) && other.upload(service) == UploadResult::BUSY;
+    return true;
+  });
+  g_esp_ota.end = ESP_FAIL;
+  run_prepare_loop(service);
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::REJECTED);
+  TEST_ASSERT_TRUE(excluded);
+  TEST_ASSERT_FALSE(req.error.empty());
+  TEST_ASSERT_FALSE(service.status().busy);
+  TEST_ASSERT_TRUE(service.status().local_upload);
+  TEST_ASSERT_TRUE(service.status().channel.empty());
+  TEST_ASSERT_TRUE(other.upload(service) == UploadResult::BUSY);
+  TEST_ASSERT_EQUAL(0, errors);
+  service.loop();
+  TEST_ASSERT_EQUAL(1, errors);
+  g_esp_ota.end = ESP_OK;
+  esp_timer_mock::reset();
+  run_prepare_loop(service);
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::ACCEPTED);
+  TEST_ASSERT_TRUE(req.error.empty());
+  TEST_ASSERT_EQUAL(0, catalog_prepares);
+  const auto installed = service.status();
+  TEST_ASSERT_TRUE(installed.state == EspectreOtaState::REBOOT_SCHEDULED);
+  TEST_ASSERT_TRUE(installed.busy);
+  TEST_ASSERT_EQUAL_STRING("3.3.0", installed.target_version.c_str());
+  TEST_ASSERT_FALSE(service.start_update(req.current));
+  TEST_ASSERT_TRUE(other.upload(service) == UploadResult::BUSY);
+  TEST_ASSERT_EQUAL(0, ready);
+  TEST_ASSERT_TRUE(service.reboot_at_us_ > esp_timer_mock::time_us);
+  service.loop();
+  TEST_ASSERT_EQUAL(1, ready);
+  TEST_ASSERT_TRUE(service.reboot_at_us_ > esp_timer_mock::time_us);
+  esp_timer_mock::advance(1000000);
+  service.loop();
+  TEST_ASSERT_TRUE(service.reboot_at_us_ == 0);
+  TEST_ASSERT_EQUAL(1, ready);
+}
+
 int process(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_local_ota_service_requires_native_admission_and_known_version);
+  RUN_TEST(test_local_ota_service_releases_denied_and_expired_requests_on_loop);
+  RUN_TEST(test_local_ota_service_delivers_failure_then_excludes_other_updates_until_reboot);
+  RUN_TEST(test_local_ota_streams_fragmented_image_and_selects_verified_slot);
+  RUN_TEST(test_local_ota_checks_slot_size_digest_and_descriptor_before_erase);
+  RUN_TEST(test_local_ota_aborts_partial_writes_cancellation_and_digest_mismatch);
+  RUN_TEST(test_local_ota_rejects_bad_signatures_and_trailing_data_before_boot_selection);
   RUN_TEST(test_legacy_ota_service_rejects_channels_it_cannot_honor);
   RUN_TEST(test_https_ota_manifest_parser_selects_frontend_chip_and_ota_image);
   RUN_TEST(test_https_ota_manifest_parser_rejects_missing_or_ambiguous_targets);

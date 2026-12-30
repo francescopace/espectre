@@ -195,6 +195,11 @@ target_link_libraries(espectre_frontend_ota_protocol_testlib PUBLIC espectre_run
 add_library(espectre_ota_https_testlib STATIC
     "${ESPECTRE_FRONTEND_ROOT}/ota_service_https.cpp"
 )
+target_compile_definitions(espectre_ota_https_testlib PUBLIC
+    CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=1
+    CONFIG_SECURE_SIGNED_ON_UPDATE=1
+    CONFIG_IDF_FIRMWARE_CHIP_ID=23
+)
 target_link_libraries(espectre_ota_https_testlib
     PUBLIC
         espectre_frontend_ota_protocol_testlib

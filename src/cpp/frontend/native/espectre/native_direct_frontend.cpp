@@ -91,7 +91,7 @@ void NativeDirectFrontend::refresh_identity() {
 }
 
 void NativeDirectFrontend::refresh() {
-  if (service_ == nullptr) {
+  if (service_ == nullptr || owner_.local_upload_reservation_) {
     return;
   }
   const bool has_station_address = !owner_.device_info_.network.ip_address.empty();
@@ -108,6 +108,18 @@ void NativeDirectFrontend::refresh() {
   DirectHttpServiceConfig config = DirectHttpServiceConfig::for_first_party_portals();
   config.protocol_extension = owner_.command_capability_profile_(true).extension;
   config.device_id = owner_.device_config_.device_id;
+  if (owner_.ota_service_ != nullptr && owner_.ota_service_->status().local_upload) {
+    config.upload_path = "/espectre/v1/ota/image";
+    // Capture only immutable identity and the synchronized OTA service. The
+    // service asks loop() to perform the actual frontend state transition.
+    config.upload_handler = [ota = owner_.ota_service_, version = owner_.device_info_.firmware_version](
+        size_t length, const std::string &sha256, const IOtaService::ImageReader &read, std::string &error) {
+      using Result = DirectHttpServiceConfig::UploadResult;
+      const auto outcome = ota->upload_image(length, sha256, version, read, error);
+      if (outcome == IOtaService::UploadResult::ACCEPTED) return Result::ACCEPTED;
+      return outcome == IOtaService::UploadResult::BUSY ? Result::BUSY : Result::REJECTED;
+    };
+  }
 #if defined(CONFIG_ESPECTRE_DIRECT_DEV_ORIGINS_ENABLED) && CONFIG_ESPECTRE_DIRECT_DEV_ORIGINS_ENABLED
   config.allow_http_loopback_origins = true;
 #endif
