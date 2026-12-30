@@ -18,12 +18,14 @@
 #include "protocol_json.h"
 #include "raw_csi.h"
 #include "runtime_diagnostics.h"
+#include "runtime_diagnostics_protocol.h"
 
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <string>
+#include <utility>
 
 using namespace espectre;
 
@@ -140,9 +142,14 @@ void test_frontend_protocol_extensions_share_capabilities_routing_and_validation
   conflicting = extension;
   conflicting.events.push_back("motion");
   TEST_ASSERT_FALSE(validate_protocol_extension(conflicting));
+  TEST_ASSERT_NULL(find_extension_route(&conflicting, "vendor_status"));
   conflicting = extension;
   conflicting.routes[1].validate = nullptr;
   TEST_ASSERT_FALSE(validate_protocol_extension(conflicting));
+  conflicting = extension;
+  conflicting.routes[0].command = nullptr;
+  TEST_ASSERT_NULL(find_extension_route(&conflicting, "read_diagnostics"));
+  TEST_ASSERT_NULL(find_extension_route(&conflicting, "vendor_check"));
 }
 
 static std::string motion_hit_parameters(unsigned on, unsigned off) {
@@ -1304,6 +1311,20 @@ void test_protocol_json_object_parser_rejects_invalid_documents(void) {
   TEST_ASSERT_TRUE(rejects(nested));
 }
 
+void test_diagnostic_rates_preserve_six_significant_digits(void) {
+  RuntimeDiagnosticsSample sample;
+  const std::pair<float, const char *> cases[] = {
+      {0.0f, "0"}, {-0.0f, "-0"}, {100.0f, "100"}, {99.875f, "99.875"},
+      {123456.75f, "123457"}, {999999.0f, "999999"}, {1000000.0f, "1e+06"},
+      {std::numeric_limits<float>::infinity(), "null"},
+  };
+  for (const auto &[rate, expected] : cases) {
+    sample.generator_pps = rate;
+    const auto value = runtime_diagnostic_value("generator_pps", &sample, {});
+    TEST_ASSERT_EQUAL_STRING(expected, value.c_str());
+  }
+}
+
 void test_diagnostics_selection_catalog_and_transport_parity(void) {
   size_t reads = 0;
   const auto value = [&](const char *key) {
@@ -1774,6 +1795,7 @@ int process(void) {
   RUN_TEST(test_info_payload_uses_defaults_and_optional_sections);
   RUN_TEST(test_info_payload_omits_optional_sections_when_empty);
   RUN_TEST(test_info_normalization_reports_runtime_channel_and_csi_profile);
+  RUN_TEST(test_diagnostic_rates_preserve_six_significant_digits);
   RUN_TEST(test_diagnostics_selection_catalog_and_transport_parity);
   RUN_TEST(test_command_result_payload_includes_acceptance_and_message);
   RUN_TEST(test_parse_espectre_command_parses_info_and_threshold_commands);

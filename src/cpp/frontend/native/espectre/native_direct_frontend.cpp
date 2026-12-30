@@ -207,10 +207,10 @@ std::string NativeDirectFrontend::handle_request_(const DirectRequest &request, 
     return espectre_command_result_payload(owner_.device_config_, command, false,
                                            frontend_command_parse_error_code(parse_error), parse_error.c_str());
   }
-  const FrontendCommandResult result =
+  FrontendCommandResult result =
       owner_.dispatch_command_(command, FrontendCommandOrigin::DIRECT, true, connection_token);
   if (result.accepted && request.http_method == "GET") {
-    return result.data_json;
+    return std::move(result.data_json);
   }
   return espectre_command_result_payload(owner_.device_config_, result.command, result.accepted, result.code.c_str(),
                                          result.message.c_str(), result.data_json);

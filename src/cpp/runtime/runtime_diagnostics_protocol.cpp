@@ -122,7 +122,10 @@ std::string diagnostic_response(const std::vector<std::string> &fields, unsigned
                                 const std::function<std::string(const char *)> &value) {
   if (!validate_diagnostic_fields(fields, profile)) return {};
   const bool catalog = fields.empty();
+  const bool all = catalog || fields.front() == "*";
   std::string out = catalog ? "{\"fields\":[" : "{";
+  // Avoid repeated buffer growth for full snapshots. Small selections stay small.
+  if (all && !catalog) out.reserve(24U * ESPECTRE_DIAGNOSTIC_FIELD_COUNT);
   bool first = true;
   std::string group;
   bool group_first = true;
@@ -130,14 +133,14 @@ std::string diagnostic_response(const std::vector<std::string> &fields, unsigned
     if (!(field.profiles & profile)) continue;
     const char *dot = std::strchr(field.name, '.');
     const size_t parent_length = dot == nullptr ? 0U : static_cast<size_t>(dot - field.name);
-    bool selected = catalog || fields.front() == "*" ||
-                    std::strcmp(field.name, "timestamp_ms") == 0 || std::strcmp(field.name, "uptime") == 0;
-    for (const auto &requested : fields) {
-      selected |= requested == field.name ||
-                  (parent_length > 0U && requested.size() == parent_length &&
-                   std::strncmp(requested.c_str(), field.name, parent_length) == 0);
+    if (!all && std::strcmp(field.name, "timestamp_ms") != 0 && std::strcmp(field.name, "uptime") != 0) {
+      const auto matches = [&](const std::string &requested) {
+        return requested == field.name ||
+               (parent_length > 0U && requested.size() == parent_length &&
+                std::strncmp(requested.c_str(), field.name, parent_length) == 0);
+      };
+      if (std::none_of(fields.begin(), fields.end(), matches)) continue;
     }
-    if (!selected) continue;
     if (catalog) {
       if (!first) out += ',';
       first = false;
@@ -167,7 +170,8 @@ std::string diagnostic_response(const std::vector<std::string> &fields, unsigned
     append_json_string(&out, dot == nullptr ? field.name : dot + 1);
     out += ':';
     const std::string scalar = value(field.name);
-    out += scalar.empty() ? "null" : scalar;
+    if (scalar.empty()) out += "null";
+    else out += scalar;
   }
   if (!group.empty()) out += '}';
   out += catalog ? "]}" : "}";
@@ -178,6 +182,12 @@ std::string runtime_diagnostic_value(const char *key, const RuntimeDiagnosticsSa
                                      const std::function<const RuntimeDiagnosticsSnapshot &()> &snapshot) {
   const auto number = [](double value) {
     if (!std::isfinite(value)) return std::string("null");
+    // %.6g prints small whole rates and counters as plain integers. Keep
+    // negative zero, fractional values, and scientific notation on the formatter.
+    if (!std::signbit(value) && value < 1000000.0) {
+      const auto integer = static_cast<unsigned>(value);
+      if (value == integer) return std::to_string(integer);
+    }
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.6g", value);
     return std::string(buffer);

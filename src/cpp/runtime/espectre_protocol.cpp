@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 #include "core/base_detector.h"
@@ -116,20 +117,23 @@ bool validate_protocol_extension(const EspectreProtocolExtension &extension, std
     const auto &route = extension.routes[index];
     if (route.http_method == nullptr || route.path == nullptr || route.validate == nullptr ||
         !identifier(route.command, false) || !identifier(route.name, true) ||
-        !identifier(route.path, true) || std::string(route.path).rfind("/espectre/v1/", 0) != 0) return reject();
-    const std::string method = route.http_method;
+        !identifier(route.path, true)) return reject();
+    const std::string_view path = route.path;
+    const std::string_view command = route.command;
+    const std::string_view name = route.name;
+    const std::string_view method = route.http_method;
+    if (path.rfind("/espectre/v1/", 0) != 0) return reject();
     if ((route.kind == EspectreApiRouteKind::RESOURCE && method != "GET") ||
         (route.kind == EspectreApiRouteKind::OPERATION && method != "POST" && method != "PUT" &&
          method != "PATCH" && method != "DELETE") ||
         (route.kind != EspectreApiRouteKind::RESOURCE && route.kind != EspectreApiRouteKind::OPERATION)) return reject();
     for (const auto &base : kApiRoutes) {
-      if (std::string(route.path) == base.path || std::string(route.command) == base.command ||
-          std::string(route.name) == base.name) return reject();
+      if (path == base.path || command == base.command || name == base.name) return reject();
     }
     for (size_t previous = 0; previous < index; ++previous) {
       const auto &other = extension.routes[previous];
-      if ((method == other.http_method && std::string(route.path) == other.path) ||
-          std::string(route.command) == other.command || std::string(route.name) == other.name) return reject();
+      if ((method == other.http_method && path == other.path) ||
+          command == other.command || name == other.name) return reject();
     }
   }
   for (size_t index = 0; index < extension.events.size(); ++index) {
@@ -145,9 +149,13 @@ bool validate_protocol_extension(const EspectreProtocolExtension &extension, std
 
 const EspectreExtensionRoute *find_extension_route(const EspectreProtocolExtension *extension,
                                                  const std::string &command) {
-  if (extension == nullptr || !validate_protocol_extension(*extension)) return nullptr;
+  if (extension == nullptr) return nullptr;
   for (const auto &route : extension->routes) {
-    if (command == route.command) return &route;
+    // Built-in commands need no extension validation. A match still requires
+    // the entire extension to be valid, including all sibling routes and events.
+    if (route.command != nullptr && command == route.command) {
+      return validate_protocol_extension(*extension) ? &route : nullptr;
+    }
   }
   return nullptr;
 }
