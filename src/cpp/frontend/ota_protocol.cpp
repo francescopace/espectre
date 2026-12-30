@@ -106,7 +106,8 @@ bool validate_ota_parameters(const std::vector<JsonObjectField> &fields, std::st
     if (field.name == "command_id" || field.name == "command") continue;
     if (allow_channel && field.name == "channel") {
       if (field.type == JsonValueType::STRING && espectre_ota_channel_accepted(field.value)) continue;
-      if (error != nullptr) *error = "invalid ota channel (accepted: release, preview, develop, and beta)";
+      // SDK 3.2.2 clients rely on this exact diagnostic. Optional Beta support is advertised in OTA status.
+      if (error != nullptr) *error = "invalid ota channel (accepted: release, preview, and develop)";
       return false;
     }
     if (error != nullptr) {

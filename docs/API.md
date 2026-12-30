@@ -322,7 +322,7 @@ Success returns HTTP `200`. `DELETE /mqtt` takes no parameters, clears the broke
 {"channel":"release"}
 ```
 
-Use `release`, `preview`, or `develop`. When `GET /ota` reports `beta_channel: true`, Native also accepts `{"channel":"beta"}`. Send the selection on both the check and the update. Each omitted channel uses the firmware's build default, even after a Beta check. Clients cannot pass a URL or version. A started check or update returns `202`; if one is already running, the result is `409` with code `busy`. Progress is published as `ota` events and on the retained MQTT `ota` topic.
+Use `release`, `preview`, or `develop`. When `GET /ota` reports `beta_channel: true`, Native also accepts `{"channel":"beta"}`. Use the status flag to discover Beta support. For SDK 3.2.2 compatibility, the invalid-channel message lists only the three standard channels. Send the selection on both the check and the update. Each omitted channel uses the firmware's build default, even after a Beta check. Clients cannot pass a URL or version. A started check or update returns `202`; if one is already running, the result is `409` with code `busy`. Progress is published as `ota` events and on the retained MQTT `ota` topic.
 
 ### Local OTA upload
 
