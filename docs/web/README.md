@@ -85,6 +85,8 @@ You can keep editing MQTT settings while a save or removal is pending. When the 
 
 If you save new settings while a confirmed removal is pending, Device settings waits for the removal to succeed. If it fails, retry the removal before saving again.
 
+Device settings shows **Beta — selected builds** only when the connected Native device reports `beta_channel: true` in its OTA status. The user must select Beta explicitly. Switching devices clears that selection. The USB installer and default channels are unchanged. See [testing a Native beta](../SETUP.md#official-images-and-personal-builds) for the upgrade path.
+
 After you change the OTA channel or reconnect to the device, Device settings checks the selected channel again before allowing installation. If an installation fails, the firmware dialog keeps the device’s error visible. If another channel replaces the installation check or the check times out before download, the dialog reports that it could not confirm the update. Verify the installed version, then select **Check again** to check the same channel, or choose another channel.
 
 In Demo mode, move the pointer or drag on the Monitor chart or Theremin pitch display to simulate motion. For a short burst, focus the Monitor chart and press Space or Enter, or select **Simulate motion** in Theremin.

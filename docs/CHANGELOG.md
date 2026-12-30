@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Firmware updates, Wi-Fi, and diagnostics
 
+- [Device settings](SETUP.md#official-images-and-personal-builds) offers an optional Beta update on compatible Native firmware for all six ESP32 targets. An administrator can [promote a signed release branch build](RELEASING.md#native-beta-promotion) from GitHub without changing the other channels. Testers can install it over Wi-Fi without downloading files or using the CLI.
 - The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. The running firmware must advertise local upload support. Older official builds can gain this support through a [newer catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads).
 - Only repository administrators can create, update, or delete single-level `release/*` branches. Pushes to these branches produce [officially signed Native and ESPHome artifacts](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
 - On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability.

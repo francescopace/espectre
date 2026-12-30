@@ -2665,6 +2665,121 @@ def test_branch_signing_and_publication(tmp_path, event, ref, deleted, fork, sig
         assert metadata["ota_channel"] == "release"
 
 
+def _run_publication_validation(
+    ref="heads/release/3.3.0", *, actor="admin", trigger="admin", fork=False, inputs=None,
+    source=None, protected=True, branch_sha=None, dispatch_sha=None, retry=None, dispatch="skipped",
+):
+    """Run CD's actual source step against a synthetic push and GitHub API responses."""
+    workflow = yaml.load((WORKFLOWS_DIR / "cd.yml").read_text(), Loader=yaml.BaseLoader)
+    steps = workflow["jobs"]["validate-run"]["steps"]
+    script = next(step for step in steps if step.get("id") == "source")["with"]["script"]
+    sha = "a" * 40
+    repository = "francescopace/espectre"
+    run = {
+        "path": ".github/workflows/ci.yml", "event": "push", "status": "completed",
+        "conclusion": "success", "head_sha": sha, "head_branch": ref.split("/", 1)[1],
+        "run_attempt": 2, "head_repository": {"full_name": repository}, **(source or {}),
+    }
+    context = {
+        "eventName": "workflow_dispatch", "ref": f"refs/{ref}", "sha": dispatch_sha or sha,
+        "actor": actor, "repo": {"owner": "francescopace", "repo": "espectre"},
+        "payload": {
+            "repository": {"full_name": repository, "fork": fork},
+            "inputs": {
+                "source_run_id": "42", "source_run_attempt": "2", "source_sha": sha, **(inputs or {}),
+            },
+        },
+    }
+    chips = _workflow_chip_matrix((WORKFLOWS_DIR / "ci.yml").read_text(), "build-native")
+    checks = [
+        "Build SDK Package", "Audit Native firmware dependencies", "Emulator CSI replay native",
+        *(f"Build Native {chip}" for chip in chips),
+    ]
+    jobs = [{"name": name, "run_attempt": 1, "conclusion": "success"} for name in checks]
+    jobs.append({"name": "Dispatch Publication", "run_attempt": 2, "conclusion": dispatch})
+    if retry:
+        jobs.append({"name": retry, "run_attempt": 2, "conclusion": "failure"})
+    # Stub only the runner and API boundary. Route the ref and select the latest checks in production code.
+    harness = """
+    const {context, run, branch, jobs} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    const github = {
+      rest: {
+        repos: {
+          getBranch: async ({branch: name}) => ({data: name === run.head_branch ? branch : null}),
+          getCollaboratorPermissionLevel: async ({username}) =>
+            ({data: {permission: username === 'admin' ? 'admin' : 'write'}}),
+        },
+        actions: {
+          getWorkflowRun: async ({run_id}) => ({data: run_id === 42 ? run : null}),
+          listJobsForWorkflowRun: () => {},
+        },
+      },
+      paginate: async (_, {filter, run_id}) => filter === 'all' && run_id === 42 ? jobs : [],
+    };
+    const outputs = {};
+    const core = {
+      info() {}, setOutput(name, value) { outputs[name] = value; },
+      summary: {addLink() {return this;}, async write() {}},
+    };
+    (async () => {
+    """ + script + """
+    })().then(() => console.log(JSON.stringify({outputs})),
+              error => console.log(JSON.stringify({outputs, error: error.message})));
+    """
+    branch = {"protected": protected, "commit": {"sha": branch_sha or sha}}
+    result = subprocess.run(
+        ["node", "-e", harness], cwd=REPO_ROOT, env={"PATH": os.environ["PATH"], "GITHUB_TRIGGERING_ACTOR": trigger},
+        input=json.dumps({"context": context, "run": run, "branch": branch, "jobs": jobs}),
+        check=True, capture_output=True, text=True, timeout=10,
+    )
+    return json.loads(result.stdout)
+
+
+def test_cd_beta_promotion_reuses_successful_checks_without_opening_regular_publication():
+    assert _run_publication_validation() == {"outputs": {"beta": "true", "run_id": "42"}}
+
+
+@pytest.mark.parametrize(("overrides", "error"), [
+    ({"ref": "heads/release/nested/3.3.0"}, "dispatch reference"),
+    ({"ref": "heads/feature/beta"}, "dispatch reference"),
+    ({"fork": True}, "upstream repository"),
+    ({"actor": "writer"}, "administrator"),
+    ({"trigger": "writer"}, "administrator"),
+    ({"protected": False}, "protected release branch"),
+    ({"branch_sha": "b" * 40}, "protected release branch"),
+    ({"dispatch_sha": "b" * 40}, "protected release branch"),
+    ({"source": {"conclusion": "failure"}}, "cannot publish"),
+    ({"source": {"event": "pull_request"}}, "matching CI push"),
+    ({"source": {"path": ".github/workflows/other.yml"}}, "matching CI push"),
+    ({"source": {"head_repository": {"full_name": "other/espectre"}}}, "matching CI push"),
+    ({"source": {"head_branch": "release/3.4.0"}}, "matching CI push"),
+    ({"inputs": {"source_sha": "b" * 40}}, "matching CI push"),
+    ({"inputs": {"source_run_attempt": "1"}}, "matching CI push"),
+    ({"inputs": {"source_run_id": "0"}}, "CI run ID"),
+    ({"dispatch": "success"}, "all Native builds"),
+    ({"retry": "Audit Native firmware dependencies"}, "all Native builds"),
+    ({"retry": "Emulator CSI replay native"}, "all Native builds"),
+    *(({"retry": f"Build Native {chip}"}, "all Native builds")
+      for chip in sorted(_workflow_chip_matrix((WORKFLOWS_DIR / "ci.yml").read_text(), "build-native"))),
+])
+def test_cd_beta_promotion_rejects_untrusted_or_failed_sources(overrides, error):
+    result = _run_publication_validation(**overrides)
+    assert error in result["error"]
+    assert result["outputs"] == {}
+
+
+@pytest.mark.parametrize(("ref", "channel"), [
+    ("heads/develop", "develop"), ("heads/main", "preview"), ("tags/3.3.0", "release"),
+])
+def test_cd_regular_publication_never_promotes_beta(ref, channel):
+    result = _run_publication_validation(ref, dispatch="success")
+    assert "error" not in result
+    assert "beta" not in result["outputs"]
+    assert result["outputs"]["current"] == "true"
+    assert json.loads(result["outputs"]["metadata"])["channel"] == channel
+    assert _run_publication_validation(ref)["outputs"] == {}
+
+
 def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
     workflow_sources = {
         path.name: path.read_text(encoding="utf-8")
@@ -2781,6 +2896,7 @@ def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
         for job_id, job in cd_jobs.items()
     } == {
         "validate-run": [],
+        "promote-native-beta": ["validate-run"],
         "release": ["validate-run"],
         "publish-sdk": ["release"],
         "verify-sdk": ["publish-sdk"],
@@ -2790,6 +2906,15 @@ def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
         "dispatch-pages": ["publish-pages"],
         "publish-traffic-generator-image": ["release"],
     }
+    assert cd_jobs["validate-run"]["outputs"]["beta"] == "${{ steps.source.outputs.beta }}"
+    beta = cd_jobs["promote-native-beta"]
+    assert beta["if"] == "needs.validate-run.outputs.beta == 'true' && github.ref_protected"
+    assert beta["concurrency"] == {"group": "promote-native-beta", "cancel-in-progress": "false"}
+    assert beta["permissions"] == {"actions": "read", "contents": "write"}
+    beta_download = next(step["with"] for step in beta["steps"]
+                         if step.get("uses", "").startswith("actions/download-artifact@"))
+    assert beta_download["pattern"] == "firmware-native-*"
+    assert beta_download["run-id"] == "${{ needs.validate-run.outputs.run_id }}"
     assert cd_jobs["validate-run"]["outputs"]["metadata"] == "${{ steps.source.outputs.metadata }}"
     assert cd_jobs["release"]["if"] == "needs.validate-run.outputs.current == 'true'"
     assert cd_jobs["release"]["outputs"]["metadata"] == "${{ needs.validate-run.outputs.metadata }}"
@@ -2944,6 +3069,262 @@ def firmware_trust(tmp_path, monkeypatch, firmware_rsa_key):
     registry.write_text(json.dumps({"schema_version": 1, "keys": [signing.key_record(firmware_rsa_key)]}))
     monkeypatch.setattr(signing, "PUBLIC_KEYS", registry)
     return signing, firmware_rsa_key
+
+
+_BETA_VERSION = "3.2.3-83-gaaaaaaa"
+_BETA_SHA = "a" * 40
+
+
+def _native_beta_inputs(tmp_path, beta, *, signing=None, rsa_key=None):
+    """Create the extracted CI layout, with test-only signatures for the end-to-end case."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    keys = {}
+    if signing:
+        keys = {True: ec.generate_private_key(ec.SECP256R1()), False: rsa_key}
+        signing.PUBLIC_KEYS.write_text(json.dumps({
+            "schema_version": 1, "keys": [signing.key_record(key) for key in keys.values()],
+        }))
+    inputs = tmp_path / "beta-input"
+    for chip in beta.NATIVE:
+        directory = inputs / f"firmware-native-{beta.CHIP_METADATA[chip]['label']}"
+        directory.mkdir(parents=True)
+        stem = f"espectre-native-ci-{chip}"
+        image = directory / f"{stem}-ota.bin"
+        payload = bytearray(4096)
+        payload[0] = 0xE9
+        struct.pack_into("<H", payload, 12, beta.CHIP_DEFS[chip].IMAGE_CHIP_ID)
+        struct.pack_into("<I", payload, 32, 0xABCD5432)
+        struct.pack_into("<32s32s", payload, 48, _BETA_VERSION.encode("ascii"), b"espectre-native")
+        image.write_bytes(payload)
+        if signing:
+            legacy = chip == "esp32"
+            private = tmp_path / "test.pem"
+            private.write_bytes(keys[legacy].private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            subprocess.run([sys.executable, "-m", "espsecure", "sign-data", str(image),
+                            "--version", "1" if legacy else "2", "--keyfile", str(private)],
+                           check=True, capture_output=True)
+        factory = bytearray(0x10000)
+        struct.pack_into("<HBBII", factory, 0x8000, 0x50AA, 0, 0x10, 0x10000, 0x1E0000)
+        (directory / f"{stem}.bin").write_bytes(factory + image.read_bytes())
+        for suffix in beta.COMPLIANCE_SUFFIXES:
+            (directory / f"{stem}-ota{suffix}").write_bytes(chip.encode("ascii"))
+    return inputs
+
+
+def test_native_beta_promotes_verified_assets_and_recovers_interrupted_publication(
+    tmp_path, monkeypatch, firmware_trust,
+):
+    """Use the device comparator and signed catalogs with an in-memory GitHub release."""
+    signing, key = firmware_trust
+    beta = load_script("native_beta")
+    monkeypatch.chdir(tmp_path)
+    frontend = REPO_ROOT / "src/cpp/frontend"
+    subprocess.run(["c++", "-std=c++17", f"-I{frontend}", SCRIPTS_DIR / "check_ota_upgrade.cpp",
+                    frontend / "ota_version.cpp", "-o", "check-ota-upgrade"], check=True)
+    for name, value in {"SOURCE_RUN_ID": "42", "SOURCE_ATTEMPT": "1", "GITHUB_REPOSITORY": beta.REPOSITORY,
+                        "GITHUB_REF_NAME": "release/3.3.0"}.items():
+        monkeypatch.setenv(name, value)
+
+    def candidate(version, sha):
+        output = tmp_path / version
+        output.mkdir()
+        apps = []
+        for chip in sorted(beta.NATIVE):
+            file = output / f"espectre-native-beta-{version}-{chip}-ota.bin"
+            file.write_bytes(chip.encode())
+            apps.append({"filename": file.name, "chip": chip, "chip_family": beta.CHIP_METADATA[chip]["family"],
+                         "build_type": "ota", "sha256": file_sha256(file), "size": file.stat().st_size,
+                         "url": beta.build_artifact_url(file.name, beta.TAG, None)})
+        (output / f"firmware-compliance-native-beta-{version}.zip").write_bytes(b"bundle")
+        data = {"schema_version": 1, "commit": sha, "version": version, "channel": "beta",
+                "release_tag": beta.TAG, "frontends": {"native": {"artifacts": apps}}}
+        signing.sign_manifest(data, key)
+        (output / beta.CATALOG).write_text(json.dumps(data))
+        return output
+
+    assets = {}
+    tag = None
+    head = _BETA_SHA
+    fault = None
+
+    def fake_gh(*args):
+        nonlocal tag
+        assert args[0] == "release" and args[2:5] == (beta.TAG, "--repo", beta.REPOSITORY)
+        if args[1] == "download":
+            assert args[5:8] == ("--pattern", beta.CATALOG, "--output")
+            Path(args[-1]).write_bytes(assets[beta.CATALOG])
+            return
+        if args[1] == "create":
+            assert "--prerelease" in args and "--latest=false" in args
+            tag = args[args.index("--target") + 1]
+            files = args[-8:]
+        else:
+            assert args[1] == "upload"
+            files = args[5:]
+        for name in files:
+            file = Path(name)
+            assert file.name not in assets
+            assets[file.name] = file.read_bytes()
+
+    def fake_api(endpoint, *args):
+        nonlocal tag
+        if endpoint == "actions/runs/42":
+            return {"head_sha": head, "head_branch": "release/3.3.0", "head_repository": {"full_name": beta.REPOSITORY},
+                    "path": ".github/workflows/ci.yml", "event": "push", "status": "completed", "conclusion": "success",
+                    "run_attempt": 1}
+        if endpoint == "branches/release%2F3.3.0":
+            return {"commit": {"sha": head}, "protected": fault != "unprotected"}
+        if endpoint.startswith("releases/assets/"):
+            asset_id = endpoint.split("/")[-1]
+            src = next(name for name, value in assets.items() if hashlib.sha256(value).hexdigest() == asset_id)
+            dest = args[-1].removeprefix("name=")
+            assert dest not in assets
+            if fault == "rename" and src.startswith("candidate-"):
+                raise RuntimeError("interrupted rename")
+            assets[dest] = assets.pop(src)
+            return {}
+        if endpoint == f"git/refs/tags/{beta.TAG}":
+            if fault == "tag":
+                raise RuntimeError("interrupted tag update")
+            tag = args[3].removeprefix("sha=")
+            return {}
+        if tag is None:
+            raise subprocess.CalledProcessError(1, ["gh"], output='{"status":"404"}')
+        if endpoint == f"git/ref/tags/{beta.TAG}":
+            return {"object": {"sha": tag}}
+        assert endpoint == f"releases/tags/{beta.TAG}"
+        return {"draft": False, "prerelease": True, "tag_name": beta.TAG, "assets": [
+            {"id": hashlib.sha256(content).hexdigest(), "name": name, "digest": "sha256:" + hashlib.sha256(content).hexdigest()}
+            for name, content in assets.items()]}
+
+    monkeypatch.setattr(beta, "gh", fake_gh)
+    monkeypatch.setattr(beta, "api", fake_api)
+    first = candidate(_BETA_VERSION, head)
+    fault = "unprotected"
+    with pytest.raises(ValueError, match="protected branch"):
+        beta.publish(first, head)
+    assert not assets
+    fault = None
+    beta.publish(first, head)
+    original = assets[beta.CATALOG]
+    assert len(assets) == 8 and tag == head
+    head = "b" * 40
+    with pytest.raises(subprocess.CalledProcessError):
+        beta.publish(candidate("3.2.3-82-gbbbbbbb", head), head)
+    assert assets[beta.CATALOG] == original
+    second = candidate("3.2.3-84-gbbbbbbb", head)
+    fault = "rename"
+    with pytest.raises(RuntimeError, match="interrupted rename"):
+        beta.publish(second, head)
+    assert assets[beta.CATALOG] == original and tag == _BETA_SHA
+    fault = "tag"
+    with pytest.raises(RuntimeError, match="interrupted tag"):
+        beta.publish(second, head)
+    published = assets[beta.CATALOG]
+    assert published != original and tag == _BETA_SHA
+    # Retrying the same source with a fresh RSA-PSS signature should only repair the tag.
+    catalog = second / beta.CATALOG
+    signed = json.loads(catalog.read_bytes())
+    signing.sign_manifest(signed, key)
+    catalog.write_text(json.dumps(signed))
+    fault = None
+    beta.publish(second, head)
+    assert tag == head and assets[beta.CATALOG] == published != catalog.read_bytes()
+    assert original in assets.values()
+    assets[next(name for name in assets if "84-gbbbbbbb" in name)] = b"changed"
+    with pytest.raises(ValueError, match="corrupt"):
+        beta.publish(second, head)
+
+
+def test_native_beta_assembles_only_verified_ota_images_and_compliance(tmp_path, firmware_trust):
+    signing, key = firmware_trust
+    beta = load_script("native_beta")
+    inputs = _native_beta_inputs(tmp_path, beta, signing=signing, rsa_key=key)
+    output = tmp_path / "beta-output"
+    manifest = beta.assemble(inputs, output, _BETA_VERSION, _BETA_SHA)
+    assert manifest["channel"] == "beta" and manifest["release_tag"] == "snapshot-beta"
+    assert manifest["version"] == _BETA_VERSION and manifest["commit"] == _BETA_SHA
+    assert set(manifest["frontends"]) == {"native"}
+    artifacts = manifest["frontends"]["native"]["artifacts"]
+    assert {app["chip"] for app in artifacts} == {
+        "esp32", "esp32c3", "esp32c5", "esp32c6", "esp32s2", "esp32s3",
+    }
+    bundle = f"firmware-compliance-native-beta-{_BETA_VERSION}.zip"
+    assert {path.name for path in output.iterdir()} == {bundle, *(app["filename"] for app in artifacts)}
+    prefix = "https://github.com/francescopace/espectre/releases/download/snapshot-beta/"
+    with zipfile.ZipFile(output / bundle) as archive:
+        for app in artifacts:
+            chip = app["chip"]
+            filename = f"espectre-native-beta-{_BETA_VERSION}-{chip}-ota.bin"
+            assert app["build_type"] == "ota" and app["filename"] == filename
+            assert app["url"] == prefix + filename
+            original = next(inputs.glob(f"*/espectre-native-ci-{chip}-ota.bin"))
+            assert (output / filename).read_bytes() == original.read_bytes()
+            assert app["size"] == original.stat().st_size and app["sha256"] == file_sha256(original)
+            assert app["compliance"] == [{"kind": "bundle", "filename": bundle, "url": prefix + bundle}]
+            for suffix in beta.COMPLIANCE_SUFFIXES:
+                assert archive.read(Path(filename).stem + suffix) == chip.encode("ascii")
+
+    catalog = output / beta.CATALOG
+    signing.sign_manifest(manifest, key)
+    catalog.write_text(json.dumps(manifest))
+    assert beta.check_catalog(catalog, source=_BETA_SHA) == beta.check_catalog(catalog) == manifest
+    with pytest.raises(ValueError, match="identity"):
+        beta.check_catalog(catalog, source="b" * 40)
+    for field, value in (("channel", "develop"), ("release_tag", "snapshot-dev"), ("schema_version", 2)):
+        changed = {**manifest, field: value}
+        signing.sign_manifest(changed, key)
+        catalog.write_text(json.dumps(changed))
+        with pytest.raises(ValueError, match="identity"):
+            beta.check_catalog(catalog)
+    # Catalog signing allows a subset for website staging and does not attest to URLs.
+    for apps, error in ((artifacts[:-1], "Incomplete"),
+                        ([{**artifacts[0], "url": "https://example.invalid/app.bin"}, *artifacts[1:]], "URL")):
+        catalog.write_text(json.dumps({**manifest, "frontends": {"native": {"artifacts": apps}}}))
+        with pytest.raises(ValueError, match=error):
+            beta.check_catalog(catalog)
+    catalog.write_text(json.dumps(manifest))
+    (output / artifacts[0]["filename"]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="signed hash"):
+        beta.check_catalog(catalog, source=_BETA_SHA)
+
+
+@pytest.mark.parametrize(("fault", "error"), [
+    ("missing archive", "one CI archive"),
+    ("missing compliance", "Missing Native CI file"),
+    ("wrong version", "Expected Native esp32c5"),
+    ("wrong chip", "Expected Native esp32c5"),
+    ("wrong project", "Expected Native esp32c5"),
+    ("invalid header", "Expected Native esp32c5"),
+    ("truncated", "Expected Native esp32c5"),
+    ("oversized", "Expected Native esp32c5"),
+    ("unsigned", "No trusted OTA signature"),
+])
+def test_native_beta_assembly_rejects_bad_inputs(tmp_path, firmware_trust, fault, error):
+    beta = load_script("native_beta")
+    inputs = _native_beta_inputs(tmp_path, beta)
+    src = inputs / "firmware-native-ESP32-C5"
+    image = src / "espectre-native-ci-esp32c5-ota.bin"
+    if fault == "missing archive":
+        src.rename(tmp_path / "omitted")
+    elif fault == "missing compliance":
+        next(src.glob("*-sbom.spdx.json")).unlink()
+    elif fault == "wrong chip":
+        shutil.copyfile(next(inputs.glob("*/*-esp32c6-ota.bin")), image)
+    elif fault == "invalid header":
+        image.write_bytes(bytes(4096))
+    elif fault in ("truncated", "oversized"):
+        with image.open("r+b") as stream:
+            stream.truncate(287 if fault == "truncated" else 0x1E0001)
+    elif fault in ("wrong version", "wrong project"):
+        with image.open("r+b") as stream:
+            stream.seek(48 + len(_BETA_VERSION) if fault == "wrong version" else 80 + len("espectre-native"))
+            stream.write(b"x")  # A prefix alone is not an exact match.
+    with pytest.raises(ValueError, match=error):
+        beta.assemble(inputs, tmp_path / "beta-output", _BETA_VERSION, _BETA_SHA)
 
 
 def test_signed_catalog_survives_staging_and_rejects_tampering(tmp_path, firmware_trust):

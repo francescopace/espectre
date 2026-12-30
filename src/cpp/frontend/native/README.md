@@ -118,6 +118,7 @@ Set build-time defaults in menuconfig; see [shared sensing options](../../../../
 Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA updates. [OTA actions](../../../../docs/API.md#ota-actions) defines the operations. Native pauses sensing and stops its transports during the download.
 
 - `release`, `preview`, and `develop` select the corresponding publication channel.
+- All six Native targets support the [manually promoted Beta catalog](../../../../docs/RELEASING.md#native-beta-promotion). When the running device reports `beta_channel: true`, pass `beta` on both the check and the update. This selection leaves the build default unchanged.
 - Clients cannot override the manifest host, image URL, chip, or target version.
 - The HTTPS service downloads only a strictly newer release, prerelease, or rolling `git describe` identity; stale manifests cannot trigger a downgrade.
 - A successful update schedules a reboot into the new OTA slot.

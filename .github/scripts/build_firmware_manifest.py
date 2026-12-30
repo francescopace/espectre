@@ -37,6 +37,8 @@ FRONTEND_CHIPS = {
 def published_asset_prefix(channel: str, frontend: str, version: str) -> str:
     if channel == "release":
         return f"espectre-{frontend}-{version}-"
+    if channel == "beta":
+        return f"espectre-{frontend}-beta-{version}-"
     if channel == "preview":
         return f"espectre-{frontend}-preview-"
     return f"espectre-{frontend}-develop-"

@@ -78,8 +78,8 @@ class IOtaService {
    *
    * @param current_version Application version supplied by the caller.
    *        Empty is reported as `"unknown"`.
-   * @param channel `release`, `preview`, or `develop`. Empty keeps the
-   *        implementation default.
+   * @param channel `release`, `preview`, `develop`, or `beta` when advertised
+   *        by `status().beta_channel`. Empty keeps the implementation default.
    * @return false when an operation is already in flight, the channel is
    *         invalid, or the worker cannot start.
    */
@@ -106,8 +106,8 @@ class IOtaService {
    *
    * @param current_version Application version supplied by the caller.
    *        Empty is reported as `"unknown"`.
-   * @param channel `release`, `preview`, or `develop`. Empty keeps the
-   *        implementation default.
+   * @param channel `release`, `preview`, `develop`, or `beta` when advertised
+   *        by `status().beta_channel`. Empty keeps the implementation default.
    * @return false when an operation is already in flight, the channel is
    *         invalid, or the worker cannot start.
    */

@@ -12,9 +12,22 @@ module.exports = async ({ github, context, core, publication }) => {
     throw new Error('Publication requires a CI run ID, attempt, and full source commit.');
   }
   const snapshot = publication === 'snapshot';
-  if (snapshot ? !['refs/heads/main', 'refs/heads/develop'].includes(context.ref)
-    : publication !== 'release' || !/^refs\/tags\/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(context.ref)) {
+  const beta = publication === 'beta';
+  const validRef = beta ? /^refs\/heads\/release\/[^/]+$/.test(context.ref)
+    : snapshot ? ['refs/heads/main', 'refs/heads/develop'].includes(context.ref)
+      : publication === 'release' && /^refs\/tags\/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(context.ref);
+  if (!validRef) {
     throw new Error('The dispatch reference does not match the publication channel.');
+  }
+  if (beta) {
+    if (context.payload.repository?.full_name !== 'francescopace/espectre' ||
+        context.payload.repository.fork !== false) {
+      throw new Error('Only the upstream repository can promote Native Beta.');
+    }
+    for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
+      const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
+      if (data.permission !== 'admin') throw new Error('Beta promotion requires a repository administrator.');
+    }
   }
 
   // CI dispatches this workflow without waiting; let its final job finish first.
@@ -27,7 +40,7 @@ module.exports = async ({ github, context, core, publication }) => {
     if (source.path !== '.github/workflows/ci.yml' || source.event !== 'push' ||
         source.head_repository?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
         source.head_sha !== sha || source.run_attempt !== attempt ||
-        context.ref !== `refs/${snapshot ? 'heads' : 'tags'}/${source.head_branch}`) {
+        context.ref !== `refs/${snapshot || beta ? 'heads' : 'tags'}/${source.head_branch}`) {
       throw new Error('The source must be the matching CI push run, commit, ref, and attempt.');
     }
     if (source.status === 'completed') break;
@@ -43,6 +56,23 @@ module.exports = async ({ github, context, core, publication }) => {
   // Failed-job retries can reuse successful prerequisite jobs from an earlier attempt.
   const latest = name => jobs.filter(job => job.name === name && job.run_attempt <= attempt)
     .sort((left, right) => right.run_attempt - left.run_attempt)[0];
+  if (beta) {
+    const { data: branch } = await github.rest.repos.getBranch({ ...context.repo, branch: source.head_branch });
+    if (!branch.protected || branch.commit.sha !== sha || context.sha !== sha) {
+      throw new Error('Select the current protected release branch and its matching CI run.');
+    }
+    const checks = ['Audit Native firmware dependencies', 'Emulator CSI replay native',
+      ...['ESP32', 'ESP32-C3', 'ESP32-C5', 'ESP32-C6', 'ESP32-S2', 'ESP32-S3'].map(chip => `Build Native ${chip}`)];
+    if (latest('Dispatch Publication')?.conclusion !== 'skipped' ||
+        checks.some(name => latest(name)?.conclusion !== 'success')) {
+      throw new Error('Require all Native builds, audit, replay, and a non-publishing release branch run.');
+    }
+    // Never set the regular publication outputs for a manual Beta promotion.
+    core.setOutput('beta', 'true');
+    core.setOutput('run_id', String(runId));
+    await core.summary.addLink('Native Beta source', source.html_url).write();
+    return;
+  }
   if (latest('Dispatch Publication')?.conclusion !== 'success' ||
       latest('Build SDK Package')?.conclusion !== 'success') {
     throw new Error('The source CI run must pass its checks and authorize publication.');

@@ -8312,7 +8312,7 @@ describe('Direct connection lifecycle', () => {
         return { runtime, context, channel, target, update, requests, available };
     }
 
-    async function otaConnection() {
+    async function otaConnection(otaFields = {}) {
         const f = connection({ renderSettings: true });
         const current = {};
         const target = {};
@@ -8321,12 +8321,13 @@ describe('Direct connection lifecycle', () => {
         const status = {};
         const message = {};
         const channel = { value: 'release' };
+        const beta = { hidden: true, disabled: true };
         const results = [];
         f.context.track = (name, data) => {
             if (name === 'ota_update_result') results.push(data.result);
         };
         f.context.document.getElementById = id => ({
-            'ota-channel': channel, 'cfg-ota-current': current, 'cfg-ota-target': target,
+            'ota-channel': channel, 'ota-beta': beta, 'cfg-ota-current': current, 'cfg-ota-target': target,
             'cfg-ota-state': status, 'cfg-ota-message': message
         })[id];
         f.context.$ = selector => ({ '.js-ota-start': update, '.js-ota-retry': retry })[selector] || null;
@@ -8352,14 +8353,87 @@ describe('Direct connection lifecycle', () => {
         };
         f.state.device = peer({ firmware: '3.2.2' });
         f.state.ota = { state: 'idle', default_channel: 'release', channel: 'release', busy: false,
-            current_version: '3.2.2', target_version: '', message: '', update_available: false };
+            current_version: '3.2.2', target_version: '', message: '', update_available: false, ...otaFields };
         await f.connect();
         await new Promise(resolve => setImmediate(resolve));
         assertState('checking');
         await available('3.2.3');
         assert.equal(update.disabled, false);
-        return { ...f, update, retry, target, channel, message, results, posts, assertState, sendOta, available, reconnect };
+        return { ...f, update, retry, target, channel, beta, message, results, posts, assertState, sendOta, available, reconnect };
     }
+
+    it('only offers Beta OTA when the device explicitly supports it', async () => {
+        for (const fields of [{}, { beta_channel: false }, { beta_channel: 'true' }]) {
+            const f = await otaConnection(fields);
+            assert.deepEqual(f.beta, { hidden: true, disabled: true });
+            f.channel.value = 'beta';
+            f.context.startManualOtaCheck();
+            await f.context.cfgOtaStart();
+            assert.deepEqual(f.posts(), [['checks', 'release']]);
+        }
+    });
+
+    it('checks Beta OTA only on request and requires a fresh offer before installing', async () => {
+        const f = await otaConnection({ beta_channel: true });
+        assert.deepEqual(f.beta, { hidden: false, disabled: false });
+        assert.equal(f.channel.value, 'release');
+        assert.deepEqual(f.posts(), [['checks', 'release']]);
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'beta';
+        f.context.startManualOtaCheck();
+        assert.equal(f.update.disabled, true);
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'beta']]);
+        await f.sendOta({ state: 'update_available', channel: 'beta', update_available: true,
+            target_version: '3.2.3-86-g5ada150' });
+        assert.equal(f.update.disabled, false);
+        assert.equal(f.target.textContent, '3.2.3-86-g5ada150');
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.posts().at(-1), ['updates', 'beta']);
+    });
+
+    it('drops a Beta OTA selection after reconnecting to firmware without the channel', async () => {
+        const f = await otaConnection({ beta_channel: true });
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'beta';
+        f.context.startManualOtaCheck();
+        await f.sendOta({ state: 'update_available', channel: 'beta', update_available: true,
+            target_version: '3.2.3-86-g5ada150' });
+        await f.reconnect('3.2.4', { beta_channel: undefined, default_channel: 'preview', channel: 'preview' });
+        assert.deepEqual(f.beta, { hidden: true, disabled: true });
+        assert.equal(f.channel.value, 'preview');
+        assert.equal(f.update.disabled, true);
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'beta'], ['checks', 'preview']]);
+    });
+
+    it('keeps Beta OTA available for retry after a network error', async () => {
+        const { runtime, context, channel, update, requests } = otaClient();
+        context.applyOtaStatus({ state: 'up_to_date', channel: 'release', busy: false, beta_channel: true });
+        runtime.run('otaChannelChanged = true');
+        channel.value = 'beta';
+        context.console = { warn() {} };
+        const request = context.testClient.request;
+        context.testClient.request = async () => { throw new Error('offline'); };
+        context.startManualOtaCheck();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(channel.value, 'beta');
+        assert.equal(update.disabled, true);
+        context.testClient.request = request;
+        context.startManualOtaCheck();
+        assert.deepEqual(requests.at(-1), ['post', 'ota/checks', 'beta']);
+    });
+
+    it('resets Beta OTA on a device switch', async () => {
+        const f = await otaConnection({ beta_channel: true });
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'beta';
+        f.context.adoptDeviceId('aa00bb11cc22dd33');
+        assert.deepEqual(f.beta, { hidden: true, disabled: true });
+        assert.equal(f.channel.value, 'release');
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.posts(), [['checks', 'release']]);
+    });
 
     it('keeps the OTA dialog and update notice in sync through installation and restart', async () => {
         const { runtime, context, channel, update, requests } = otaClient();

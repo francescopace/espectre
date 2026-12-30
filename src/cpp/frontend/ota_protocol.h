@@ -6,6 +6,8 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #pragma once
+#include <string_view>
+
 #include "espectre_services_sdk.h"
 
 
@@ -17,10 +19,20 @@ inline constexpr const char *ESPECTRE_OTA_CHANNEL_RELEASE = "release";
 inline constexpr const char *ESPECTRE_OTA_CHANNEL_PREVIEW = "preview";
 /** Rolling `develop` OTA channel. Fetches GitHub Releases tag `snapshot-dev`. */
 inline constexpr const char *ESPECTRE_OTA_CHANNEL_DEVELOP = "develop";
+/** Explicitly requested, manually promoted Native OTA channel. */
+inline constexpr const char *ESPECTRE_OTA_CHANNEL_BETA = "beta";
 /** GitHub Releases tag for the `preview` OTA channel. Distinct from branch `main`. */
 inline constexpr const char *ESPECTRE_OTA_RELEASE_TAG_PREVIEW = "snapshot";
 /** GitHub Releases tag for the `develop` OTA channel. Distinct from branch `develop`. */
 inline constexpr const char *ESPECTRE_OTA_RELEASE_TAG_DEVELOP = "snapshot-dev";
+/** GitHub Releases tag for the opt-in Native beta catalog. */
+inline constexpr const char *ESPECTRE_OTA_RELEASE_TAG_BETA = "snapshot-beta";
+
+/** Only Native offers the beta catalog, independently of the build default. */
+inline constexpr bool espectre_ota_beta_supported(std::string_view frontend, std::string_view chip) {
+  return frontend == "native" && !chip.empty();
+}
+
 /**
  * OTA progress, as reported to clients.
  *
@@ -56,6 +68,8 @@ struct EspectreOtaStatus {
   bool update_available{false};
   /** A signed Native image can be streamed over Direct HTTP. */
   bool local_upload{false};
+  /** Clients can request the beta catalog for a single check or update. */
+  bool beta_channel{false};
 };
 
 /** OTA progress payload, for each `IOtaService` status callback worth publishing. */
@@ -66,7 +80,7 @@ std::string espectre_ota_status_payload(const EspectreDeviceConfig &config,
 /**
  * Whether `channel` is a published OTA channel name.
  *
- * Accepted values are `release`, `preview`, and `develop`. Empty is not
+ * Accepted values are `release`, `preview`, `develop`, and `beta`. Empty is not
  * accepted here; omit the field to keep the firmware default.
  */
 bool espectre_ota_channel_accepted(const std::string &channel);
@@ -75,7 +89,8 @@ bool espectre_ota_channel_accepted(const std::string &channel);
  *
  * `release` uses `/releases/latest/download/`. `preview` uses tag
  * `ESPECTRE_OTA_RELEASE_TAG_PREVIEW` (`snapshot`). `develop` uses tag
- * `ESPECTRE_OTA_RELEASE_TAG_DEVELOP` (`snapshot-dev`).
+ * `ESPECTRE_OTA_RELEASE_TAG_DEVELOP` (`snapshot-dev`). Native also accepts an
+ * explicit `beta` request for `ESPECTRE_OTA_RELEASE_TAG_BETA` (`snapshot-beta`).
  * Each channel publishes `firmware-manifest-<channel>.json`; the OTA service
  * selects the frontend and chip from that catalog.
  *

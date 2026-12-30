@@ -125,7 +125,7 @@ void test_https_ota_manifest_parser_selects_frontend_chip_and_ota_image(void) {
        "compliance":[{"url":"https://example.invalid/license.zip"}],
        "url":"https://example.invalid/fw.bin"}])");
 
-  for (const char *channel : {"release", "preview", "develop"}) {
+  for (const char *channel : {"release", "preview", "develop", "beta"}) {
     TEST_ASSERT_TRUE(parse_manifest_text(service, firmware_catalog(artifacts, channel), channel, &manifest, &error));
     TEST_ASSERT_EQUAL_STRING("3.1.0", manifest.version.c_str());
     TEST_ASSERT_EQUAL_STRING("https://example.invalid/fw.bin", manifest.image_url.c_str());
@@ -266,6 +266,64 @@ void test_https_ota_check_updates_status_and_delivers_callback(void) {
   TEST_ASSERT_FALSE(service.start_check("3.0.0", "invalid"));
   service.shutdown();
   TEST_ASSERT_FALSE(service.start_check("3.0.0"));
+}
+
+void test_https_ota_beta_is_explicit_and_selects_the_native_target(void) {
+  constexpr const char *targets[] = {"esp32", "esp32c3", "esp32c5", "esp32c6", "esp32s2", "esp32s3"};
+  std::string artifacts = "[";
+  for (const char *chip : targets) {
+    if (artifacts.size() > 1U) artifacts += ",";
+    artifacts += std::string(R"({"chip":")") + chip +
+                 R"(","build_type":"ota","url":"https://example.invalid/)" + chip + R"(.bin"})";
+  }
+  artifacts += "]";
+  for (const char *chip : targets) {
+    HttpsOtaService service("native", chip, OtaReleaseChannel::RELEASE);
+    TEST_ASSERT_TRUE(service.status().beta_channel);
+    g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "beta");
+    TEST_ASSERT_TRUE(service.start_check("3.0.0", "beta"));
+    const auto checked = service.status();
+    TEST_ASSERT_TRUE(checked.beta_channel);
+    TEST_ASSERT_TRUE(checked.update_available);
+    TEST_ASSERT_EQUAL_STRING("release", checked.default_channel.c_str());
+    TEST_ASSERT_EQUAL_STRING("beta", checked.channel.c_str());
+    const std::string expected = std::string("https://example.invalid/") + chip + ".bin";
+    TEST_ASSERT_EQUAL_STRING(expected.c_str(), checked.image_url.c_str());
+
+    g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "release");
+    TEST_ASSERT_TRUE(service.start_check("3.0.0"));
+    const auto standard = service.status();
+    TEST_ASSERT_EQUAL_STRING("release", standard.channel.c_str());
+    TEST_ASSERT_TRUE(standard.update_available);
+  }
+  HttpsOtaService other("matter", "esp32c6", OtaReleaseChannel::RELEASE);
+  TEST_ASSERT_FALSE(other.status().beta_channel);
+  TEST_ASSERT_FALSE(other.start_check("3.0.0", "beta"));
+  TEST_ASSERT_FALSE(other.start_update("3.0.0", "beta"));
+  TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+}
+
+void test_https_ota_beta_update_checks_channel_and_version_before_installing(void) {
+  HttpsOtaService service("native", "esp32s2", OtaReleaseChannel::DEVELOP);
+  const auto artifacts = std::string("[") + kOtaArtifact + "]";
+  g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "develop");
+  TEST_ASSERT_TRUE(service.start_update("3.0.0", "beta"));
+  TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::ERROR);
+  TEST_ASSERT_TRUE(service.status().beta_channel);
+  TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+
+  g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "beta");
+  TEST_ASSERT_TRUE(service.start_update("3.2.0", "beta"));
+  TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::UP_TO_DATE);
+  TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+
+  TEST_ASSERT_TRUE(service.start_update("3.0.0", "beta"));
+  TEST_ASSERT_EQUAL(1, g_esp_https_ota_calls);
+  const auto status = service.status();
+  TEST_ASSERT_TRUE(status.state == EspectreOtaState::REBOOT_SCHEDULED);
+  TEST_ASSERT_EQUAL_STRING("develop", status.default_channel.c_str());
+  TEST_ASSERT_EQUAL_STRING("beta", status.channel.c_str());
+  TEST_ASSERT_TRUE(status.beta_channel);
 }
 
 void test_https_ota_update_applies_newer_image_and_delivers_completion_once(void) {
@@ -639,6 +697,8 @@ int process(void) {
   RUN_TEST(test_https_ota_fetch_preserves_fragmented_manifest_bytes);
   RUN_TEST(test_https_ota_fetch_handles_allocation_failure_and_retries);
   RUN_TEST(test_https_ota_check_updates_status_and_delivers_callback);
+  RUN_TEST(test_https_ota_beta_is_explicit_and_selects_the_native_target);
+  RUN_TEST(test_https_ota_beta_update_checks_channel_and_version_before_installing);
   RUN_TEST(test_https_ota_update_applies_newer_image_and_delivers_completion_once);
   RUN_TEST(test_https_ota_update_never_installs_same_older_or_unordered_versions);
   RUN_TEST(test_https_ota_failure_retains_target_and_allows_retry);

@@ -886,7 +886,28 @@
     function selectedOtaChannel() {
         const el = document.getElementById('ota-channel');
         const value = (el && el.value ? String(el.value) : '').trim();
+        if (value === 'beta' && currentOtaSession()?.ota?.lastStatus?.beta_channel !== true) return '';
         return value;
+    }
+
+    function syncOtaBetaOption(ota) {
+        const enabled = ota?.lastStatus?.beta_channel === true;
+        const option = document.getElementById('ota-beta');
+        if (option) {
+            option.hidden = !enabled;
+            option.disabled = !enabled;
+        }
+        const channel = document.getElementById('ota-channel');
+        // A reconnect can land on older firmware. Discard its predecessor's
+        // Beta selection and require a fresh check of the device default.
+        if (ota && !enabled && channel?.value === 'beta') {
+            channel.value = 'release';
+            otaDefaultChannel = '';
+            otaChannelChanged = false;
+            ota.checkedChannel = '';
+            ota.offer = null;
+            if (ota.check?.channel === 'beta') ota.check = null;
+        }
     }
 
     function resetOtaChannelSelection() {
@@ -895,6 +916,7 @@
         otaInstallationErrors.delete(directClient);
         const session = directResourceSessions.get(directClient);
         if (session) delete session.ota;
+        syncOtaBetaOption();
         const el = document.getElementById('ota-channel');
         if (el) {
             el.disabled = false;
@@ -1032,6 +1054,7 @@
         }
         ota.lastStatus = status;
         ota.lastStatusAt = receivedAt;
+        syncOtaBetaOption(ota);
         applyOtaDefaultChannel(status.default_channel || (!otaDefaultChannel ? channel : ''));
         const current = document.getElementById('cfg-ota-current');
         if (current && status.current_version) current.textContent = status.current_version;
@@ -1093,7 +1116,8 @@
             if (ota.check !== check || currentOtaSession()?.ota !== ota) return;
             console.warn('OTA check failed:', error);
             applyOtaStatus({
-                state: 'error', channel, busy: false, message: 'Unable to check for updates'
+                state: 'error', channel, busy: false, beta_channel: ota.lastStatus?.beta_channel,
+                message: 'Unable to check for updates'
             });
         });
     }

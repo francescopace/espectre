@@ -102,6 +102,10 @@ Official Native and ESPHome images accept only signed OTA updates. This affects 
 
 To update an official Native device over Wi-Fi, connect in [Device settings](https://espectre.dev/tools/device-settings/) and open **Update firmware**. Choose the published channel named in the test instructions under **Update type**. Check **Target version** before selecting **Update device**. After the restart, reconnect and check the installed version.
 
+To test a signed beta on any of the six [Native chips](#check-the-hardware), choose **Beta — selected builds** under **Update type** once the project publishes the build. The device downloads the update over Wi-Fi. You can complete the update in the browser without handling files or using the command line. Choosing Beta leaves the default channel and USB installer options unchanged.
+
+If **Beta** is missing on older Native firmware, first install a newer version that supports Beta from an existing published channel. Reconnect after the restart. OTA only installs newer versions, even when you change channels. If the beta is older than your installed version, wait for a newer build.
+
 A signed CI build only appears in Device settings once it reaches a published channel. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/) or [Breathing](https://espectre.dev/tools/breathing/).
 
 The installer checks each published download before it writes flash. OTA details are in each frontend guide. Signing keys, rotation, and recovery are in [firmware signing](RELEASING.md#firmware-signing).

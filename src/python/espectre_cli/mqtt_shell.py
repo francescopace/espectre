@@ -86,15 +86,15 @@ def _mqtt_commands_from_catalog(payload: Dict[str, Any]) -> list[str]:
     return []
 
 
-_OTA_CHANNELS = {"release": None, "preview": None, "develop": None}
-_OTA_CHANNEL_NAMES = tuple(_OTA_CHANNELS)
+_OTA_CHANNEL_NAMES = ("release", "preview", "develop", "beta")
 
 
-def _mqtt_completer_dict(commands: list[str]) -> Dict[str, Any]:
+def _mqtt_completer_dict(commands: list[str], *, beta_channel: bool = False) -> Dict[str, Any]:
     """Build tab-completion entries from device commands plus local utilities."""
+    channels = {name: None for name in _OTA_CHANNEL_NAMES if name != "beta" or beta_channel}
     completer: Dict[str, Any] = {}
     for name in commands:
-        completer[name] = dict(_OTA_CHANNELS) if name in {"check_ota", "start_ota"} else None
+        completer[name] = channels if name in {"check_ota", "start_ota"} else None
     for alias, target in _SHELL_ALIASES.items():
         if target in completer:
             completer[alias] = completer[target]
@@ -152,7 +152,8 @@ def _mqtt_command_payload(command: str, args: list[str]) -> tuple[Dict[str, Any]
     if command in {"check_ota", "start_ota"} and "channel" in fields:
         channel = str(fields["channel"])
         if channel not in _OTA_CHANNEL_NAMES:
-            return None, "invalid ota channel (accepted: release, preview, and develop)"
+            choices = ", ".join(_OTA_CHANNEL_NAMES[:-1]) + ", and " + _OTA_CHANNEL_NAMES[-1]
+            return None, f"invalid ota channel (accepted: {choices})"
         fields["channel"] = channel
     if command == "read_diagnostics" and "fields" not in fields:
         fields["fields"] = ["*"]
@@ -423,6 +424,7 @@ class EspectreMQTTShell:
         self.discovered_devices: dict[str, dict[str, Any]] = {}
         self.discovery_active = self.device_id is None
         self._device_commands: list[str] = []
+        self._beta_channel = False
         self._quiet_command_ids: set[str] = set()
         self._suppress_catalog_payload = False
         self._set_active_device(self.device_id)
@@ -474,14 +476,22 @@ class EspectreMQTTShell:
 
     def _subscribe_selected_device(self, client) -> None:
         """Subscribe to command responses and payload topics for the selected device."""
+        self._set_beta_channel(False)
         print(f"{Fore.BLUE}Command topic: {self.topic_cmd}{Style.RESET_ALL}")
         print(f"{Fore.BLUE}Listening on: {', '.join(self.topic_responses)}{Style.RESET_ALL}")
         for topic in self.topic_responses:
             client.subscribe(topic)
 
+    def _set_beta_channel(self, supported: bool) -> None:
+        """Only suggest Beta after the selected device advertises support."""
+        if self._beta_channel != supported:
+            self._beta_channel = supported
+            self._update_completer()
+
     def _update_completer(self) -> None:
         """Refresh tab completion from the current device command catalog."""
-        completer = NestedCompleter.from_nested_dict(_mqtt_completer_dict(self._device_commands))
+        entries = _mqtt_completer_dict(self._device_commands, beta_channel=self._beta_channel)
+        completer = NestedCompleter.from_nested_dict(entries)
         if getattr(self, "session", None) is not None:
             self.session.completer = completer
 
@@ -744,6 +754,8 @@ class EspectreMQTTShell:
                         return
                 self._print_command_result(accepted, data)
                 return
+            if label == "ota" and isinstance(data, dict):
+                self._set_beta_channel(data.get("beta_channel") is True)
             if label == "capabilities":
                 self._apply_catalog_payload(data)
                 with self._pending_lock:
