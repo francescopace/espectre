@@ -29,9 +29,9 @@ Commit only [firmware-signing-keys.json](web/assets/firmware-signing-keys.json),
 
 Keep an encrypted backup of both private keys under maintainer control, separate from GitHub, and record the custodians and recovery location in the project's private operational records. Never place private keys in issues, build logs, caches, firmware artifacts, or the repository.
 
-Protect `main`, `develop`, release tags, workflows, signing scripts, and the public-key registry: only maintainers allowed to issue firmware may change code that runs with the signing secrets.
+Protect `main`, `develop`, `release/*`, release tags, workflows, signing scripts, and the public-key registry. Restrict creation and updates of release branches to maintainers authorized to issue firmware. The signing jobs run build scripts from the pushed commit.
 
-- CI uses the real keys only for publishing pushes and release tags; every other build uses throwaway test keys.
+- CI uses the official keys for publication builds and pushes to internal `release/*` branches. All other builds use disposable test keys.
 - The build wrapper keeps temporary key files out of caches and uploads, and deletes them on exit.
 - A compromised signing job can sign malicious firmware, so GitHub Secrets is part of what you must trust.
 
@@ -158,6 +158,7 @@ Registry packaging uses Component Manager 3.1.2, matching the ESP-IDF 6.1.1 cont
 |-------|-------------|
 | Push to `main` | `cd.yml`: preview snapshot and staging SDK |
 | Push to `develop` | `cd.yml`: development snapshot and staging SDK |
+| Push to an internal `release/*` branch, such as `release/3.3.0` | CI signs Native and ESPHome images with the official keys. The artifacts keep the `ci` suffix. No CD run or OTA catalog update. |
 | Push of a version tag, such as `3.0.0` or `3.0.0-rc3` | `cd.yml`: tagged release, production SDK, and registry verification |
 | Other branch or tag pushes, pull requests, and manual CI runs | Checks only, with disposable firmware signing keys |
 

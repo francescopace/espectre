@@ -21,6 +21,8 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](htt
 
 **Items**:
 
+- [x] Sign Native and ESPHome CI artifacts on internal `release/*` pushes independently of catalog publication.
+- [ ] Restrict signing branch creation and updates to authorized maintainers before using official keys on release branches.
 - [ ] Ship the capture profile, CSI rate, and window changes that the presence detector depends on (R1 to R3 in the [research pipeline](#research-pipeline)), with C++/Python parity
 - [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
 - [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates

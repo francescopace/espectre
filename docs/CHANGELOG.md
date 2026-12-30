@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - work in progress
 
+### Firmware updates, Wi-Fi, and diagnostics
+
+- Internal pushes to a single-level `release/*` branch produce officially signed Native and ESPHome CI artifacts without publishing a catalog or changing an OTA channel.
+
 ### Browser tools and USB installation
 
 - [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. Live presence detection and breathing estimates require an ESP32-C5 running Native firmware from the Develop channel. Devices running 3.2.3 retain their motion controls.

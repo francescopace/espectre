@@ -9,13 +9,15 @@ HTTPS proves where a download came from, not who approved the firmware. Native a
 
 ## Decision
 
-**Device side.** Official Native and ESPHome builds accept OTA images only with a valid ESP-IDF application signature, checked in software. Publication CI turns this on and signs every official channel. Local builds stay unsigned by default, and non-publishing CI checks the signing setup with throwaway keys. The compiled configuration and the resulting OTA and factory images are checked before they can be published. Classic ESP32 uses the legacy ECDSA scheme so older chip revisions keep working; the other targets use RSA-3072. Hardware Secure Boot, flash encryption, and hardware anti-rollback stay out of general-purpose builds, because those irreversible choices belong to a designed manufacturing process.
+**Device side.** Official Native and ESPHome builds accept OTA images only with a valid ESP-IDF application signature, checked in software. CI signs official channels and artifacts from pushes to internal single-level release branches. Release branch artifacts stay in CI. Other validation builds use throwaway keys and local builds stay unsigned by default. The compiled configuration and the resulting OTA and factory images are checked before they can be published. Classic ESP32 uses the legacy ECDSA scheme so older chip revisions keep working; the other targets use RSA-3072. Hardware Secure Boot, flash encryption, and hardware anti-rollback stay out of general-purpose builds, because those irreversible choices belong to a designed manufacturing process.
 
 **Browser side.** Each release has a signed, immutable inventory covering every frontend's artifacts, Matter factory images included. The web flasher checks the inventory signature and the downloaded bytes before it erases or writes flash, and a failure blocks installation in production. On localhost and `test.espectre.dev` the same checks run, but the user can explicitly override a failure for that attempt, so unsigned development builds still work. Website staging can move artifacts and filter what is shown, but it cannot authorize new bytes or re-sign anything. The CLI does not change.
 
 Private keys live in GitHub Actions secrets, and public keys in a registry checked into the repository. Key custody and rotation are in [RELEASING.md](../RELEASING.md#firmware-signing), the USB versus OTA workflow in [SETUP.md](../SETUP.md#official-images-and-personal-builds), and the browser verifier in the [website README](../web/README.md#firmware-signature-verification).
 
 ## Alternatives considered
+
+- **Sign every branch.** A push can change build scripts that run with signing secrets. Restrict signing to the release paths in the [release guide](../RELEASING.md#firmware-signing) and limit who may write those branches.
 
 - **Require signatures in every local build.** Puts release-key infrastructure on ordinary development and personal ESPHome configs.
 - **Enable hardware Secure Boot in public images.** Flashing a general-purpose image must not silently burn eFuses or remove normal USB recovery.

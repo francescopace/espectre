@@ -2624,6 +2624,47 @@ def test_pages_verifier_enforces_exact_artifact_contracts(
         verifier.require_file("../outside")
 
 
+@pytest.mark.parametrize(
+    ("event", "ref", "deleted", "fork", "signed", "publication"),
+    [
+        ("push", "heads/release/3.3.0", False, False, True, "none"),
+        ("push", "heads/release/3.3.0", True, False, False, "none"),
+        ("push", "heads/release/3.3.0", False, True, False, "none"),
+        ("push", "heads/release/3.3.0/topic", False, False, False, "none"),
+        ("push", "heads/feature/3.3.0", False, False, False, "none"),
+        ("push", "tags/release/3.3.0", False, False, False, "none"),
+        ("pull_request", "pull/42/merge", False, False, False, "none"),
+        ("workflow_dispatch", "heads/release/3.3.0", False, False, False, "none"),
+        ("push", "heads/main", False, False, True, "snapshot"),
+        ("push", "heads/develop", False, False, True, "snapshot"),
+    ],
+)
+def test_branch_signing_and_publication(tmp_path, event, ref, deleted, fork, signed, publication):
+    workflow = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["prepare"]["steps"] if s.get("id") == "metadata")
+    assert step["env"]["REPOSITORY_FORK"] == "${{ github.event.repository.fork }}"
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "detect_git_version.py").write_text('print("3.2.3-83-gbf303b8")\n')
+    output = tmp_path / "outputs"
+    kind, name = ref.split("/", 1)
+    subprocess.run(
+        ["bash", "-eu", "-c", step["run"]], cwd=tmp_path, check=True,
+        env={
+            "PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event,
+            "GITHUB_REF": f"refs/{ref}", "GITHUB_REF_NAME": name,
+            "GITHUB_REF_TYPE": "tag" if kind == "tags" else "branch",
+            "PUSH_DELETED": str(deleted).lower(), "REPOSITORY_FORK": str(fork).lower(),
+        },
+    )
+    metadata = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert metadata["sign"] == str(signed).lower()
+    assert metadata["publication"] == publication
+    if publication == "none":
+        assert metadata["release_tag"] == metadata["artifact_suffix"] == "ci"
+        assert metadata["ota_channel"] == "release"
+
+
 def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
     workflow_sources = {
         path.name: path.read_text(encoding="utf-8")
