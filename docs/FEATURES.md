@@ -116,7 +116,10 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Trusted profile-scale correction](#trusted-profile-scale-correction) | Deferred | Revisit only if a supported SDK and protocol expose the measured value consistently across chips. |
 | [ESP32-S3 power steps and HT20 link variation](#esp32-s3-power-steps-and-ht20-link-variation) | Research | Fourfold power steps occur at a steady HT smoothing flag. Measure profile variation and detector sensitivity separately on each link. |
 | [HT smoothing transitions](#ht40-smoothing-transitions) | Experimental | Preserve HT evidence across chips. Limit correction to optional HT40 pending brief-gesture validation. |
-| [VHT feedback and CSI gaps on C5](#vht-feedback-and-csi-gaps-on-c5) | Research | VHT MU accounts for the rate drop in the receiver comparison. HE sounding remains unverified. |
+| [VHT feedback and CSI gaps on C5](#vht-feedback-and-csi-gaps-on-c5) | Research | VHT MU accounts for the rate drop on the tested link. HE feedback timings fell within the time-shift controls. |
+| [VHT20 peer transmission from an HE-associated C5](#vht20-peer-transmission-from-an-he-associated-c5) | Research | Both protocol masks and the startup band selection affected transmit rate setup. |
+| [HE feedback at 2.4 GHz on C5](#he-feedback-at-24-ghz-on-c5) | Research | The C5 accepted 100 HT20 peer packets/s in both feedback states. No local reports were observable. |
+| [HE feedback and periodic gaps on C6](#he-feedback-and-periodic-gaps-on-c6) | Research | Most gaps aligned with a 102.4 ms period. The C6 feedback counters stayed flat. |
 | [Narrowband micro-motion energy](#narrowband-micro-motion-energy) | Deferred | The paired probe cannot separate presence from session drift; R0 needs empty, presence, empty sessions. |
 | [Relative phase for stationary presence](#relative-phase-for-stationary-presence) | Research | C5 phase is stable after slope correction. Adaptive fusion ranks empty above presence on the worst paired recording. |
 | [Motion features for stationary presence](#motion-features-for-stationary-presence) | Research | Slow variation in phase–amplitude correlation warrants a controlled repeat. Spatial coherence changed direction across devices. |
@@ -1384,11 +1387,91 @@ These diagnostics are outside the public replay. Without a positive control we c
 
 The feedback rate stayed close to 23 reports/s with SU alone. The extra gaps disappeared when the receiver disabled MU and returned when it enabled MU again. The private `polled_vht_bfrpt` field reached 255 early in both MU runs and stayed at zero with SU alone. Its plateau prevents counting MU exchanges from that field. All four traces had continuous serial sequences and zero probe queue drops. The rate contrast persisted with one counter read per second before and after the fast phase. Without fast polling, SU alone delivered 99.22 packets/s and the sender measured 99.18 ACKs/s.
 
+**Direct peer and AP downlink.** A repeat on the same BSSID separated the two sources. Each receiver configuration first accepted only direct VHT20 peer traffic for a 62-second fast window. The peer then stopped generating traffic. After verifying zero accepted packets/s, a host sent marked unicast UDP through the AP at 100 packets/s. AP rates use about 45 seconds of device counter changes with slow polling. Only the peer phase supports a timing comparison. The host reported zero send errors.
+
+| Receiver VHT support | Peer packets/s | Peer gaps | VHT reports | Midpoints in gaps / eligible | Shift median | AP packets/s | Ready on AP checks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SU and MU | 63.35 | 1,395 | 1,395 | 1,299 / 1,313 | 774 | 62.49 | 0/10 |
+| SU only | 99.71 | 14 | 1,398 | 3 / 1,275 | 5 | 99.99 | 10/10 |
+| SU and MU again | 63.22 | 1,415 | 1,414 | 1,309 / 1,319 | 793 | 63.42 | 0/10 |
+| Both disabled | 99.73 | 12 | 0 | — | — | 99.63 | 10/10 |
+
+The first peer window lost two serial CSI records and one report increment. The device counters retained the totals. Exclude intervals with incomplete CSI, reports outside the observed span, and brackets wider than 5 ms. Requiring the entire bracket inside a gap retained 1,226, 1, and 1,255 matches in the three windows with reports. Two attempts with both capabilities disabled provided zero and 20 seconds of fast polling before the diagnostic task limited its read rate. The table uses the complete repeat for that configuration. Neither the C5 peer generator nor the temporal sampler explains the loss on both paths. These paths share one receiver, mesh node, and channel.
+
+**Is there a 16 ms period?** Across the two MU peer windows, the 7,845 consecutive RX intervals averaged 15.80 ms with a median of 10.32 ms. Only two intervals fell within 1 ms of 16 ms. The same tolerance around 10, 20, and 30 ms covered 4,240, 864, and 1,394 intervals, respectively. The [held-out phase check](#he-feedback-and-periodic-gaps-on-c6) at 16 ms predicted 181/1,403 gap starts (12.9%) against 13.0% of all interval starts. At 102.4 ms it predicted 177/1,403 (12.6%) against 12.4%. Neither period explained the 5 GHz rate drop.
+
 **HE association control.** A separate experimental Native C5 receiver enabled 802.11ax at 5 GHz, kept VHT SU and all four HE feedback capabilities enabled, and disabled only VHT MU. The driver reported HE20 with the AP on all 44 checks. The peer continued sending VHT20. Across 120 s the receiver accepted 99.41 packets/s (lowest five-second interval 98.24), the sender received 99.42 ACKs/s, and both were ready on all 25 samples. There were no queue drops or reported CSI errors. A subsequent uninterrupted 24-minute interval averaged 99.58 packets/s. Exclude the later USB firmware swaps and gaps in monitoring from stability claims.
 
-The HE association run recorded flags and aggregate packet counts. It cannot resolve 15 ms gaps, identify HE sounding, or establish that a transmitter associated in HE20 can generate the same VHT20 peer stream. Across the three VHT-only windows with feedback, 4,230 total reports matched 4,230 VHT reports. Three matched pairs straddled consecutive reads with overlapping time bounds. Subtracting counters one sample at a time would produce false candidates for HE feedback. The [paired HE test](ML_DATA_COLLECTION.md#station-feedback-and-csi-gaps) remains open.
+The first HE association run recorded flags and aggregate packet counts. The [paired HE test](ML_DATA_COLLECTION.md#station-feedback-and-csi-gaps) added timing counters. In the first four-window VHT split trial, the three windows with feedback produced 4,230 total reports that matched 4,230 VHT reports. Three matched pairs straddled consecutive reads with overlapping time bounds. Subtracting counters one sample at a time would produce false candidates for HE feedback.
+
+**HE feedback at 5 GHz.** The C5 receiver kept VHT SU enabled and VHT MU disabled. It toggled HE SU and all three triggered feedback flags together before association. Each window had 39 readbacks confirming the requested flags and HE20 with the same AP on channel 64. The sender continued direct VHT20 at a target of 100 packets/s. Each fast phase lasted about 62 s. The receiver measured gaps of at least 15 ms on the Wi-Fi RX clock before temporal admission. It bracketed counter increments and timestamped accepted callbacks on the same monotonic clock.
+
+| HE feedback | Accepted packets/s | Gaps | Total / VHT reports | Midpoints in gaps / reports bounded to 5 ms | Entire bracket inside | Shift control, median [central 95%] |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Enabled | 99.76 | 11 | 1,413 / 0 | 5 / 1,286 | 4 | 4 [2–6] |
+| Disabled | 99.64 | 18 observed | 0 / 0 | — | — | — |
+| Enabled again | 99.61 | 22 | 43 / 0 | 1 / 40 | 0 | 0 [0–1] |
+| Disabled again | 99.78 | 12 | 0 / 0 | — | — | — |
+
+Both enabled traces had continuous serial sequences. In the first disabled window the application counted 6,181 accepted packets and zero probe queue drops. The host missed 43 CSI records. Only 6,097 adjacent sequence pairs contributed to the gap count. The repeat retained all 6,192 CSI records in the fast phase and lost five in the slow warm-up. The rates and report totals use device counters at the phase boundaries. The receiver returned to its original image between some trials. No restart interval contributed to any measurement.
+
+The local reports followed the HE switch while the VHT count stayed at zero. This supports HE feedback on this link. The driver exposed no individual sounding frame timestamps. NDPA, BFRP, trigger, and trigger-based transmission counters stayed flat. The exact exchange type and AP request times remain unknown. Report cadence varied sharply, falling from 439 reports over the first two full ten-second intervals of the repeat to just 43 in the fast phase.
+
+Six of 1,326 bounded midpoints (0.45%) coincided with six of 33 gaps (18.2%). Four complete brackets fit. Independently shifting the two series within their windows 1,024 times (seed `421937`) gave a median of four coincidences and a central 95% range of two to seven. The 2–12 ms interval after a midpoint still delivered 100.4 and 102.5 packets/s in the two runs. This link showed no reproducible HE-associated outage like the VHT MU result. The second fast window alone has little power to detect a small effect.
 
 **Scope.** These are repeated measurements on one link without a training split. The evidence supports disabling VHT MU on this C5 receiver. The [shared policy](CSI.md#station-beamforming-feedback) remains broader pending replication on other APs, weak links, and supported frontends. The trials cannot localize the interruption to the AP, driver, or radio. Neither the [HT smoothing changes](#ht40-smoothing-transitions) nor the [S3 power steps](#esp32-s3-power-steps-and-ht20-link-variation) establish sounding.
+
+#### VHT20 peer transmission from an HE-associated C5
+
+**Decision.** Keep the [VHT20 compatibility path](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-raw-vht20-driver-compatibility). When this C5 started with automatic band selection, enabling 802.11ax only in the 5 GHz protocol mask broke peer transmission, even though [peer reception worked](#vht-feedback-and-csi-gaps-on-c5).
+
+**Setup.** Reverse the C5 roles on the same 5 GHz BSSID and channel 64. The instrumented USB transmitter requested VHT20 MCS0 long GI on ESP-IDF 6.1.1 at 100 packets/s. VHT SU stayed enabled and VHT MU disabled. HE-capable configurations enabled all four HE feedback flags. Confirm the AP PHY separately from the receiver's VHT20 profile. Compare accepted peer CSI and ACK CSI using the change in each device's own counters over approximately 55 s. A dash means rate configuration failed before the first transmission.
+
+| Protocol masks, 2.4 / 5 GHz | Band policy | AP PHY | Public TX rate API | Fallback | Peer packets/s | ACK CSI/s |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| b/g/n / a/n/ac/ax | Auto | HE20 | `ESP_FAIL` | Ineligible | — | — |
+| b/g/n / a/n/ac/ax | Auto, then 5 GHz | HE20 | `ESP_FAIL` | Ineligible | — | — |
+| b/g/n / a/n/ac | Auto | VHT20 | `ESP_FAIL` | Used | 99.48 | 99.39 |
+| b/g/n / a/n/ac | Auto, then 5 GHz | VHT20 | `ESP_FAIL` | Used | 99.73 | 99.52 |
+| b/g/n/ax / a/n/ac/ax | Auto | HE20 | `ESP_OK` | Skipped | 99.57 | 99.49 |
+| Inactive / a/n/ac/ax | 5 GHz from startup | HE20 | `ESP_OK` | Skipped | 99.48 | 99.37 |
+
+The failed HE starts logged `invalid phymode` with zero send attempts. The driver accepted all 12,779 submissions across the two VHT-associated runs, all 6,400 with both masks allowing HE, and all 6,399 when restricted to 5 GHz from startup. Each received a successful TX completion. The totals cover the full generator sessions, including time outside the rate windows. The tests kept the private fallback restricted to VHT20.
+
+The public API result depended on the initial protocol configuration. Automatic selection configures both bands. In the last row the diagnostic firmware set the 5 GHz policy in RAM before the first association. The station applied only the 5 GHz mask after Wi-Fi started. Switching to 5 GHz after a first association in automatic mode still left rate setup failing. Check the effective policy on the device. In an excluded setup attempt the saved automatic policy overrode the build default. A 5 GHz BSSID pin alone did not reproduce the startup restriction. These results cover one driver version and one radio pair.
+
+#### HE feedback at 2.4 GHz on C5
+
+**Decision.** Leave HE sounding at 2.4 GHz unresolved. An ESP32-S3 sent direct HT20 to the Native C5 receiver at 100 packets/s. Both devices used the strongest shared BSSID on channel 4. The C5 negotiated HE20 with that AP. It toggled the same four HE feedback flags as in the [5 GHz comparison](#vht-feedback-and-csi-gaps-on-c5). Local total, VHT, NDPA, BFRP, trigger, and trigger-based transmission counters stayed at zero. There were no report times to match against gaps.
+
+**Matched windows.** Compare the first 33 seconds between counter reads at one read per second. These windows have continuous serial records and the same polling cadence. The first setup run also supplied a complete slow window. Its subsequent fast phase ended early, so the three-condition sequence started again with feedback enabled.
+
+| HE feedback | Accepted packets/s | Consecutive pairs | Gaps ≥15 ms | Followed by <5 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Enabled, first setup | 100.003 | 3,300 | 54 | 50 |
+| Enabled, repeat | 100.009 | 3,301 | 14 | 13 |
+| Disabled | 100.003 | 3,300 | 7 | 7 |
+| Enabled again | 99.997 | 3,299 | 8 | 7 |
+
+**Timing limits.** The diagnostic task limited polling when reads became expensive. In table order, the rapid phases lasted 41, 62, 36, and zero seconds. Only the second met the 60-second minimum. No three-way fast comparison was possible. All four runs had 39 checks of the station flags and negotiated PHY.
+
+An exploratory check over 113 seconds per run included both polling speeds. It excluded intervals spanning the 4, 4, 2, and 0 missing serial CSI records, respectively. Using the [C6 phase test](#he-feedback-and-periodic-gaps-on-c6), the first setup run aligned 100/105 held-out gap starts to 102.4 ms. In the repeat sequence only 16/34 aligned, against 12.9% of interval starts. The 16 ms period predicted 3/34 against 12.4%. The first run alone had 196 gaps, compared with 34, 21, and 26 in the repeat sequence. All four rates stayed within 0.01 packet/s of 100. This variability limits attribution to any one feedback setting.
+
+#### HE feedback and periodic gaps on C6
+
+**Decision.** Leave 2.4 GHz HE sounding unresolved. An ESP32-C6 receiver running ESP-IDF 6.1.1 negotiated HE20 with its AP while receiving direct HT20 from an ESP32-S3. Both radios used the strongest shared BSSID on channel 4. In three approximately 62-second windows, the receiver read back the four HE feedback flags 39 times per window. Local total and VHT feedback, trigger, and trigger-based transmission counters returned success and stayed at zero. The C6 driver lacked the C5 control-frame getter. Zero increments cannot distinguish an inactive counter from an AP that never requested a report.
+
+| HE feedback | Accepted packets/s | Consecutive pairs | Gaps ≥15 ms | Followed by <5 ms | Predicted phase hits in second half |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Enabled | 100.003 | 6,198 | 327 | 317 | 156/163 |
+| Disabled | 100.001 | 6,195 | 348 | 339 | 162/167 |
+| Enabled again | 100.006 | 6,200 | 365 | 357 | 173/188 |
+
+Two serial omissions in the middle window broke adjacency. The timing analysis excludes those intervals. The sender recorded about 92–94 ACK CSI packets/s even when the receiver accepted 100 packets/s. ACK CSI coverage alone would understate delivery. The receiver typically got two frames close together after a gap (1,013 of 1,040 gaps). This differs from the sustained drop to 63 packets/s on the [C5 VHT MU link](#vht-feedback-and-csi-gaps-on-c5).
+
+**Timing control.** Fold the Wi-Fi RX timestamps at gap starts modulo 102.4 ms. Estimate the circular mean on the first half of each window, then count second-half starts within ±6.4 ms of that phase. The prediction matched 491/518 gap starts (94.8%) and 1,136/9,295 interval starts overall (12.2%). A 16 ms period with a ±1 ms tolerance matched 69/518 (13.3%) and 1,173/9,295 (12.6%), respectively. Both tolerances span one eighth of a period. This pattern is consistent with beacon timing. No beacon timestamps were recorded, so the responsible transmitter and mechanism remain unknown.
+
+**Load control.** With HE feedback enabled, a separate UDP listener received 6,201 unicast datagrams of 1,000 bytes via the AP in 62.023 s. Only peer HT20 frames contributed to the 6,203 accepted CSI samples. All feedback counters remained flat. Of 376 gaps, 372 preceded an interval under 5 ms, and the 102.4 ms phase predicted 167/183 held-out gap starts. The auxiliary PHY query failed, so the downlink PHY is unknown. A USB disconnection shortened the subsequent slow control after the complete fast window.
 
 #### Animal activity on two C5 links
 

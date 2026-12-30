@@ -69,7 +69,7 @@ Keep station feedback policy separate from the protocol mask, CSI profile, and p
 | 2026-12-13 | Include ESP-IDF 5.5.3 and 5.5.4 in the C5 workaround | Both releases required the fallback on channel 48 |
 | 2026-12-15 | Retain the older AP-directed raw TX rate setter | On ESP-IDF 6.1.1 the newer API still left the tested radios at 1 Mbps |
 | 2026-12-29 | Leave beamforming feedback at driver defaults | Disable it before association because local VHT feedback coincided with gaps even in direct peer traffic |
-| 2026-12-30 | Disable only VHT MU or enable 802.11ax in the sensing protocol mask | Retain the broader policy. The receiver trial isolates VHT MU on one link. HE sounding and the transmitting peer still need independent validation. |
+| 2026-12-30 | Disable only VHT MU or enable 802.11ax in the sensing protocol mask | Retain the broader policy pending replication on other radios and APs. Disabling MU alone recovered both traffic paths on one receiver. Enabling HE only at 5 GHz prevented peer transmission under automatic band selection. |
 
 ## Evidence
 
@@ -212,7 +212,11 @@ Still unverified: external LLTF reception of Null Data and ESP-NOW on C5 and C6.
 
 ### Station beamforming feedback
 
-In a [C5 receiver comparison](../FEATURES.md#vht-feedback-and-csi-gaps-on-c5), enabling VHT MU twice reduced reception to about 63 packets/s. Keeping SU alone restored about 99 packets/s even as feedback continued. The result supports a narrower policy on this link. An experimental HE20 association also sustained VHT20 peer reception, but the test did not observe HE feedback events. Suppression on HE radios remains precautionary.
+In [C5 receiver comparisons](../FEATURES.md#vht-feedback-and-csi-gaps-on-c5), VHT MU repeatedly reduced reception to about 63 packets/s. Keeping SU alone restored about 99 packets/s even as feedback continued. The effect also appeared with traffic forwarded by the AP. This supports a narrower policy on this setup.
+
+The HE switch controlled local non-VHT reports under HE20 association on the 5 GHz C5 receiver. Their overlap with peer CSI gaps stayed within the time-shift controls. At 2.4 GHz, [C5](../FEATURES.md#he-feedback-at-24-ghz-on-c5) and [C6](../FEATURES.md#he-feedback-and-periodic-gaps-on-c6) maintained the offered rate and showed no feedback increments. None of the receivers directly timestamped sounding announcements. Suppression on HE radios remains precautionary.
+
+The [C5 transmitter comparison](../FEATURES.md#vht20-peer-transmission-from-an-he-associated-c5) demonstrated why the protocol mask and feedback flags need separate decisions. The driver rejected raw VHT20 when the automatic-band station allowed HE only at 5 GHz. The public API succeeded when both bands allowed HE or when the station applied only the 5 GHz mask from its first association. Switching from automatic selection to 5 GHz after the first association still failed. Keep the existing fallback limited to negotiated VHT20 on the supported driver versions. Qualify changes to both bands and startup order before enabling HE association.
 
 ## Alternatives considered
 

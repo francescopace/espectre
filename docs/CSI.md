@@ -204,7 +204,11 @@ During association a station tells the access point which beamforming reports it
 
 Native sets the flags when creating its station configuration. The ESP-IDF connection hook checks settings before association for runtime users, including ESPHome with an updated SDK. Matter and Micro-ESPectre include the hook in their dedicated firmware. It writes only when needed and lets the connection proceed if the capability update fails. The C++ lifecycle rechecks on association. Arduino relies on this lifecycle check and may need a reconnect after `WiFi.begin()`.
 
-The C++ sensing policy requests 802.11b/g/n at 2.4 GHz and a/n/ac at 5 GHz, or a/n for experimental 5 GHz HT40. It excludes 802.11ax. [Receiver trials on C5](FEATURES.md#vht-feedback-and-csi-gaps-on-c5) recovered the VHT20 peer rate by disabling VHT MU alone. A separate experimental build also allowed HE20 association with the AP. Its peer packets were still VHT20. Actual HE sounding, the transmitting peer under HE association, and other radios remain [open questions](ROADMAP.md#r1--csi-capture-options).
+The C++ sensing policy requests 802.11b/g/n at 2.4 GHz and a/n/ac at 5 GHz, or a/n for experimental 5 GHz HT40. It excludes 802.11ax. [Receiver trials on C5](FEATURES.md#vht-feedback-and-csi-gaps-on-c5) recovered both direct and AP-sourced VHT20 reception by disabling VHT MU alone on the tested link. The station still sent SU feedback.
+
+An experimental receiver negotiated HE20 with its AP while measuring VHT20 peer frames. Local reports followed the HE feedback setting without the sustained rate loss seen under VHT MU. In [C5 transmitter tests](FEATURES.md#vht20-peer-transmission-from-an-he-associated-c5), enabling HE only at 5 GHz prevented direct VHT20 transmission with automatic band selection. Starting with a 5 GHz policy succeeded.
+
+At 2.4 GHz, [C5](FEATURES.md#he-feedback-at-24-ghz-on-c5) and [C6](FEATURES.md#he-feedback-and-periodic-gaps-on-c6) both sustained the target rate with no observable local feedback. The receivers showed varying degrees of alignment with a 102.4 ms period. See the [remaining validation](ROADMAP.md#r1--csi-capture-options) before changing the shared policy.
 
 ### ESP32-C5 band selection on hardware
 
