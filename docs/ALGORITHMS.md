@@ -42,7 +42,7 @@ In firmware that can switch profiles at runtime, choosing Lightweight reduces wo
 
 ## Processing pipeline
 
-The diagrams below use the centered detector grid. For [experimental HT40](CSI.md#experimental-ht40), the capture path combines adjacent complex tones before computing magnitudes. Only this profile can apply selective amplitude realignment before temporal admission. The grid occupies a wider physical band. The motion models, selected bins, and thresholds stay the same. Raw records branch off before realignment.
+The diagrams below use the centered detector grid. For [experimental HT40](CSI.md#experimental-ht40), the capture path keeps adjacent I/Q sums in half units. The detector divides the sum of their squares by four to recover the energy of the complex mean. Phase uses the same sums and excludes a tone when either absolute component reaches 254, equivalent to 127 in driver units. Only this profile can apply selective amplitude realignment before temporal admission. The grid occupies a wider physical band. The motion models, selected bins, and thresholds stay the same. Raw records branch off before realignment.
 
 ```text
 CSI packet

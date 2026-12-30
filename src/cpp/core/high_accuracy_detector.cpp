@@ -238,6 +238,7 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
                                 uint8_t num_subcarriers,
                                 int8_t rssi_dbm) {
     auto *shared = take_amplitude_request_(csi_len, selected_subcarriers, num_subcarriers);
+    const auto *sums = take_ht40_sums_(csi_len);
     if (csi_data == nullptr) {
         ESPECTRE_LOGE(TAG, "process_packet: null CSI data");
         return;
@@ -254,15 +255,22 @@ void HighAccuracyDetector::process_packet(const int8_t* csi_data, size_t csi_len
     float local_packet_values[HT20_NUM_SUBCARRIERS];
     float* packet_values = shared ? shared->tones :
         (feature_scratch_ ? feature_scratch_ : local_packet_values);
-    const uint8_t packet_value_count = fill_packet_subcarrier_energies(
-        csi_data, csi_len, packet_values, HT20_NUM_SUBCARRIERS);
+    const uint8_t packet_value_count = detail::fill_detector_energies(
+        csi_data, csi_len, sums, packet_values);
 
     if (uses_shape_trajectory_tracker_) {
         const uint64_t fallback_timestamp =
             static_cast<uint64_t>(get_total_packets()) * 10000U;
-        shape_trajectory_tracker_.process_packet(
-            csi_data, csi_len, packet_timestamp_us_or(fallback_timestamp),
-            packet_values, packet_value_count);
+        const auto timestamp = packet_timestamp_us_or(fallback_timestamp);
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+        if (sums) {
+            shape_trajectory_tracker_.process_ht40_packet(sums, timestamp, packet_values);
+        } else
+#endif
+        {
+            shape_trajectory_tracker_.process_packet(
+                csi_data, csi_len, timestamp, packet_values, packet_value_count);
+        }
     }
 
     const bool need_averages = uses_aggregated_turbulence_ || shared;

@@ -193,9 +193,22 @@ CHANNEL_WIDTH_CODES = {
 
 
 def project_ht40_pairs(csi: np.ndarray, *, layout: str) -> np.ndarray:
-    """Fold verified HT40 estimates into the signed, centered detector grid.
+    """Return the V8 grid of int8 pair means, rounding half ties away from zero."""
+    return _project_ht40(csi, layout=layout, exact=False)
 
-    Each row contains the first HT-LTF only. The caller must check the PHY
+
+def project_ht40_sums(csi: np.ndarray, *, layout: str) -> np.ndarray:
+    """Return the centered int16 detector grid of exact I/Q sums in [-256, 254].
+
+    Divide by two in floating point for the original amplitude units.
+    """
+    return _project_ht40(csi, layout=layout, exact=True)
+
+
+def _project_ht40(csi: np.ndarray, *, layout: str, exact: bool) -> np.ndarray:
+    """Fold verified HT40 estimates without crossing the center gap.
+
+    Each row contains one HT-LTF estimate. The caller must check the PHY
     and width first because a double HT20 estimate can also occupy 256 bytes.
     A classic STBC estimate includes two trailing alignment bytes.
     """
@@ -223,10 +236,12 @@ def project_ht40_pairs(csi: np.ndarray, *, layout: str) -> np.ndarray:
             iq = iq.copy()
             iq[centered] = np.roll(iq[centered], 64, axis=1)
         lower, upper = iq[:, n - 57:n - 1], iq[:, 2:58]
-    grid = np.zeros((len(iq), 64, 2), dtype=np.int8)
+    grid = np.zeros((len(iq), HT20_NUM_SUBCARRIERS, 2), dtype=np.int16 if exact else np.int8)
     for start, half in ((4, lower), (33, upper)):
-        total = half[:, ::2].astype(np.int16) + half[:, 1::2]
-        grid[:, start:start + 28] = np.sign(total) * ((np.abs(total) + 1) // 2)
+        target = grid[:, start:start + 28]
+        total = np.add(half[:, ::2], half[:, 1::2], dtype=np.int16, out=target if exact else None)
+        if not exact:
+            target[:] = np.sign(total) * ((np.abs(total) + 1) // 2)
     return grid.reshape(len(iq), HT20_CSI_LEN)
 
 
@@ -583,7 +598,16 @@ def normalize_v9(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
 
 
 def project_v9_ht40_pairs(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
-    """Project one selected V9 HT40 estimate onto the 64-bin grid, keeping the driver bytes intact."""
+    """Project one V9 estimate to the rounded V8 grid without changing the raw bytes."""
+    return _project_v9_ht40(packet, estimate, exact=False)
+
+
+def project_v9_ht40_sums(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
+    """Project one V9 estimate to exact int16 sums without changing the raw bytes."""
+    return _project_v9_ht40(packet, estimate, exact=True)
+
+
+def _project_v9_ht40(packet: CSIPacket, estimate: int, *, exact: bool) -> np.ndarray:
     meta = packet.v9
     if (meta is None or meta.layout not in HT40_LAYOUTS
             or (packet.phy_mode, packet.ltf_type, packet.channel_width) != ("ht", "ht-ltf", "40")):
@@ -596,7 +620,7 @@ def project_v9_ht40_pairs(packet: CSIPacket, estimate: int = 0) -> np.ndarray:
         raw = np.frombuffer(packet.raw_payload, dtype=np.int8)
     else:
         raw = decode_v9(packet, estimate)
-    return project_ht40_pairs(raw.reshape(1, -1), layout=layout)[0]
+    return _project_ht40(raw.reshape(1, -1), layout=layout, exact=exact)[0]
 
 
 def iter_v9_packets(path: Path | str):

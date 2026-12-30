@@ -260,6 +260,15 @@ target_compile_definitions(espectre_runtime_dual_band_testlib
         CONFIG_SOC_WIFI_SUPPORT_5G=1
 )
 
+# The exact HT40 duplicate key changes detector storage. Compile the core
+# with the same opt-in as its callers, including the host radio variants.
+add_library(espectre_core_ht40_testlib STATIC ${ESPECTRE_CORE_SOURCES})
+target_compile_definitions(espectre_core_ht40_testlib
+    PRIVATE ESPECTRE_TEST_TEMPORAL_EXPIRY=1
+    PUBLIC CONFIG_ESPECTRE_HT40_PAIRS_2G=1
+)
+target_link_libraries(espectre_core_ht40_testlib PUBLIC espectre_test_framework espectre_test_mocks)
+
 # Keep the target RX metadata and HT40 policy consistent across runtime,
 # Wi-Fi mock, and test code. ESP32 represents the classic RX layout.
 function(add_ht40_runtime_testlib variant)
@@ -269,11 +278,11 @@ function(add_ht40_runtime_testlib variant)
         "${ESPECTRE_TEST_ROOT}/mocks/esp_idf/esp_wifi_mock.cpp"
     )
     target_link_libraries(${target} PUBLIC
-        espectre_core_testlib improv_wifi_testlib OpenSSL::Crypto
+        espectre_core_ht40_testlib improv_wifi_testlib OpenSSL::Crypto
     )
     target_compile_definitions(${target} PUBLIC
         $<TARGET_PROPERTY:espectre_runtime_testlib,COMPILE_DEFINITIONS>
-        CONFIG_ESPECTRE_HT40_PAIRS_2G=1 ${ARGN}
+        ${ARGN}
     )
 endfunction()
 

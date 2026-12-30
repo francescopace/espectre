@@ -110,6 +110,44 @@ void test_stream_matches_python_decisions_and_rejects_common_gain() {
   check_stream(48, true, true, "??11111111111111");
 }
 
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+void test_ht40_phase_uses_the_unrounded_component_for_clipping() {
+  // Both 126.5 and 127 yield 127 in V8. Only the former contributes phase.
+  constexpr int WAVE[] = {0, 5, 8, 8, 5, 0, -5, -8, -8, -5};
+  for (const int limit : {253, 254, -253, -254}) {
+    Stream stream;
+    stream.d.set_c5_vht20(true);
+    const int sign = limit > 0 ? 1 : -1;
+    for (uint32_t i = 0; i <= 8 * TICK; ++i) {
+      const auto now = ORIGIN + i * STEP;
+      const int change = WAVE[i / PER_BIN % 10];
+      const int noise = (i % 2 ? 1 : -1) * (1 + static_cast<int>(i / PER_BIN % 3));
+      std::array<int16_t, HT20_CSI_LEN> sums{};
+      Packet bytes{};
+      for (int j = 4; j <= 60; ++j) {
+        if (j == 32) continue;
+        const bool active = j >= 5 && j < 16;
+        const int offset = j >= 20 && j < 26 ? noise + change : 0;
+        sums[2 * j] = active ? sign * (change - noise) * 8 : 0;
+        sums[2 * j + 1] = active ? limit : sign * 2 * (60 + offset);
+        bytes[2 * j] = static_cast<int8_t>(sums[2 * j] / 2);
+        bytes[2 * j + 1] = static_cast<int8_t>(sign * (active ? 127 : 60 + offset));
+      }
+      PacketAmplitudes frame{};
+      stream.motion.set_packet_timestamp_us(now);
+      stream.motion.set_ht40_sums(sums.data());
+      stream.motion.request_packet_amplitudes(frame);
+      stream.motion.process_packet(bytes.data(), bytes.size());
+      stream.d.process_ht40_packet(now, sums, 48, frame);
+      stream.d.observe_motion(now, true, false);
+      // Python Clocked on identical half-unit samples and five-second ticks.
+      const char *expected = std::abs(limit) == 253 ? "??111111" : "?????011";
+      if (i && i % TICK == 0) TEST_ASSERT_EQUAL(expected[i / TICK - 1], verdict(stream.d));
+    }
+  }
+}
+#endif
+
 // Same deterministic half-second profiles as _clocked_group in the Python suite.
 enum class Input { Breathing, Quiet, Alternating, Diffuse, Gap };
 
@@ -844,6 +882,9 @@ void test_alignment_across_primary_and_projected_wave_sources() {
 int process() {
   UNITY_BEGIN();
   RUN_TEST(test_stream_matches_python_decisions_and_rejects_common_gain);
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  RUN_TEST(test_ht40_phase_uses_the_unrounded_component_for_clipping);
+#endif
   RUN_TEST(test_c5_ht20_balance_defers_diffuse_entry_but_accepts_coherent_evidence_and_motion);
   RUN_TEST(test_c5_ht20_recovery_lasts_twelve_updates_and_gaps_clear_it_even_with_motion);
   RUN_TEST(test_c5_vht20_entry_requires_profile_band_and_current_support);

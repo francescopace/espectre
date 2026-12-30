@@ -79,7 +79,7 @@ class ChannelShapeTrajectoryTracker {
     current_profile_count_ = 0U;
     current_bin_ = 0U;
     has_current_bin_ = false;
-    has_previous_raw_ = false;
+    previous_raw_size_ = 0U;
     previous_raw_.fill(0);
     for (auto& bin : bins_) {
       bin.index = 0U;
@@ -99,6 +99,22 @@ class ChannelShapeTrajectoryTracker {
     if (!enabled_ || csi_data == nullptr || csi_len < HT20_CSI_LEN) {
       return;
     }
+    if (!accept_profile_(csi_data, HT20_CSI_LEN, timestamp_us)) return;
+    fill_profile_(csi_data, subcarrier_energies, subcarrier_count,
+                  current_profiles_[current_profile_count_++]);
+  }
+
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  /** Track a centered HT40 projection using all 64 signed I/Q sums and their mean-tone energies. */
+  void process_ht40_packet(const int16_t* sums, uint64_t timestamp_us, const float* energies) {
+    if (!enabled_ || !sums || !energies) return;
+    if (!accept_profile_(sums, HT20_CSI_LEN * sizeof(*sums), timestamp_us)) return;
+    fill_profile_(nullptr, energies, HT20_NUM_SUBCARRIERS, current_profiles_[current_profile_count_++]);
+  }
+#endif
+
+ private:
+  bool accept_profile_(const void* key, size_t bytes, uint64_t timestamp_us) {
     const uint64_t bin_index = timestamp_us / CHANNEL_SHAPE_BIN_US;
     if (!has_current_bin_) {
       current_bin_ = bin_index;
@@ -110,20 +126,15 @@ class ChannelShapeTrajectoryTracker {
       trim_(bin_index);
     }
     // Duplicate payloads still advance the physical-time window.
-    if (has_previous_raw_ &&
-        std::memcmp(previous_raw_.data(), csi_data, HT20_CSI_LEN) == 0) {
-      return;
+    if (previous_raw_size_ == bytes && std::memcmp(previous_raw_.data(), key, bytes) == 0) {
+      return false;
     }
-    std::memcpy(previous_raw_.data(), csi_data, HT20_CSI_LEN);
-    has_previous_raw_ = true;
-    if (current_profile_count_ >= CHANNEL_SHAPE_MAX_PROFILES_PER_BIN) {
-      return;
-    }
-    fill_profile_(csi_data, subcarrier_energies, subcarrier_count,
-                  current_profiles_[current_profile_count_]);
-    current_profile_count_++;
+    std::memcpy(previous_raw_.data(), key, bytes);
+    previous_raw_size_ = static_cast<decltype(previous_raw_size_)>(bytes);
+    return current_profile_count_ < CHANNEL_SHAPE_MAX_PROFILES_PER_BIN;
   }
 
+ public:
   void trajectory_features(float& coherent_innovation_energy,
                            float& excess_path,
                            float& shape_spread_subband,
@@ -430,8 +441,13 @@ class ChannelShapeTrajectoryTracker {
   bool has_current_bin_{false};
   std::array<Profile, CHANNEL_SHAPE_MAX_PROFILES_PER_BIN> current_profiles_{};
   uint8_t current_profile_count_{0U};
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  std::array<int8_t, HT20_CSI_LEN * sizeof(int16_t)> previous_raw_{};
+  uint16_t previous_raw_size_{0U};
+#else
   std::array<int8_t, HT20_CSI_LEN> previous_raw_{};
-  bool has_previous_raw_{false};
+  uint8_t previous_raw_size_{0U};
+#endif
 };
 
 }  // namespace espectre

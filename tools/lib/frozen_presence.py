@@ -70,7 +70,7 @@ def spatial_features(iq, times):
     return agreement, np.sqrt(power.max()), np.sqrt(power.mean())
 
 
-def motion_admissions(rx, iq):
+def motion_admissions(rx, iq, *, ht40_sums=False):
     """Yield selection, release index, readiness, and motion at evaluation times.
 
     Both frozen C5 experiments use the same sampler and High Accuracy policy.
@@ -87,6 +87,7 @@ def motion_admissions(rx, iq):
         hampel_threshold=FROZEN.hampel_threshold,
     )
     motion.set_minimum_valid_samples(minimum_valid_slots(100))
+    process = motion.process_ht40_sums if ht40_sums else motion.process_packet
     policy = RuntimeMotionPolicy(
         evaluation_interval_ms=FROZEN.motion_interval_ms,
         motion_on_hits=FROZEN.motion_on_hits,
@@ -100,8 +101,9 @@ def motion_admissions(rx, iq):
         if item.reset_required:
             policy.reset()
         apply_temporal_admission(motion, item)
-        motion.process_packet(
-            iq[item.packet_index].tobytes(),
+        packet = iq[item.packet_index]
+        process(
+            packet if ht40_sums else packet.tobytes(),
             DEFAULT_SUBCARRIERS,
             timestamp_us=item.timestamp_us,
         )

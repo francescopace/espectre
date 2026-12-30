@@ -497,8 +497,61 @@ void test_amplitude_output_is_independent_of_motion_model_features(void) {
     TEST_ASSERT_EQUAL(0U, detector.aggregated_turbulence_.count());
 }
 
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+void test_ht40_motion_preserves_signed_half_steps_and_full_scale_energy() {
+    HighAccuracyDetector detector;
+    std::array<int8_t, HT20_CSI_LEN> rounded{};
+    std::array<int16_t, HT20_CSI_LEN> sums{};
+    sums[8] = -3;
+    sums[9] = 4;
+    sums[16] = sums[17] = -256;
+    sums[26] = sums[27] = 254;
+    rounded[8] = -2;
+    rounded[9] = 2;
+    rounded[16] = rounded[17] = -128;
+    rounded[26] = rounded[27] = 127;
+    PacketAmplitudes frame;
+    detector.request_packet_amplitudes(frame);
+    detector.set_ht40_sums(sums.data());
+    detector.process_packet(rounded.data(), rounded.size());
+    TEST_ASSERT_EQUAL_FLOAT(2.5f, frame.tones[4]);
+    TEST_ASSERT_EQUAL_FLOAT(6.25f + 32768.0f + 32258.0f, frame.energy);
+    TEST_ASSERT_EQUAL_FLOAT((2.5f + std::sqrt(32768.0f)) / 5.0f, frame.neighborhoods[0]);
+    const float exact = detector.get_last_turbulence();
+    detector.set_ht40_sums(sums.data());
+    detector.process_packet(rounded.data(), rounded.size());
+    TEST_ASSERT_EQUAL_FLOAT(exact, detector.get_last_turbulence());
+}
+
+void test_ht40_shape_duplicates_compare_both_bytes_across_the_whole_grid() {
+    HighAccuracyDetector detector;
+    int8_t rounded[HT20_CSI_LEN]{};
+    int16_t sums[HT20_CSI_LEN]{};
+    const auto push = [&](int16_t sum, int8_t mean) {
+        sums[101] = sum;
+        rounded[101] = mean;
+        detector.set_ht40_sums(sums);
+        detector.process_packet(rounded, sizeof(rounded));
+    };
+    push(1, 1);
+    push(2, 1);  // Same rounded bytes, distinct sum in the upper half.
+    push(2, 1);
+    push(-254, -127);  // Same low byte as +2.
+    TEST_ASSERT_EQUAL(3U, detector.shape_trajectory_tracker_.current_profile_count_);
+    // The first 128 bytes of the previous HT40 key are also all zero.
+    rounded[101] = 0;
+    detector.process_packet(rounded, sizeof(rounded));
+    detector.process_packet(rounded, sizeof(rounded));
+    TEST_ASSERT_EQUAL(4U, detector.shape_trajectory_tracker_.current_profile_count_);
+}
+#endif
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    RUN_TEST(test_ht40_motion_preserves_signed_half_steps_and_full_scale_energy);
+    RUN_TEST(test_ht40_shape_duplicates_compare_both_bytes_across_the_whole_grid);
+#endif
     
     // Initialization tests
     RUN_TEST(test_amplitude_output_is_independent_of_motion_model_features);

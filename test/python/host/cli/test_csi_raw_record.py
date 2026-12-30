@@ -58,6 +58,7 @@ from tools.lib.csi_io import (
     load_parquet_packet_view,
     normalize_stored_csi_bin_layout,
     project_ht40_pairs,
+    project_ht40_sums,
 )
 
 from device_utils import (
@@ -78,35 +79,48 @@ def _layout_rows(null_bins, num_rows=3):
     return rows
 
 
-def test_ht40_pair_projection_matches_compact_classic_and_padded_stbc():
+@pytest.mark.parametrize("project,edge", [(project_ht40_pairs, (57, -113)), (project_ht40_sums, (113, -226))])
+def test_ht40_pair_projection_matches_compact_classic_and_padded_stbc(project, edge):
     tones = np.r_[-58:-1, 2:59]
     compact = np.zeros((1, 117, 2), dtype=np.int8)
     compact[0, 58 + tones] = np.column_stack((tones, -2 * tones))
-    expected = project_ht40_pairs(compact.reshape(1, -1), layout="compact")
+    expected = project(compact.reshape(1, -1), layout="compact")
     for n, layout in ((128, "classic"), (121, "classic_stbc")):
         raw = np.full((1, n + n % 2, 2), 99, dtype=np.int8)
         raw[:, :n] = 0
         raw[0, tones % n] = compact[0, 58 + tones]
         raw[0, :2] = 85  # DC, CSD, or an invalid first word.
         original = raw.copy()
-        np.testing.assert_array_equal(project_ht40_pairs(raw.reshape(1, -1), layout=layout), expected)
+        np.testing.assert_array_equal(project(raw.reshape(1, -1), layout=layout), expected)
         np.testing.assert_array_equal(raw, original)
         if n == 128:
             both = np.concatenate((raw, np.roll(raw, 64, axis=1)))
             np.testing.assert_array_equal(
-                project_ht40_pairs(both.reshape(2, -1), layout="full"), np.repeat(expected, 2, axis=0)
+                project(both.reshape(2, -1), layout="full"), np.repeat(expected, 2, axis=0)
             )
-    assert list(expected[0, 8:10]) == [-57, 113]
-    assert list(expected[0, 120:122]) == [57, -113]
+    np.testing.assert_array_equal(expected[0, 8:10], -np.asarray(edge))
+    np.testing.assert_array_equal(expected[0, 120:122], edge)
 
 
-def test_ht40_projection_rejects_ambiguous_or_malformed_estimates():
+def test_ht40_pair_sums_retain_signed_extremes_and_half_steps():
+    raw = np.zeros((1, 117, 2), dtype=np.int8)
+    raw[0, 1:5] = [(-128, 127), (-128, 127), (-128, 127), (127, -126)]
+    raw[0, 60:62] = [(-128, 127), (-125, 126)]
+    sums = project_ht40_sums(raw.reshape(1, -1), layout="compact")
+    pairs = project_ht40_pairs(raw.reshape(1, -1), layout="compact")
+    assert sums.dtype == np.int16 and pairs.dtype == np.int8
+    np.testing.assert_array_equal(sums.reshape(64, 2)[[4, 5, 33]], [(-256, 254), (-1, 1), (-253, 253)])
+    np.testing.assert_array_equal(pairs.reshape(64, 2)[[4, 5, 33]], [(-128, 127), (-1, 1), (-127, 127)])
+
+
+@pytest.mark.parametrize("project", [project_ht40_pairs, project_ht40_sums])
+def test_ht40_projection_rejects_ambiguous_or_malformed_estimates(project):
     with pytest.raises(ValueError, match="Ambiguous"):
-        project_ht40_pairs(np.zeros((1, 256), dtype=np.int8), layout="full")
+        project(np.zeros((1, 256), dtype=np.int8), layout="full")
     with pytest.raises(ValueError, match="center"):
-        project_ht40_pairs(np.ones((1, 234), dtype=np.int8), layout="compact")
+        project(np.ones((1, 234), dtype=np.int8), layout="compact")
     with pytest.raises(ValueError, match="size"):
-        project_ht40_pairs(np.zeros((1, 256), dtype=np.int8), layout="compact")
+        project(np.zeros((1, 256), dtype=np.int8), layout="compact")
 
 
 def test_stored_classic_layout_is_rotated_to_centered():
@@ -495,19 +509,29 @@ def test_v9_ht40_explicit_projection_uses_declared_order_and_selected_estimate(l
         assert not grid[[0, 1, 2, 3, 32, 61, 62, 63]].any()
         expected = np.array([[-57, 113], [-3, 5], [3, -5], [57, -113]])
         np.testing.assert_array_equal(grid[[4, 31, 33, 60]], expected * (-1 if i else 1))
+        sums = csi_io.project_v9_ht40_sums(packet, i).reshape(64, 2)
+        assert sums.dtype == np.int16
+        assert not sums[[0, 1, 2, 3, 32, 61, 62, 63]].any()
+        expected = np.array([[-113, 226], [-5, 10], [5, -10], [113, -226]])
+        np.testing.assert_array_equal(sums[[4, 31, 33, 60]], expected * (-1 if i else 1))
     with pytest.raises(ValueError, match="estimate"):
         csi_io.project_v9_ht40_pairs(packet, count)
+    with pytest.raises(ValueError, match="estimate"):
+        csi_io.project_v9_ht40_sums(packet, count)
     assert packet.raw_record == record
 
 
-def test_v9_ht40_projection_rejects_ht20_and_bad_first_word_only_on_first_compact_estimate():
+@pytest.mark.parametrize("project,dtype", [
+    (csi_io.project_v9_ht40_pairs, np.int8), (csi_io.project_v9_ht40_sums, np.int16),
+])
+def test_v9_ht40_projection_rejects_ht20_and_bad_first_word_only_on_first_compact_estimate(project, dtype):
     narrow, _ = csi_io.parse_csi_record(_v9_record(bytes(256), layout=1, count=2))
     with pytest.raises(ValueError, match="HT40"):
-        csi_io.project_v9_ht40_pairs(narrow)
+        project(narrow)
     packet, _ = csi_io.parse_csi_record(_v9_record(bytes(468), layout=6, count=2, width=2, flags=11))
     with pytest.raises(ValueError, match="first word"):
-        csi_io.project_v9_ht40_pairs(packet)
-    assert csi_io.project_v9_ht40_pairs(packet, 1).tobytes() == bytes(128)
+        project(packet)
+    assert project(packet, 1).tobytes() == np.zeros(128, dtype=dtype).tobytes()
 
 
 def _ht40_grid(lower, upper):
@@ -517,12 +541,16 @@ def _ht40_grid(lower, upper):
     return project_ht40_pairs(estimate.reshape(1, -1), layout="compact")[0]
 
 
+@pytest.mark.parametrize("process,project", [
+    (Ht40Realigner.process_v9, csi_io.project_v9_ht40_pairs),
+    (Ht40Realigner.process_v9_sums, csi_io.project_v9_ht40_sums),
+])
 @pytest.mark.parametrize("chip_code,common_flags,interruption", [
     (1, True, "missing"), (2, True, "stbc"), (3, True, "peer"), (4, True, "invalid_mcs"),
     (5, False, "invalid_sig"), (6, False, "stbc"), (5, True, "stbc"), (6, True, "invalid_mcs"),
 ])
 def test_ht40_v9_replay_corrects_verified_edges_and_resets_on_ineligible_packets(
-    chip_code, common_flags, interruption,
+    chip_code, common_flags, interruption, process, project,
 ):
     def packet(high, reason=None):
         stbc = reason == "stbc"
@@ -563,15 +591,15 @@ def test_ht40_v9_replay_corrects_verified_edges_and_resets_on_ineligible_packets
     assert csi_io.ht_smoothing_recommended(low) is False
     original = low.raw_record
     for i in range(150):
-        guard.process_v9(high, i * 10_000)
-    np.testing.assert_array_equal(guard.process_v9(low, 1_500_000), csi_io.project_v9_ht40_pairs(high))
+        process(guard, high, i * 10_000)
+    np.testing.assert_array_equal(process(guard, low, 1_500_000), project(high))
     assert low.raw_record == original
     interrupted = packet(False, interruption)
     if interruption == "stbc":
         assert csi_io.ht_smoothing_recommended(interrupted) is False
-    unchanged = csi_io.project_v9_ht40_pairs(low)
-    np.testing.assert_array_equal(guard.process_v9(interrupted, 1_510_000), unchanged)
-    np.testing.assert_array_equal(guard.process_v9(low, 1_520_000), unchanged)
+    unchanged = project(low)
+    np.testing.assert_array_equal(process(guard, interrupted, 1_510_000), unchanged)
+    np.testing.assert_array_equal(process(guard, low, 1_520_000), unchanged)
 
 
 def test_ht40_realignment_tracks_changes_in_amplitude_and_preserves_phase_and_raw_bytes():
@@ -654,17 +682,60 @@ def test_ht40_realignment_expires_after_one_second_without_retriggering(first_lo
         np.testing.assert_array_equal(result, steady if i < 100 else changed)
 
 
-def test_ht40_realignment_reconstructs_nulls_and_saturates_signed_components():
+@pytest.mark.parametrize("dtype,scale", [(np.int8, 1), (np.int16, 2)])
+def test_ht40_realignment_reconstructs_nulls_and_saturates_signed_components(dtype, scale):
+    def grid(lower, upper):
+        return _ht40_grid(lower, upper).astype(dtype) * scale
+
     guard = Ht40Realigner()
-    steady = _ht40_grid((0, 100), (0, 100))
+    steady = grid((0, 100), (0, 100))
     for i in range(150):
         guard.process(steady, i * 10_000, 0x07005683)
-    first = _ht40_grid((0, 0), (0, 30))
+    first = grid((0, 0), (0, 30))
     np.testing.assert_array_equal(guard.process(first, 1_500_000, 0x06005683), steady)
-    following = _ht40_grid((-50, 0), (0, 60))
-    np.testing.assert_array_equal(
-        guard.process(following, 1_510_000, 0x06005683), _ht40_grid((-128, 0), (0, 127))
-    )
+    following = grid((-50, 0), (0, 60))
+    result = guard.process(following, 1_510_000, 0x06005683)
+    assert result.dtype == dtype
+    np.testing.assert_array_equal(result, grid((-128, 0), (0, 127)))
+
+
+def test_ht40_realignment_keeps_odd_sums_and_rounds_in_sum_units():
+    guard = Ht40Realigner()
+    steady = _ht40_grid((0, 11), (0, 11)).astype(np.int16)
+    for i in range(150):
+        guard.process_smoothing(steady, i * 10_000, True)
+    first = _ht40_grid((0, -3), (5, 12)).astype(np.int16)
+    result = guard.process_smoothing(first, 1_500_000, False)
+    assert result.dtype == np.int16
+    np.testing.assert_array_equal(result, _ht40_grid((0, -11), (4, 10)))
+    np.testing.assert_array_equal(first, _ht40_grid((0, -3), (5, 12)))
+    np.testing.assert_array_equal(guard.process(first, 1_510_000, None), first)
+    np.testing.assert_array_equal(guard.process_smoothing(first, 1_520_000, False), first)
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("start_exact", [False, True])
+def test_ht40_realignment_drops_history_and_offsets_when_precision_changes(active, start_exact):
+    guard = Ht40Realigner()
+    steady = _ht40_grid((0, 5), (0, 5))
+    changed = _ht40_grid((0, 1), (0, 13))
+    new = changed.astype(np.int16) * 2 if not start_exact else changed
+    if start_exact:
+        steady, changed = steady.astype(np.int16) * 2, changed.astype(np.int16) * 2
+    for i in range(150):
+        guard.process_smoothing(steady, i * 10_000, True)
+    if active:
+        np.testing.assert_array_equal(guard.process_smoothing(changed, 1_500_000, False), steady)
+    np.testing.assert_array_equal(guard.process_smoothing(new, 1_510_000, False), new)
+    np.testing.assert_array_equal(guard.process_smoothing(changed, 1_520_000, False), changed)
+
+
+@pytest.mark.parametrize("invalid", [-257, 255])
+def test_ht40_realigner_rejects_impossible_pair_sums(invalid):
+    iq = np.zeros(128, dtype=np.int16)
+    iq[8] = invalid
+    with pytest.raises(ValueError, match="sums"):
+        Ht40Realigner().process_smoothing(iq, 0, True)
 
 
 @pytest.mark.parametrize("layout,size,changes", [

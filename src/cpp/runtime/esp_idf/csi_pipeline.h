@@ -34,6 +34,7 @@
 #include "core/temporal_csi_sampler.h"
 #include "wifi_csi_interface.h"
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+#include <variant>
 #include "ht40_realigner.h"
 #endif
 
@@ -336,9 +337,17 @@ class CsiPipeline {
   bool take_detection_timing(DetectionTimingStats *stats);
   
  private:
+  using ByteGrid = std::array<int8_t, HT20_CSI_LEN>;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  using SumGrid = std::array<int16_t, HT20_CSI_LEN>;
+  using DetectorGrid = std::variant<ByteGrid, SumGrid>;
+#else
+  using DetectorGrid = ByteGrid;
+#endif
+
   struct PendingCsiFrame {
     wifi_pkt_rx_ctrl_t rx_ctrl{};
-    std::array<int8_t, HT20_CSI_LEN> csi{};
+    DetectorGrid csi{};
     uint32_t callback_time_us{0U};
     uint16_t len{0U};
     bool reset_detector_before_consume{false};
@@ -348,7 +357,7 @@ class CsiPipeline {
   };
 
   struct PendingCsiCandidate {
-    std::array<int8_t, HT20_CSI_LEN> csi{};
+    DetectorGrid csi{};
     int64_t callback_time_us{0};
     uint32_t timestamp_us{0U};
     uint16_t len{0U};
@@ -356,7 +365,7 @@ class CsiPipeline {
     uint8_t channel{0};
   };
 
-  void process_pending_frame_(PendingCsiFrame &frame);
+  bool process_next_frame_();
   void drain_pending_frames_();
   bool has_sparse_candidate_() const {
     return sampler_.target_pps() <= 2U && pending_candidate_valid_;

@@ -97,6 +97,7 @@ BaseDetector::BaseDetector(BaseDetector&& other) noexcept
     // Transfer ownership - null out source pointers
     other.turbulence_buffer_ = nullptr;
     other.ordered_turbulence_ = nullptr;
+    other.clear_packet_requests_();
 }
 
 BaseDetector& BaseDetector::operator=(BaseDetector&& other) noexcept {
@@ -118,13 +119,14 @@ BaseDetector& BaseDetector::operator=(BaseDetector&& other) noexcept {
         total_packets_ = other.total_packets_;
         packet_timestamp_us_ = other.packet_timestamp_us_;
         has_packet_timestamp_ = other.has_packet_timestamp_;
-        amplitude_output_ = nullptr;
+        clear_packet_requests_();
         lowpass_state_ = other.lowpass_state_;
         hampel_state_ = other.hampel_state_;
 
         // Transfer ownership - null out source pointers
         other.turbulence_buffer_ = nullptr;
         other.ordered_turbulence_ = nullptr;
+        other.clear_packet_requests_();
     }
     return *this;
 }
@@ -167,6 +169,9 @@ void BaseDetector::process_packet(const int8_t* csi_data, size_t csi_len,
                                    const uint8_t* selected_subcarriers,
                                    uint8_t num_subcarriers,
                                    int8_t rssi_dbm) {
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    const auto *sums = take_ht40_sums_(csi_len);
+#endif
     amplitude_output_ = nullptr;
     if (!csi_data) {
         ESPECTRE_LOGE(TAG, "process_packet: null CSI data");
@@ -177,7 +182,20 @@ void BaseDetector::process_packet(const int8_t* csi_data, size_t csi_len,
     }
     (void) rssi_dbm;
     
-    float amplitudes[HT20_SELECTED_BAND_SIZE];
+    float amplitudes[HT20_SELECTED_BAND_SIZE]{};
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    if (sums) {
+        uint8_t count = 0;
+        for (unsigned i = 0; selected_subcarriers && i < num_subcarriers && count < HT20_SELECTED_BAND_SIZE; ++i) {
+            const auto bin = selected_subcarriers[i];
+            if (bin >= HT20_NUM_SUBCARRIERS) continue;
+            const float imag = sums[2 * bin], real = sums[2 * bin + 1];
+            amplitudes[count++] = std::sqrt(real * real + imag * imag) * 0.5f;
+        }
+        process_amplitudes(amplitudes, count);
+        return;
+    }
+#endif
     const uint8_t amplitude_count = extract_subcarrier_amplitudes(
         csi_data, csi_len, selected_subcarriers, num_subcarriers,
         amplitudes, HT20_SELECTED_BAND_SIZE);
@@ -211,7 +229,7 @@ void BaseDetector::reset() {
     clear_evaluation_state_();
     total_packets_ = 0;
     has_packet_timestamp_ = false;
-    amplitude_output_ = nullptr;
+    clear_packet_requests_();
 
     // Don't clear buffer - preserve "warm" state
 }
@@ -239,7 +257,7 @@ void BaseDetector::clear_buffer() {
     buffer_count_ = 0;
     valid_buffer_count_ = 0;
     has_packet_timestamp_ = false;
-    amplitude_output_ = nullptr;
+    clear_packet_requests_();
     clear_evaluation_state_();
 
     // Reset filters

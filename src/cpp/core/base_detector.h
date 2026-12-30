@@ -92,9 +92,19 @@ public:
         amplitude_output_ = &out;
     }
 
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    /**
+     * Supply exact adjacent-tone sums for the next normalized HT40 packet.
+     * Call after set_packet_timestamp_us(). Keep the 64 centered, interleaved
+     * pairs of signed I/Q sums alive through process_packet(), which still
+     * receives the rounded 8-bit view. Pass nullptr to cancel the request.
+     */
+    void set_ht40_sums(const int16_t *sums) { ht40_sums_ = sums; }
+#endif
+
     /** Supply the monotonic arrival timestamp consumed by time-binned features. */
     void set_packet_timestamp_us(uint64_t timestamp_us) {
-        amplitude_output_ = nullptr;
+        clear_packet_requests_();
         packet_timestamp_us_ = timestamp_us;
         has_packet_timestamp_ = true;
     }
@@ -327,6 +337,18 @@ protected:
     /** Consume the optional output request before processing this packet. */
     PacketAmplitudes *take_amplitude_request_(size_t length, const uint8_t *tones, uint8_t count);
 
+    /** Consume the optional HT40 input even when the packet is rejected. */
+    const int16_t *take_ht40_sums_(size_t length) {
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+        const auto *sums = ht40_sums_;
+        ht40_sums_ = nullptr;
+        return length == HT20_CSI_LEN ? sums : nullptr;
+#else
+        (void) length;
+        return nullptr;
+#endif
+    }
+
     /** Convert the default active tones once for both motion and presence. */
     static void prepare_shared_amplitudes_(PacketAmplitudes &out);
 
@@ -400,7 +422,17 @@ protected:
     lowpass_filter_state_t lowpass_state_;
 
 private:
+    void clear_packet_requests_() {
+        amplitude_output_ = nullptr;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+        ht40_sums_ = nullptr;
+#endif
+    }
+
     PacketAmplitudes *amplitude_output_{nullptr};
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    const int16_t *ht40_sums_{nullptr};
+#endif
 };
 
 }  // namespace espectre

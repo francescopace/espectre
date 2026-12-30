@@ -277,13 +277,22 @@ class ProductionFeatureExtractor:
             self.aggregated_context._amplitude_count,
         )
 
-    def process_packet(self, csi_data, selected_subcarriers=None, timestamp_us=None):
+    def process_packet(self, csi_data, selected_subcarriers=None, timestamp_us=None,
+                       *, ht40_sums=False):
         """Update every production feature tracker from one CSI packet."""
         if selected_subcarriers is None:
             selected_subcarriers = DEFAULT_SUBCARRIERS
         packet_values = self._packet_subcarrier_values
+        if ht40_sums:
+            sums = SegmentationContext.checked_ht40_sums(csi_data)
+            # Keep all signed bits for duplicate detection. Only energy extraction
+            # uses the original amplitude units, including half-integer values.
+            csi_data = sums.tobytes()
+            components = [value * 0.5 for value in sums]
+        else:
+            components = csi_data
         packet_count = SegmentationContext.fill_subcarrier_energy_buffer(
-            csi_data,
+            components,
             packet_values,
         )
         if self.shape_trajectory_tracker is not None:
@@ -525,6 +534,13 @@ class HighAccuracyDetector(IDetector):
             selected_subcarriers,
             timestamp_us,
         )
+
+    def process_ht40_sums(self, pair_sums, selected_subcarriers=None, timestamp_us=None):
+        """Process one centered grid of 64 signed int16 Q/I sums on the host."""
+        self._feature_extractor.process_packet(
+            pair_sums, selected_subcarriers, timestamp_us, ht40_sums=True,
+        )
+        self._packet_count += 1
 
     def advance_missing_slots(self, count):
         """Preserve absent slots in every packet-indexed feature stream."""

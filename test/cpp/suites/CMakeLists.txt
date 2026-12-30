@@ -68,6 +68,13 @@ add_espectre_test(test_high_accuracy_detector
     LIBRARIES espectre_core_testlib
 )
 
+foreach(suite IN ITEMS lightweight_detector high_accuracy_detector clocked_presence)
+    add_espectre_test(test_${suite}_ht40
+        "${CMAKE_CURRENT_SOURCE_DIR}/core/test_${suite}.cpp"
+        LIBRARIES espectre_core_ht40_testlib
+    )
+endforeach()
+
 add_espectre_test(test_traffic_generator
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_traffic_generator.cpp"
     LIBRARIES espectre_runtime_testlib

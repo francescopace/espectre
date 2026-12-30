@@ -163,7 +163,7 @@ WARN_AS_ERROR          = YES
 QUIET                  = YES
 
 # Host builds and ESP-IDF builds see different declarations; document the
-# ESP-IDF view, which is the one integrators ship.
-PREDEFINED             = ESP_PLATFORM=1
+# ESP-IDF view, including the optional HT40 detector inputs.
+PREDEFINED             = ESP_PLATFORM=1 CONFIG_ESPECTRE_HT40_PAIRS_2G=1
 MACRO_EXPANSION        = YES
 EXPAND_ONLY_PREDEF     = YES

@@ -310,6 +310,19 @@ inline void energies_to_amplitudes_in_place(float* values, uint8_t count) {
 
 namespace detail {
 
+// Squaring the signed pair sums before scaling preserves half steps and keeps
+// motion and presence in the same units as a single centered estimate.
+inline uint8_t fill_detector_energies(const int8_t* csi, size_t length,
+                                       const int16_t* sums, float* out) {
+    if (!sums) return fill_packet_subcarrier_energies(csi, length, out, HT20_NUM_SUBCARRIERS);
+    for (uint8_t i = 0U; i < HT20_NUM_SUBCARRIERS; ++i) {
+        const float imag = sums[i * 2U];
+        const float real = sums[i * 2U + 1U];
+        out[i] = (real * real + imag * imag) * 0.25f;
+    }
+    return HT20_NUM_SUBCARRIERS;
+}
+
 constexpr std::array<bool, HT20_NUM_SUBCARRIERS> required_amplitude_bins(
         const uint8_t* subcarriers, uint8_t count, uint8_t width) {
     std::array<bool, HT20_NUM_SUBCARRIERS> required{};

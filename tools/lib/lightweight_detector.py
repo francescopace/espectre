@@ -293,6 +293,22 @@ class LightweightDetector(IDetector):
         )
         self._aggregated_context.add_turbulence(aggregated)
 
+    def process_ht40_sums(self, pair_sums, selected_subcarriers=None, timestamp_us=None):
+        """Update both turbulence streams from one centered grid of signed HT40 sums."""
+        sums = SegmentationContext.checked_ht40_sums(pair_sums)
+        selected = DEFAULT_SUBCARRIERS if selected_subcarriers is None else tuple(selected_subcarriers)
+        # Convert once per tone, without changing the cached signedness of byte packets.
+        amplitudes = [
+            0.5 * math.sqrt(q * q + i * i)
+            for q, i in zip(sums[::2], sums[1::2], strict=True)
+        ]
+        for context in (self._context, self._aggregated_context):
+            turbulence = context.calculate_spatial_turbulence_from_subcarrier_amplitudes(
+                amplitudes, len(amplitudes), selected
+            )
+            context.add_turbulence(turbulence)
+        self._packet_count += 1
+
     def advance_missing_slots(self, count):
         """Preserve missing temporal slots in both feature rings."""
         for _ in range(max(0, int(count))):

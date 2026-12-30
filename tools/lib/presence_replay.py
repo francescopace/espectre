@@ -3,13 +3,14 @@
 """Packet-to-bin replay for the offline C5 presence experiments."""
 
 import numpy as np
+from numpy.typing import NDArray
 
 from micro_espectre.config import DEFAULT_SUBCARRIERS
 
 from .clocked_presence import Clocked
 from .frozen_presence import motion_admissions
 from .lightweight_detector import LightweightDetector
-from .ml_feature_trackers import HT20_LIVE_BINS
+from .ml_feature_trackers import HT20_CSI_LEN, HT20_LIVE_BINS
 from .presence_detector import PresenceDetector
 
 BIN_US = PresenceDetector.BIN_US
@@ -36,17 +37,19 @@ def _neighborhood_means(amp):
     )
 
 
-def _validate(t, rx, iq):
+def _validate(t, rx, iq, *, ht40_sums=False):
     """Reject ambiguous clocks. Ordinary uint32 wrap and duplicate RX are allowed."""
     if (
         t.ndim != 1
         or rx.shape != t.shape
-        or iq.shape != (len(t), 128)
+        or iq.shape != (len(t), HT20_CSI_LEN)
         or t.dtype.kind not in "iu"
         or rx.dtype.kind not in "iu"
-        or iq.dtype != np.int8
+        or iq.dtype != (np.int16 if ht40_sums else np.int8)
     ):
         raise ValueError("Expected aligned packet clocks and signed detector-layout IQ")
+    if ht40_sums and len(t) and (iq.min() < -256 or iq.max() > 254):
+        raise ValueError("HT40 pair sums must be in [-256, 254]")
     if len(t) and (t[0] < 0 or np.any(t[1:] <= t[:-1]) or int(t[-1]) >= (1 << 63)):
         raise ValueError("Ambiguous device clock")
     delta = np.diff(rx.astype(np.int64)) % (1 << 32)
@@ -90,6 +93,11 @@ def _features(iq):
         return np.column_stack((v, (mag / norm) @ basis, closure.real, closure.imag))
 
 
+def _ht40_features(pair_sums):
+    # Restore half units before the phase mask checks the 127-unit limit.
+    return _features(pair_sums * 0.5)
+
+
 def _bins(times, iq, indices, ticks, *, feature_fn=_features):
     """Pair alternating admissions within each half-open 500 ms interval."""
     edges = np.arange(ticks * STRIDE + 1) * BIN_US
@@ -129,13 +137,28 @@ def replay_clocked(t, rx, iq, band, *, c5_vht20=False, c5_ht20=False):
     Use release times for High Accuracy motion and selected packet times for
     CSI. Do not shift the grid after a hole or pad the final partial group.
     """
-    _validate(t, rx, iq)
+    yield from _replay_clocked(t, rx, iq, band, c5_vht20=c5_vht20, c5_ht20=c5_ht20, ht40_sums=False)
+
+
+def replay_clocked_ht40(t, rx, pair_sums: NDArray[np.int16], band: str):
+    """Replay centered HT40 sums after any realignment, before temporal sampling.
+
+    Feed one 128-component row per packet from project_ht40_sums or
+    Ht40Realigner.process_v9_sums. Each band follows its C5 sensing policy.
+    """
+    yield from _replay_clocked(
+        t, rx, pair_sums, band, c5_vht20=band == "5g", c5_ht20=band == "2g", ht40_sums=True,
+    )
+
+
+def _replay_clocked(t, rx, iq, band, *, c5_vht20, c5_ht20, ht40_sums):
+    _validate(t, rx, iq, ht40_sums=ht40_sums)
     detector = Clocked(band, c5_vht20=c5_vht20, c5_ht20=c5_ht20)
     # Keep the frozen control on identical admissions and motion release times.
     historical = Clocked(band) if c5_vht20 or c5_ht20 else None
     t = t.astype(np.int64, copy=False)
     indices = []
-    for item, release, ready, moving in motion_admissions(rx, iq):
+    for item, release, ready, moving in motion_admissions(rx, iq, ht40_sums=ht40_sums):
         if not indices:
             origin = t[item.packet_index]
             ticks = int((t[-1] - origin) // TICK_US)
@@ -149,7 +172,10 @@ def replay_clocked(t, rx, iq, band, *, c5_vht20=False, c5_ht20=False):
     if not indices or not ticks:
         return
 
-    groups = _bins(t[indices] - origin, iq, indices, ticks)
+    groups = _bins(
+        t[indices] - origin, iq, indices, ticks,
+        feature_fn=_ht40_features if ht40_sums else _features,
+    )
     for i, group in enumerate(groups):
         for signal, noise in group:
             tick = detector.push(signal, noise, motion=motion[i])

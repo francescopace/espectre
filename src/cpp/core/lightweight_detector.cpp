@@ -51,6 +51,7 @@ void LightweightDetector::process_packet(const int8_t* csi_data, size_t csi_len,
                                      uint8_t num_subcarriers,
                                      int8_t rssi_dbm) {
   auto *shared = take_amplitude_request_(csi_len, selected_subcarriers, num_subcarriers);
+  const auto *sums = take_ht40_sums_(csi_len);
   if (csi_data == nullptr) {
     ESPECTRE_LOGE(TAG, "process_packet: null CSI data");
     return;
@@ -65,8 +66,8 @@ void LightweightDetector::process_packet(const int8_t* csi_data, size_t csi_len,
   }
   float local_amplitudes[HT20_NUM_SUBCARRIERS];
   float *packet_amplitudes = shared ? shared->tones : local_amplitudes;
-  const uint8_t packet_count = fill_packet_subcarrier_energies(
-      csi_data, csi_len, packet_amplitudes, HT20_NUM_SUBCARRIERS);
+  const uint8_t packet_count = detail::fill_detector_energies(
+      csi_data, csi_len, sums, packet_amplitudes);
   if (shared) {
     prepare_shared_amplitudes_(*shared);
   } else {

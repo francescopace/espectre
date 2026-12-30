@@ -17,6 +17,7 @@ namespace espectre {
 
 // Per-link history for the centered 56-tone projection. The caller supplies
 // only validated single-estimate HT40 frames, in capture order, before sampling.
+// Use one representation per history and reset before changing it.
 class Ht40Realigner {
  public:
   void reset() {
@@ -25,6 +26,17 @@ class Ht40Realigner {
   }
 
   bool process(int8_t *iq, uint32_t now_us, bool smoothing) {
+    return process_<1>(iq, now_us, smoothing);
+  }
+
+  // Exact sums of two signed 8-bit components carry half-unit precision.
+  bool process(int16_t *iq, uint32_t now_us, bool smoothing) {
+    return process_<2>(iq, now_us, smoothing);
+  }
+
+ private:
+  template <int Scale, typename Sample>
+  bool process_(Sample *iq, uint32_t now_us, bool smoothing) {
     if (!smoothing && !active_ && count_ < HISTORY) {
       reset();
       return false;
@@ -53,23 +65,25 @@ class Ht40Realigner {
     }
     if (now_us - start_us_ >= 1000000U) active_ = false;
     if (!active_) return false;
+    const auto quantize = [](float value) {
+      return static_cast<Sample>(std::nearbyint(std::clamp(value, -128.f * Scale, 127.f * Scale)));
+    };
     for (unsigned i = 0; i < TONES; ++i) {
       auto *sample = iq + offset_(i);
       const float magnitude = amplitude_(sample);
       const float target = std::max(0.0f, magnitude + delta_[i]);
       if (magnitude > 0) {
         const float scale = target / magnitude;
-        sample[0] = quantize_(sample[0] * scale);
-        sample[1] = quantize_(sample[1] * scale);
+        sample[0] = quantize(sample[0] * scale);
+        sample[1] = quantize(sample[1] * scale);
       } else {
         sample[0] = 0;
-        sample[1] = quantize_(target);
+        sample[1] = quantize(target);
       }
     }
     return true;
   }
 
- private:
   static constexpr unsigned TONES = HT20_GUARD_BAND_HIGH - HT20_GUARD_BAND_LOW;
   static constexpr unsigned HALF = 25;
   static constexpr unsigned WINDOW = 2 * HALF;
@@ -77,8 +91,8 @@ class Ht40Realigner {
   static constexpr unsigned QUIET_SCORES = 100;
   static constexpr unsigned HISTORY = WINDOW + QUIET_SCORES;
   static constexpr float SCALE = 65535.0f;
-  // Maxima from the empty HT40 control. Compare squared norms without
-  // taking another square root. Contrast is a difference of sums, not means.
+  // Keep the maxima measured on rounded means in the empty HT40 control.
+  // Compare squared norms of sums to avoid division and another square root.
   static constexpr double QUIET = 0.01387043808 * HALF * SCALE;
   static constexpr double JUMP = 0.1988763481 * SCALE;
   static_assert(HISTORY % WINDOW == 0 && WINDOW % REFERENCE == 0);
@@ -87,16 +101,17 @@ class Ht40Realigner {
     const unsigned bin = HT20_GUARD_BAND_LOW + i;
     return 2U * (bin + (bin >= HT20_DC_SUBCARRIER));
   }
-  static unsigned energy_(const int8_t *p) { return p[0] * p[0] + p[1] * p[1]; }
-  static float amplitude_(const int8_t *p) { return std::sqrt(static_cast<float>(energy_(p))); }
-  static int8_t quantize_(float value) {
-    return static_cast<int8_t>(std::nearbyint(std::clamp(value, -128.f, 127.f)));
-  }
-  static uint16_t unit_(const int8_t *p, float gain) {
+  template <typename Sample>
+  static unsigned energy_(const Sample *p) { return p[0] * p[0] + p[1] * p[1]; }
+  template <typename Sample>
+  static float amplitude_(const Sample *p) { return std::sqrt(static_cast<float>(energy_(p))); }
+  template <typename Sample>
+  static uint16_t unit_(const Sample *p, float gain) {
     return static_cast<uint16_t>(static_cast<unsigned>(amplitude_(p) * gain + 0.5f));
   }
 
-  void observe_(const int8_t *iq, uint32_t us, float norm) {
+  template <typename Sample>
+  void observe_(const Sample *iq, uint32_t us, float norm) {
     const float gain = SCALE / norm;
     auto &old = shapes_[head_ % WINDOW];
     const auto &middle = shapes_[(head_ + HALF) % WINDOW];
@@ -123,7 +138,8 @@ class Ht40Realigner {
     }
   }
 
-  bool begin_(const int8_t *iq, float norm) {
+  template <typename Sample>
+  bool begin_(const Sample *iq, float norm) {
     const float gain = SCALE / norm;
     const auto &last = shapes_[(head_ + WINDOW - 1) % WINDOW];
     uint64_t distance = 0;

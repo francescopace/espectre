@@ -11,7 +11,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 """
 import math
 
-from micro_espectre.device_utils import calculate_variance, to_signed_int8
+from micro_espectre.device_utils import HT20_CSI_LEN, calculate_variance, to_signed_int8
 
 
 class SegmentationContext:
@@ -183,6 +183,19 @@ class SegmentationContext:
                 out_buffer[n] = math.sqrt(real * real + imag * imag)
                 n += 1
         return n
+
+    @staticmethod
+    def checked_ht40_sums(pair_sums):
+        """Validate one centered grid before either detector updates its history."""
+        message = "Expected signed int16 HT40 pair sums in [-256, 254]"
+        try:
+            sums = memoryview(pair_sums)
+        except TypeError as exc:
+            raise ValueError(message) from exc
+        if (sums.format != "h" or sums.shape != (HT20_CSI_LEN,)
+                or min(sums) < -256 or max(sums) > 254):
+            raise ValueError(message)
+        return sums
 
     @staticmethod
     def fill_subcarrier_energy_buffer(csi_data, out_buffer):

@@ -5,6 +5,7 @@
 import math
 from array import array
 
+import numpy as np
 import pytest
 
 from config import EXPECTED_CSI_LEN
@@ -24,6 +25,7 @@ from csi_features import TURB_IQR_AGGREGATION_WIDTH, calc_autocorrelation
 from segmentation import SegmentationContext
 from tools.lib.clocked_presence import Clocked
 from tools.lib.presence_detector import PresenceDetector
+from tools.lib import presence_replay
 
 
 def test_registry_exposes_lightweight_detector() -> None:
@@ -182,6 +184,59 @@ def test_fused_packet_path_matches_shared_turbulence_helpers() -> None:
     assert detector._aggregated_context.last_turbulence == pytest.approx(
         expected_aggregated
     )
+
+
+def test_ht40_lightweight_keeps_half_steps_and_extremes_in_both_streams():
+    detector = LightweightDetector(enable_hampel=False)
+    sums = np.zeros(EXPECTED_CSI_LEN, dtype=np.int16)
+    sums[8:14:2] = (254, -256, 3)
+    sums[60:62] = (-3, 4)
+    sums[66] = 1
+    sums[120] = -1
+    selected = (4, 5, 6, 31, 60)
+    detector.process_ht40_sums(sums, selected)
+
+    # The low edge repeats the same five-tone window. Tone 31 skips DC.
+    direct = [127, 128, 1.5, 0, 0.5]
+    aggregated = [256.5 / 5] * 3 + [3 / 4, 0.5 / 5]
+    for ctx, expected in ((detector._context, direct), (detector._aggregated_context, aggregated)):
+        assert ctx._amplitude_buffer[:len(selected)] == pytest.approx(expected)
+        assert ctx.last_turbulence == pytest.approx(np.std(expected) / np.mean(expected))
+    assert detector.total_packets == 1
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_ht40_lightweight_integral_means_preserve_byte_packet_history(signed):
+    baseline = LightweightDetector(window_size=16, enable_hampel=False)
+    mixed = LightweightDetector(window_size=16, enable_hampel=False)
+    rng = np.random.default_rng(42)
+    for i, iq in enumerate(rng.integers(-128, 128, (48, EXPECTED_CSI_LEN), dtype=np.int8)):
+        packet = iq if signed else iq.tobytes()
+        baseline.process_packet(packet)
+        if i % 2:
+            mixed.process_packet(packet)
+        else:
+            mixed.process_ht40_sums(iq.astype(np.int16) * 2)
+        baseline.update_state()
+        mixed.update_state()
+        assert mixed.get_motion_metric() == pytest.approx(baseline.get_motion_metric())
+        assert mixed.get_state() == baseline.get_state()
+    assert mixed.total_packets == baseline.total_packets == 48
+
+
+@pytest.mark.parametrize("bad", [
+    np.zeros(EXPECTED_CSI_LEN, dtype=np.int8),
+    np.zeros(EXPECTED_CSI_LEN, dtype=np.uint16),
+    np.zeros((1, EXPECTED_CSI_LEN), dtype=np.int16),
+    np.zeros(EXPECTED_CSI_LEN - 1, dtype=np.int16),
+    np.full(EXPECTED_CSI_LEN, -257, dtype=np.int16),
+    np.full(EXPECTED_CSI_LEN, 255, dtype=np.int16),
+])
+def test_ht40_lightweight_rejects_invalid_sums_before_admission(bad):
+    detector = LightweightDetector()
+    with pytest.raises(ValueError, match="HT40 pair sums"):
+        detector.process_ht40_sums(bad)
+    assert detector.total_packets == 0
 
 
 def test_unsigned_lookup_matches_signed_csi_packet_path() -> None:
@@ -518,6 +573,38 @@ def test_reset_preserves_threshold_and_clears_feature_state() -> None:
     assert detector.get_motion_metric() == 0.0
     assert detector._startup_logits == []
     assert detector.get_state() == MotionState.IDLE
+
+
+def test_ht40_phase_clips_at_127_in_mean_units_and_keeps_half_steps():
+    # One isolated real component in each band gives zero adjacent phase slope.
+    sums = np.zeros((4, EXPECTED_CSI_LEN), dtype=np.int16)
+    sums[:, [47, 101]] = 30
+    sums[:, 9] = (253, 254, -253, -254)
+    closure = presence_replay._ht40_features(sums)[:, 15:]
+    np.testing.assert_allclose(closure, [[1, 0], [0, 0], [-1, 0], [0, 0]])
+    # The historical profile comparison stores rounded values in int16 too.
+    sums[:, 9] = (126, 127, -126, -127)
+    np.testing.assert_allclose(presence_replay._features(sums)[:, 15:], closure)
+
+
+@pytest.mark.parametrize("band", ["2g", "5g"])
+def test_clocked_ht40_replay_keeps_integral_means_and_requires_explicit_sums(band):
+    t = np.arange(530) * 10_000
+    iq = np.full((len(t), EXPECTED_CSI_LEN), 10, dtype=np.int8)
+    sums = iq.astype(np.int16) * 2
+    ordinary = list(presence_replay.replay_clocked(
+        t, t, iq, band, c5_ht20=band == "2g", c5_vht20=band == "5g",
+    ))
+    assert len(ordinary) == 1
+    assert list(presence_replay.replay_clocked_ht40(t, t, sums, band)) == ordinary
+    with pytest.raises(ValueError):
+        list(presence_replay.replay_clocked(t, t, sums, band))
+    with pytest.raises(ValueError):
+        list(presence_replay.replay_clocked_ht40(t, t, iq, band))
+    for invalid in (-257, 255):
+        sums[-1, 8] = invalid
+        with pytest.raises(ValueError):
+            list(presence_replay.replay_clocked_ht40(t, t, sums, band))
 
 
 @pytest.mark.parametrize("band", ["2g", "5g"])

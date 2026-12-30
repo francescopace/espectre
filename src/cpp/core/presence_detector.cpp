@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <type_traits>
 
 namespace espectre {
 namespace {
@@ -34,13 +35,15 @@ struct Phasor {
   }
 };
 
-Phasor sample(const int8_t *iq, unsigned tone) {
+template <typename Sample>
+Phasor sample(const Sample *iq, unsigned tone) {
   return {static_cast<float>(iq[2 * tone + 1]), static_cast<float>(iq[2 * tone])};
 }
 
 // Remove a linear phase ramp before combining the three subbands. The two
 // outer phases minus twice the center phase also reject common rotation.
-Phasor closure(const int8_t *iq, uint32_t negative, uint32_t positive, Phasor adjacent) {
+template <typename Sample>
+Phasor closure(const Sample *iq, uint32_t negative, uint32_t positive, Phasor adjacent) {
   const Phasor step = adjacent.power() ? adjacent.conj().unit() : Phasor{1, 0};
   Phasor rotation{1, 0}, parts[3]{};
   for (unsigned k = 1; k <= 28; ++k) {
@@ -53,7 +56,8 @@ Phasor closure(const int8_t *iq, uint32_t negative, uint32_t positive, Phasor ad
   return (parts[0].unit() * parts[2].unit()) * (middle * middle);
 }
 
-bool packet_features(const int8_t *iq, const PacketAmplitudes &packet, float *out) {
+template <typename Sample>
+bool packet_features(const Sample *iq, const PacketAmplitudes &packet, float *out) {
   if (!(packet.energy > 0)) return false;
   float total = 0;
   for (float v : packet.neighborhoods) total += v;
@@ -64,11 +68,14 @@ bool packet_features(const int8_t *iq, const PacketAmplitudes &packet, float *ou
   const auto &magnitude = packet.tones;
   const float norm = std::sqrt(packet.energy);
   const float minimum = norm * 0.0133630621f;  // 10% of RMS amplitude across 56 active tones.
+  // Phase normalization cancels the factor of two. Scale the clipping
+  // threshold once so that a half-unit below 127 still contributes.
+  constexpr float clip = std::is_same_v<Sample, int16_t> ? 254.0f : 127.0f;
   uint32_t negative = 0, positive = 0;
   Phasor adjacent{}, previous_left{}, previous_right{};
   const auto masked = [&](unsigned tone, unsigned k, uint32_t &mask) {
     const Phasor v = sample(iq, tone);
-    if (magnitude[tone] < minimum || std::abs(v.re) >= 127 || std::abs(v.im) >= 127) return Phasor{};
+    if (magnitude[tone] < minimum || std::abs(v.re) >= clip || std::abs(v.im) >= clip) return Phasor{};
     mask |= 1U << k;
     return v;
   };
@@ -94,7 +101,8 @@ bool packet_features(const int8_t *iq, const PacketAmplitudes &packet, float *ou
 
 }  // namespace
 
-void PresenceDetector::Accumulator::add(const int8_t *iq, size_t length, const PacketAmplitudes &packet) {
+template <typename Sample>
+void PresenceDetector::Accumulator::add(const Sample *iq, size_t length, const PacketAmplitudes &packet) {
   float features[WIDTH];
   if (bad || !iq || length != HT20_CSI_LEN || !packet_features(iq, packet, features)) {
     bad = true;
@@ -292,18 +300,29 @@ void PresenceDetector::advance_(uint64_t sample_us) {
   while (sample_us - start_ >= INTERVAL) close_bin_();
 }
 
-void PresenceDetector::process_packet(uint64_t sample_us, const int8_t *iq, size_t length,
-                                      uint8_t channel, const PacketAmplitudes &amplitudes) {
+bool PresenceDetector::admit_packet_(uint64_t sample_us, uint8_t channel) {
   if (!channel) {
     reset();
-    return;
+    return false;
   }
   if (channel_ != channel) begin_(sample_us, channel);
-  else if (sample_us <= last_) return;
+  else if (sample_us <= last_) return false;
   last_ = sample_us;
   advance_(sample_us);
-  bin_.add(iq, length, amplitudes);
+  return true;
 }
+
+void PresenceDetector::process_packet(uint64_t sample_us, const int8_t *iq, size_t length,
+                                      uint8_t channel, const PacketAmplitudes &amplitudes) {
+  if (admit_packet_(sample_us, channel)) bin_.add(iq, length, amplitudes);
+}
+
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+void PresenceDetector::process_ht40_packet(uint64_t sample_us, const std::array<int16_t, HT20_CSI_LEN> &sums,
+                                          uint8_t channel, const PacketAmplitudes &amplitudes) {
+  if (admit_packet_(sample_us, channel)) bin_.add(sums.data(), sums.size(), amplitudes);
+}
+#endif
 
 void PresenceDetector::observe_motion(uint64_t release_us, bool ready, bool moving) {
   if (!channel_ || release_us < last_) return;

@@ -296,10 +296,10 @@ bool CsiPipeline::flush_pending_candidate() {
   return true;
 }
 
-void CsiPipeline::process_pending_frame_(PendingCsiFrame &frame) {
-  if (detector_ == nullptr || frame.len == 0U || frame.len > frame.csi.size()) {
-    return;
-  }
+bool CsiPipeline::process_next_frame_() {
+  PendingCsiFrame frame;
+  if (!pending_frames_.take(frame)) return false;
+  if (detector_ == nullptr || frame.len != HT20_CSI_LEN) return true;
   if (frame.reset_detector_before_consume) {
     clear_detector_state_();
   }
@@ -327,8 +327,9 @@ void CsiPipeline::process_pending_frame_(PendingCsiFrame &frame) {
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   // The smoothing history uses the full accepted stream, even when the
   // temporal sampler replaces or skips the current candidate.
-  if (frame.has_ht40_smoothing_flag) {
-    ht40_realigner_.process(frame.csi.data(), frame.callback_time_us,
+  auto *sums = std::get_if<SumGrid>(&frame.csi);
+  if (sums && frame.has_ht40_smoothing_flag) {
+    ht40_realigner_.process(sums->data(), frame.callback_time_us,
                             csi_rx_ht_smoothing_recommended(frame.rx_ctrl));
   } else {
     ht40_realigner_.reset();
@@ -342,23 +343,20 @@ void CsiPipeline::process_pending_frame_(PendingCsiFrame &frame) {
     pending_candidate_.rssi_dbm = rssi_dbm;
     pending_candidate_.channel = frame.rx_ctrl.channel;
     pending_candidate_.len = frame.len;
-    std::copy_n(frame.csi.begin(), frame.len, pending_candidate_.csi.begin());
+    pending_candidate_.csi = frame.csi;
     pending_candidate_valid_ = true;
   }
+  return true;
 }
 
 void CsiPipeline::drain_pending_frames_() {
-  PendingCsiFrame frame;
   // Bound one runtime-loop iteration to the backlog observed on entry. The
   // Wi-Fi callback may refill the queue while detector work is in progress;
   // consuming that refill here could keep ESPHome's watched loop task inside
   // the pipeline indefinitely.
   const size_t pending_at_loop_start = pending_frames_.size();
   for (size_t processed = 0U; processed < pending_at_loop_start; ++processed) {
-    if (!pending_frames_.take(frame)) {
-      break;
-    }
-    process_pending_frame_(frame);
+    if (!process_next_frame_()) break;
 #if CONFIG_IDF_TARGET_ESP32C5
     // Keep arrival timestamps and FIFO order. Sparse streams must finish
     // the batch before checking whether a held candidate has expired.
@@ -392,7 +390,16 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
   pending_candidate_valid_ = false;
   last_detector_input_us_ = pending_candidate_.callback_time_us;
   has_detector_input_ = true;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  // Keep the byte view for existing packet interceptors. Both calibration
+  // and steady-state processing take their energies from the exact sums.
+  ByteGrid rounded;
+  const auto *sums = std::get_if<SumGrid>(&pending_candidate_.csi);
+  if (sums) round_ht40_sums(sums->data(), rounded.data());
+  const int8_t *csi_data = sums ? rounded.data() : std::get<ByteGrid>(pending_candidate_.csi).data();
+#else
   const int8_t *csi_data = pending_candidate_.csi.data();
+#endif
   const size_t csi_len = pending_candidate_.len;
   const int8_t rssi_dbm = pending_candidate_.rssi_dbm;
   const uint32_t timestamp_us = pending_candidate_.timestamp_us;
@@ -416,6 +423,9 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
   const bool cadence_due = cadence_.observe(timestamp_us);
 
   // The startup interceptor also processes the packet during calibration.
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  if (sums) detector_->set_ht40_sums(sums->data());
+#endif
 #if CONFIG_IDF_TARGET_ESP32C5
   PacketAmplitudes frame;
   if (presence_) detector_->request_packet_amplitudes(frame);
@@ -427,9 +437,20 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
   if (!intercepted) {
     detector_->process_packet(csi_data, csi_len, DEFAULT_SUBCARRIERS, NUM_SUBCARRIERS, rssi_dbm);
   }
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  // An interceptor can consume the packet without calling the detector.
+  if (sums) detector_->set_ht40_sums(nullptr);
+#endif
 #if CONFIG_IDF_TARGET_ESP32C5
   if (presence_) {
-    presence_->process_packet(last_detector_input_us_, csi_data, csi_len, pending_candidate_.channel, frame);
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    if (sums) {
+      presence_->process_ht40_packet(last_detector_input_us_, *sums, pending_candidate_.channel, frame);
+    } else
+#endif
+    {
+      presence_->process_packet(last_detector_input_us_, csi_data, csi_len, pending_candidate_.channel, frame);
+    }
   }
 #endif
   if (intercepted) {
@@ -484,7 +505,7 @@ void CsiPipeline::capture_packet_callback_(void *context,
                                            const NormalizedCSIPayload &normalized) {
   auto *pipeline = static_cast<CsiPipeline *>(context);
   if (pipeline == nullptr || data == nullptr || !normalized.valid() ||
-      normalized.len == 0U || normalized.len > HT20_CSI_LEN) {
+      normalized.len != HT20_CSI_LEN) {
     return;
   }
 
@@ -523,6 +544,13 @@ void CsiPipeline::capture_packet_callback_(void *context,
     if (raw_callback == nullptr) return;
     RawCsiPacketView packet;
     packet.csi = normalized.data;
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    ByteGrid rounded;
+    if (normalized.ht40_sums) {
+      round_ht40_sums(normalized.ht40_sums, rounded.data());
+      packet.csi = rounded.data();
+    }
+#endif
     packet.csi_len = static_cast<uint16_t>(normalized.len);
     packet.captured_at_us = static_cast<uint64_t>(esp_timer_get_time());
     packet.wifi_rx_ts_us = data->rx_ctrl.timestamp;
@@ -588,13 +616,24 @@ void CsiPipeline::capture_packet_callback_(void *context,
   // Raw capture returns above and always sees the uncorrected projection and bytes.
   frame.has_ht40_smoothing_flag = normalized.tag == NormalizedCSIPayloadTag::HT40_PAIRS &&
                                   raw_ht40_metadata_v9(*data).stbc == 1U;
+  if (normalized.ht40_sums) {
+    auto &sums = frame.csi.emplace<SumGrid>();
+    std::copy_n(normalized.ht40_sums, sums.size(), sums.begin());
+  } else
 #endif
-  std::copy_n(normalized.data, normalized.len, frame.csi.begin());
-  (void) prepare_ht20_detector_input(
-      frame.csi.data(), frame.len,
-      csi_capture_profile_uses_lltf(pipeline->capture_profile()),
-      data->first_word_invalid,
-      normalized.rotated_to_centered ? Ht20BinLayout::CLASSIC : Ht20BinLayout::CENTERED);
+  {
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    auto &bytes = std::get<ByteGrid>(frame.csi);
+#else
+    auto &bytes = frame.csi;
+#endif
+    std::copy_n(normalized.data, normalized.len, bytes.begin());
+    (void) prepare_ht20_detector_input(
+        bytes.data(), frame.len,
+        csi_capture_profile_uses_lltf(pipeline->capture_profile()),
+        data->first_word_invalid,
+        normalized.rotated_to_centered ? Ht20BinLayout::CLASSIC : Ht20BinLayout::CENTERED);
+  }
   if (!pipeline->pending_frames_.post(frame)) {
     pipeline->pending_frame_drops_.fetch_add(1U, std::memory_order_relaxed);
   }

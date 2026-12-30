@@ -144,6 +144,20 @@ def test_trajectory_duplicate_detection_accepts_signed_payloads():
     assert tracker._current_profile_count == profile_count
 
 
+def test_ht40_motion_uses_half_units_and_all_signed_bits_for_duplicates():
+    detector = HighAccuracyDetector()
+    sums = np.zeros(EXPECTED_CSI_LEN, dtype=np.int16)
+    first, second = [2 * sc for sc in DEFAULT_SUBCARRIERS[:2]]
+    sums[second:second + 2] = (-256, 254)
+    # 3 and 4 round to the same V8 byte. 4 and -252 share their low byte.
+    for value, unique in ((3, 1), (4, 2), (-252, 3), (-252, 3)):
+        sums[first] = value
+        detector.process_ht40_sums(sums, timestamp_us=0)
+        amplitudes, _ = detector._feature_extractor.packet_amplitudes
+        assert amplitudes[:2] == pytest.approx([abs(value) / 2, np.hypot(128, 127)])
+        assert detector._shape_trajectory_tracker._current_profile_count == unique
+
+
 @pytest.mark.parametrize("tracker_class", [
     ChannelShapeTrajectoryTracker, HostChannelShapeTrajectoryTracker,
 ])

@@ -857,6 +857,13 @@ void test_ht40_pairs_preserve_signed_components_and_centered_layout(void) {
     TEST_ASSERT_EQUAL(127, grid[9]);
     TEST_ASSERT_EQUAL(-128, grid[10]);
     TEST_ASSERT_EQUAL(-1, grid[11]);
+    std::array<int16_t, HT20_CSI_LEN> sums{};
+    TEST_ASSERT_FALSE(project_ht40_sums(raw.data(), raw.size(), sums.data(), sums.size() - 1U));
+    TEST_ASSERT_TRUE(project_ht40_sums(raw.data(), raw.size(), sums.data(), sums.size()));
+    TEST_ASSERT_EQUAL(-256, sums[8]);
+    TEST_ASSERT_EQUAL(254, sums[9]);
+    TEST_ASSERT_EQUAL(-255, sums[10]);
+    TEST_ASSERT_EQUAL(-1, sums[11]);
 }
 
 void test_ht40_driver_orders_match_compact_projection(void) {

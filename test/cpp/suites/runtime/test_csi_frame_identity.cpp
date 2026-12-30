@@ -456,6 +456,42 @@ void test_ht40_compensates_a_quiet_smoothing_edge_once(void) {
   TEST_ASSERT_FALSE(guard.process(low.data(), now += 10000U, false));
 }
 
+void test_ht40_realigns_exact_pair_sums_and_clamps_to_their_range(void) {
+  Ht40Realigner guard;
+  std::array<int16_t, HT20_CSI_LEN> reference{};
+  reference[8] = 201;
+  reference[10] = 179;
+  reference[12] = 21;
+  reference[14] = 151;
+  for (uint32_t i = 0; i < 150; ++i) {
+    auto high = reference;
+    TEST_ASSERT_FALSE(guard.process(high.data(), i * 10000U, true));
+    TEST_ASSERT_TRUE(high == reference);
+  }
+
+  // Odd sums retain half-unit amplitudes, including a tone with no phase.
+  std::array<int16_t, HT20_CSI_LEN> low{};
+  low[8] = 31;
+  low[11] = -39;
+  low[12] = 230;
+  TEST_ASSERT_TRUE(guard.process(low.data(), 1500000U, false));
+  TEST_ASSERT_EQUAL(201, low[8]);
+  TEST_ASSERT_EQUAL(-179, low[11]);
+  TEST_ASSERT_EQUAL(21, low[12]);
+  TEST_ASSERT_EQUAL(0, low[14]);
+  TEST_ASSERT_EQUAL(151, low[15]);
+
+  // A later low packet uses the original offsets, with asymmetric sum limits.
+  std::array<int16_t, HT20_CSI_LEN> next{};
+  next[8] = 233;
+  next[11] = -233;
+  next[12] = 1;
+  TEST_ASSERT_TRUE(guard.process(next.data(), 1510000U, false));
+  TEST_ASSERT_EQUAL(254, next[8]);
+  TEST_ASSERT_EQUAL(-256, next[11]);
+  TEST_ASSERT_EQUAL(0, next[12]);
+}
+
 void check_ht40_pipeline(uint8_t channel) {
 #if CONFIG_SOC_WIFI_HE_SUPPORT
   constexpr size_t kFirstStbcToneOffset = kFirstToneOffset;
@@ -731,6 +767,30 @@ void check_ht40_pipeline(uint8_t channel) {
   TEST_ASSERT_EQUAL(RAW_CSI_FLAG_HT_SMOOTHING_VALID, raw_flags[0]);
   TEST_ASSERT_EQUAL(RAW_CSI_FLAG_HT_SMOOTHING_VALID | RAW_CSI_FLAG_HT_SMOOTHING, raw_flags[1]);
   pipeline.stop_raw_capture();
+  // Mirror the startup calibration interceptor. Both samples have the same
+  // rounded byte, but the selected half step must survive the next callback.
+  struct Calibration {
+    HighAccuracyDetector *detector;
+    std::vector<float> values;
+  } probe{&detector, {}};
+  pipeline.set_packet_interceptor([](void *ctx, const int8_t *grid, size_t len, int8_t, bool, uint32_t, bool) {
+    auto &calibration = *static_cast<Calibration *>(ctx);
+    TEST_ASSERT_EQUAL(1, grid[8]);
+    PacketAmplitudes amplitudes{};
+    calibration.detector->request_packet_amplitudes(amplitudes);
+    calibration.detector->process_packet(grid, len);
+    calibration.values.push_back(amplitudes.tones[4]);
+    return true;
+  }, &probe);
+  std::memset(payload, 0, sizeof(payload));
+  payload[offset] = 1;
+  send();
+  payload[offset + 2U] = 1;
+  send();
+  pipeline.flush_pending_candidate();
+  TEST_ASSERT_EQUAL(2U, probe.values.size());
+  TEST_ASSERT_EQUAL_FLOAT(0.5f, probe.values[0]);
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, probe.values[1]);
   TEST_ASSERT_EQUAL(ESP_OK, pipeline.disable());
 }
 
@@ -1510,6 +1570,7 @@ int main() {
   RUN_TEST(test_ht40_requires_opt_in_and_matching_rx_metadata);
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   RUN_TEST(test_ht40_compensates_a_quiet_smoothing_edge_once);
+  RUN_TEST(test_ht40_realigns_exact_pair_sums_and_clamps_to_their_range);
   RUN_TEST(test_ht40_history_survives_other_phys_but_resets_after_malformed_estimates);
   RUN_TEST(test_ht40_pipeline_requires_negotiated_ap_downlink_and_valid_layout);
 #if CONFIG_SOC_WIFI_HE_SUPPORT

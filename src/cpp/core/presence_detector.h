@@ -69,6 +69,12 @@ class PresenceDetector {
   void process_packet(uint64_t sample_us, const int8_t *iq, size_t length, uint8_t channel,
                       const PacketAmplitudes &amplitudes);
 
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  /** Process a projected HT40 grid of signed pair sums with its matching mean amplitudes. */
+  void process_ht40_packet(uint64_t sample_us, const std::array<int16_t, HT20_CSI_LEN> &sums,
+                           uint8_t channel, const PacketAmplitudes &amplitudes);
+#endif
+
   /**
    * After process_packet(), submit each debounced motion evaluation at its
    * release time on the same clock. A later frame can release a selected
@@ -130,11 +136,13 @@ class PresenceDetector {
     uint32_t count = 0;
     bool bad = false;
 
-    void add(const int8_t *iq, size_t length, const PacketAmplitudes &amplitudes);
+    template <typename Sample>
+    void add(const Sample *iq, size_t length, const PacketAmplitudes &amplitudes);
     bool finish(float *signal, float *noise) const;
   };
 
   void begin_(uint64_t sample_us, uint8_t channel);
+  bool admit_packet_(uint64_t sample_us, uint8_t channel);
   void clear_result_();
   void close_bin_();
   void finish_bin_(bool deadline = false);

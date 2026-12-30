@@ -34,12 +34,21 @@ inline bool ht40_full_order(const int8_t *input, bool &centered) noexcept {
   return centered || (center == 0U && edges == 8U);
 }
 
+// The raw V8 and legacy interceptor views round signed ties away from zero.
+inline int8_t rounded_ht40_mean(int sum) noexcept {
+  return static_cast<int8_t>((sum + (sum < 0 ? -1 : 1)) / 2);
+}
+
+inline void round_ht40_sums(const int16_t *sums, int8_t *grid) noexcept {
+  for (size_t i = 0; i < HT20_CSI_LEN; ++i) grid[i] = rounded_ht40_mean(sums[i]);
+}
+
 // The caller checks the PHY, width, and estimate boundaries. Never infer
 // bandwidth from byte count: two HT20 estimates also occupy 256 bytes.
-inline bool project_ht40_pairs(const int8_t *input, size_t input_len,
-                               int8_t *output, size_t output_len,
-                               bool verify_full_order = false) noexcept {
-  if (input == nullptr || output == nullptr || output_len < HT20_CSI_LEN || input == output) {
+inline bool project_ht40_sums(const int8_t *input, size_t input_len,
+                              int16_t *output, size_t components,
+                              bool verify_full_order = false) noexcept {
+  if (input == nullptr || output == nullptr || components < HT20_CSI_LEN) {
     return false;
   }
 
@@ -66,18 +75,27 @@ inline bool project_ht40_pairs(const int8_t *input, size_t input_len,
   }
 
   // Fold -57/-56 through -3/-2 and +2/+3 through +56/+57 without
-  // crossing the center gap. Round signed half ties away from zero.
-  const auto fold = [](const int8_t *src, int8_t *dst) {
+  // crossing the center gap. Each component is in half units, [-256, 254].
+  const auto fold = [](const int8_t *src, int16_t *dst) {
     for (size_t i = 0; i < HT20_DC_SUBCARRIER - HT20_GUARD_BAND_LOW; ++i) {
       for (size_t component = 0; component < 2; ++component) {
-        const int sum = src[4 * i + component] + src[4 * i + 2 + component];
-        dst[2 * i + component] = static_cast<int8_t>((sum + (sum < 0 ? -1 : 1)) / 2);
+        dst[2 * i + component] = src[4 * i + component] + src[4 * i + 2 + component];
       }
     }
   };
-  std::memset(output, 0, HT20_CSI_LEN);
+  std::memset(output, 0, HT20_CSI_LEN * sizeof(*output));
   fold(input + 2U * negative, output + 2U * HT20_GUARD_BAND_LOW);
   fold(input + 2U * positive, output + 2U * (HT20_DC_SUBCARRIER + 1U));
+  return true;
+}
+
+inline bool project_ht40_pairs(const int8_t *input, size_t input_len,
+                               int8_t *output, size_t output_len,
+                               bool verify_full_order = false) noexcept {
+  if (!output || input == output || output_len < HT20_CSI_LEN) return false;
+  int16_t sums[HT20_CSI_LEN];
+  if (!project_ht40_sums(input, input_len, sums, HT20_CSI_LEN, verify_full_order)) return false;
+  round_ht40_sums(sums, output);
   return true;
 }
 

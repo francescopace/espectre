@@ -391,8 +391,48 @@ void test_shared_amplitudes_are_per_packet_and_use_the_default_band() {
   TEST_ASSERT_EQUAL_FLOAT(0, frame.energy);
 }
 
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+void test_ht40_sums_apply_only_to_the_requested_packet() {
+  LightweightDetector detector;
+  int8_t rounded[HT20_CSI_LEN]{};
+  int16_t sums[HT20_CSI_LEN]{};
+  rounded[8] = rounded[16] = 1;
+  sums[8] = 1;
+  sums[16] = 2;
+  PacketAmplitudes frame;
+  const auto consume = [&]() {
+    detector.request_packet_amplitudes(frame);
+    detector.process_packet(rounded, sizeof(rounded));
+    return frame.energy;
+  };
+  detector.set_ht40_sums(sums);
+  TEST_ASSERT_EQUAL_FLOAT(1.25f, consume());
+  TEST_ASSERT_EQUAL_FLOAT(0.3f, frame.neighborhoods[0]);
+  const float exact = detector.get_last_turbulence();
+  detector.set_ht40_sums(sums);
+  detector.process_packet(rounded, sizeof(rounded));
+  TEST_ASSERT_EQUAL_FLOAT(exact, detector.get_last_turbulence());
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, consume());
+  detector.set_ht40_sums(sums);
+  detector.process_packet(rounded, sizeof(rounded) - 2U);
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, consume());
+  detector.set_ht40_sums(sums);
+  detector.set_packet_timestamp_us(200000U);
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, consume());
+  detector.set_ht40_sums(sums);
+  detector.reset();
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, consume());
+  detector.set_ht40_sums(sums);
+  detector.clear_buffer();
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, consume());
+}
+#endif
+
 int process(void) {
   UNITY_BEGIN();
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  RUN_TEST(test_ht40_sums_apply_only_to_the_requested_packet);
+#endif
   RUN_TEST(test_lightweight_detector_uses_probability_scale);
   RUN_TEST(test_lightweight_detector_logit_matches_exported_linear_fusion);
   RUN_TEST(test_lightweight_detector_hampel_master_switch_controls_turbulence);

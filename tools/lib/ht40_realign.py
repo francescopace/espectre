@@ -6,7 +6,13 @@ from collections import deque
 
 import numpy as np
 
-from .csi_io import CSIPacket, ht_sig_smoothing, ht_smoothing_recommended, project_v9_ht40_pairs
+from .csi_io import (
+    CSIPacket,
+    ht_sig_smoothing,
+    ht_smoothing_recommended,
+    project_v9_ht40_pairs,
+    project_v9_ht40_sums,
+)
 from .ml_feature_trackers import HT20_CSI_LEN, HT20_LIVE_BINS
 
 
@@ -14,6 +20,7 @@ _LIVE = np.asarray(HT20_LIVE_BINS)
 _HISTORY = 150
 _WINDOW = 25
 _ANCHOR = 10
+_SUM_BOUNDS = (-256, 254)
 # L2 distances between unit-amplitude profiles, from the HT40 empty-room control.
 _SCALE = 65535
 _JUMP_SQ = (_SCALE * 0.1988763481) ** 2
@@ -28,9 +35,9 @@ def _elapsed(now: int, then: int) -> int:
 class Ht40Realigner:
     """Keep one instance per HT40 link and reset it on channel or source changes.
 
-    Feed V9 HT40 packets to process_v9 in arrival order before temporal admission,
-    with receiver timestamps in microseconds. Use process for projected grids
-    with independently verified HT-SIG evidence.
+    Feed V9 HT40 packets to process_v9_sums in arrival order before temporal
+    admission, with receiver timestamps in microseconds. Use process_v9 for
+    rounded replay or process for grids with independently verified HT-SIG.
     """
 
     def __init__(self) -> None:
@@ -41,6 +48,7 @@ class Ht40Realigner:
         self._history.clear()
         self._start_us = 0
         self._offset: np.ndarray | None = None
+        self._dtype: np.dtype | None = None
 
     def _begin(self, now: int, live: np.ndarray) -> None:
         if (
@@ -71,16 +79,25 @@ class Ht40Realigner:
         self._offset = previous.cumsum(axis=0)[-1] / _ANCHOR - magnitude[-1]
 
     def process_v9(self, packet: CSIPacket, timestamp_us: int) -> np.ndarray:
-        """Project the first estimate and realign only verified non-STBC HT40 AP frames."""
+        """Realign the first estimate in rounded V8 units."""
         iq = project_v9_ht40_pairs(packet)
+        return self.process_smoothing(iq, timestamp_us, self._smoothing(packet))
+
+    def process_v9_sums(self, packet: CSIPacket, timestamp_us: int) -> np.ndarray:
+        """Realign the first estimate in int16 pair-sum units."""
+        iq = project_v9_ht40_sums(packet)
+        return self.process_smoothing(iq, timestamp_us, self._smoothing(packet))
+
+    @staticmethod
+    def _smoothing(packet: CSIPacket) -> bool | None:
+        """Accept only verified non-STBC HT40 AP frames after projection."""
         meta = packet.v9
-        smoothing = ht_smoothing_recommended(packet)
         if (
             meta.source != 1 or meta.estimate_count != 1 or meta.layout == 10
             or meta.stbc != 1 or meta.stbc_raw != 0 or meta.mcs > 7
         ):
-            smoothing = None
-        return self.process_smoothing(iq, timestamp_us, smoothing)
+            return None
+        return ht_smoothing_recommended(packet)
 
     def process(self, iq: np.ndarray, timestamp_us: int, sig1: int | None) -> np.ndarray:
         """Check the HT-SIG word before using its smoothing recommendation."""
@@ -90,14 +107,20 @@ class Ht40Realigner:
     def process_smoothing(
         self, iq: np.ndarray, timestamp_us: int, smoothing: bool | None
     ) -> np.ndarray:
-        """Use a verified single-estimate, non-STBC HT40 flag or reset on unknown evidence."""
-        if iq.dtype != np.int8 or iq.shape != (HT20_CSI_LEN,):
+        """Preserve the input units and reset on unknown evidence or a change of precision."""
+        if iq.dtype not in (np.int8, np.int16) or iq.shape != (HT20_CSI_LEN,):
             raise ValueError("Expected one projected HT40 detector grid")
+        exact = iq.dtype == np.int16
+        if exact and (iq.min() < _SUM_BOUNDS[0] or iq.max() > _SUM_BOUNDS[1]):
+            raise ValueError("HT40 pair sums must be in [-256, 254]")
         now = int(timestamp_us)
         live = iq.reshape(-1, 2)[_LIVE]
         if smoothing is None or not live.any():
             self.reset()
             return iq
+        if iq.dtype != self._dtype:
+            self.reset()
+            self._dtype = iq.dtype
         if smoothing:
             self._offset = None
             self._history.append((now, live))
@@ -116,5 +139,6 @@ class Ht40Realigner:
         samples[magnitude == 0] = (0, 1)
         samples *= (target / np.maximum(magnitude, 1))[:, None]
         result = iq.copy()
-        result.reshape(-1, 2)[_LIVE] = np.clip(np.rint(samples), -128, 127)
+        bounds = _SUM_BOUNDS if exact else (-128, 127)
+        result.reshape(-1, 2)[_LIVE] = np.clip(np.rint(samples), *bounds)
         return result

@@ -249,7 +249,8 @@ void CsiCaptureService::process_packet(wifi_csi_info_t *data) {
   assessment.reset_detector_before_consume = should_reset_detector;
 
   NormalizedCSIPayload normalized{data->buf, HT20_CSI_LEN, NormalizedCSIPayloadTag::NONE};
-  if (HT40_PAIRS_ENABLED && assessment.normalization_tag == NormalizedCSIPayloadTag::HT40_PAIRS) {
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  if (assessment.normalization_tag == NormalizedCSIPayloadTag::HT40_PAIRS) {
     // The classifier checked the length. Fold only the first estimate.
     normalized = {};
     const size_t estimate_len = assessment.layout_id == CsiLayoutId::HT40_117 ? HT40_COMPACT_CSI_LEN :
@@ -260,11 +261,14 @@ void CsiCaptureService::process_packet(wifi_csi_info_t *data) {
 #else
     constexpr bool verify_full_order = false;
 #endif
-    if (project_ht40_pairs(data->buf, estimate_len, remap_scratch_.data(), remap_scratch_.size(),
-                           verify_full_order)) {
-      normalized = {remap_scratch_.data(), HT20_CSI_LEN, assessment.normalization_tag};
+    if (project_ht40_sums(data->buf, estimate_len, ht40_scratch_.data(), ht40_scratch_.size(),
+                          verify_full_order)) {
+      normalized = {nullptr, HT20_CSI_LEN, assessment.normalization_tag};
+      normalized.ht40_sums = ht40_scratch_.data();
     }
-  } else if (assessment.requires_normalization()) {
+  } else
+#endif
+  if (assessment.requires_normalization()) {
     normalized = normalize_ht20_csi_payload(data->buf, data->len, remap_scratch_.data(), remap_scratch_.size());
   } else {
     normalized = {data->buf, HT20_CSI_LEN, NormalizedCSIPayloadTag::NONE};
@@ -289,9 +293,8 @@ void CsiCaptureService::process_packet(wifi_csi_info_t *data) {
   // DEFAULT_SUBCARRIERS assumes. Latch the first confident detection so a single
   // packet with a fully faded guard-adjacent tone cannot leave one frame
   // unrotated in an otherwise rotated stream.
-  if (normalized.valid() && normalized.len == HT20_CSI_LEN) {
-    const bool centered = normalized.tag == NormalizedCSIPayloadTag::LLTF53_TO_64 ||
-                          normalized.tag == NormalizedCSIPayloadTag::HT40_PAIRS;
+  if (normalized.data != nullptr && normalized.len == HT20_CSI_LEN) {
+    const bool centered = normalized.tag == NormalizedCSIPayloadTag::LLTF53_TO_64;
     if (!centered && bin_layout_ == Ht20BinLayout::UNKNOWN) {
       const Ht20BinLayout detected =
           detect_ht20_bin_layout(normalized.data, normalized.len);

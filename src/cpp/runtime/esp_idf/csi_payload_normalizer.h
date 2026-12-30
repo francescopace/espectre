@@ -13,6 +13,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "sdkconfig.h"
+
 namespace espectre {
 
 enum class NormalizedCSIPayloadTag : uint8_t {
@@ -38,7 +40,18 @@ struct NormalizedCSIPayload {
   // history to be cleared before this accepted packet is consumed.
   bool reset_detector_before_consume{false};
 
-  bool valid() const { return data != nullptr; }
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  // HT40 uses this view instead of data. len counts signed components in
+  // either view, and the callback must copy them before returning.
+  const int16_t *ht40_sums{nullptr};
+#endif
+
+  bool valid() const {
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+    if (tag == NormalizedCSIPayloadTag::HT40_PAIRS) return ht40_sums != nullptr;
+#endif
+    return data != nullptr;
+  }
 };
 
 NormalizedCSIPayload normalize_ht20_csi_payload(const int8_t *csi_data,

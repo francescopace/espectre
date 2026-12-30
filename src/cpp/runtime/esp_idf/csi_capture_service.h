@@ -122,6 +122,9 @@ class CsiCaptureService {
   // avoids reserving two HT20 buffers on every Wi-Fi callback stack frame.
   std::array<int8_t, HT20_CSI_LEN> remap_scratch_{};
   std::array<int8_t, HT20_CSI_LEN> rotation_scratch_{};
+#if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
+  std::array<int16_t, HT20_CSI_LEN> ht40_scratch_{};
+#endif
   CsiFormatAssessment last_assessment_{};
   uint32_t consecutive_format_drops_{0U};
   NormalizedCSIPayloadTag last_accepted_normalization_tag_{NormalizedCSIPayloadTag::NONE};
