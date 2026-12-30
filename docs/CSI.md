@@ -174,6 +174,12 @@ ESPectre captures CSI only while connected to an access point and never uses pro
 
 Released ESPHome and Native firmware also contains the CSI replay that CI runs in Espressif's emulator. It starts only when the factory MAC carries a marker that real chips cannot have, so on a device it stays off. See [emulator CSI replay](../tools/README.md#emulator-csi-replay).
 
+### VHT feedback on 5 GHz
+
+On 5 GHz-capable targets (currently ESP32-C5), ESPectre disables the station's VHT multi-user beamformee capability when 5 GHz is allowed. This prevents a sustained drop from about 100 to 63 accepted packets/s observed on one mesh network. VHT single-user feedback, HE settings, and the protocol masks retain their existing policy. A 2.4 GHz-only connection needs no change.
+
+The policy runs automatically before association. If the framework has already joined on 5 GHz, the runtime can reconnect once to negotiate the updated capability. The [C5 receiver trials](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-vht-multi-user-feedback) used Native firmware. Other access points and frontends still need hardware validation.
+
 ### Capture profiles
 
 A capture profile decides which part of the Wi-Fi frame is measured. Set it at build time with `csi_capture_profile` in ESPHome YAML, the Kconfig option, or `RuntimeConfig::csi_capture_policy`. It cannot be changed at runtime. The read-only `csi_profile` diagnostic shows the profile in use.

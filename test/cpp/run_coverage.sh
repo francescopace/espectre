@@ -409,9 +409,11 @@ else
 
     # USB CDC and host builds can give lambdas on different lines the same
     # generated name. Keep each location and its own execution count.
+    # gcovr treats GNU ld hooks such as __wrap_esp_wifi_connect as internal.
     gcovr --root "$WORKSPACE_ROOT" \
           --filter "$WORKSPACE_ROOT/src/.*" \
           --merge-mode-functions=separate \
+          --include-internal-functions \
           --exclude-noncode-lines \
           --gcov-ignore-parse-errors=all \
           --print-summary \

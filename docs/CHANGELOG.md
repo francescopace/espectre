@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. The running firmware must advertise local upload support. Older devices need a compatible firmware update through an existing channel or USB first.
 - Internal pushes to a single-level `release/*` branch produce officially signed Native and ESPHome CI artifacts without publishing a catalog or changing an OTA channel.
+- On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability.
 
 ### Browser tools and USB installation
 

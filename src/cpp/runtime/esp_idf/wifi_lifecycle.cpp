@@ -13,6 +13,7 @@
 #include "sdkconfig.h"
 #include "network_traffic.h"
 #include "wifi_band_helpers.h"
+#include "wifi_station_policy.h"
 #include "esp_timer.h"
 
 #include <algorithm>
@@ -205,6 +206,29 @@ esp_err_t set_wifi_bandwidth_for_csi_(WifiBandPolicy policy) {
   }
   return esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BANDWIDTH_CSI);
 }
+
+#if ESPECTRE_WIFI_DUAL_BAND
+// Run on the owner task. A framework can replace its station settings
+// after STA_START, and Arduino library builds cannot install linker hooks.
+bool update_vht_mu_policy_(bool &renegotiation_pending) {
+  // Never force an existing 2.4 GHz station to rejoin for a VHT capability.
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  if (esp_wifi_get_channel(&primary, &second) != ESP_OK) return false;
+  if (primary <= WIFI_CHANNEL_2G_MAX) {
+    renegotiation_pending = false;
+    return false;
+  }
+  bool changed = false;
+  const esp_err_t err = station_policy::apply_configured_station(changed);
+  if (err != ESP_OK) {
+    ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Could not disable VHT MU feedback: %s", esp_err_to_name(err));
+    return false;
+  }
+  renegotiation_pending |= changed;
+  return renegotiation_pending;
+}
+#endif
 
 bool wifi_csi_policy_is_active_(WifiBandPolicy policy) {
 #if ESPECTRE_WIFI_DUAL_BAND
@@ -399,7 +423,13 @@ esp_err_t WiFiLifecycleManager::reinitialize_stopped_station_driver(wifi_storage
 // GOT_IP; see process_pending_events().
 esp_err_t WiFiLifecycleManager::apply_missed_started_policy_(bool &station_restarted) {
   station_restarted = false;
-  const bool policy_was_active = wifi_csi_policy_is_active_(band_policy_);
+  // Arduino and late SDK users can join before ESPectre owns the station.
+  // New capabilities only take effect on a fresh association. Check them
+  // before making any other radio changes that could drop the link.
+  bool policy_was_active = wifi_csi_policy_is_active_(band_policy_);
+#if ESPECTRE_WIFI_DUAL_BAND
+  if (update_vht_mu_policy_(vht_renegotiation_pending_)) policy_was_active = false;
+#endif
   const esp_err_t late_err = apply_started_csi_policy(band_policy_);
   started_policy_attempted_.store(true, std::memory_order_relaxed);
   started_policy_err_.store(late_err, std::memory_order_relaxed);
@@ -408,14 +438,19 @@ esp_err_t WiFiLifecycleManager::apply_missed_started_policy_(bool &station_resta
   started_policy_driver_generation_.store(
       wifi_driver_generation.load(std::memory_order_acquire), std::memory_order_relaxed);
   if (policy_was_active) return ESP_OK;
+  const esp_err_t restart_err = restart_for_late_policy_();
+  station_restarted = restart_err == ESP_OK;
+  return restart_err;
+}
 
+esp_err_t WiFiLifecycleManager::restart_for_late_policy_() {
   const esp_err_t disconnect_err = esp_wifi_disconnect();
   if (disconnect_err != ESP_OK && disconnect_err != ESP_ERR_WIFI_NOT_CONNECT) {
     return disconnect_err;
   }
+  vht_renegotiation_pending_ = false;
   const esp_err_t connect_err = esp_wifi_connect();
   if (connect_err != ESP_OK) return connect_err;
-  station_restarted = true;
   late_policy_reconnect_armed_ = true;
   late_policy_reconnect_delay_us_ = LATE_POLICY_RECONNECT_INITIAL_DELAY_US;
   late_policy_reconnect_due_us_ = 0U;
@@ -558,6 +593,12 @@ esp_err_t WiFiLifecycleManager::register_handlers(wifi_connected_callback_t conn
     return err;
   }
 
+#if ESPECTRE_WIFI_DUAL_BAND
+  // The stop handler is the last registration. Its lifetime also scopes
+  // the connection hook when several users share this station.
+  station_policy::users.fetch_add(1U, std::memory_order_relaxed);
+#endif
+
   // Registration may happen after the product has already joined Wi-Fi. In
   // that case GOT_IP is historical and no event will wake the runtime. Apply
   // a missed STA-start policy before restoring that state: changing protocol
@@ -571,6 +612,7 @@ esp_err_t WiFiLifecycleManager::register_handlers(wifi_connected_callback_t conn
   const bool has_current_station =
       station != nullptr && esp_netif_get_ip_info(station, &current_ip) == ESP_OK &&
       current_ip.ip.addr != 0U && esp_wifi_sta_get_ap_info(&current_ap) == ESP_OK;
+  if (!has_current_station) vht_renegotiation_pending_ = false;
   bool restore_current_station = has_current_station;
   if (has_current_station && !started_policy_attempted_.load(std::memory_order_relaxed)) {
     bool station_restarted = false;
@@ -606,6 +648,9 @@ void WiFiLifecycleManager::unregister_handlers() {
   }
 
   if (stopped_instance_) {
+#if ESPECTRE_WIFI_DUAL_BAND
+    station_policy::users.fetch_sub(1U, std::memory_order_relaxed);
+#endif
     esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_STA_STOP, stopped_instance_);
     stopped_instance_ = nullptr;
   }
@@ -675,6 +720,7 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
         if (disconnected_callback_) disconnected_callback_();
       }
     }
+    if (event.generation != processed_generation_) vht_renegotiation_pending_ = false;
     processed_generation_ = event.generation;
     const bool stopped = event.type == PendingWifiEventType::STOPPED;
     if (event.type == PendingWifiEventType::DISCONNECTED || stopped) {
@@ -779,6 +825,13 @@ esp_err_t WiFiLifecycleManager::handle_connected_(const esp_netif_ip_info_t &ip_
     const esp_err_t late_err = apply_missed_started_policy_(station_restarted);
     if (late_err != ESP_OK) return late_err;
     if (station_restarted) return ESP_OK;
+#if ESPECTRE_WIFI_DUAL_BAND
+  } else if (!late_policy_reconnect_armed_ &&
+             started_policy_err_.load(std::memory_order_relaxed) == ESP_OK &&
+             update_vht_mu_policy_(vht_renegotiation_pending_)) {
+    // At most one restart per association, even if a driver ignores a bit.
+    return restart_for_late_policy_();
+#endif
   }
   const esp_err_t err = init();
   if (err != ESP_OK) return err;

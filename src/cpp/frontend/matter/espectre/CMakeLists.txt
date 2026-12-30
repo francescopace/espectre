@@ -44,4 +44,6 @@ idf_component_get_property(espectre_mdns_dir espressif__mdns COMPONENT_DIR)
 target_include_directories(${COMPONENT_LIB} PRIVATE "${espectre_mdns_dir}/private_include")
 target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=mdns_priv_receive_action")
 
+# CHIP can associate before the sensing runtime registers its Wi-Fi handlers.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPECTRE_DEDICATED_STATION)
 target_link_options(${COMPONENT_LIB} INTERFACE ${ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS})

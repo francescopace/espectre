@@ -100,6 +100,12 @@ typedef struct {
   uint8_t channel;
   uint8_t bssid[6];
   bool bssid_set;
+  uint32_t he_su_beamformee_disabled : 1;
+  uint32_t he_trig_su_bmforming_feedback_disabled : 1;
+  uint32_t he_trig_mu_bmforming_partial_feedback_disabled : 1;
+  uint32_t he_trig_cqi_feedback_disabled : 1;
+  uint32_t vht_su_beamformee_disabled : 1;
+  uint32_t vht_mu_beamformee_disabled : 1;
 } wifi_sta_config_t;
 
 typedef union {

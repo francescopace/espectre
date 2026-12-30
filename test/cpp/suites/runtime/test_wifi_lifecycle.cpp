@@ -1219,6 +1219,13 @@ void test_standalone_wifi_service_configures_fast_scan_bssid_and_channel(void) {
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_mode_call_count);
   TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.set_ps_call_count);
   TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.set_config_call_count);
+  const auto &sta = g_esp_wifi_mock.last_config.sta;
+  TEST_ASSERT_FALSE(sta.vht_su_beamformee_disabled);
+  TEST_ASSERT_FALSE(sta.vht_mu_beamformee_disabled);
+  TEST_ASSERT_FALSE(sta.he_su_beamformee_disabled);
+  TEST_ASSERT_FALSE(sta.he_trig_su_bmforming_feedback_disabled);
+  TEST_ASSERT_FALSE(sta.he_trig_mu_bmforming_partial_feedback_disabled);
+  TEST_ASSERT_FALSE(sta.he_trig_cqi_feedback_disabled);
   TEST_ASSERT_EQUAL(WIFI_FAST_SCAN, g_esp_wifi_mock.last_config.sta.scan_method);
   TEST_ASSERT_TRUE(g_esp_wifi_mock.last_config.sta.bssid_set);
   TEST_ASSERT_EQUAL_UINT8(10, g_esp_wifi_mock.last_config.sta.channel);

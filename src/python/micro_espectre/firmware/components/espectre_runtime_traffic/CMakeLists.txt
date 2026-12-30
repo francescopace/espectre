@@ -28,4 +28,6 @@ idf_component_register(
         lwip
 )
 
+# MicroPython owns association and does not run the C++ lifecycle manager.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPECTRE_DEDICATED_STATION)
 target_link_options(${COMPONENT_LIB} INTERFACE ${ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS})
