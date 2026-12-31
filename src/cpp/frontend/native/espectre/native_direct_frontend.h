@@ -52,6 +52,7 @@ class NativeDirectFrontend {
   void shutdown_peer_discovery();
 
   size_t client_count() const { return client_count_; }
+  bool supports_local_upload() const;
   bool can_upload() const {
     return service_ != nullptr && service_->running() && !wifi_info_.scan_pending && !wifi_info_.apply_pending();
   }

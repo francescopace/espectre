@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Firmware updates, Wi-Fi, and diagnostics
 
 - [Device settings](SETUP.md#official-images-and-personal-builds) offers an optional Beta update on compatible Native firmware for all six ESP32 targets. An administrator can [promote a signed release branch build](RELEASING.md#native-beta-promotion) from GitHub without changing the other channels. Testers can install it over Wi-Fi without downloading files or using the CLI.
-- The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. The running firmware must advertise local upload support. Older official builds can gain this support through a [newer catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads).
+- The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. During the upload, Native rejects Wi-Fi changes over Direct and Improv Serial. Connected browser tools receive the result if the upload fails. Older official builds can gain local upload support through a [newer catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads).
 - Only repository administrators can create, update, or delete single-level `release/*` branches. Pushes to these branches produce [officially signed Native and ESPHome artifacts](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
 - On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability. After setup, the runtime retries with increasing delays if the driver rejects a reconnect request during renegotiation.
 - Complete Direct diagnostics requests use fewer copies and avoid unnecessary field comparisons. The response fields and number formatting stay the same.
@@ -36,7 +36,7 @@ All notable changes to this project will be documented in this file.
 ### ESPHome and SDK
 
 - Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
-- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK.
+- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
 - On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
 - Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
 - The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.

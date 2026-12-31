@@ -163,7 +163,8 @@ bool improv_network_connected() {
   improv_config.begin_provisioning = [](const std::string &ssid,
                                         const std::string &password,
                                         std::string *message) {
-    return g_wifi_provisioning.begin_serial_provisioning(ssid, password, message);
+    return g_frontend != nullptr &&
+           g_frontend->begin_serial_provisioning(g_wifi_provisioning, ssid, password, message);
   };
   improv_config.provisioning_state = []() {
     switch (g_wifi_provisioning.apply_state()) {

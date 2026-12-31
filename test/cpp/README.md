@@ -136,7 +136,7 @@ Python and C++ read the same HT20 files for all six chips. ESP32-S2 has no datas
 
 ## SDK backward compatibility
 
-Run the same compatibility check as CI from the repository root. The checkout must contain the release commit pinned in [the CMake test configuration](suites/CMakeLists.txt).
+Run the same compatibility check as CI from the repository root. The checkout must contain the release commits pinned in [the CMake test configuration](suites/CMakeLists.txt).
 
 ```bash
 cmake -S test/cpp -B .cache/sdk-compat -DESPECTRE_TEST_SDK_COMPATIBILITY=ON
@@ -145,6 +145,8 @@ ctest --test-dir .cache/sdk-compat -L '^sdk-compatibility$' --no-tests=error --o
 ```
 
 CMake reads the released SDK, traffic service, protocol, and Direct bridge tests from Git, including the old traffic generator implementation. They compile against the current headers and link to the current host libraries. CI runs them after coverage and mutation testing so the results stay separate. A missing release commit or test file fails configuration.
+
+The same build also compiles the current Native adapters against SDK 3.2.3 headers. This checks that [external SDK builds](../../docs/CLI.md#building-against-an-sdk-bundle) still work without the optional Direct upload handler. The compile check keeps the two SDK versions in separate targets.
 
 ## Code coverage
 

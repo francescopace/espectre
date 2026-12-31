@@ -13,6 +13,7 @@
 #include <esp_log.h>
 
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 #include "native_frontend.h"
@@ -34,6 +35,29 @@ namespace espectre {
 namespace {
 
 [[maybe_unused]] static const char *const TAG = "espectre.native.direct";
+
+// ESPECTRE_SDK_ROOT can point to an SDK predating binary Direct uploads.
+template<typename Config, typename = void> struct HasUploadHandler : std::false_type {};
+template<typename Config>
+struct HasUploadHandler<Config, std::void_t<typename Config::UploadResult, decltype(Config::upload_path),
+                                           decltype(Config::upload_handler)>> : std::true_type {};
+
+template<typename Config>
+void configure_local_upload(Config &config, IOtaService *ota, const std::string &version) {
+  if constexpr (HasUploadHandler<Config>::value) {
+    if (ota == nullptr || !ota->status().local_upload) return;
+    config.upload_path = "/espectre/v1/ota/image";
+    // Capture only immutable identity and the synchronized OTA service. The
+    // service asks loop() to perform the actual frontend state transition.
+    config.upload_handler = [ota, version](size_t length, const std::string &sha256, const IOtaService::ImageReader &read,
+                                           std::string &error) {
+      using Result = typename Config::UploadResult;
+      const auto outcome = ota->upload_image(length, sha256, version, read, error);
+      if (outcome == IOtaService::UploadResult::ACCEPTED) return Result::ACCEPTED;
+      return outcome == IOtaService::UploadResult::BUSY ? Result::BUSY : Result::REJECTED;
+    };
+  }
+}
 
 float current_free_memory_kb() {
 #ifdef ESPECTRE_HAVE_ESP_HEAP_CAPS
@@ -62,6 +86,10 @@ std::string wifi_bssid_ack_data(const std::string &current_bssid) {
 
 NativeDirectFrontend::NativeDirectFrontend(NativeFrontend &owner, IDirectHttpService *service)
     : owner_(owner), service_(service) {}
+
+bool NativeDirectFrontend::supports_local_upload() const {
+  return service_ != nullptr && HasUploadHandler<DirectHttpServiceConfig>::value;
+}
 
 void NativeDirectFrontend::set_peer_discovery_service(IPeerDiscoveryService *service) {
   peer_discovery_ = service;
@@ -108,18 +136,7 @@ void NativeDirectFrontend::refresh() {
   DirectHttpServiceConfig config = DirectHttpServiceConfig::for_first_party_portals();
   config.protocol_extension = owner_.command_capability_profile_(true).extension;
   config.device_id = owner_.device_config_.device_id;
-  if (owner_.ota_service_ != nullptr && owner_.ota_service_->status().local_upload) {
-    config.upload_path = "/espectre/v1/ota/image";
-    // Capture only immutable identity and the synchronized OTA service. The
-    // service asks loop() to perform the actual frontend state transition.
-    config.upload_handler = [ota = owner_.ota_service_, version = owner_.device_info_.firmware_version](
-        size_t length, const std::string &sha256, const IOtaService::ImageReader &read, std::string &error) {
-      using Result = DirectHttpServiceConfig::UploadResult;
-      const auto outcome = ota->upload_image(length, sha256, version, read, error);
-      if (outcome == IOtaService::UploadResult::ACCEPTED) return Result::ACCEPTED;
-      return outcome == IOtaService::UploadResult::BUSY ? Result::BUSY : Result::REJECTED;
-    };
-  }
+  configure_local_upload(config, owner_.ota_service_, owner_.device_info_.firmware_version);
 #if defined(CONFIG_ESPECTRE_DIRECT_DEV_ORIGINS_ENABLED) && CONFIG_ESPECTRE_DIRECT_DEV_ORIGINS_ENABLED
   config.allow_http_loopback_origins = true;
 #endif

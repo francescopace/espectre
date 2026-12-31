@@ -46,6 +46,8 @@ class NativeFrontend : public IRuntimeListener {
   void set_provisioning_command_callback(ProvisioningCommandCallback callback);
   void set_wifi_scan_callback(WifiScanCallback callback);
   void set_device_config_change_callback(DeviceConfigChangeCallback callback);
+  bool begin_serial_provisioning(WifiProvisioningService &provisioning, const std::string &ssid,
+                                 const std::string &password, std::string *message) const;
   void prepare_for_wifi_reconfigure();
   void resume_after_wifi_reconfigure();
   /** False while a traffic stop or its CSI disable is in progress. */

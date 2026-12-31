@@ -115,7 +115,7 @@ Set build-time defaults in menuconfig; see [shared sensing options](../../../../
 
 ### Published channels
 
-Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA updates. [OTA actions](../../../../docs/API.md#ota-actions) defines the operations. Native pauses sensing and stops its transports during the download.
+Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA updates. [OTA actions](../../../../docs/API.md#ota-actions) defines the operations. During a catalog download, Native pauses sensing, stops its transports, and rejects new Wi-Fi credentials over Improv Serial.
 
 - `release`, `preview`, and `develop` select the corresponding publication channel.
 - All six Native targets support the [manually promoted Beta catalog](../../../../docs/RELEASING.md#native-beta-promotion). When the running device reports `beta_channel: true`, pass `beta` on both the check and the update. This selection leaves the build default unchanged.
@@ -142,7 +142,7 @@ Maintainers can use [`native ota`](../../../../docs/CLI.md#native-ota) to valida
 
 Native requires a strictly newer application version. For two `git describe` builds based on the same tag, the candidate must have a larger commit distance. Different hashes at equal distance are unordered. A later build date alone does not qualify. Check that the chosen build also supports local upload if you will need it for the next update.
 
-While receiving an image, Native pauses sensing and MQTT and keeps Direct running. Other HTTP requests may have to wait. If verification fails, the running application resumes the previous sensing state. The signed build reserves an 8 KiB HTTP server task stack instead of the ESP-IDF 6.1.1 default of 4 KiB. The writer allocates a 2 KiB buffer during the transfer.
+While receiving an image, Native pauses sensing and MQTT, keeps Direct running, and rejects new Wi-Fi credentials over Improv Serial. Other HTTP requests may have to wait. If the upload fails, Native sends an `ota` error event to connected Direct clients and restores the previous sensing state. You can then retry provisioning. The signed build reserves an 8 KiB HTTP server task stack instead of the ESP-IDF 6.1.1 default of 4 KiB. The writer allocates a 2 KiB buffer during the transfer.
 
 The [local upload protocol](../../../../docs/API.md#local-ota-upload) schedules a reboot only after image verification. Keep USB recovery available for experimental builds. There is no automatic rollback if the new firmware fails to boot.
 
