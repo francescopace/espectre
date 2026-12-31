@@ -3,7 +3,7 @@
 - Status: Superseded in part
 - Date: 2026-07-03
 - Recorded: 2026-07-09 (retrospective)
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 Framing, ordering, provenance, and the fixed ring still hold. Command-created sessions and bearer binding were replaced by `GET /csi` owning the session lifetime, see [`2026-07-02-use-one-resource-oriented-protocol-across-transports.md`](2026-07-02-use-one-resource-oriented-protocol-across-transports.md).
 
@@ -36,12 +36,18 @@ By default the [CLI collector](../CLI.md#collect) selects `external` and leaves 
 | 2026-11-28 | Add optional native USB Serial/JTAG delivery | Keep one HTTP control session, one V8 record format, and the existing queue limits |
 | 2026-12-27 | Offer a driver-preserving record | Add opt-in V9 without changing the V8 default, session lifecycle, or framing version |
 | 2026-12-30 | Preserve HT smoothing evidence for offline replay | Use availability and value bits in V9 across receiver families. Keep the uncorrected 40 MHz projection in V8. |
+| 2026-12-31 | Validate dual-estimate capture on C6 | Retain both estimates in one V9 record with their original boundaries and one packet clock. Leave the sensing projection independent. |
+
+## Evidence
+
+The [C6 STBC trials](../FEATURES.md#stbc-estimate-combining-on-c6) needed the original samples to compare both estimates on identical packet times. On one HT40 run, the first estimate established the layout while 156 second estimates had ambiguous guard tones. Keeping the original bytes allowed the paired analysis to flag those packets without invalidating the first-estimate replay. The temporary USB probe tested this data representation. Production session control and transport qualification remain separate.
 
 ## Alternatives considered
 
 - **Keep Streamer as a fallback.** Two firmware, discovery, protocol, and release surfaces, and collection that depends on the transport.
 - **Credits or adaptive pacing on raw HTTP.** A fixed buffer with counted drops keeps loss measurable without letting the transport pick data.
 - **Store everything as generic HT20.** A shared normalized grid is not a shared PHY or LTF; dropping the metadata blocks later audits.
+- **Split estimates into separate records.** This would double the apparent packet rate on some frames and break the association between estimates. Use [layout, width, and per-packet evidence](../CSI.md#stbc-and-multiple-estimates) to interpret the original buffer.
 - **Switch traffic mode only for the session.** Collection is a deliberate operator action, and keeping `external` makes traffic ownership explicit afterwards.
 - **Apply temporal admission before collection.** Raw data must keep the classified input and timing so detector views can replay the deployed admission later.
 
@@ -56,4 +62,4 @@ For a drained session, `fresh_record_total + raw_drop_total == classified_frames
 - [`2026-08-23-standardize-managed-csi-traffic-sources.md`](2026-08-23-standardize-managed-csi-traffic-sources.md)
 - [CLI guide](../CLI.md)
 - Commits `62128e07` (PHY provenance), `943d2c83` (collect over HTTP), `9b5ae041` (Streamer removal), `7a52b9e0` (framing v1), `22478b2f` (V8 only)
-- Commits `148c7870` (V9) and `d61a98be` (full HT40 records)
+- Commits `88c4429a` (V9), `e98158f3` (full HT40 records), and `2d626749` (smoothing evidence)

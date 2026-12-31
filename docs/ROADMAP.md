@@ -27,7 +27,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
 - [ ] Validate [experimental HT40 sensing](#r1--csi-capture-options) on Native, ESPHome, and Matter at 2.4 GHz on each frontend's supported chips and at 5 GHz on C5. Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.
 - [ ] Compare [12-bit and 8-bit LLTF sensitivity on C5](#r1--csi-capture-options). Record whether the gain in stationary presence detection justifies switching to 12 bits.
-- [ ] Validate space-time block coding (STBC) detection on C5 and C6 with a known STBC transmission. Record whether combining the two estimates reduces missed presence enough to justify adoption.
+- [ ] Validate space-time block coding (STBC) signaling on C5 with a known STBC transmission. Keep the [first estimate for sensing](FEATURES.md#stbc-estimate-combining-on-c6).
 - [ ] Validate the scale-invariant detector on paired, same-session recordings across representative hardware, packet rates, and environments. The detector must meet the limits for both false and missed presence.
 - [ ] Expose the validated result consistently in the shared runtime, protocol, and maintained frontends. Update privacy guidance and preserve the existing motion state, Matter occupancy attribute, and Home Assistant motion entity.
 - [ ] Switch [ESPHome](../requirements.txt) to stable 2027.1.x. Confirm the C5 band selector and restart fix, the Improv Serial fix, the higher motion hit limits, ESPectre SDK 3.2.3 or later, and mDNS compatibility. Build signed images for all six targets.
@@ -58,6 +58,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Publish the [C5, C6, and S3 presence recordings](https://huggingface.co/datasets/espectre-dev/presence) separately from the motion corpus. Pin the [Parquet replay](../tools/README.md#frozen-c5-replay) for local and CI checks.
 - [x] Verify the [8-bit and 12-bit LLTF capture formats](../tools/README.md#c5-lltf-precision-trial) on C5 at 2.4 and 5 GHz. Keep 8-bit LLTF as the [5 GHz baseline](FEATURES.md#c5-lltf-precision-and-channel-width).
 - [x] Check [STBC signaling on C5 access point downlinks](FEATURES.md#stbc-on-c5-access-point-downlinks). None of the eight trials yielded a confirmed STBC frame.
+- [x] Verify [STBC on C6](FEATURES.md#stbc-estimate-combining-on-c6) with a positive control and compare both estimates on HT20 and HT40. Retain the first estimate and exact complex HT40 pairing.
 - [x] Share the [per-band HT40 build options](CSI.md#experimental-ht40) across Native, ESPHome, and Matter through the SDK. Keep 20 MHz as the default on both bands.
 - [x] Preserve [half-unit HT40 precision](FEATURES.md#ht40-pair-precision) through sensing and realignment while keeping the V8 and V9 formats unchanged.
 - [x] Apply the same [HT40 smoothing correction](FEATURES.md#ht40-smoothing-transitions) to all six supported chips when the receiver can verify the smoothing flag and a single non-STBC estimate.
@@ -229,6 +230,7 @@ Verify the received CSI format and measure processing, memory, and transport cos
 - [x] **HT40 at 5 GHz on C5.** [Compare VHT20, HT40, and both HT40 half-bands](FEATURES.md#c5-lltf-precision-and-channel-width). Test [adjacent averaging in Native](CSI.md#experimental-ht40) and keep VHT20 as the baseline pending independent validation.
 - [x] **LLTF on C5.** [Compare 8-bit and 12-bit precision at 5 GHz](FEATURES.md#c5-lltf-precision-and-channel-width) and verify the [capture format on both bands](../tools/README.md#c5-lltf-precision-trial).
 - [x] **STBC on C5.** [Check per-packet signaling](FEATURES.md#stbc-on-c5-access-point-downlinks) on access point downlinks at 2.4 and 5 GHz.
+- [x] **STBC on C6.** [Capture both estimates over USB](FEATURES.md#stbc-estimate-combining-on-c6) with a diagnostic probe and compare the five HT20 and 15 HT40 choices offline.
 
 **Remaining v3.3.0 capture trials**
 
@@ -241,7 +243,7 @@ Verify the received CSI format and measure processing, memory, and transport cos
 - [ ] **HT40 smoothing transitions.** Validate [selective realignment](FEATURES.md#ht40-smoothing-transitions) with 16-bit pair sums on each chip with verified quiet periods and labelled gestures starting at the transition. Compare lost and newly detected events and latency for both motion detectors. Check RAM and [timing peaks](FEATURES.md#paired-ht40-hardware-cost) on C5 and C6 at 100 packets/s against the 8 ms runtime and 10 ms active-cycle targets. Include both breathing rates, Direct, and MQTT on Native C5.
 - [ ] **HT40 raw collection.** Validate [V9](API.md#csi-record-layout) over HTTP and supported USB on hardware. Check both estimates, compare the offline projection with V8, and measure queue drops and free heap on both bands.
 - [ ] **12-bit LLTF on C5.** Test controlled small movements and 2.4 GHz sensitivity, and validate [entry confirmation](FEATURES.md#lltf-entry-and-outside-activity-on-c5) on independent visits and outside passages.
-- [ ] **STBC on C5 and C6.** Validate per-packet signaling against a known STBC transmission before testing whether combining two estimates reduces missed presence.
+- [ ] **STBC on C5.** Check the receiver against a known STBC transmission. Reopen estimate combining only with independent labels for motion, stationary presence, and empty rooms across links.
 
 **Optional research**
 

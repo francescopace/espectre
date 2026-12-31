@@ -94,6 +94,7 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [Augmentation at the minimum valid occupancy](#occupancy-70-base-rate-scale-floor) | Production | In production; the training guide has the active recipe. |
 | [Occupancy as a validation boundary](#occupancy-70-promotion-gate) | Production | Occupancy-70% thinned replays now block promotion. |
 | [Automatic CSI packet spacing](#automatic-csi-packet-spacing) | Deferred | Keep manual selection. Switching recovered coverage under congestion but increased Lightweight alarms and made HT20 presence sensitive to startup history. |
+| [Lightweight window and ON confirmations](#lightweight-window-and-on-confirmations) | Research | Retain the current window. More confirmations reduce empty alarms at a cost in response time. |
 | [Lightweight feature selection under sparse sampling](#occupancy-70-lightweight-pair-rescreen) | Production | Retain `turb_autocorr + turb_iqr_over_mean_aggr`. |
 | [Relative phase in Lightweight](#relative-phase-in-lightweight) | Rejected | Normalized phase helped one weak C5 link at 70% occupancy, but replacing aggregated IQR increased empty-room alarms and reduced overall recall. |
 | [Excess path with the production Lightweight pair](#current-pair-classic-excess-path-triplet) | Rejected | Too permissive on an unseen stationary session. |
@@ -115,7 +116,9 @@ This inventory groups formulations, related runtime settings, and ablations by p
 | [`gesture_random_kernel_ppv`](#gesture_random_kernel_ppv) | Planned | Keep host-only under `tools/` with `--no-export` after the high-rate path is stable. |
 | [Trusted profile-scale correction](#trusted-profile-scale-correction) | Deferred | Revisit only if a supported SDK and protocol expose the measured value consistently across chips. |
 | [ESP32-S3 power steps and HT20 link variation](#esp32-s3-power-steps-and-ht20-link-variation) | Research | Fourfold power steps occur at a steady HT smoothing flag. Measure profile variation and detector sensitivity separately on each link. |
+| [HT40 pair precision](#ht40-pair-precision) | Experimental | Preserve half-unit complex means. Check cancellation, clipping, phase, and realignment separately. |
 | [HT smoothing transitions](#ht40-smoothing-transitions) | Experimental | Preserve HT evidence across chips. Limit correction to optional HT40 pending brief-gesture validation. |
+| [STBC estimate combining on C6](#stbc-estimate-combining-on-c6) | Deferred | Keep the first estimate for sensing. Preserve both in V9. Combining did not consistently improve motion detection. |
 | [VHT feedback and CSI gaps on C5](#vht-feedback-and-csi-gaps-on-c5) | Research | VHT MU accounts for the rate drop on the tested link. HE feedback timings fell within the time-shift controls. |
 | [VHT20 peer transmission from an HE-associated C5](#vht20-peer-transmission-from-an-he-associated-c5) | Research | Both protocol masks and the startup band selection affected transmit rate setup. |
 | [HE feedback at 2.4 GHz on C5](#he-feedback-at-24-ghz-on-c5) | Research | The C5 accepted 100 HT20 peer packets/s in both feedback states. No local reports were observable. |
@@ -394,6 +397,27 @@ Across 112 eligible [motion recordings](../tools/lib/motion_dataset.py), only tw
 On 20 C5 excerpts (64 min), the replay matched arrivals to unique CSI samples in time order to preserve the breathing time scale. With the room occupied, automatic spacing reduced ON decisions from 422 to 414 of 502. All eight net losses came from HT20. Both policies produced 273 primary estimates, with four lost and four gained. Paired estimates rose from 53 to 58 of 295 updates with two presumed occupants. Neither policy reported presence in 246 empty updates or a second rate in 118 presumed single-occupant updates. Rate coverage does not establish accuracy.
 
 **Failure mode.** On the same HT20 interval in session 09, block 6, automatic spacing lost 45 s of presence from a cold start, gained 75 s with three minutes of prior history, and broke even with that history and the congestion traces reversed. Motion votes matched. Swapping the alternating-sample noise estimate alone changed the verdicts. Feeding automatic High Accuracy votes to Clocked while retaining `half_slot` CSI preserved all 748 baseline presence and breathing outputs. This separate sampling path remains unvalidated on hardware.
+
+### Lightweight window and ON confirmations
+
+**Decision.** Keep the [validated detector timing](ALGORITHMS.md#window-size). A longer window reduced interruptions during sustained motion, but at four ON confirmations it doubled the number of empty-room activations. Six confirmations at 1,000 ms gave the lowest empty-room count among settings that detected every motion recording. The median response was about half a second slower than the baseline.
+
+**Protocol.** Replay all 120 files from the [motion dataset](../tools/README.md#motion-dataset) at `29f56610` with the Lightweight features and weights from `f296b309`. Keep the published groups, including eight excluded files for diagnostics. Recalibrate each window independently using a ten-second startup target and allow settled-session adaptation. Carry each static calibration into its paired motion recording. Evaluate every 250 ms with three OFF confirmations. Reuse the same scores for each ON count within a window. No fitting or random split was used.
+
+**Results.** Count OFF-to-ON transitions and time ON over 6,471.25 matched seconds in 20 empty recordings. The 50 static-to-motion pairs contributed 4,493.75 seconds of motion. Motion coverage is the fraction of that time ON. Onset is the median first detection among clips with a detection. An ON transition during static presence can reflect actual movement. The last two columns cover the four empty and twelve motion recordings in the previously inspected holdout.
+
+| Window (ms) | ON hits | Empty starts | Empty ON (s) | Static starts | Motion ON | Onset (s) | Interruptions | Holdout empty starts | Worst holdout motion ON |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 4 | 8 | 10.00 | 22 | 96.06% | 1.04 | 22 | 1 | 96.66% |
+| 1,000 | 6 | 1 | 1.25 | 0 | 95.23% | 1.55 | 19 | 0 | 95.54% |
+| 1,000 | 7 | 1 | 1.00 | 0 | 94.75% | 1.81 | 19 | 0 | 94.99% |
+| 1,750 | 4 | 16 | 22.25 | 22 | 96.79% | 1.03 | 13 | 7 | 97.78% |
+| 1,750 | 6 | 9 | 11.25 | 15 | 96.04% | 1.55 | 9 | 4 | 96.67% |
+| 1,750 | 7 | 5 | 6.75 | 11 | 95.65% | 1.80 | 7 | 1 | 96.11% |
+
+Only 1,000 ms with seven ON hits missed an entire motion clip, a weak excluded C3 recording. At 1,750 ms with seven hits the sole holdout alarm occurred on C6, where the baseline had none. Overall holdout counts conceal that regression. A separate simulation using ten **windows** of startup samples, clearing detector history, and retaining sampler phase reproduced 8, 1, and 5 empty starts for 1,000/4, 1,000/6, and 1,750/7. Its post-startup exposures differed.
+
+**Scope.** All 2,129,776 records carry one 128-byte grid. The timing sweep cannot test STBC combining or reconstruct HT40 tone pairs. The [C5 profiles](../tools/README.md#c5-precision-and-bandwidth-replay) at `de3fdf18` provide a separate confirmed empty HT40 control with one estimate (session 13, block 5, 59,920 packets). The same three settings stayed OFF with either rounded or exact adjacent means. See the [C6 paired trials](#stbc-estimate-combining-on-c6) for the effects of combining.
 
 <a id="occupancy-70-lightweight-pair-rescreen"></a>
 
@@ -1301,9 +1325,11 @@ On the same 90 minutes of HT40 packets, the full and paired views each produced 
 
 **Paired comparison.** Replay all five HT40 blocks from the [pinned C5 profiles](../tools/README.md#c5-precision-and-bandwidth-replay) with identical admissions, detector weights, and thresholds. The 658,572 packets include 90 minutes occupied (session 12, blocks 3, 6, and 11), ten minutes empty (session 13, block 5), and ten minutes uncertain (session 13, block 2). The public profiles lack smoothing flags. Over the empty interval, retaining the complex mean reduced the RMS norm of the interleaved noise estimate for the twelve amplitude shares by 4.85% relative to V8. With phase held fixed, the arithmetic mean of the two magnitudes and their quadratic mean reduced it by 5.24% and 6.02%, respectively. Neither improved occupancy. The complex mean retains a phase for each pair without a separate combining rule.
 
+**Cancellation.** Adjacent tones can differ in phase. On the occupied blocks, the median absolute difference was 7.27°. The exact complex mean lost 0.79% of summed magnitude per packet on average relative to the arithmetic mean of magnitudes. Of 30,175,344 nonzero pairs, 262,671 (0.87%) lost at least half their magnitude. Of those, 97.94% had a mean magnitude below one quarter of the packet RMS across the 56 pair magnitudes. Retaining half units prevents rounding loss but cannot prevent phase cancellation.
+
 **Phase and decisions.** Recomputing phase from the sums changed the weak-tone mask for 21,639 of 30,175,432 occupied pairs. The median absolute change in phase closure was 0.97°, with a 95th percentile of 3.20° across the 479,269 admitted occupied packets. Block 6 had the largest occupied 95th percentile at 4.13°. Across all five blocks, raw components ranged from −64 to 78 and pair sums from −120 to 122. None reached the clipping threshold. Boundary tests cover it separately. The C5 Clocked replay with High Accuracy motion kept all 1,315 decisions. Occupied blocks gave 1,055 ON, four OFF, and 18 unknown, with the fewest ON in block 3 (345/359). The empty block gave 114 OFF and five unknown. Exclude the uncertain block from false alarms.
 
-Primary causal rate reports rose from 829 to 833 over 1,077 occupied decisions. Eight appeared, four disappeared, and one shared report changed by more than 1.5 cycles/min. The separate offline spectral comparison fell from 414 to 410 reports over 540 overlapping windows, with 265 agreements against 274 ACK reports in both views. Motion onsets fell from 16 to 14. These recordings lack independent motion and respiratory labels. A change in the report count cannot establish accuracy.
+Primary causal rate reports rose from 829 to 833 over 1,077 occupied decisions. Eight appeared, four disappeared, and one shared report changed by more than 1.5 cycles/min. The separate offline spectral comparison fell from 414 to 410 reports over 540 overlapping windows, with 265 agreements against 274 ACK reports in both views. Motion onsets fell from 16 to 14. Three High Accuracy motion votes changed in occupied blocks 3 and 6, two from ON to OFF and one from OFF to ON. All three presence decisions stayed ON. These recordings lack independent motion and respiratory labels. A change in the report count cannot establish accuracy.
 
 **Realignment.** On 1,297,331 packets across 14 local C5 blocks, the rounded and exact views accepted the same ten of 25 falling edges and corrected the same 559 packets. No correction saturated. C++ and Python agreed on every projected and corrected component. Eleven historical blocks used independently checked HT-SIG evidence. Three USB blocks also exercised the V9 metadata checks. These local inputs extend the public profiles and include private data. The [hardware measurements](#paired-ht40-hardware-cost) predate the change.
 
@@ -1404,7 +1430,73 @@ Using all 242 HE20 tones with phase differences adjusted for their frequency spa
 
 **Results.** Per-packet signaling classified all 4,809 HT-LTF replies on channel 3 and all 4,704 VHT-LTF replies on channel 40 as STBC off. There were zero confirmed and zero unknown across the eight trials. Each selected AP unicast reply carried one 114-byte estimate. The first 5 GHz variant dropped 87 packets, excluded from these counts. MCS 3 accounted for 9,370 replies, MCS 2 for 120, and MCS 0 for 23. No reply used MCS 5 or 7. A double-length callback counter runs before source filtering and cannot establish the AP's STBC choice. Peer traffic, ACKs, and a separate DNS control are excluded.
 
-These diagnostics are outside the public replay. Without a positive control we cannot establish decoder sensitivity, assess combining or relative phase, or generalize to other access points or C6.
+These private C5 trials lack a positive control. The [C6 trials](#stbc-estimate-combining-on-c6) used another AP and cannot establish C5 decoder sensitivity.
+
+#### STBC estimate combining on C6
+
+**Decision.** [Use the first estimate for sensing](adr/2026-07-23-adopt-classifier-first-ht20-sensing-contract.md#projection-and-stbc-estimates) and retain both when supplied in [private V9 recordings](ML_DATA_COLLECTION.md#paired-stbc-replay). Keep the [exact complex mean](#ht40-pair-precision) for adjacent HT40 tones. Combining the STBC estimates helped under some fitted thresholds, but the improvement did not transfer consistently across detectors and protocols. These trials cannot establish a gain in stationary presence or an empty-room false alarm rate for STBC.
+
+**Controls.** Two C5 receivers with a shared oscillator matched 2,440 transmissions on channel 48. These were two observations from separate radios. Each STBC comparison below uses two estimates from one packet on one receiver. In 27 associated C6 trials on a mesh AP, changing initialization order and other settings across ESP-IDF 5.5.2 and 6.1.1 yielded zero STBC frames among 12,000 valid HT20 DNS replies. On a second AP, a Cudy LT300, independent receive metadata indicated STBC on all 3,000 HT20 replies, including 300 with CSI disabled. With CSI enabled, all 2,700 matched callbacks carried 256 bytes and agreed with that metadata. These trials establish a positive control on C6. They do not isolate a single setting that forces STBC.
+
+**Inputs.** A temporary C6 USB probe based on release revision `f296b309` and ESP-IDF 6.1.1 captured associated gateway Echo replies at 2.4 GHz with a target of 100 packets/s. HT20 carried two 128-byte estimates and full-width HT40 two 256-byte estimates. The six guided, occupied, and occupancy-unknown runs contained 251,506 records with no stream sequence gaps. The two ten-minute pairs used primary channel 3, with 92 bytes of Echo data for HT20 and 84 for HT40. The guided HT20 and HT40 runs used channels 7 and 3, respectively. Compare methods within a recording. The channel, traffic, and time differences confound comparisons between widths. No smoothing correction applies to dual estimates.
+
+**Comparison.** For corresponding tones in the two estimates, compare the first, the second, the complex mean, the arithmetic mean of magnitudes, and the root mean square (RMS) of magnitudes, `sqrt((abs(H1)² + abs(H2)²) / 2)`. For HT40, cross each choice with the last three operations on adjacent frequencies within each estimate. Preserve signed 16-bit I/Q sums until scaling. Apply complex operations before taking magnitudes. When both operations use magnitudes, reduce frequency first and check the two mixed orders separately. Common gain scales all five amplitudes equally before normalization. Relative phase can cancel a complex sum. Magnitude combinations avoid cancellation but supply no phase for the presence pipeline.
+
+**Cancellation across estimates.** In two earlier unlabelled HT20 runs of 6,000 packets each, compute `abs(H1 + H2) / (abs(H1) + abs(H2))` on the 56 live tones. Median retained magnitude was 71.15% and 70.81%. In 31.21% and 31.88% of the 336,000 tone pairs per run it fell below half. On the detector's selected tones that fraction reached 49.43% and 50.00%. The component sums ranged from −65 to 71. Roughly half were odd. Preserving half units avoided rounding but left phase cancellation intact. The [adjacent HT40 comparison](#ht40-pair-precision) measured a different operation on different hardware and links.
+
+RMS reduced the median distance between consecutive unit-normalized 56-tone magnitude profiles from 0.0275 to 0.0228 and from 0.0289 to 0.0236 compared with the first estimate. The second estimate alone gave 0.0406 and 0.0394. Without timed actions, a smaller step can reflect less noise or weaker responses to movement.
+
+**Guided motion.** One seated minute per width contained three movement and stillness cycles, with 6,000 HT20 and 5,925 HT40 packets. Excluding the first three seconds of each phase left 21 seconds per class. The table counts motion-labelled updates with the debounced state ON at fixed thresholds (Lightweight 0.662185, High Accuracy 0.5), a 1,000 ms window, four ON confirmations, and three OFF confirmations. Each cell gives Lightweight / High Accuracy out of 83 updates each for HT20 or 81 each for HT40. Each column uses the same packets across methods. The two widths were recorded separately.
+
+| STBC estimate choice | HT20 | HT40 complex mean | HT40 mean magnitude | HT40 RMS |
+|---|---:|---:|---:|---:|
+| First | 83 / 81 | 81 / 81 | 81 / 81 | 81 / 81 |
+| Second | 27 / 61 | 79 / 81 | 79 / 81 | 79 / 81 |
+| Complex mean | 69 / 19 | 75 / 76 | 79 / 81 | 76 / 77 |
+| Mean magnitude | 31 / 48 | 81 / 81 | 81 / 76 | 81 / 75 |
+| RMS | 20 / 37 | 81 / 81 | 81 / 81 | 81 / 81 |
+
+Only Lightweight on the first HT20 estimate stayed ON at a still-labelled update (1/83). All raw scores separated the two classes within these short trials (ROC AUC 1.0). Thresholds and confirmation timing affected the decisions. Stillness with an occupant cannot measure empty-room alarms.
+
+**Automatic calibration.** Calibrate Lightweight independently for each input and window, adapt thresholds during replay, and score 250 ms intervals by their midpoints. After startup, 21 seconds of movement and 14 seconds of stillness remained per width. At 1,750 ms with seven ON and three OFF confirmations, switching from the first estimate to RMS reduced HT20 motion coverage from 19 to 16.75 seconds and stillness activation from 1.75 to 1.25 seconds. With complex HT40 pairing, motion coverage stayed at 19.75 seconds and stillness activation fell from 2.25 to 1.75 seconds. The calibrated 1,000 ms, four ON, three OFF baseline on the first estimate covered all 21 seconds on both widths.
+
+##### Agreement with a concurrent C5 link
+
+**Reference.** Two sequential ten-minute recordings contained 59,999 HT20 and 59,934 HT40 packets. The second estimate had ambiguous guard tones on the first 156 HT40 packets. The raw recordings retain all packets. Every strict comparison uses the same 59,778 valid HT40 pairs. The direct and ACK directions of one concurrent C5 link supplied frozen High Accuracy motion decisions. Both directions share the same link. Their agreement is a proxy for activity. There were no timed human motion labels.
+
+Fit receiver clocks to host monotonic receipt times independently of activity. Interpolate the first percentile of receipt delay over 30-second blocks. Count a five-second interval as positive when each direction has at least one ON update, quiet when neither does, and split otherwise. A C6 hit requires an ON update in that interval. Count events separately by intersecting the continuous ON periods of the two C5 directions and checking overlap with the held C6 state. Two votes within one interval can occur at different times.
+
+**Fixed and fitted thresholds.** The HT40 comparison had 29 positive, 83 quiet, and six split intervals. The table keeps complex HT40 pairing, a 1,000 ms window, and four ON and three OFF confirmations. Fixed columns count positive intervals matched, with zero quiet activations for every row. Each fitted cell gives positive intervals matched / quiet intervals activated. Fit the F1 threshold separately for each detector and method on the other four of five contiguous 120-second blocks. Exclude split votes and a 15-second margin around the held-out block from fitting. Each block contributes once to the results.
+
+| STBC choice | Fixed Lightweight | Fixed High Accuracy | Fitted Lightweight | Fitted High Accuracy |
+|---|---:|---:|---:|---:|
+| First | 6 | 5 | 18 / 9 | 9 / 0 |
+| Second | 1 | 3 | 13 / 12 | 3 / 0 |
+| Complex mean | 2 | 2 | 16 / 15 | 16 / 1 |
+| Mean magnitude | 2 | 2 | 12 / 14 | 11 / 1 |
+| RMS | 3 | 2 | 19 / 9 | 11 / 1 |
+
+**Sensitivity to fitting.** When the training folds also selected the method, High Accuracy chose the complex mean on both axes in all five threshold-only fits. A zero threshold produced the same 16 matches and one quiet activation. A threshold floor of `1e-6` reduced those counts to ten and zero. The five blocks contained 12, 5, 8, 4, and 0 positive intervals. The selected model missed all four in the fourth block.
+
+Allowing the window to vary from 1,000 to 2,000 ms in 250 ms steps with four ON and three OFF confirmations selected the first STBC estimate at 1,750 ms in every Lightweight fold. Frequency reduction varied between RMS and the complex mean. The pooled result was 25/29 positive intervals, 6/83 quiet intervals, and 14/18 simultaneous events. High Accuracy with additional searches over one to five ON and one to four OFF hits chose STBC RMS and reached 19/29, 3/83, and 10/18, respectively. These are results of selection inside folds on a single link. They do not describe one frozen configuration.
+
+On HT20, fixed and guided thresholds matched none of 11 positive intervals and fired in none of 104 quiet intervals. Four split intervals were excluded. Jointly fitting method, threshold, window, and confirmations to the C5 reference reached three matches for each detector, with four quiet activations for Lightweight and two for High Accuracy.
+
+**Automatic Lightweight calibration.** Simulate ESP-IDF startup with ten windows of admitted samples per method, clear detector history, and retain sampler phase. Adapt without fitting to C5. To match the ten-second benchmark protocol, keep complete intervals after every method is ready under both startup policies. The table uses complex HT40 pairing. Each pair of values gives first estimate / STBC RMS. All rows used three OFF confirmations. Neither method fired in the 80 jointly quiet intervals. Six split intervals are outside the comparison.
+
+| Window (ms) | ON hits | Positive intervals matched out of 28 | Events reached out of 17 | Simultaneous ON time (s) |
+|---:|---:|---:|---:|---:|
+| 1,000 | 4 | 8 / 9 | 3 / 3 | 18.44 / 20.20 |
+| 1,000 | 6 | 6 / 6 | 2 / 3 | 14.30 / 14.05 |
+| 1,750 | 7 | 8 / 8 | 3 / 3 | 19.43 / 24.57 |
+
+Across all 15 HT40 combinations, no automatic profile reached more than three of the 17 events. Removing the longest joint event (22.30 seconds) and its intersecting intervals left both 1,750 ms methods in the table at 3/23 positive intervals and 2/16 events. On HT20 all automatic profiles missed all 11 positive intervals. The [public timing sweep](#lightweight-window-and-on-confirmations) isolates the effect of longer windows and additional confirmations.
+
+##### Occupancy and validation limits
+
+**Unconfirmed occupancy.** Two additional ten-minute runs contained 59,648 HT40 and 60,000 HT20 packets. Occupancy and motion are unknown for both entire runs. At 1,750 ms with seven ON and three OFF confirmations, the first, second, and RMS estimates gave 6, 15, and 18 ON transitions over 579 common HT20 seconds (37.25, 73, and 76.75 seconds ON). All three stayed OFF over 576.5 common HT40 seconds with complex pairing. Exclude both runs from false alarm estimates, training, and method selection.
+
+**Limits.** The private comparisons are deterministic within recordings, with no randomized split or independent test link. Public replays lack the paired estimates and signaling to reproduce them. Revisit combining only with independently labelled motion, stationary occupancy, and confirmed empty periods across links. Compare phase validity, missed presence, false alarms, and activation delay on the same packets before changing sensing defaults.
 
 #### VHT feedback and CSI gaps on C5
 

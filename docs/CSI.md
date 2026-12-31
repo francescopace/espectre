@@ -269,11 +269,25 @@ The detector uses a centered 64-bin grid. The default runtime accepts the `lltf2
 |-------|----------|---------|--------|
 | HT20 | `128 B = 64 SC` | unchanged | `64 SC / 128 B` |
 | Short HT estimate | `114 B = 57 SC` | pad 4 left, copy 57, pad 3 right | `64 SC / 128 B` |
-| Double HT20 | `256 B = 2 x 64 SC` | keep one half | `64 SC / 128 B` |
-| Double short HT | `228 B = 2 x 57 SC` | keep one half, pad 4 left and 3 right | `64 SC / 128 B` |
+| Double HT20 | `256 B = 2 x 64 SC` | use the first 128 bytes | `64 SC / 128 B` |
+| Double short HT | `228 B = 2 x 57 SC` | use the first 114 bytes, pad 4 left and 3 right | `64 SC / 128 B` |
 | Compact LLTF | `106 B = 53 SC`, ordered `-26..+26` | pad 6 left, 5 right; DC lands on bin 32 | `64 SC / 128 B` |
 
 Compact LLTF also needs legacy LLTF capture. Full-width LLTF is accepted too. Missing bins stay zero. Production sensing requires 8-bit samples, including C5 LLTF. The LLTF ordering was confirmed on C5 hardware. See the [C5/C6 investigation](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5c6-short-frame-csi-investigation).
+
+### STBC and multiple estimates
+
+When the driver supplies two channel estimates for one packet, sensing uses the first. Both describe the same frequencies at the same packet time. Using the second estimate would require combining corresponding tones across estimates. [HT40 projection](#experimental-ht40) instead combines neighboring frequencies **within** the first estimate. Each packet still contributes at most one sample to the detector.
+
+| What the receiver supplies | Sensing | V8 collection | V9 collection |
+|---|---|---|---|
+| Two HT20 estimates | Normalize the first | First normalized grid | Both original estimates |
+| Two HT40 estimates | Sum adjacent I/Q components in the first | Rounded first projection | Both original estimates |
+| One padded classic HT40 STBC estimate | Project the single estimate | Rounded projection | One estimate and the trailing padding |
+
+Use the [V9 metadata](API.md#csi-record-layout) to answer two separate questions. The checked `stbc` field indicates whether the transmitter used space-time block coding. The `estimate_count`, `estimate_bytes`, and `estimate2_offset` fields describe what the receiver returned. Keep unknown signaling separate from STBC off. Neither the AP's advertised capabilities nor the buffer length establishes the encoding of an individual packet. For example, 256 bytes can hold two full HT20 estimates or one full HT40 estimate.
+
+On C6, the [paired comparisons](FEATURES.md#stbc-estimate-combining-on-c6) showed substantial cancellation between corresponding tones. Combining magnitudes avoided cancellation, but gains depended on the detector, calibration, and link. The [sensing decision](adr/2026-07-23-adopt-classifier-first-ht20-sensing-contract.md#projection-and-stbc-estimates) keeps the first complex estimate. Use [private V9 recordings](ML_DATA_COLLECTION.md#paired-stbc-replay) to compare alternatives. V8 cannot recover a second estimate or the half units lost to HT40 rounding.
 
 <a id="experimental-ht40-on-esp32-c5"></a>
 
@@ -297,7 +311,7 @@ Enabling either HT40 option reserves [6,696 bytes for realignment](FEATURES.md#p
 
 The correction runs before temporal sampling and only on the HT40 detector path. V8 rounds the uncorrected complex means to signed bytes, with half ties away from zero. V9 retains the driver payload needed to reproduce the [full-precision projection](FEATURES.md#ht40-pair-precision). [Offline replay](../tools/README.md#c5-precision-and-bandwidth-replay) leaves the projection unchanged when the smoothing recommendation is unknown.
 
-Hardware evidence for the earlier rounded HT40 projection covers [Native sensing on C5 at 5 GHz](FEATURES.md#paired-ht40-hardware-cost) and a separate [C5 USB receiver](FEATURES.md#ht40-smoothing-transitions). ESPHome and Matter still need HT40 hardware validation on both bands, as does Native at 2.4 GHz on each target. The 16-bit projection has been tested offline on C5 recordings and simulated layouts. Hardware timing, memory use, and detector accuracy still need validation.
+Hardware evidence for the earlier rounded HT40 projection covers [Native sensing on C5 at 5 GHz](FEATURES.md#paired-ht40-hardware-cost) and a separate [C5 USB receiver](FEATURES.md#ht40-smoothing-transitions). Offline checks of the 16-bit projection cover C5 recordings, [two-estimate STBC captures from a C6 USB probe](FEATURES.md#stbc-estimate-combining-on-c6), and simulated layouts. ESPHome and Matter still need HT40 hardware validation on both bands, as does Native at 2.4 GHz on each target. Hardware timing, memory use, and detector accuracy still need validation.
 
 ## Detector input and raw collection
 

@@ -100,7 +100,7 @@ The window length and `csi_target_pps` set the number of slots:
 window_slots = ceil(csi_target_pps * segmentation_window_size_ms / 1000)
 ```
 
-The model, replay gates, and published results all use `1000 ms`. Other values change feature timing and response time and are not covered by those results. Do not use the window to tune false positives or latency; use the threshold and motion hits instead. If a product needs another window, revalidate the detector and the C++/Python parity gates at that setting.
+The model, replay gates, and published performance report use `1000 ms`. Other values change feature timing and response time. The [Lightweight timing comparison](FEATURES.md#lightweight-window-and-on-confirmations) separates window length from ON confirmations. Use the threshold and motion hits to tune false positives or latency. If a product needs another window, revalidate the detector and the C++/Python parity gates at that setting.
 
 ### Motion-hit filtering
 

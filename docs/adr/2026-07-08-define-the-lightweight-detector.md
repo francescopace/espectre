@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-07-08
 - Recorded: 2026-07-09 (retrospective)
-- Updated: 2026-08-26
+- Updated: 2026-12-31
 
 ## Context
 
@@ -45,9 +45,11 @@ Both turbulence streams read the same per-packet magnitude frame and go through 
 | 2026-08-13 | Autocorrelation plus aggregated turbulence IQR | Accepted |
 | 2026-08-15 | Calibration and evaluation fed by the same temporally admitted stream | Recovery rule kept under fixed temporal admission |
 | 2026-08-16 | Refit and rescreen after temporal admission and occupancy changes | Pair kept, with the bounded empty-room alarm budget |
+| 2026-12-31 | Extend the detector window to improve continuity | Retain the validated timing. A longer window alone increased empty-room activations. Additional ON confirmations also delayed detection. |
 
 ## Alternatives considered
 
+- **Lengthen the window to suppress empty-room alarms.** In the [matched timing replay](../FEATURES.md#lightweight-window-and-on-confirmations), the longer window reduced interruptions during motion but doubled empty-room starts with the same confirmation policy. More ON confirmations at the original window reduced alarms at lower latency than the most continuous long-window setting. These observations on previously inspected data do not establish a new default.
 - **Keep several production baselines.** Easy comparisons, at the price of duplicated configuration, calibration, reset logic, and frontend support.
 - **Keep build-time threshold modes.** Automatic startup placement plus session overrides already cover production.
 - **Keep complex frequency coherence.** Needs its own complex full-band tracker; aggregated IQR reuses phaseless turbulence and passed the gates.

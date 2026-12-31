@@ -308,29 +308,39 @@ Use the streaming reader in capture order. The example reads a session saved wit
 
 ```python
 from pathlib import Path
-from tools.lib.csi_io import decode_v9, iter_v9_packets, normalize_v9, project_v9_ht40_pairs
+from tools.lib.csi_io import decode_v9, iter_v9_packets, normalize_v9, project_v9_ht40_sums
 
 for path in sorted(Path(".tmp/experiments/receiver").glob("capture-*.parquet")):
     for packet in iter_v9_packets(path):
         for index in range(packet.v9.estimate_count):
             components = decode_v9(packet, index)
-            if packet.v9.layout in (1, 2, 3, 4) and packet.channel_width == "20":
+            if packet.v9.precision == 8 and packet.v9.layout in (1, 2, 3, 4) and packet.channel_width == "20":
                 centered = normalize_v9(packet, index)
             elif packet.channel_width == "40":
-                centered = project_v9_ht40_pairs(packet, index)
+                pair_sums = project_v9_ht40_sums(packet, index)
 ```
 
 `decode_v9` returns signed components in driver order for one zero-based estimate. Experimental 12-bit samples use `int16` and exclude trailing bytes. The 108-byte layout needs independent validation before analysis. `normalize_v9` builds a separate 8-bit, 64-bin view of a 20 MHz estimate with invalid components masked and no detector fills.
 
-For HT40, `project_v9_ht40_pairs` averages adjacent I/Q pairs on each side of the center. Estimate zero reproduces the V8 grid. Keep the 40 MHz label when comparing with HT20. HE20 SU (layout 7) retains its own grid. The original bytes remain in `packet.raw_payload`, including alignment padding.
+For HT40, `project_v9_ht40_sums` returns the signed 16-bit sums of adjacent I/Q components within one estimate. Divide by two in floating point for the exact complex mean in driver units. To reproduce the rounded V8 grid, use `project_v9_ht40_pairs(packet, 0)`. Keep the 40 MHz label when comparing with HT20. HE20 SU (layout 7) retains its own grid. The original bytes remain in `packet.raw_payload`, including alignment padding.
 
-Use `ht_smoothing_recommended(packet)` from `tools.lib.csi_io` to read the [HT smoothing recommendation](API.md#csi-record-layout) on any supported chip. Keep `None` (unknown) separate from `False` (off). For [HT40 detector replay](../tools/README.md#c5-precision-and-bandwidth-replay), call `process_v9(packet, timestamp_us)` on a separate `Ht40Realigner` instance for each link. HT20 and LLTF detection stay unchanged.
+Use `ht_smoothing_recommended(packet)` from `tools.lib.csi_io` to read the [HT smoothing recommendation](API.md#csi-record-layout) on any supported chip. Keep `None` (unknown) separate from `False` (off). For [HT40 detector replay](../tools/README.md#c5-precision-and-bandwidth-replay), call `process_v9_sums(packet, timestamp_us)` on a separate `Ht40Realigner` instance for each link. It uses the first estimate and applies no smoothing correction to STBC. Reserve `process_v9` for the rounded comparison.
 
 To save packets from your own receiver, use `with V9ParquetWriter(path) as writer:` from `tools.lib.csi_io` and call `writer.write(packet)` for each V9 packet. The writer creates a new file and flushes bounded batches.
 
 Use `device_ticks_us` for elapsed time on one device. The optional `wifi_rx_ts_us` wraps at 32 bits. Host `timestamp` (wall-clock seconds) and `host_monotonic_ns` measure receipt, including buffering delays. Device clocks and stream sequences are local to each board. Matching sequence numbers do not establish that two boards measured the same transmission.
 
 Check `summary.json` for completion status, per-file counts, sequence gaps, device drops, and send backpressure. A device drop can also appear as a sequence gap, so avoid adding these counts. Check the STBC counts by source, band, and PHY, keeping unknown observations separate. Compare like sources and layouts. Automatic gain control makes absolute amplitudes unreliable across packets.
+
+#### Paired STBC replay
+
+Use the [C6 comparison](FEATURES.md#stbc-estimate-combining-on-c6) as a protocol for new recordings. The public motion and C5 profile datasets contain only one estimate per packet. Record associated AP downlinks with V9, keep promiscuous mode off, and verify the actual packet width and STBC indication before collecting labels. An AP can advertise STBC and still send every reply without it.
+
+1. **Check the raw input.** For a diagnostic receiver, count driver lengths and available receive flags at callback entry before filtering or normalization. Read counters outside the callback. Separately count accepted AP frames, stream sequences, drops, and exclusions. Compare `rx_estimate_len` when available with the retained payload and the [declared estimate boundaries](API.md#csi-record-layout). Allow for layout-specific padding.
+2. **Select the paired cohort.** Require the intended source, HT-LTF, width, two complete estimates, and checked STBC present. Keep unknown, conflicting, and single-estimate records in separate counts. For full-width C6 HT40, check each estimate independently with `project_ht40_sums(components.reshape(1, -1), layout="full")[0]` from `tools.lib.csi_io`. Compare it with the projection from the declared layout. Record ambiguous or conflicting sequences and exclude them from every paired method, including the first-estimate control. Preserve the originals.
+3. **Project the same packets.** Compare corresponding tones across estimates. For HT40, keep both adjacent tones in each estimate until the operation order is known. A complex mean must precede any operation that discards phase. For two magnitude operations, reduce frequency first. Widen components before addition and use at least 32-bit arithmetic for squared sums. Keep a single timestamp, sequence, and label for the two estimates. Run temporal admission once and reuse the decisions for every method.
+4. **Separate calibration from scoring.** Keep fixed thresholds, independent automatic startup, and thresholds fitted on other intervals in separate reports. Record the window, evaluation cadence, ON and OFF counts, startup duration, buffer reset, and scored time. Compare only common eligible intervals. Count ON transitions, time ON, and distinct motion events separately.
+5. **Keep the labels independent.** For the guided protocol alternate ten seconds of seated stillness and ten seconds of movement three times. Exclude the first three seconds after each cue. Collect confirmed empty periods separately. Mark uncertain intervals unknown, preserve participant corrections, and keep detector agreement out of the labels. For a concurrent link, align clocks from packet receipt times before comparing decisions.
 
 #### Station feedback and CSI gaps
 

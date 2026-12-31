@@ -23,8 +23,8 @@ Not for routine cleanup, temporary experiments or sweeps, generated benchmark re
 ### Sensing and detection
 
 - [`2026-07-04-keep-agc-active-and-standardize-cv-normalization.md`](2026-07-04-keep-agc-active-and-standardize-cv-normalization.md)
-- [`2026-07-08-define-the-lightweight-detector.md`](2026-07-08-define-the-lightweight-detector.md)
-- [`2026-07-23-adopt-classifier-first-ht20-sensing-contract.md`](2026-07-23-adopt-classifier-first-ht20-sensing-contract.md)
+- [Define Lightweight detection, calibration, and timing](2026-07-08-define-the-lightweight-detector.md)
+- [Classify CSI before projection, preserve HT40 precision, and select the first STBC estimate](2026-07-23-adopt-classifier-first-ht20-sensing-contract.md)
 - [`2026-07-25-select-the-classic-band-from-channel-coherence.md`](2026-07-25-select-the-classic-band-from-channel-coherence.md)
 - [`2026-08-15-use-fixed-temporal-csi-admission.md`](2026-08-15-use-fixed-temporal-csi-admission.md)
 - [`2026-08-23-standardize-managed-csi-traffic-sources.md`](2026-08-23-standardize-managed-csi-traffic-sources.md)
@@ -40,7 +40,7 @@ Not for routine cleanup, temporary experiments or sweeps, generated benchmark re
 
 ### Data and delivery
 
-- [`2026-07-03-unify-raw-csi-collection-over-http.md`](2026-07-03-unify-raw-csi-collection-over-http.md)
+- [Unify raw CSI collection and preserve the original estimates in V9](2026-07-03-unify-raw-csi-collection-over-http.md)
 - [`2026-07-18-remove-qemu-smoke-tests-from-firmware-ci.md`](2026-07-18-remove-qemu-smoke-tests-from-firmware-ci.md)
 - [`2026-07-29-make-dataset-quality-review-detector-agnostic.md`](2026-07-29-make-dataset-quality-review-detector-agnostic.md)
 - [`2026-09-16-sign-published-firmware-and-verify-browser-downloads.md`](2026-09-16-sign-published-firmware-and-verify-browser-downloads.md)
