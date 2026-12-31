@@ -168,7 +168,7 @@ void CsiPipeline::dispatch_motion_state_() {
 }
 
 void CsiPipeline::process_capture() {
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   if (loop_budget_ && presence_ && (presence_->pending() || presence_->sequence())) {
     loop_budget_->activate();
   }
@@ -185,13 +185,13 @@ void CsiPipeline::process_capture() {
       process_admitted_candidate_(now_us);
     }
   }
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   // Idle time can invalidate a result even when no further packet arrives.
   // Never close a bin ahead of a candidate held by the temporal sampler.
   if (presence_ != nullptr && has_detector_input_ &&
       esp_timer_get_time() - last_detector_input_us_ >= PresenceDetector::GAP_US) {
     reset_presence();
   }
-#if CONFIG_IDF_TARGET_ESP32C5
   // The pending timestamp uses the same monotonic clock as callback arrival.
   // Check elapsed time again after every step, including preemption by Wi-Fi.
   if (loop_budget_ && presence_ && presence_->pending()) {
@@ -228,7 +228,7 @@ void CsiPipeline::heartbeat_if_due(uint32_t now_ms) {
   if (now_ms - last_heartbeat_ms_ < RUNTIME_HEARTBEAT_INTERVAL_MS) {
     return;
   }
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   if (loop_budget_ && presence_ && loop_budget_->defer_heartbeat(esp_timer_get_time())) return;
 #endif
   last_heartbeat_ms_ = now_ms;
@@ -357,7 +357,7 @@ void CsiPipeline::drain_pending_frames_() {
   const size_t pending_at_loop_start = pending_frames_.size();
   for (size_t processed = 0U; processed < pending_at_loop_start; ++processed) {
     if (!process_next_frame_()) break;
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
     // Keep arrival timestamps and FIFO order. Sparse streams must finish
     // the batch before checking whether a held candidate has expired.
     if (loop_budget_ && presence_ && sampler_.target_pps() > 2U && processed + 1U < pending_at_loop_start &&
@@ -426,7 +426,7 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
   if (sums) detector_->set_ht40_sums(sums->data());
 #endif
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   PacketAmplitudes frame;
   if (presence_) detector_->request_packet_amplitudes(frame);
 #endif
@@ -441,7 +441,7 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
   // An interceptor can consume the packet without calling the detector.
   if (sums) detector_->set_ht40_sums(nullptr);
 #endif
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   if (presence_) {
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
     if (sums) {
@@ -465,7 +465,7 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
     // Update detector state on the internal cadence.
     MotionState previous_state = effective_motion_state_;
     detector_->update_state();
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
     if (loop_budget_ && presence_) loop_budget_->note_motion();
 #endif
     // A detector that is not ready reports IDLE without evidence. Hold the
@@ -474,7 +474,7 @@ void CsiPipeline::process_admitted_candidate_([[maybe_unused]] int64_t release_u
                                     ? update_effective_motion_state_(detector_->get_state())
                                     : effective_motion_state_;
     heartbeat_motion_state_.store(current_state, std::memory_order_relaxed);
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
     // A later frame releases the selected sample. Its motion evaluation
     // belongs to the release group, even across a five-second boundary.
     if (presence_ != nullptr) {
@@ -649,7 +649,7 @@ void CsiPipeline::capture_channel_change_callback_(void *context,
 }
 
 void CsiPipeline::configure_presence_() {
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   if (!presence_) return;
   const auto profile = capture_profile();
   // The HT40 projection changes the grid, not the physical band.

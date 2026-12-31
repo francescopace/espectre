@@ -157,7 +157,9 @@ class EspIdfRuntime : public EspIdfRuntimeBase {
   void load_persisted_overrides_();
 
   std::unique_ptr<BaseDetector> detector_;
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   std::unique_ptr<PresenceDetector> presence_;
+#endif
   uint16_t resolved_window_packets_{DETECTOR_DEFAULT_WINDOW_SIZE};
 
   CsiPipeline csi_pipeline_;

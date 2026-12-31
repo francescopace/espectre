@@ -185,6 +185,12 @@ These apply to the Arduino library, not to the ESP-IDF component.
 - The `traffic.tx_packets_total` and `traffic.rx_packets_total` diagnostics stay at zero.
 - On ESP32, the fixed transmit rate does not apply, because Arduino builds ESP-IDF with A-MPDU enabled.
 
+### Optional presence and breathing on ESP32-C5
+
+The Arduino library leaves the experimental presence and breathing detector out of the runtime by default. Both motion profiles remain available. To use the detector, build the entire library and sketch with `ESPECTRE_RUNTIME_PRESENCE=1` and set `sensor.config().experimental_presence = true;` before `sensor.begin()`. A `#define` in the sketch alone does not affect the library sources.
+
+With Arduino CLI, add `--build-property "compiler.cpp.extra_flags=-DESPECTRE_RUNTIME_PRESENCE=1"` to `arduino-cli compile`. With PlatformIO, add `-DESPECTRE_RUNTIME_PRESENCE=1` to `build_flags`. Check the app size after enabling the detector and check `sensor.runtime().snapshot().presence_enabled` after startup.
+
 ## Example builds and flash usage
 
 ### Arduino CLI builds

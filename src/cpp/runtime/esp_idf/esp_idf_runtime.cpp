@@ -235,7 +235,7 @@ bool EspIdfRuntime::setup() {
   csi_traffic_service_.init(to_csi_traffic_config(config_));
 
   csi_pipeline_.init(detector_.get());
-#if defined(CONFIG_IDF_TARGET_ESP32C5) && CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   if (config_.experimental_presence) {
     presence_.reset(new (std::nothrow) PresenceDetector());
     if (!presence_) {
@@ -361,7 +361,7 @@ void EspIdfRuntime::loop() {
 
 RuntimeSnapshot EspIdfRuntime::get_snapshot() const {
   RuntimeSnapshot result = snapshot_;
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   // Motion calibration and presence use different readiness criteria.
   result.presence_score_valid = false;
   if (presence_ && !capture_updates_suppressed_ && !deferred_traffic_recalibrate_ &&

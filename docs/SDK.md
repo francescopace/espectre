@@ -255,7 +255,7 @@ The [Diagnostics sketch](../src/cpp/frontend/arduino/examples/Diagnostics/Diagno
 
 It suits Arduino-style code, including ESP-IDF projects that use Arduino as a component. Its configuration starts from the SDK defaults and does not restore saved controls. Register a [log sink](#logging) before `begin()` as usual. Without one, `begin()` uses the Arduino core's log output when the build can see it.
 
-For sketches built with the Arduino IDE, Arduino CLI, or [PlatformIO's Arduino framework](#platformio), install the [Arduino library](../src/cpp/frontend/arduino/README.md). It ships the same sensing sources, exposes `ESPectre` through `ESPectre.h`, and sends logs to the Arduino core.
+For sketches built with the Arduino IDE, Arduino CLI, or [PlatformIO's Arduino framework](#platformio), install the [Arduino library](../src/cpp/frontend/arduino/README.md). It ships the same sensing sources, exposes `ESPectre` through `ESPectre.h`, and sends logs to the Arduino core. On ESP32-C5, the Arduino library requires a [build-time opt-in for presence and breathing](../src/cpp/frontend/arduino/README.md#optional-presence-and-breathing-on-esp32-c5). ESP-IDF component builds keep the detector available, including when Arduino is a component.
 
 ### Experimental stationary presence
 
@@ -339,7 +339,7 @@ The ESP-IDF runtime applies [station feedback policy](CSI.md#station-beamforming
 | `wifi_band_policy` | `WifiBandPolicy`: `BAND_2G`, `BAND_5G`, or `AUTO` | `AUTO` | `AUTO` uses every band the chip has. `BAND_5G` needs ESP32-C5 and fails setup elsewhere |
 | `detection_algorithm` | `DetectionAlgorithm`: `LIGHTWEIGHT` or `HIGH_ACCURACY` | `LIGHTWEIGHT` | See [choosing a detection profile](#choosing-a-detection-profile) |
 | `threshold` | `float` | `RUNTIME_THRESHOLD_DETECTOR_DEFAULT` | `0-1`. The default follows the detector: Lightweight calibrates it, High Accuracy uses a fixed value |
-| `experimental_presence` | `bool` | `false` | Enables B/BOTH with Clocked on ESP32-C5 with LLTF, HT20, VHT20, or experimental HT40 capture. Native sets it automatically |
+| `experimental_presence` | `bool` | `false` | Enables B/BOTH with Clocked on ESP32-C5 with LLTF, HT20, VHT20, or experimental HT40 capture. Native sets it automatically. The [Arduino library](#arduino-style-sensor) also requires `ESPECTRE_RUNTIME_PRESENCE=1` at build time |
 | `runtime_detector_selection_enabled` | `bool` | `false` | Allows `set_detection_algorithm()` at runtime; both detectors are then built into flash |
 | `window_size_ms` | `uint32_t` | `1000` | `1000-2000` ms detector window |
 | `csi_target_pps` | `uint32_t` | `100` | `1-500` packets per second the detector and managed traffic aim for |

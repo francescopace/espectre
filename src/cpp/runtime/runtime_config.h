@@ -190,7 +190,9 @@ struct RuntimeConfig {
   uint8_t motion_hits_max{RUNTIME_MOTION_HITS_MAX};
   /**
    * Request experimental occupancy detection on ESP32-C5 at any supported CSI rate.
-   * Other targets ignore the request. Native requests it even without a client.
+   * Other targets and builds without the detector ignore the request.
+   * The Arduino library requires ESPECTRE_RUNTIME_PRESENCE=1 at build time.
+   * Native requests it even without a client.
    * It shares motion amplitudes and evaluation results. Each half-second
    * bin needs at least ten admitted packets for the window to advance.
    * This setting does not affect motion calibration or stored settings.

@@ -104,6 +104,21 @@ def stage_library(destination: Path, version: str) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(CPP_ROOT / relative, target)
     stamp_sdk_version_header(destination / "src" / "runtime" / "espectre_sdk_version.h", version)
+    # Only the standalone library opts out. The ESP-IDF component can also
+    # run alongside Arduino, so compiler framework macros are ambiguous.
+    (destination / "src" / "espectre_runtime_options.h").write_text(
+        """// SPDX-License-Identifier: GPL-3.0-only
+// Commercial licensing available under separate agreement; see LICENSING.md.
+#pragma once
+
+// Keep motion-only sketches within the default app partition. An opt-in
+// must apply to the library sources as well as the sketch.
+#ifndef ESPECTRE_RUNTIME_PRESENCE
+#define ESPECTRE_RUNTIME_PRESENCE 0
+#endif
+""",
+        encoding="utf-8",
+    )
 
 
 def build_arduino_package(args: argparse.Namespace) -> Path:

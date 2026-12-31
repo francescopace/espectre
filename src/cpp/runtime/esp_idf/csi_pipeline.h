@@ -18,7 +18,6 @@
 #include <mutex>
 
 #include "core/base_detector.h"
-#include "core/presence_detector.h"
 #include "csi_capture_service.h"
 #include "csi_frame_identity.h"
 #include "runtime/evaluation_cadence.h"
@@ -36,6 +35,18 @@
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
 #include <variant>
 #include "ht40_realigner.h"
+#endif
+
+// A runtime bool alone keeps the entire detector linked. A packaged SDK can
+// opt out at build time without changing the defaults of ESP-IDF components.
+#if __has_include("espectre_runtime_options.h")
+#include "espectre_runtime_options.h"
+#endif
+#if CONFIG_IDF_TARGET_ESP32C5 && (!defined(ESPECTRE_RUNTIME_PRESENCE) || ESPECTRE_RUNTIME_PRESENCE)
+#include "core/presence_detector.h"
+#define ESPECTRE_RUNTIME_HAS_PRESENCE 1
+#else
+#define ESPECTRE_RUNTIME_HAS_PRESENCE 0
 #endif
 
 namespace espectre {
@@ -127,13 +138,15 @@ class CsiPipeline {
   void set_detector(BaseDetector *detector);
   // Configure the owner task before attaching its optional presence detector.
   void set_loop_budget(SensingLoopBudget &budget) { loop_budget_ = &budget; }
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   // Optional estimator owned by the runtime. Never touched by the Wi-Fi callback.
   void set_presence_detector(PresenceDetector *detector) {
     presence_ = detector;
     configure_presence_();
   }
+#endif
   void reset_presence() {
-#if CONFIG_IDF_TARGET_ESP32C5
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
     if (presence_) presence_->reset();
 #endif
   }
@@ -392,7 +405,9 @@ class CsiPipeline {
   
   bool enabled_{false};
   BaseDetector* detector_{nullptr};
+#if ESPECTRE_RUNTIME_HAS_PRESENCE
   PresenceDetector *presence_{nullptr};
+#endif
   SensingLoopBudget *loop_budget_{nullptr};
   csi_packet_interceptor_t packet_interceptor_{nullptr};
   void *packet_interceptor_context_{nullptr};

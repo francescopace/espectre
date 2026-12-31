@@ -192,7 +192,7 @@ When one `loop()` iteration, or the wait since the previous one, reaches 100 ms,
 
 @subsection integration_experimental_presence Experimental stationary presence
 
-Native enables `RuntimeConfig::experimental_presence` on ESP32-C5. SDK applications can opt in before setup. A single B/BOTH detector shares packet admission and motion processing with either motion profile. The runtime allocates the workspace once. On allocation failure, motion continues and `RuntimeSnapshot::presence_enabled` stays false.
+Native enables `RuntimeConfig::experimental_presence` on ESP32-C5. SDK applications can opt in before setup. When using the standalone Arduino library, also compile the library and sketch with `ESPECTRE_RUNTIME_PRESENCE=1`. A single B/BOTH detector shares packet admission and motion processing with either motion profile. The runtime allocates the workspace once. On allocation failure, motion continues and `RuntimeSnapshot::presence_enabled` stays false.
 
 For cooperative scheduling, create one `SensingLoopBudget` that outlives the controller and pass it to `RuntimeFrontendController::set_loop_budget()` before setup. A Direct service on the same task can share it through `EspIdfDirectHttpService::set_loop_budget()`. Call `budget.begin(esp_timer_get_time())` before each iteration, run the controller and services, then use `budget.delay_ms(esp_timer_get_time())` to schedule the next iteration. Keep at least one RTOS tick of delay. The budget is active only during C5 presence processing.
 
