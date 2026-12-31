@@ -123,6 +123,7 @@ class WiFiLifecycleManager {
   esp_err_t handle_connected_(const esp_netif_ip_info_t &ip_info);
   esp_err_t apply_missed_started_policy_(bool &station_restarted);
   esp_err_t restart_for_late_policy_();
+  void schedule_late_policy_reconnect_();
   void disarm_late_policy_reconnect_();
   static esp_err_t apply_csi_wifi_policy(WifiBandPolicy band_policy);
   static void log_csi_runtime_state(const char *tag, WifiBandPolicy band_policy);
@@ -193,6 +194,8 @@ class WiFiLifecycleManager {
   // A late policy restarted the station, so this manager owns its reconnect
   // until the next GOT_IP.
   bool late_policy_reconnect_armed_{false};
+  // The restart's own ASSOC_LEAVE can arrive after a synchronous connect failure.
+  bool late_policy_leave_pending_{false};
   // A station flag already saved by the driver may not have been negotiated
   // if the late policy failed before disconnecting. Retain it across retries.
   bool vht_renegotiation_pending_{false};

@@ -443,7 +443,7 @@ target_include_directories(espectre_core PUBLIC ${ESPECTRE_SHARED_INCLUDE_DIRS})
 
 Link your target to `espectre_core` to inherit the includes and C++ standard. The SDK root is the only include directory, so include other headers by path, such as `runtime/runtime_config.h`.
 
-The traffic link options wrap `esp_netif_new`, `esp_netif_destroy`, `esp_netif_receive`, and `esp_netif_transmit_wrap` to count station traffic, so your application cannot wrap them too. The counters follow the default `WIFI_STA_DEF` interface. The Direct options also wrap the private mDNS function `mdns_priv_receive_action`.
+The traffic link options wrap `esp_netif_new`, `esp_netif_destroy`, `esp_netif_receive`, and `esp_netif_transmit_wrap` to count station traffic on the default `WIFI_STA_DEF` interface. On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, they also wrap `esp_wifi_connect` to apply the station's VHT multi-user feedback policy before association. The Direct options wrap the private mDNS function `mdns_priv_receive_action`. Your application cannot wrap the same functions.
 
 ### Transport and protocol extensions
 

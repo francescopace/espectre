@@ -449,18 +449,30 @@ esp_err_t WiFiLifecycleManager::restart_for_late_policy_() {
     return disconnect_err;
   }
   vht_renegotiation_pending_ = false;
-  const esp_err_t connect_err = esp_wifi_connect();
-  if (connect_err != ESP_OK) return connect_err;
   late_policy_reconnect_armed_ = true;
   late_policy_reconnect_delay_us_ = LATE_POLICY_RECONNECT_INITIAL_DELAY_US;
   late_policy_reconnect_due_us_ = 0U;
+  const esp_err_t connect_err = esp_wifi_connect();
+  if (connect_err != ESP_OK) {
+    // A rejected request may never produce an AP refusal. Report the error
+    // and retry from loop() if the manager is still registered.
+    late_policy_leave_pending_ = disconnect_err == ESP_OK;
+    schedule_late_policy_reconnect_();
+    return connect_err;
+  }
   ESPECTRE_LOGI(WIFI_LIFECYCLE_TAG,
                 "Waiting for fresh GOT_IP after restarting the station for the late Wi-Fi CSI policy");
   return ESP_OK;
 }
 
+void WiFiLifecycleManager::schedule_late_policy_reconnect_() {
+  late_policy_reconnect_due_us_ =
+      static_cast<uint64_t>(esp_timer_get_time()) + late_policy_reconnect_delay_us_;
+}
+
 void WiFiLifecycleManager::disarm_late_policy_reconnect_() {
   late_policy_reconnect_armed_ = false;
+  late_policy_leave_pending_ = false;
   late_policy_reconnect_delay_us_ = 0U;
   late_policy_reconnect_due_us_ = 0U;
 }
@@ -694,6 +706,7 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
     ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Wi-Fi event queue overflowed, discarded %u oldest events",
                   static_cast<unsigned>(dropped));
   }
+  bool restarted_in_batch = false;
   PendingWifiEvent event;
   while (pending_events_.take(event)) {
     if (event.type == PendingWifiEventType::CSI_RX_REFRESHED) {
@@ -710,31 +723,38 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
       }
       continue;
     }
-    // A surviving IP event carries the station transition even if the queue
-    // discarded it. Losing only duplicate IP events must not stop capture.
-    if (event.type == PendingWifiEventType::CONNECTED && event.generation != processed_generation_) {
-      station_tx_rate_attempted_ = false;
-      can_reuse_ip_ = false;
-      if (ready_) {
-        ready_ = false;
-        if (disconnected_callback_) disconnected_callback_();
+    // IP events already queued when we restart still belong to the old
+    // association. A failed connect also leaves them queued across loop turns.
+    if (event.generation != processed_generation_) {
+      restarted_in_batch = false;
+      vht_renegotiation_pending_ = false;
+      // A surviving IP event carries the station transition even if the
+      // queue discarded it. Losing duplicate IP events must not stop capture.
+      if (event.type == PendingWifiEventType::CONNECTED) {
+        station_tx_rate_attempted_ = false;
+        can_reuse_ip_ = false;
+        if (ready_) {
+          ready_ = false;
+          if (disconnected_callback_) disconnected_callback_();
+        }
       }
+    } else if (event.type == PendingWifiEventType::CONNECTED &&
+               (restarted_in_batch || late_policy_reconnect_due_us_ != 0U)) {
+      continue;
     }
-    if (event.generation != processed_generation_) vht_renegotiation_pending_ = false;
     processed_generation_ = event.generation;
     const bool stopped = event.type == PendingWifiEventType::STOPPED;
     if (event.type == PendingWifiEventType::DISCONNECTED || stopped) {
       // STA_STOP may arrive alone or after DISCONNECTED for the same link.
       const bool notify = !stopped || ready_;
-      // ASSOC_LEAVE is the station leaving on request: this manager's own
-      // restart, or the product disconnecting on purpose. Neither asks for a
-      // reconnect, so it also cancels one that a refusal already scheduled.
-      if (stopped || event.reason == WIFI_REASON_ASSOC_LEAVE) {
+      // Only our own leave can preserve a pending retry. A later leave or a
+      // driver stop is the product disconnecting on purpose.
+      if (stopped || (event.reason == WIFI_REASON_ASSOC_LEAVE && !late_policy_leave_pending_)) {
         late_policy_reconnect_due_us_ = 0U;
-      } else if (late_policy_reconnect_armed_) {
-        late_policy_reconnect_due_us_ =
-            static_cast<uint64_t>(esp_timer_get_time()) + late_policy_reconnect_delay_us_;
+      } else if (late_policy_reconnect_armed_ && event.reason != WIFI_REASON_ASSOC_LEAVE) {
+        schedule_late_policy_reconnect_();
       }
+      late_policy_leave_pending_ = false;
       can_reuse_ip_ = event.roaming && can_reuse_ip_;
       retained_ip_pending_ = false;
       station_tx_rate_attempted_ = false;
@@ -748,6 +768,7 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
     }
 
     if (event.type == PendingWifiEventType::ASSOCIATED) {
+      late_policy_leave_pending_ = false;
       late_policy_reconnect_due_us_ = 0U;
       if (ready_ && disconnected_callback_) {
         disconnected_callback_();
@@ -767,6 +788,7 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
 
     const esp_err_t err = handle_connected_(event.ip_info);
     if (err != ESP_OK) return err;
+    restarted_in_batch = late_policy_reconnect_armed_;
   }
   // Late registration and reassociation can both miss GOT_IP. A subsequent
   // disconnect cancels the retry, even if its handler is still posting it.
@@ -782,10 +804,12 @@ esp_err_t WiFiLifecycleManager::process_pending_events() {
   }
   if (late_policy_reconnect_due_us_ != 0U &&
       static_cast<uint64_t>(esp_timer_get_time()) >= late_policy_reconnect_due_us_) {
+    late_policy_leave_pending_ = false;
     late_policy_reconnect_due_us_ = 0U;
     late_policy_reconnect_delay_us_ =
         std::min(late_policy_reconnect_delay_us_ * 2U, LATE_POLICY_RECONNECT_MAX_DELAY_US);
     const esp_err_t connect_err = esp_wifi_connect();
+    if (connect_err != ESP_OK) schedule_late_policy_reconnect_();
     if (connect_err == ESP_ERR_WIFI_CONN) {
       // ESP-IDF documents this code as a broken station control block, but
       // in practice also returns it while a connection is in progress, which

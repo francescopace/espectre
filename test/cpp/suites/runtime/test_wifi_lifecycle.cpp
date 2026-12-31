@@ -485,6 +485,62 @@ void test_wifi_lifecycle_assoc_leave_cancels_scheduled_late_policy_reconnect(voi
   TEST_ASSERT_EQUAL(restart_connects + 1, g_esp_wifi_mock.connect_call_count);
 }
 
+void test_wifi_lifecycle_product_can_cancel_a_rejected_restart(void) {
+  for (const bool stop : {false, true}) {
+    esp_wifi_mock_reset();
+    WiFiLifecycleManager manager;
+    g_esp_wifi_mock.bandwidth = WIFI_BW_HT40;
+    g_esp_wifi_mock.connect_results[0] = ESP_FAIL;
+    g_esp_wifi_mock.connect_result_count = 1;
+    TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers({}, {}));
+    ip_event_got_ip_t ip{};
+    ip.ip_info.ip.addr = 0x0101A8C0U;
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+    TEST_ASSERT_EQUAL(ESP_FAIL, manager.process_pending_events());
+    TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.connect_call_count);
+
+    // A stop cancels even before our own leave. A second leave belongs to the product.
+    wifi_event_sta_disconnected_t left{};
+    left.reason = WIFI_REASON_ASSOC_LEAVE;
+    if (stop) {
+      esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_STOP, nullptr);
+    } else {
+      esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &left);
+      esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &left);
+    }
+    TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+    esp_timer_mock::advance(60000000);
+    TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+    TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.connect_call_count);
+    manager.unregister_handlers();
+  }
+}
+
+void test_wifi_lifecycle_fresh_ip_cancels_retry_even_when_association_event_is_lost(void) {
+  WiFiLifecycleManager manager;
+  unsigned connections = 0;
+  g_esp_wifi_mock.bandwidth = WIFI_BW_HT40;
+  g_esp_wifi_mock.connect_results[0] = ESP_FAIL;
+  g_esp_wifi_mock.connect_result_count = 1;
+  TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers(
+      [&](const esp_netif_ip_info_t &) { ++connections; }, {}));
+  ip_event_got_ip_t ip{};
+  ip.ip_info.ip.addr = 0x0101A8C0U;
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  TEST_ASSERT_EQUAL(ESP_FAIL, manager.process_pending_events());
+
+  // The product rejoins first. A burst of IP events pushes STA_CONNECTED out
+  // of the queue, but the surviving events still identify the new association.
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+  for (int i = 0; i < 16; ++i) esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(1, connections);
+  esp_timer_mock::advance(60000000);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.connect_call_count);
+  manager.unregister_handlers();
+}
+
 void test_wifi_lifecycle_keeps_station_when_late_policy_matches_at_got_ip(void) {
   WiFiLifecycleManager manager;
   int connected_calls = 0;
@@ -2189,6 +2245,8 @@ int process(void) {
   RUN_TEST(test_wifi_lifecycle_retries_late_policy_reconnect_until_got_ip);
   RUN_TEST(test_wifi_lifecycle_backs_off_late_policy_reconnect_until_got_ip);
   RUN_TEST(test_wifi_lifecycle_assoc_leave_cancels_scheduled_late_policy_reconnect);
+  RUN_TEST(test_wifi_lifecycle_product_can_cancel_a_rejected_restart);
+  RUN_TEST(test_wifi_lifecycle_fresh_ip_cancels_retry_even_when_association_event_is_lost);
   RUN_TEST(test_wifi_lifecycle_keeps_station_when_late_policy_matches_at_got_ip);
   RUN_TEST(test_wifi_lifecycle_does_not_retry_a_policy_that_actually_failed);
   RUN_TEST(test_wifi_lifecycle_started_policy_skips_matching_radio_settings);

@@ -12,6 +12,7 @@
 #include "test_harness.h"
 
 #include "esp_event.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "wifi_band_helpers.h"
 #include "wifi_lifecycle.h"
@@ -34,6 +35,7 @@ constexpr uint16_t EXPECTED_PROTOCOL_5G =
 void setUp(void) {
   esp_event_mock_reset();
   esp_netif_mock_reset();
+  esp_timer_mock::reset();
   esp_wifi_mock_reset();
 }
 
@@ -125,6 +127,8 @@ void test_replaced_station_configuration_restarts_once_outside_event_handler(voi
   driver.current_config.sta.ssid[0] = 'a';
   ip_event_got_ip_t ip{};
   ip.ip_info.ip.addr = 0x0101A8C0U;
+  // Both IP events precede the restart, even if the driver accepts it.
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
   esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
   TEST_ASSERT_EQUAL(0, driver.get_config_call_count);
   TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
@@ -140,6 +144,56 @@ void test_replaced_station_configuration_restarts_once_outside_event_handler(voi
   TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
   TEST_ASSERT_EQUAL(1, connections);
   TEST_ASSERT_EQUAL(1, driver.connect_call_count);
+  manager.unregister_handlers();
+}
+
+void test_vht_reconnect_retries_synchronous_failures_without_an_ap_refusal(void) {
+  g_esp_netif_mock.ip_addr = 0U;
+  esp_timer_mock::reset(0, 0);
+  WiFiLifecycleManager manager;
+  unsigned connections = 0;
+  TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers(
+      [&](const esp_netif_ip_info_t &) { ++connections; }, {}, WifiBandPolicy::AUTO));
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+  auto &driver = g_esp_wifi_mock;
+  driver.primary_channel = 48;
+  driver.current_config.sta.ssid[0] = 'a';
+  driver.connect_results[0] = ESP_FAIL;
+  driver.connect_results[1] = ESP_ERR_NO_MEM;
+  driver.connect_result_count = 2;
+  ip_event_got_ip_t ip{};
+  ip.ip_info.ip.addr = 0x0101A8C0U;
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  TEST_ASSERT_EQUAL(ESP_FAIL, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(1, driver.disconnect_call_count);
+  TEST_ASSERT_EQUAL(1, driver.connect_call_count);
+
+  // An IP queued by the old association cannot complete the restart.
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(0, connections);
+
+  // The only event is our own departure. Neither rejected connect reaches the AP.
+  wifi_event_sta_disconnected_t left{};
+  left.reason = WIFI_REASON_ASSOC_LEAVE;
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &left);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(1, driver.connect_call_count);
+  // The first retry waits one second, and the next waits two.
+  for (const int expected : {2, 2, 3}) {
+    esp_timer_mock::advance(1000000);
+    TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+    TEST_ASSERT_EQUAL(expected, driver.connect_call_count);
+  }
+  TEST_ASSERT_EQUAL(0, connections);
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(1, connections);
+  esp_timer_mock::advance(60000000);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(3, driver.connect_call_count);
   manager.unregister_handlers();
 }
 
@@ -414,6 +468,7 @@ int process(void) {
   RUN_TEST(test_vht_mu_policy_follows_framework_station_replacement);
   RUN_TEST(test_connection_hook_preserves_empty_station_and_real_connect_result);
   RUN_TEST(test_replaced_station_configuration_restarts_once_outside_event_handler);
+  RUN_TEST(test_vht_reconnect_retries_synchronous_failures_without_an_ap_refusal);
   RUN_TEST(test_late_registration_renegotiates_only_missing_station_capabilities);
   RUN_TEST(test_failed_late_disconnect_does_not_consume_vht_renegotiation);
   RUN_TEST(test_vht_mu_policy_skips_a_2g_connection);
