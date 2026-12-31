@@ -300,21 +300,20 @@ void test_native_frontend_ota_dispatch_preserves_decoded_channels_on_both_transp
   mqtt.emit_connection(true);
   mqtt_transport_mock::state.publishes.clear();
   direct_http_service_mock::state.published_events.clear();
-  EspectreOtaStatus beta;
-  beta.default_channel = "release";
-  beta.channel = "beta";
-  beta.beta_channel = true;
-  ota.emit_status(beta);
+  EspectreOtaStatus preview;
+  preview.default_channel = "release";
+  preview.channel = "preview";
+  ota.emit_status(preview);
   const auto status = direct.emit_request(DirectRequest{"ota-status", "ota", "{}"});
-  TEST_ASSERT_TRUE(status.find("\"beta_channel\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(status.find("\"channel\":\"preview\"") != std::string::npos);
   TEST_ASSERT_EQUAL(1, mqtt_transport_mock::state.publishes.size());
   TEST_ASSERT_EQUAL(1, direct_http_service_mock::state.published_events.size());
   const auto &publish = mqtt_transport_mock::state.publishes.front();
   const auto &event = direct_http_service_mock::state.published_events.front();
   TEST_ASSERT_TRUE(publish.retain);
   TEST_ASSERT_EQUAL_STRING("ota", event.event_name.c_str());
-  TEST_ASSERT_TRUE(event.data_json.find("\"channel\":\"beta\"") != std::string::npos);
-  TEST_ASSERT_TRUE(event.data_json.find("\"beta_channel\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(event.data_json.find("\"channel\":\"preview\"") != std::string::npos);
+  TEST_ASSERT_TRUE(event.data_json.find("\"default_channel\":\"release\"") != std::string::npos);
   TEST_ASSERT_EQUAL_STRING(event.data_json.c_str(), publish.payload.c_str());
 
   const struct {
@@ -322,7 +321,8 @@ void test_native_frontend_ota_dispatch_preserves_decoded_channels_on_both_transp
     const char *channel;
   } cases[] = {
       {R"({"channel":"preview"})", ESPECTRE_OTA_CHANNEL_PREVIEW},
-      {R"({"channel":"beta"})", ESPECTRE_OTA_CHANNEL_BETA},
+      {R"({"channel":"develop"})", ESPECTRE_OTA_CHANNEL_DEVELOP},
+      {R"({"channel":"release"})", ESPECTRE_OTA_CHANNEL_RELEASE},
       {R"({"chan\u006eel":"preview"})", ESPECTRE_OTA_CHANNEL_PREVIEW},
       {R"({"channel":"\u0070review"})", ESPECTRE_OTA_CHANNEL_PREVIEW},
       {"{}", ""},

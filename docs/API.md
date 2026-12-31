@@ -159,7 +159,6 @@ OTA is available only on Native. It is a frontend extension: the sensing SDK doe
 | `state` | string | `idle`, `checking`, `update_available`, `up_to_date`, `downloading`, `applying`, `reboot_scheduled`, `error`, or `unknown` |
 | `timestamp_ms` | integer | Monotonic snapshot timestamp |
 | `busy` | boolean | An OTA check, download, or local upload is in progress |
-| `beta_channel` | boolean, optional | Native accepts the explicit `beta` channel for this request. Treat an absent field as false. |
 | `local_upload` | boolean, optional | The running firmware supports [local OTA upload](#local-ota-upload). Treat an absent field as false. |
 | `update_available` | boolean | The latest completed check found a newer image |
 | `current_version`, `target_version` | string | Running and candidate firmware versions |
@@ -322,7 +321,7 @@ Success returns HTTP `200`. `DELETE /mqtt` takes no parameters, clears the broke
 {"channel":"release"}
 ```
 
-Use `release`, `preview`, or `develop`. When `GET /ota` reports `beta_channel: true`, Native also accepts `{"channel":"beta"}`. Use the status flag to discover Beta support. For SDK 3.2.2 compatibility, the invalid-channel message lists only the three standard channels. Send the selection on both the check and the update. Each omitted channel uses the firmware's build default, even after a Beta check. Clients cannot pass a URL or version. A started check or update returns `202`; if one is already running, the result is `409` with code `busy`. Progress is published as `ota` events and on the retained MQTT `ota` topic.
+Use `release`, `preview`, or `develop`. Send the selection on both the check and the update. Each request that omits the channel uses the firmware's build default. Clients cannot pass a URL or version. A started check or update returns `202`. If one is already running, the result is `409` with code `busy`. Progress is published as `ota` events and on the retained MQTT `ota` topic.
 
 ### Local OTA upload
 

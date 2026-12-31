@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: CI push run ID (select a release/* branch to promote Native Beta)
+        description: CI push run containing the verified artifacts
         required: true
         type: string
       source_run_attempt:
@@ -31,8 +31,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       current: ${{ steps.source.outputs.current }}
-      beta: ${{ steps.source.outputs.beta }}
-      run_id: ${{ steps.source.outputs.run_id }}
       metadata: ${{ steps.source.outputs.metadata }}
     permissions:
       actions: read
@@ -48,8 +46,7 @@ jobs:
         with:
           script: |
             const validate = require('./.github/scripts/validate_publication_source.cjs');
-            const publication = context.ref.startsWith('refs/heads/release/') ? 'beta'
-              : context.ref.startsWith('refs/tags/') ? 'release' : 'snapshot';
+            const publication = context.ref.startsWith('refs/tags/') ? 'release' : 'snapshot';
             await validate({ github, context, core, publication });
 
       - name: Revalidate the release tag and main ancestry
@@ -60,48 +57,6 @@ jobs:
           git -c 'credential.helper=!gh auth git-credential' fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           python3 .github/scripts/validate_release.py --tag "$GITHUB_REF_NAME"
-
-  promote-native-beta:
-    name: Promote Native Beta
-    needs: validate-run
-    if: needs.validate-run.outputs.beta == 'true' && github.ref_protected
-    concurrency:
-      group: promote-native-beta
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - uses: ./.github/actions/setup-firmware-signing
-
-      - name: Download the six Native archives from the verified push
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.validate-run.outputs.run_id }}
-          pattern: firmware-native-*
-          path: beta-input
-
-      - name: Verify the applications and sign the Native OTA catalog
-        env:
-          FIRMWARE_SIGNING_KEY_RSA: ${{ secrets.FIRMWARE_SIGNING_KEY_RSA }}
-        run: python .github/scripts/native_beta.py prepare
-
-      - name: Publish the Beta prerelease after verifying the source again
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN_ID: ${{ needs.validate-run.outputs.run_id }}
-          SOURCE_ATTEMPT: ${{ inputs.source_run_attempt }}
-        run: |
-          c++ -std=c++17 -Isrc/cpp/frontend .github/scripts/check_ota_upgrade.cpp src/cpp/frontend/ota_version.cpp -o check-ota-upgrade
-          python .github/scripts/native_beta.py publish
 
   release:
     name: Create Release

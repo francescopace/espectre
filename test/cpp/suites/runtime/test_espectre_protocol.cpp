@@ -844,7 +844,6 @@ void test_ota_channel_helpers(void) {
   TEST_ASSERT_TRUE(espectre_ota_channel_accepted("release"));
   TEST_ASSERT_TRUE(espectre_ota_channel_accepted("preview"));
   TEST_ASSERT_TRUE(espectre_ota_channel_accepted("develop"));
-  TEST_ASSERT_TRUE(espectre_ota_channel_accepted("beta"));
   TEST_ASSERT_FALSE(espectre_ota_channel_accepted(""));
   TEST_ASSERT_FALSE(espectre_ota_channel_accepted("latest"));
   TEST_ASSERT_EQUAL_STRING(
@@ -860,11 +859,7 @@ void test_ota_channel_helpers(void) {
                            espectre_ota_manifest_url("native", "esp32c6", "preview").c_str());
   TEST_ASSERT_EQUAL_STRING(develop_url.c_str(),
                            espectre_ota_manifest_url("native", "esp32s3", "develop").c_str());
-  TEST_ASSERT_EQUAL_STRING(
-      "https://github.com/francescopace/espectre/releases/download/snapshot-beta/firmware-manifest-beta.json",
-      espectre_ota_manifest_url("native", "esp32c5", "beta").c_str());
-  TEST_ASSERT_TRUE(espectre_ota_manifest_url("esphome", "esp32c5", "beta").empty());
-  TEST_ASSERT_TRUE(espectre_ota_manifest_url("native", "", "beta").empty());
+  TEST_ASSERT_TRUE(espectre_ota_manifest_url("native", "", "preview").empty());
   TEST_ASSERT_TRUE(espectre_ota_manifest_url("native", "esp32c3", "latest").empty());
 }
 

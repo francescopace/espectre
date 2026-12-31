@@ -397,7 +397,7 @@ Commands go to the device's `commands/request` topic and results come back on `c
 
 - Change settings with `update_sensing`, for example `update_sensing threshold=0.35 motion_on_hits=4 motion_off_hits=3`.
 - `read_diagnostics` returns all values; use `read_diagnostics fields=traffic_tx_pps,csi_hw_error_total` for some, or `fields=[]` for the list.
-- `check_ota` and `start_ota` accept `channel=release|preview|develop`. On Native devices advertising `beta_channel: true`, use `check_ota channel=beta` followed by `start_ota channel=beta` for a [manually promoted build](RELEASING.md#native-beta-promotion). Each command without a channel uses the built-in default.
+- `check_ota` and `start_ota` accept `channel=release|preview|develop`. Without it, the device uses its built-in default.
 - Results are marked `✓` or `✗ code: reason`.
 
 The built-in OTA default comes from `native build --ota-channel release|preview|develop`, or the `NATIVE_OTA_CHANNEL` variable; it is `release` otherwise.

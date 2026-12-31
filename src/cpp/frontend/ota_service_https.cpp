@@ -97,7 +97,6 @@ HttpsOtaService::HttpsOtaService(const char *frontend, const char *chip, OtaRele
     default_channel_ = ESPECTRE_OTA_CHANNEL_RELEASE;
   }
   status_.default_channel = default_channel_;
-  status_.beta_channel = espectre_ota_beta_supported(frontend_, chip_);
   status_.channel = default_channel_;
   status_.manifest_url = espectre_ota_manifest_url(frontend_.c_str(), chip_.c_str(), default_channel_);
 }
@@ -439,8 +438,7 @@ void HttpsOtaService::run_worker_(const WorkerRequest &request) {
 }
 
 bool HttpsOtaService::begin_request_(const WorkerRequest &request) {
-  if ((!request.channel.empty() && !espectre_ota_channel_accepted(request.channel)) ||
-      (request.channel == ESPECTRE_OTA_CHANNEL_BETA && !espectre_ota_beta_supported(frontend_, chip_))) {
+  if (!request.channel.empty() && !espectre_ota_channel_accepted(request.channel)) {
     ESPECTRE_LOGW(TAG, "invalid ota channel: %s", request.channel.c_str());
     return false;
   }
@@ -531,7 +529,6 @@ bool HttpsOtaService::request_prepare_for_update_(bool local) {
 void HttpsOtaService::update_status_(const EspectreOtaStatus &status) {
   EspectreOtaStatus normalized = status;
   normalized.default_channel = default_channel_;
-  normalized.beta_channel = espectre_ota_beta_supported(frontend_, chip_);
   if (ensure_lock_()) {
     xSemaphoreTake(lock_, portMAX_DELAY);
     normalized.local_upload = status_.local_upload;

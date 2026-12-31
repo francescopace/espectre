@@ -4379,7 +4379,7 @@ def test_mqtt_shell_message_send_and_command_routing(monkeypatch, capsys) -> Non
     assert "Error parsing message" in captured
     assert "Error sending command" in captured
     assert "Unknown command: unknown" not in captured
-    assert "invalid ota channel (accepted: release, preview, develop, and beta)" in captured
+    assert "invalid ota channel (accepted: release, preview, and develop)" in captured
     assert shell.running is False
 
 
@@ -4436,7 +4436,7 @@ def test_mqtt_command_payload_parses_resource_updates_and_key_value_tokens() -> 
 
     payload, error = mqtt_shell._mqtt_command_payload("check_ota", ["unexpected"])
     assert payload is None
-    assert error == "invalid ota channel (accepted: release, preview, develop, and beta)"
+    assert error == "invalid ota channel (accepted: release, preview, and develop)"
 
     payload, error = mqtt_shell._mqtt_command_payload("check_ota", ["preview"])
     assert error is None
@@ -4448,43 +4448,26 @@ def test_mqtt_command_payload_parses_resource_updates_and_key_value_tokens() -> 
 
     payload, error = mqtt_shell._mqtt_command_payload("start_ota", ["channel=latest"])
     assert payload is None
-    assert error == "invalid ota channel (accepted: release, preview, develop, and beta)"
+    assert error == "invalid ota channel (accepted: release, preview, and develop)"
 
 
-def test_mqtt_shell_beta_ota_requires_explicit_selection(monkeypatch) -> None:
+def test_mqtt_shell_ota_selection_applies_to_one_request(monkeypatch) -> None:
     shell, client, _rendered = _build_shell(monkeypatch)
-    shell.process_input("check_ota beta")
-    shell.process_input("ou channel=beta")
+    shell.process_input("check_ota preview")
+    shell.process_input("ou channel=preview")
     shell.process_input("start_ota")
     requests = [json.loads(payload) for _, payload in client.published]
     assert [item["command"] for item in requests] == ["check_ota", "start_ota", "start_ota"]
-    assert requests[0]["channel"] == requests[1]["channel"] == "beta"
+    assert requests[0]["channel"] == requests[1]["channel"] == "preview"
     assert "channel" not in requests[2]
 
 
-def test_mqtt_shell_suggests_beta_only_when_advertised(monkeypatch) -> None:
-    shell, client, _rendered = _build_shell(monkeypatch)
+def test_mqtt_shell_suggests_supported_ota_channels(monkeypatch) -> None:
+    shell, _client, _rendered = _build_shell(monkeypatch)
     monkeypatch.setattr(mqtt_shell.NestedCompleter, "from_nested_dict", lambda data: data)
     shell._apply_catalog_payload({"operations": [{"name": "check_ota"}, {"name": "start_ota"}]})
-
-    def receive_ota(payload):
-        shell.on_message(client, None, SimpleNamespace(
-            topic=f"{shell.base_topic}/ota", payload=json.dumps(payload).encode(),
-        ))
-
     for name in ("check_ota", "start_ota", "oc", "ou"):
         assert set(shell.session.completer[name]) == {"release", "preview", "develop"}
-    receive_ota({"beta_channel": True})
-    for name in ("check_ota", "start_ota", "oc", "ou"):
-        assert "beta" in shell.session.completer[name]
-    receive_ota({"beta_channel": "true"})
-    assert "beta" not in shell.session.completer["check_ota"]
-    receive_ota({"beta_channel": True})
-    receive_ota({})
-    assert "beta" not in shell.session.completer["start_ota"]
-    receive_ota({"beta_channel": True})
-    shell.on_connect(client, None, None, 0)
-    assert "beta" not in shell.session.completer["oc"]
 
 
 def test_mqtt_shell_builds_command_catalog_from_device_payloads(monkeypatch) -> None:

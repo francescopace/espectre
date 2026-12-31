@@ -25,9 +25,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Restrict creation, updates, and deletion of single-level `release/*` branches to repository administrators.
 - [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
 - [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
-- [x] Add [manual Native Beta promotion](RELEASING.md#native-beta-promotion) for all six chips and offer Beta in Device settings when the firmware advertises support.
-- [x] Promote a successful signed release branch build on GitHub and verify the [live Beta catalog](RELEASING.md#release-validation) for all six Native targets.
-- [ ] Verify that testers can install the Native ESP32-C5 presence build via Beta from [Device settings](https://espectre.dev/tools/device-settings/) over OTA, without downloading a firmware file or using the CLI.
+- [ ] Verify that testers can install the Native ESP32-C5 presence build from the `develop` channel in [Device settings](https://espectre.dev/tools/device-settings/) over OTA, without downloading a firmware file or using the CLI.
 - [ ] Repeat the Native catalog upgrade and local upload on Xtensa hardware.
 - [ ] Interrupt a Native OTA transfer and verify recovery on hardware before relying on remote-only updates.
 - [ ] Measure HTTP server stack headroom during successful and rejected local uploads on Xtensa and RISC-V.

@@ -233,7 +233,6 @@ describe('analytics privacy boundary', () => {
                 threshold: 0.375, detector: 'lightweight', traffic_generator_mode: 'dns',
                 firmware_version: '3.2.3', chip: 'esp32s3'
             }],
-            ['ota_update_attempt', { result: 'accepted', channel: 'beta' }],
             ['firmware_usb_result', { result: 'cancelled', stage: 'port_selection', flow: 'flash' }],
             ['wifi_provision_result', { result: 'failure', stage: 'provision', error_type: 'NetworkError' }],
             ['configure_change', { action: 'update_mqtt', result: 'failure', error_type: 'NetworkError' }],

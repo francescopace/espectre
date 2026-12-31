@@ -88,16 +88,6 @@ jobs:
             echo "sign=$sign"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Show inputs for manual Native Beta promotion
-        if: steps.metadata.outputs.sign == 'true' && steps.metadata.outputs.publication == 'none'
-        run: |
-          {
-            echo 'After CI succeeds, run **CD** on this release branch to promote Native Beta.'
-            echo "- CI run ID: \`$GITHUB_RUN_ID\`"
-            echo "- CI run attempt: \`$GITHUB_RUN_ATTEMPT\`"
-            echo "- Source commit: \`$GITHUB_SHA\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   test-site:
     name: Website Unit Tests
     runs-on: ubuntu-24.04

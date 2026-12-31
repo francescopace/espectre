@@ -47,8 +47,6 @@ For the [`release/3.3.0` CI run](https://github.com/francescopace/espectre/actio
 
 Two Native ESP32-C5 devices reached `develop` build `18e9f275`, one through the signed catalog and one over USB. Both then installed the signed branch build through [local OTA](../src/cpp/frontend/native/README.md#local-ota-uploads), retained their settings, and resumed sensing. These checks cover successful upgrades. See the [roadmap](ROADMAP.md) for the remaining hardware tests.
 
-The [first Native Beta promotion](https://github.com/francescopace/espectre/actions/runs/52812902113) published `3.2.3-90-gf296b30` from `release/3.3.0`. The live catalog signature verified against the enrolled key. Each of the six targets had one OTA entry whose URL, size, and SHA-256 digest matched the GitHub release asset metadata. Installation through Device settings still needs a hardware check.
-
 For ESPHome, the version must fit in 31 UTF-8 bytes. CI rejects longer values before building and checks the signed OTA application descriptor against the requested version.
 
 The web flasher checks the startup log only if the Improv probe fails. If the log lacks the ESPHome version, the flasher reads the application descriptor selected by the OTA metadata. When the selection is uncertain, it shows only the information shared by the populated slots. It ignores older descriptors that report the ESPHome calendar version.
@@ -139,7 +137,7 @@ Test the affected path without the workaround. Record the evidence in the change
 Before the first upload, the repository owner must complete these steps:
 
 1. Sign in to both [staging](https://components-staging.espressif.com/) and [production](https://components.espressif.com/), own the `francescopace` namespace, and create the `espectre` component entry in each registry.
-2. In GitHub, configure environments `sdk-registry-staging` and `sdk-registry-production`. Allow release tags (`*.*.*`), including prerelease tags such as `3.0.0-rc3`, in production, allow only **Branch** rules for `main` and `develop` in staging, and require owner approval for the first production release. The rolling tags `snapshot`, `snapshot-dev`, and `snapshot-beta` are publication outputs and need no environment rules.
+2. In GitHub, configure environments `sdk-registry-staging` and `sdk-registry-production`. Allow release tags (`*.*.*`), including prerelease tags such as `3.0.0-rc3`, in production, allow only **Branch** rules for `main` and `develop` in staging, and require owner approval for the first production release. The rolling tags `snapshot` and `snapshot-dev` are publication outputs and need no environment rules.
 3. In the Espressif registries, configure trusted uploaders for repository `francescopace/espectre`: one staging uploader (`cd.yml`, with environment `sdk-registry-staging`) and one production uploader (`cd.yml`, with environment `sdk-registry-production`). In each Espressif trusted uploader, leave the Branch field empty; GitHub environment rules restrict the allowed refs. Each publisher's filename identifies the workflow that requests the OIDC token. Follow Espressif's [OIDC setup](https://docs.espressif.com/projects/idf-component-manager/en/latest/publish/how_to_github_actions_upload.html), and verify the uploader configuration with the first staging run.
 4. Confirm the right to redistribute every packaged contribution under the commercial agreement as well as GPLv3. Review the packaged source history, including renames, against the [CLA](../CLA.md) and the signatures recorded in [cla-signatures.json](../.github/cla-signatures.json); a DCO trailer alone does not grant commercial relicensing rights. Resolve any uncovered historical contribution before offering it under that agreement.
 5. Complete the owner review of the [registry terms](https://components.espressif.com/pages/terms), including sections 5.1–5.5. Section 5.3 recognizes the supplied license; seek clarification from Espressif if the broader wording of section 5.5 leaves unresolved concerns. The workflow cannot establish these legal rights or accept the terms for the owner.
@@ -165,25 +163,12 @@ Registry packaging uses Component Manager 3.1.2, matching the ESP-IDF 6.1.1 cont
 | Push to `main` | `cd.yml`: preview snapshot and staging SDK |
 | Push to `develop` | `cd.yml`: development snapshot and staging SDK |
 | Push to an internal `release/*` branch, such as `release/3.3.0` | CI signs Native and ESPHome images with the official keys. The artifacts keep the `ci` suffix. No CD run or OTA catalog update. |
-| Manual `CD` run on a protected `release/*` branch | [Promote Native Beta](#native-beta-promotion) from the selected CI push run. |
 | Push of a version tag, such as `3.0.0` or `3.0.0-rc3` | `cd.yml`: tagged release, production SDK, and registry verification |
 | Other branch or tag pushes, pull requests, and manual CI runs | Checks only, with disposable firmware signing keys |
 
 Release tag candidates must pass the existing semantic-version and finalized-changelog checks, and their commits must be reachable from `main`, before CI can use publication signing keys. The tag run supplies the required CI checks and artifacts for both stable releases and prereleases.
 
 After `Publish SDK` succeeds, `verify-sdk` repeats the [SDK build matrix](../.github/workflows/sdk-component.yml) against production for release tags, including prereleases, and against staging for branch snapshots. One build per project downloads its standalone registry example and verifies its contents against the CI archive. The other builds use `--package-example`. All builds resolve the exact SDK version from the selected registry and compare the installed files with the CI package. Before publication, CI uses the packaged projects with a local SDK override. A failed verification build fails the CD run.
-
-### Native Beta promotion
-
-A repository administrator can select one release branch build for all six Native targets. A push alone leaves Beta unchanged. The workflow reuses signed CI applications for ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, and ESP32-C6. It publishes only OTA applications, their compliance bundle, and a signed catalog. USB installers, ESPHome, Matter, the SDK, the website, and other OTA channels keep their usual publication paths.
-
-1. Wait for a successful **CI** push run at the current tip of a protected upstream branch such as `release/3.3.0`. Use the archives within their seven-day retention period. A manual CI run uses test keys.
-2. Open **Actions → CD → Run workflow** on GitHub. Under **Use workflow from**, select that same release branch. The selected revision must include the Beta workflow.
-3. Copy the CI run ID, attempt number, and full 40-character commit SHA from the CI summary into `source_run_id`, `source_run_attempt`, and `source_sha`. If only failed jobs ran again, use the latest successful attempt number even if the preparation summary still shows the original attempt.
-4. Start **Run workflow** and check **Promote Native Beta**. CD checks the administrator, branch protection, current commit, CI attempt, Native builds, dependency audit, and emulator replay. It verifies all six signed applications against the enrolled keys and their factory images, then signs the catalog. A newer promotion must pass the same version comparison as the device.
-5. Check the `snapshot-beta` prerelease and `firmware-manifest-beta.json`. Each chip must have one matching versioned OTA asset. The prerelease leaves GitHub's latest stable release unchanged. Once the [Device settings](SETUP.md#official-images-and-personal-builds) page and a compatible Native build are deployed, test **Update type → Beta** and reconnect after reboot.
-
-Promotions share one queue. CD verifies uploaded file digests before switching an existing catalog and keeps previous versioned images available. If activation fails, CD attempts to restore the previous catalog. If the runner stops between renames, restore the previous signed `firmware-manifest-beta-<commit>.json` to `firmware-manifest-beta.json` before retrying. Repeating an already activated promotion with matching signed claims and assets can repair the rolling tag. Devices only accept upgrades, so a faulty build requires a newer fix or [USB recovery](../src/cpp/frontend/native/README.md#local-ota-uploads).
 
 ### Snapshot workflow
 

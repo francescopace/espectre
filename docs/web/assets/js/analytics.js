@@ -133,7 +133,7 @@ const ANALYTICS_CATEGORY_VALUES = Object.freeze({
         'project', 'feasibility', 'evaluation', 'integration', 'startup', 'product', 'family', 'enterprise'
     ]),
     capability: new Set(['web_serial']),
-    channel: new Set(['beta', 'develop', 'preview', 'release']),
+    channel: new Set(['develop', 'preview', 'release']),
     chip: new Set([
         'c3', 'c5', 'c6', 'esp32', 'esp32-c3', 'esp32-c5', 'esp32-c6', 'esp32-s2',
         'esp32-s3', 'esp32c3', 'esp32c5', 'esp32c6', 'esp32s2', 'esp32s3', 's2', 's3'

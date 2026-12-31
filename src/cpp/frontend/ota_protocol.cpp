@@ -54,7 +54,6 @@ std::string espectre_ota_status_payload(const EspectreDeviceConfig &config,
   out += status.busy ? "true" : "false";
   out += ",\"local_upload\":";
   out += status.local_upload ? "true" : "false";
-  if (status.beta_channel) out += ",\"beta_channel\":true";
   out += ",\"update_available\":";
   out += status.update_available ? "true" : "false";
   append_json_pair(&out, "current_version", status.current_version.empty() ? "unknown" : status.current_version.c_str());
@@ -70,13 +69,12 @@ std::string espectre_ota_status_payload(const EspectreDeviceConfig &config,
 
 bool espectre_ota_channel_accepted(const std::string &channel) {
   return channel == ESPECTRE_OTA_CHANNEL_RELEASE || channel == ESPECTRE_OTA_CHANNEL_PREVIEW ||
-         channel == ESPECTRE_OTA_CHANNEL_DEVELOP || channel == ESPECTRE_OTA_CHANNEL_BETA;
+         channel == ESPECTRE_OTA_CHANNEL_DEVELOP;
 }
 
 std::string espectre_ota_manifest_url(const char *frontend, const char *chip, const std::string &channel) {
   if (frontend == nullptr || frontend[0] == '\0' || chip == nullptr || chip[0] == '\0' ||
-      !espectre_ota_channel_accepted(channel) ||
-      (channel == ESPECTRE_OTA_CHANNEL_BETA && !espectre_ota_beta_supported(frontend, chip))) {
+      !espectre_ota_channel_accepted(channel)) {
     return {};
   }
   std::string url = "https://github.com/francescopace/espectre/releases/";
@@ -84,13 +82,8 @@ std::string espectre_ota_manifest_url(const char *frontend, const char *chip, co
     url += "latest/download/";
   } else {
     url += "download/";
-    if (channel == ESPECTRE_OTA_CHANNEL_BETA) {
-      url += ESPECTRE_OTA_RELEASE_TAG_BETA;
-    } else if (channel == ESPECTRE_OTA_CHANNEL_PREVIEW) {
-      url += ESPECTRE_OTA_RELEASE_TAG_PREVIEW;
-    } else {
-      url += ESPECTRE_OTA_RELEASE_TAG_DEVELOP;
-    }
+    url += (channel == ESPECTRE_OTA_CHANNEL_PREVIEW) ? ESPECTRE_OTA_RELEASE_TAG_PREVIEW
+                                                     : ESPECTRE_OTA_RELEASE_TAG_DEVELOP;
     url += "/";
   }
   url += "firmware-manifest-";
@@ -106,7 +99,7 @@ bool validate_ota_parameters(const std::vector<JsonObjectField> &fields, std::st
     if (field.name == "command_id" || field.name == "command") continue;
     if (allow_channel && field.name == "channel") {
       if (field.type == JsonValueType::STRING && espectre_ota_channel_accepted(field.value)) continue;
-      // SDK 3.2.2 clients rely on this exact diagnostic. Optional Beta support is advertised in OTA status.
+      // SDK 3.2.2 clients rely on this exact diagnostic.
       if (error != nullptr) *error = "invalid ota channel (accepted: release, preview, and develop)";
       return false;
     }
