@@ -15328,6 +15328,55 @@ describe('Improv Serial initialization', () => {
         await serial.close();
     });
 
+    it('sends the Matter request after a late information reply overlaps its retry', async () => {
+        const retry = Promise.withResolvers();
+        const { serial, commands } = device((command, reply, sent) => {
+            if (command === 2) return reply(ImprovSerialMessageType.CURRENT_STATE, [ImprovSerialCurrentState.READY]);
+            if (command === 3 && sent.length === 2) return;
+            const fields = command === 3 ? ['ESPectre Matter', '3.2.3', 'ESP32-S3', 'test'] : ['MT:EXAMPLE', '12345678901'];
+            const data = fields.flatMap(value => [value.length, ...new TextEncoder().encode(value)]);
+            reply(ImprovSerialMessageType.RPC_RESULT, [command, data.length, ...data]);
+            if (command === 3) return retry.promise;
+        });
+        try {
+            await serial.initialize();
+            const codes = serial.requestMatterOnboarding(1000);
+            await new Promise(setImmediate);
+            retry.resolve();
+            assert.deepEqual(await codes, { qr: 'MT:EXAMPLE', manual: '12345678901' });
+            assert.deepEqual(commands, [2, 3, 3, 0x80]);
+        } finally {
+            retry.resolve();
+            await serial.close();
+        }
+    });
+
+    for (const reason of ['timeout', 'disconnect']) {
+        it('discards a queued Matter request after ' + reason, async () => {
+            const writing = Promise.withResolvers();
+            const { serial, commands, port } = device((command, reply) => {
+                if (command === 2) return reply(ImprovSerialMessageType.CURRENT_STATE, [ImprovSerialCurrentState.READY]);
+                reply(ImprovSerialMessageType.RPC_RESULT, [command, 0]);
+                return writing.promise;
+            });
+            try {
+                await serial.initialize();
+                const rejected = assert.rejects(serial.requestMatterOnboarding(100));
+                await new Promise(setImmediate);
+                if (reason === 'disconnect') await serial.close();
+                else await rejected;
+                writing.resolve();
+                await rejected;
+                await new Promise(setImmediate);
+                assert.deepEqual(commands, [2, 3]);
+                assert.equal(port.writable.locked, false);
+            } finally {
+                writing.resolve();
+                await serial.close();
+            }
+        });
+    }
+
     it('does not lose the information request to a slow write after an overrun', async () => {
         const { serial, port, commands } = device(async (command, reply, sent) => {
             if (command === 2 && sent.length === 1) port.overrun();

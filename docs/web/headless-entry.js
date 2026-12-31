@@ -102,31 +102,43 @@ function resumingReader(port) {
     };
 }
 
-// The client neither handles a failed write nor releases its writer after one.
-function failingWriter(writable, onError) {
-    // Skip a repeated request while the previous one is still being written.
-    if (writable.locked) return { getWriter: () => ({ write: async () => {}, releaseLock() {} }) };
-    return {
-        getWriter() {
-            const writer = writable.getWriter();
-            return {
-                write: (data) => writer.write(data).catch(onError),
-                releaseLock: () => writer.releaseLock(),
-            };
-        },
-    };
+// The SDK serializes RPCs by reply, but a reply can arrive before the USB write
+// finishes. Skip only a duplicate retry. Let the next RPC wait for the writer.
+function improvWritable(port, currentRequest) {
+    let active;
+    async function send(request, data) {
+        if (active) await active.done;
+        // The RPC can time out or the session can close while waiting.
+        if (request !== currentRequest()) return;
+        let writer;
+        try {
+            writer = port.writable.getWriter();
+            await writer.write(data);
+        } catch (error) {
+            // Give the browser time to report a lost port before rejecting the original RPC.
+            setTimeout(() => request.reject(error), 250);
+        } finally {
+            writer?.releaseLock();
+        }
+    }
+
+    function write(data) {
+        const request = currentRequest();
+        if (!request || active?.request === request) return;
+        const done = send(request, data).finally(() => {
+            if (active?.request === request) active = null;
+        });
+        active = { request, done };
+        return done;
+    }
+    return { getWriter: () => ({ write, releaseLock() {} }) };
 }
 
 export class ImprovSerial extends BaseImprovSerial {
     constructor(port, logger) {
-        const fail = (error) => {
-            const request = this._rpcFeedback;
-            // The browser can report a lost port just after the write, which explains it better.
-            setTimeout(() => request?.reject(error), 250);
-        };
         super({
             get readable() { return port.readable && { getReader: () => resumingReader(port) }; },
-            get writable() { return port.writable && failingWriter(port.writable, fail); },
+            writable: port.writable && improvWritable(port, () => this._reader && this._rpcFeedback),
         }, logger);
     }
 
