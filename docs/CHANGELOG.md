@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Motion dataset and host tools
 
+- Read [raw V9 recordings](../tools/README.md#raw-v9-datasets) from the public motion and presence datasets with support for LLTF, HT40, and STBC. Six C6 trials include both estimates. The default training and replay catalogs stay unchanged.
 - Opt in to [Raw CSI V9](API.md#csi-record-layout) with `collect --record-version 9` to save the complete admitted driver payload, per-packet STBC evidence, and the HT20 and HT40 smoothing recommendation over HTTP or USB. V8 remains the default. Detection still uses the normalized 64-bin view.
 - **Breaking change.** The collector, training tools, emulator, and host tests now use Parquet. Run `python -m tools.lib.motion_dataset` after installing the updated requirements to prepare the [motion dataset](https://huggingface.co/datasets/espectre-dev/motion). New captures and the local catalog stay outside Git.
 - C++ tests read Parquet directly with Carquet. Install the [host codec dependencies](../test/cpp/README.md#quick-start) before building the tests.

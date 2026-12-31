@@ -19,7 +19,8 @@ import pyarrow.parquet as pq
 
 from support.dataset_cases import validate_testable_catalog
 from tools.lib.atomic_io import atomic_save_parquet
-from tools.lib import dataset_metadata, motion_dataset
+from tools.lib import dataset_metadata, motion_dataset, presence_dataset
+from tools.lib.v9_dataset import V9Dataset
 
 
 def _write_testable_catalog(root: Path) -> Path:
@@ -110,6 +111,99 @@ def test_motion_snapshot_verifies_every_input_before_publishing_catalog(tmp_path
     with pytest.raises(ValueError, match="SHA-256"):
         motion_dataset.materialize(tmp_path / "installed", snapshot)
     assert not (tmp_path / "installed" / "recordings.json").exists()
+
+
+def test_presence_snapshot_preserves_offline_replay_and_requires_current_parent(tmp_path, monkeypatch):
+    legacy = b"0" * 64 + b"  recordings.parquet\n"
+    current = legacy + b"1" * 64 + b"  v9/SHA256SUMS\n"
+    monkeypatch.setattr(presence_dataset, "MANIFEST_SHA256", hashlib.sha256(legacy).hexdigest())
+    monkeypatch.setattr(presence_dataset, "PUBLISH_MANIFEST_SHA256", hashlib.sha256(current).hexdigest())
+    manifest = tmp_path / "SHA256SUMS"
+    manifest.write_bytes(legacy)
+    assert presence_dataset.PresenceDataset(tmp_path).revision == presence_dataset.REVISION
+    with pytest.raises(ValueError, match="SHA-256"):
+        presence_dataset.PresenceDataset(tmp_path, for_publication=True)
+    manifest.write_bytes(current)
+    for publishing in (True, False):
+        snapshot = presence_dataset.PresenceDataset(tmp_path, for_publication=publishing)
+        assert snapshot.revision == presence_dataset.PUBLISH_REVISION
+        assert snapshot.checksums["v9/SHA256SUMS"] == "1" * 64
+    manifest.write_bytes(current + b"\n")
+    with pytest.raises(ValueError, match="SHA-256"):
+        presence_dataset.PresenceDataset(tmp_path)
+
+
+def _v9_snapshot(root, dataset, monkeypatch, *, wrong_digest=False):
+    folder = root / "v9"
+    (folder / "captures").mkdir(parents=True)
+    records, annotations = [], []
+    for session in ("session-01", "session-02"):
+        capture = folder / "captures" / f"{session}.parquet"
+        # Catalog verification authenticates bytes independently of packet decoding.
+        capture.write_bytes(session.encode("ascii"))
+        records.append({
+            "session_id": session, "filename": capture.relative_to(root).as_posix(),
+            "sha256": hashlib.sha256(capture.read_bytes()).hexdigest(),
+            "packet_count": 2, "dataset_role": "exclude", "condition": "unknown",
+        })
+        annotations.append({
+            "session_id": session, "first_sequence": 1, "last_sequence": 2,
+            "start_us": 0, "end_us": 10001, "label": "unknown", "occupancy": "unknown",
+            "evidence": "unconfirmed",
+        })
+    if wrong_digest:
+        records[0]["sha256"] = records[1]["sha256"]
+    pq.write_table(pa.Table.from_pylist(records), folder / "recordings.parquet")
+    pq.write_table(pa.Table.from_pylist(annotations), folder / "annotations.parquet")
+    if dataset == "presence":
+        pq.write_table(pa.Table.from_pylist([{
+            "session_id": "session-01", "first_sequence": 1, "last_sequence": 1,
+            "estimate_index": 1, "reason": "ambiguous_guard_tones",
+        }]), folder / "exclusions.parquet")
+    manifest = folder / "SHA256SUMS"
+    manifest.write_text("".join(
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(root).as_posix()}\n"
+        for path in sorted(folder.rglob("*.parquet"))
+    ))
+    module = motion_dataset if dataset == "motion" else presence_dataset
+    monkeypatch.setattr(module, "V9_MANIFEST_SHA256", hashlib.sha256(manifest.read_bytes()).hexdigest())
+
+
+@pytest.mark.parametrize("dataset", ["motion", "presence"])
+def test_v9_snapshot_selects_only_requested_capture_and_sidecars(tmp_path, monkeypatch, dataset):
+    _v9_snapshot(tmp_path, dataset, monkeypatch)
+    (tmp_path / "v9/captures/session-02.parquet").unlink()
+    snapshot = V9Dataset(dataset, directory=tmp_path)
+    row, = snapshot.recordings(sessions={"session-01"})
+    assert row["path"] == tmp_path / "v9/captures/session-01.parquet"
+    assert row["sha256"] == hashlib.sha256(row["path"].read_bytes()).hexdigest()
+    annotation, = row["annotations"]
+    assert annotation["session_id"] == row["session_id"] == "session-01"
+    assert annotation["label"] == "unknown"
+    if dataset == "presence":
+        exclusion, = row["exclusions"]
+        assert exclusion["session_id"] == "session-01"
+        assert exclusion["estimate_index"] == 1
+    else:
+        assert row["exclusions"] == []
+
+
+@pytest.mark.parametrize("damaged", [
+    "SHA256SUMS", "recordings.parquet", "annotations.parquet", "exclusions.parquet", "captures/session-01.parquet",
+])
+def test_v9_snapshot_checks_each_digest_offline(tmp_path, monkeypatch, damaged):
+    _v9_snapshot(tmp_path, "presence", monkeypatch)
+    (tmp_path / "v9" / damaged).write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="SHA-256"):
+        list(V9Dataset("presence", directory=tmp_path).recordings())
+
+
+def test_v9_snapshot_rejects_conflicting_index_without_affecting_motion_catalog(tmp_path, monkeypatch):
+    snapshot, _ = _motion_snapshot(tmp_path, monkeypatch)
+    _v9_snapshot(snapshot, "motion", monkeypatch, wrong_digest=True)
+    with pytest.raises(ValueError):
+        list(V9Dataset("motion", directory=snapshot).recordings())
+    assert motion_dataset.materialize(tmp_path / "installed", snapshot) == 1
 
 
 def test_repository_testable_dataset_catalog_is_consistent() -> None:

@@ -12,6 +12,8 @@ from huggingface_hub import hf_hub_download
 class HubDataset:
     """Resolve immutable files from the Hub cache or an explicit offline copy."""
 
+    manifest_name = "SHA256SUMS"
+
     def __init__(
         self,
         repo_id: str,
@@ -22,7 +24,7 @@ class HubDataset:
         self.repo_id = repo_id
         self.revision = revision
         self.directory = directory
-        manifest = self._fetch("SHA256SUMS", manifest_sha256)
+        manifest = self._fetch(self.manifest_name, manifest_sha256)
         self.checksums = {}
         for line in manifest.read_text(encoding="utf-8").splitlines():
             digest, name = line.split("  ", 1)

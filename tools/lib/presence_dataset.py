@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,13 +17,27 @@ from .parquet_io import decode_csi
 REPO_ID = "espectre-dev/presence"
 REVISION = "de3fdf18b4686455aa45356037ad7a07d9af8201"
 MANIFEST_SHA256 = "82f9f0d636cac34d3e6006de24081e54288982c7583b530613ed0f16e03c879a"
+V9_REVISION = "7c40d6a0eacb2b5a70f845752975b228300bdfff"
+V9_MANIFEST_SHA256 = "b4d5d31a55f0a52c6a44124f8d98b13ffaae0e47ac925a1a9bc96418d10e4d97"
+
+# The default replay remains reproducible with its original offline cache.
+# Publishers must preserve the newer, combined root manifest, including V9.
+PUBLISH_REVISION = V9_REVISION
+PUBLISH_MANIFEST_SHA256 = "cd01ceb3a2f65ea5b7239c6a541b26191d5a60cdc70d56d87f9a6ffb39303f3d"
 
 
 class PresenceDataset(HubDataset):
     """Authenticate both indexes and the raw packet files against one manifest."""
 
-    def __init__(self, directory: Path | None = None):
-        super().__init__(REPO_ID, REVISION, MANIFEST_SHA256, directory)
+    def __init__(self, directory: Path | None = None, *, for_publication: bool = False):
+        combined = for_publication
+        if directory is not None and not combined:
+            with (directory / "SHA256SUMS").open("rb") as stream:
+                combined = hashlib.file_digest(stream, "sha256").hexdigest() == PUBLISH_MANIFEST_SHA256
+        if combined:
+            super().__init__(REPO_ID, PUBLISH_REVISION, PUBLISH_MANIFEST_SHA256, directory)
+        else:
+            super().__init__(REPO_ID, REVISION, MANIFEST_SHA256, directory)
 
     def recordings(self, sessions=None, chip=None):
         """One receiver per chip and session. Only timed recording cues label a walk."""

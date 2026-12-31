@@ -22,6 +22,8 @@ from .repo_paths import data_dir
 REPO_ID = "espectre-dev/motion"
 REVISION = "29f566104f16387eb9e5eb4f8a25bcc507e955ce"
 MANIFEST_SHA256 = "5cf6a99967d0d2fa485efb8b994cad5f2302dbe9746949cf1d3e91ce31aa75bb"
+V9_REVISION = "bec1b3c14ad074e270c857e49bbe29acee89f118"
+V9_MANIFEST_SHA256 = "c271de37212707a5debb97e62f75e29db3c42b3e8f5564b95a3b2ba091bcf5f9"
 LABELS = ("empty", "static_presence", "motion")
 
 

@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 
 from tools.c5_lltf.compare_profiles import FORMATS, read, recordings
 from tools.lib.hub_dataset import HubDataset
-from tools.lib.presence_dataset import REPO_ID, REVISION, PresenceDataset
+from tools.lib.presence_dataset import REPO_ID, PresenceDataset
 
 CATALOG = "c5-profiles/recordings.parquet"
 ANNOTATIONS = "c5-profiles/annotations.parquet"
@@ -218,11 +218,11 @@ def publish(ds, base, names, digest):
         require(hashlib.sha256(data).hexdigest() == expected, "Staged bytes changed")
         operations.append(CommitOperationAdd(path_in_repo=name, path_or_fileobj=data))
     api = HfApi(token=True)
-    require(api.dataset_info(REPO_ID).sha == REVISION, "Dataset head differs from pin")
+    require(api.dataset_info(REPO_ID).sha == base.revision, "Dataset head differs from pin")
     commit = api.create_commit(
         repo_id=REPO_ID,
         repo_type="dataset",
-        parent_commit=REVISION,
+        parent_commit=base.revision,
         commit_message="Append reviewed C5 profile pairs and annotations",
         operations=operations,
     )
@@ -253,7 +253,7 @@ def main():
         args.publish_reviewed and not args.candidate
     ):
         parser.error("Staging requires --candidate and --manifest-sha256")
-    base = PresenceDataset(args.dataset_dir)
+    base = PresenceDataset(args.dataset_dir, for_publication=bool(args.candidate))
     ds = base
     if args.candidate:
         ds = HubDataset(REPO_ID, "candidate", args.manifest_sha256, args.candidate)

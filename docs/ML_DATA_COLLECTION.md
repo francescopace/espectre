@@ -34,7 +34,7 @@ ESPectre device
 
 For labelled V8 recordings, `./espectre collect` switches the receiver to external traffic and waits for fresh CSI before opening the stream. By default it sends UDP markers and reads CSI over HTTP. Choose `--no-udp` for an external source or `--transport usb --usb-port PORT` for USB output. You need a running ESPectre device (ESPHome, Native, or Matter) with Direct enabled, reachable from your computer. All flags are in the [`collect` command](CLI.md#collect) reference.
 
-For the original driver payloads, see [private V9 recordings](#private-v9-recordings). These captures stay outside the dataset catalog and training workflow.
+For the original driver payloads, see [local V9 capture](#private-v9-recordings) and [public V9 datasets](../tools/README.md#raw-v9-datasets). They have their own catalogs outside the training workflow.
 
 ## Quick start
 
@@ -298,7 +298,9 @@ packets = load_parquet_as_packets(path)
 
 The dataset validator and the C++ test loader use the same view, so skipped rows show up as gaps in the continuity checks.
 
-### Private V9 recordings
+### V9 recordings
+
+#### Private V9 recordings
 
 Use [`collect --record-version 9`](CLI.md#collect) to inspect original driver bytes without detector sampling or label assignment. The device still applies [capture and traffic checks](CSI.md#detector-input-and-raw-collection). Keep the directory private. The binary headers contain device and session identifiers, and the timing and radio data can reveal activity. See [data privacy](#data-privacy).
 
@@ -332,9 +334,19 @@ Use `device_ticks_us` for elapsed time on one device. The optional `wifi_rx_ts_u
 
 Check `summary.json` for completion status, per-file counts, sequence gaps, device drops, and send backpressure. A device drop can also appear as a sequence gap, so avoid adding these counts. Check the STBC counts by source, band, and PHY, keeping unknown observations separate. Compare like sources and layouts. Automatic gain control makes absolute amplitudes unreliable across packets.
 
+#### Publishing V9 recordings
+
+Publish the raw driver payloads of consented research recordings in the existing public [motion](https://huggingface.co/datasets/espectre-dev/motion/tree/main/v9) or [presence](https://huggingface.co/datasets/espectre-dev/presence/tree/main/v9) dataset. Use motion for guided movement trials and presence for occupancy observations. Confirm permission to publish from everyone affected. Keep local originals, private notes, and working files outside Git. Follow the [privacy checklist](#data-privacy) even for pseudonymized CLI output.
+
+1. Stage each single-receiver capture as `v9/captures/session-NN.parquet` with `export_capture(source, destination, session_id)` from `tools.lib.v9_dataset`. Use a new dataset-local alias. Pass a path or an ordered list of chunks from the same stream. The exporter rewrites binary identifiers and clock origins together with their scalar copies. It retains the full driver payload, padding, receive evidence, and counters. Check that the input and export have identical packet order, payload hashes, relative clock intervals, and [High Accuracy bin assignments](FEATURES.md#stbc-estimate-combining-on-c6). Preserve the first valid Wi-Fi RX timestamp modulo 80 ms. A clock origin already lost in an earlier conversion cannot be recovered from packet intervals.
+2. Append the returned fields to `v9/recordings.parquet` with the dataset-relative `filename`, `condition`, `first_sample_us`, and `dataset_role=exclude`. Keep observed layouts, precisions, widths, PHY modes, LTF types, STBC states, and estimate counts as separate lists. Read the actual combination from each packet. Never infer LLTF precision or the second estimate from byte length.
+3. Add `v9/annotations.parquet` rows with `session_id`, inclusive `first_sequence` and `last_sequence`, half-open `start_us` and `end_us`, `label`, `occupancy`, and `evidence`. For unframed records without stream sequences, use one-based row positions. Cover every packet once. Record uncertain intervals as `unknown`. Use participant reports and protocol cues as evidence. Keep predictions and personal details out of the labels. If necessary, add `v9/exclusions.parquet` with the session, inclusive sequence bounds, zero-based `estimate_index`, and a reason. Keep the affected payloads.
+4. Update the dataset card and `v9/SHA256SUMS` with dataset-relative paths to all V9 Parquet files. Preserve the motion benchmark manifest. Include the V9 files, their manifest, and the card in the presence root manifest. Check the staged changes against the previous release, preserving historical packet hashes, ordered groups, and replay decisions.
+5. Publish only reviewed files to the corresponding public dataset. Pin the new revision and manifest digest in the dataset module. Run the [anonymous readback](../tools/README.md#raw-v9-datasets) and compare the payload hashes with the source before removing any reviewed temporary copies.
+
 #### Paired STBC replay
 
-Use the [C6 comparison](FEATURES.md#stbc-estimate-combining-on-c6) as a protocol for new recordings. The public motion and C5 profile datasets contain only one estimate per packet. Record associated AP downlinks with V9, keep promiscuous mode off, and verify the actual packet width and STBC indication before collecting labels. An AP can advertise STBC and still send every reply without it.
+Use the [C6 comparison](FEATURES.md#stbc-estimate-combining-on-c6) as a protocol for new recordings. For an existing trial, load the [public V9 supplement](../tools/README.md#raw-v9-datasets) and use the indexed annotations and exclusions. The original motion benchmark and C5 profiles contain one estimate per packet. Record associated AP downlinks with V9, keep promiscuous mode off, and verify the actual packet width and STBC indication before collecting labels. An AP can advertise STBC and still send every reply without it.
 
 1. **Check the raw input.** For a diagnostic receiver, count driver lengths and available receive flags at callback entry before filtering or normalization. Read counters outside the callback. Separately count accepted AP frames, stream sequences, drops, and exclusions. Compare `rx_estimate_len` when available with the retained payload and the [declared estimate boundaries](API.md#csi-record-layout). Allow for layout-specific padding.
 2. **Select the paired cohort.** Require the intended source, HT-LTF, width, two complete estimates, and checked STBC present. Keep unknown, conflicting, and single-estimate records in separate counts. For full-width C6 HT40, check each estimate independently with `project_ht40_sums(components.reshape(1, -1), layout="full")[0]` from `tools.lib.csi_io`. Compare it with the projection from the declared layout. Record ambiguous or conflicting sequences and exclude them from every paired method, including the first-estimate control. Preserve the originals.

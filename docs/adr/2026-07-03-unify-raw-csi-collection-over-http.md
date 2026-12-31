@@ -23,6 +23,8 @@ Keep [framing version 1](../API.md#csi-record-layout) independent of the session
 
 By default the [CLI collector](../CLI.md#collect) selects `external` and leaves it selected. With V9, `--preserve-traffic` keeps the configured source and skips host UDP, including when a peer sender must keep transmitting. The collector stores Parquet files. [Unlabelled V9 captures](../ML_DATA_COLLECTION.md#private-v9-recordings) stay separate from the motion training view.
 
+Publish consented [V9 recordings](../ML_DATA_COLLECTION.md#publishing-v9-recordings) under `v9/` in motion and presence. Separate indexes and manifest pins preserve the existing training splits and replay groups. Keep each complete driver payload in one packet row. Record labels, confidence in occupancy, and any estimate exclusions separately. The public export replaces identifiers and clock origins in both binary and scalar fields. Remove whole feature bins from the Wi-Fi RX clock to preserve the grouping used by High Accuracy.
+
 ## Decision history
 
 | Date | Direction | Resolution |
@@ -37,6 +39,7 @@ By default the [CLI collector](../CLI.md#collect) selects `external` and leaves 
 | 2026-12-27 | Offer a driver-preserving record | Add opt-in V9 without changing the V8 default, session lifecycle, or framing version |
 | 2026-12-30 | Preserve HT smoothing evidence for offline replay | Use availability and value bits in V9 across receiver families. Keep the uncorrected 40 MHz projection in V8. |
 | 2026-12-31 | Validate dual-estimate capture on C6 | Retain both estimates in one V9 record with their original boundaries and one packet clock. Leave the sensing projection independent. |
+| 2026-12-31 | Extend the public datasets | Keep the default catalogs stable and publish verified V9 packets alongside them. A fixed detector grid would lose estimate boundaries, LLTF precision, and padding. |
 
 ## Evidence
 

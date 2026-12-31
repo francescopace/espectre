@@ -46,6 +46,30 @@ python -m tools.lib.motion_dataset --dataset-dir /path/to/motion-snapshot
 
 The snapshot must contain `SHA256SUMS`, `recordings.parquet`, and the complete `captures/` tree. The installer refuses to overwrite a different catalog or a changed capture. If you have local additions, back up the catalog and its recordings together. Use a fresh checkout when you need the exact published dataset alongside a private collection.
 
+## Raw V9 datasets
+
+Use [motion](https://huggingface.co/datasets/espectre-dev/motion/tree/main/v9) for the two guided C6 trials and [presence](https://huggingface.co/datasets/espectre-dev/presence/tree/main/v9) for the four longer trials. These opt-in catalogs have separate pins. They leave the default detector inputs, training pairs, and C5 replay groups unchanged. Download and verify either supplement anonymously from the repository root.
+
+```bash
+python -m tools.lib.v9_dataset motion
+python -m tools.lib.v9_dataset presence
+```
+
+Use `HF_HUB_OFFLINE=1` with a populated cache or add `--dataset-dir PATH` for a local dataset root containing `v9/`. Verification checks the manifest, file hashes, packet counts, ordered payload digest, annotation bounds, and recorded profiles. To fetch one recording and read the complete estimates in driver order, select its dataset and session together.
+
+```python
+from tools.lib.csi_io import decode_v9, iter_v9_packets
+from tools.lib.v9_dataset import V9Dataset
+
+trial = next(V9Dataset("motion").recordings(sessions={"session-02"}))
+for packet in iter_v9_packets(trial["path"]):
+    estimates = [decode_v9(packet, i) for i in range(packet.v9.estimate_count)]
+```
+
+Use the original Parquet files for the V9 reader. Rewriting them with a generic table library can strip the schema metadata. `packet.raw_payload` includes trailing bytes. The decoder uses the recorded layout, packing, and estimate boundaries for 8-bit and 12-bit LLTF, HT20, VHT20, HE20 SU, and HT40 where supported. The six published trials contain HT20 and HT40 STBC only.
+
+Match `trial["annotations"]` and `trial["exclusions"]` to inclusive `raw_stream_sequence` ranges. For these trials, annotation time is `device_ticks_us - 1 + trial["first_sample_us"]`. The host receipt clock starts at zero. Keep the published Wi-Fi RX timestamps when evaluating High Accuracy. The first reading preserves the position within an 80 ms feature bin. Use the [paired comparison protocol](../docs/ML_DATA_COLLECTION.md#paired-stbc-replay) to apply the same exclusions to all methods. Sessions 03 and 04 in the presence supplement have unknown occupancy throughout.
+
 ## Tool index
 
 | Tool | Use it when you need to |
@@ -500,7 +524,7 @@ python -m tools.c5_lltf.profile_release
 python -m tools.c5_lltf.profile_release --candidate "$STAGED_PUBLIC_TREE" --manifest-sha256 "$REVIEWED_DIGEST"
 ```
 
-Both commands are read-only. For a candidate, first follow the [consent and anonymization procedure](../docs/ML_DATA_COLLECTION.md#presence-experiments). Stage only reviewed public files outside Git. Supply the complete dataset `SHA256SUMS`, its separately reviewed SHA-256 digest, the dataset card, both C5 profile indexes, and every listed C5 pair. Keep the existing index rows in order and append new sessions using the same profile layouts, channel, and annotation vocabulary. Keep all other manifest entries unchanged. The command lists the proposed paths. It cannot verify consent, anonymize a raw capture, or review the card text.
+Both commands are read-only. For a candidate, first follow the [consent and anonymization procedure](../docs/ML_DATA_COLLECTION.md#presence-experiments). Stage only reviewed public files outside Git. Use the combined presence release (`PUBLISH_REVISION`) as the parent. The earlier replay pin omits the V9 supplement. Supply the complete dataset `SHA256SUMS`, its separately reviewed SHA-256 digest, the dataset card, both C5 profile indexes, and every listed C5 pair. Keep the existing index rows in order and append new sessions using the same profile layouts, channel, and annotation vocabulary. Keep all other manifest entries unchanged. The command lists the proposed paths. It cannot verify consent, anonymize a raw capture, or review the card text.
 
 Only for an authorized release, repeat the candidate command with `--publish-reviewed` and authenticated Hugging Face access. It checks the current dataset head against the pinned parent and submits a single commit containing only the reviewed additions, changed indexes, optional card update, and manifest. It then verifies the returned revision anonymously. If readback fails, check the printed revision before retrying. Update the [pin](lib/presence_dataset.py) and run the [Clocked comparison](#clocked-c5-replay) separately.
 

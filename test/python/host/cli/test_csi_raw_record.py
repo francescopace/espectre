@@ -11,6 +11,7 @@ Author: Francesco Pace <francesco.pace@gmail.com>
 import asyncio
 import copy
 import errno
+import hashlib
 import io
 import json
 import multiprocessing
@@ -37,6 +38,8 @@ from tools.traffic_generator_docker import devices as standalone_devices
 from tools.traffic_generator_docker import server as standalone
 from tools.lib import csi_io, dataset_metadata
 from tools.lib.ht40_realign import Ht40Realigner
+from tools.lib.ml_feature_trackers import CHANNEL_SHAPE_BIN_US
+from tools.lib.v9_dataset import export_capture, verify_recording
 from espectre_cli.device_transport import DirectProtocolError, DirectRequestError
 from tools.lib.csi_io import (
     CSICollector,
@@ -324,7 +327,8 @@ def test_parse_packet_accepts_v8_transport_neutral_counters_byte_for_byte():
 
 
 def _v9_record(
-    payload, *, layout=4, count=1, seq=1, flags=10, chip_code=5, channel=6, phy=None, ltf=None, width=1, **changes,
+    payload, *, layout=4, count=1, seq=1, flags=10, chip_code=5, channel=6, phy=None, ltf=None, width=1,
+    wifi_rx_ts_us=75000, wifi_rx_start_ts_ns=0, fresh_count=1, **changes,
 ):
     pairs = {1: 64, 2: 64, 3: 57, 4: 53, 5: 26, 6: 117, 7: 245, 8: 128, 9: 128, 10: 121}[layout]
     packed = layout == 5
@@ -340,7 +344,7 @@ def _v9_record(
     fields.update(changes)
     header = CSI_HEADER_STRUCT.pack(
         RAW_CSI_RECORD_MAGIC, 9, 88, chip_code, flags, seq, pairs, len(payload),
-        0x112233445566, 100000 * seq, 75000, 0, channel, -42, -96, 7, 1, seq,
+        0x112233445566, 100000 * seq, wifi_rx_ts_us, wifi_rx_start_ts_ns, channel, -42, -96, 7, fresh_count, seq,
         phy if phy is not None else (1 if lltf else 2), ltf if ltf is not None else (1 if lltf else 2), width,
     )
     return header + csi_io.CSI_V9_METADATA_STRUCT.pack(*fields.values()) + payload
@@ -932,6 +936,115 @@ def test_v9_parquet_preserves_mixed_lengths_and_both_estimates(tmp_path):
     with pytest.raises(ValueError, match="V9"):
         with csi_io.V9ParquetWriter(tmp_path / "reject.parquet") as writer:
             writer.write(csi_io.parse_csi_record(build_packet())[0])
+
+
+@pytest.mark.parametrize("host_clock", [True, False])
+def test_v9_public_export_preserves_mixed_profiles_and_rebases_clocks(tmp_path, host_clock):
+    source = tmp_path / "private.parquet"
+    destination = tmp_path / "public.parquet"
+    # Equal lengths can encode different profiles. Keep both estimates and alignment tails.
+    ramp = bytes(range(256))
+    samples = [
+        (ramp, dict(layout=1, count=2, stbc=2, stbc_raw=1)),
+        (ramp[:128], dict(layout=2, stbc=1, stbc_raw=0)),
+        (ramp[:114], dict(layout=3, phy=3, ltf=3)),
+        (ramp[:106], dict(layout=4, source=3)),
+        (ramp[:104] + b"\xfe\xff", dict(layout=5, phy=3)),
+        (ramp[:234], dict(layout=6, width=2)),
+        (ramp + ramp[:234], dict(layout=7, phy=4, ltf=4)),
+        (ramp, dict(layout=8, width=2)),
+        (ramp + ramp[::-1], dict(layout=9, count=2, width=2, stbc=2, stbc_raw=1)),
+        (ramp[:242] + b"\xab\xcd", dict(layout=10, width=2, stbc=2, stbc_raw=1)),
+    ]
+    flags = csi_io.RAW_CSI_FLAG_FRESH | RAW_CSI_FLAG_WIFI_RX_TS_VALID | RAW_CSI_FLAG_WIFI_RX_START_TS_NS_VALID
+    with csi_io.V9ParquetWriter(source, batch_size=3) as writer:
+        for i, (payload, profile) in enumerate(samples):
+            seq = i + 1
+            record = _v9_record(
+                payload, seq=seq, fresh_count=seq, flags=flags,
+                wifi_rx_ts_us=(0xFFFFFF00 + i * 99_997) & 0xFFFFFFFF,
+                wifi_rx_start_ts_ns=8_000_000_000 + i * 99_997_000,
+                **profile,
+            )
+            packet, _ = csi_io.parse_csi_record(record, timestamp=1_700_000_000 + i / 2)
+            packet.raw_prefix = RAW_CSI_HTTP_FRAME_STRUCT.pack(
+                RAW_CSI_RESPONSE_MAGIC, 1, 9, 60, bytes(range(16)), seq, len(record), 0, seq, 0, 7,
+            )
+            packet.raw_stream_sequence = seq
+            packet.raw_drop_total = 0
+            packet.raw_send_backpressure_total = 7
+            packet.transport = "usb"
+            packet.frontend = "private-lab"
+            packet.firmware_version = "private-build"
+            if host_clock:
+                packet.host_monotonic_ns = 12_000_000_000 + i * 101_003_017
+            writer.write(packet)
+
+    index = export_capture(source, destination, "session-01")
+    assert index["packet_count"] == len(samples)
+    assert index["sha256"] == hashlib.sha256(destination.read_bytes()).hexdigest()
+    assert index["payload_sha256"] == hashlib.sha256(b"".join(payload for payload, _ in samples)).hexdigest()
+    assert index["layouts"] == list(range(1, 11))
+    assert index["precisions"] == [8, 12]
+    assert index["phy_modes"] == ["he-su", "ht", "legacy", "vht"]
+    assert index["ltf_types"] == ["he-ltf", "ht-ltf", "lltf", "vht-ltf"]
+    assert index["channel_widths"] == ["20", "40"]
+    assert index["estimate_counts"] == [1, 2]
+    assert index["stbc_states"] == ["no", "unknown", "yes"]
+
+    annotation = dict(first_sequence=1, last_sequence=len(samples), start_us=0, end_us=1_000_000)
+    row = dict(index, path=destination, annotations=[annotation], exclusions=[], first_sample_us=0)
+    assert verify_recording(row) == len(samples)
+    with pytest.raises(ValueError, match="annotation"):
+        verify_recording(dict(row, annotations=[dict(annotation, end_us=900_000)]))
+    with pytest.raises(ValueError, match="absent estimate"):
+        verify_recording(dict(row, exclusions=[dict(first_sequence=2, last_sequence=2, estimate_index=1)]))
+    with pytest.raises(ValueError, match="packet evidence"):
+        verify_recording(dict(row, payload_sha256="0" * 64))
+    with pytest.raises(ValueError, match="Out-of-order"):
+        export_capture([source, source], tmp_path / "duplicate.parquet", "session-01")
+    assert not (tmp_path / "duplicate.parquet").exists()
+
+    original = csi_io.iter_v9_packets(source)
+    published = csi_io.iter_v9_packets(destination)
+    rows = csi_io.iter_v9_rows(destination)
+    for i, (before, after, row) in enumerate(zip(original, published, rows, strict=True)):
+        assert after.raw_payload == before.raw_payload == samples[i][0]
+        assert after.v9 == before.v9
+        assert after.raw_stream_sequence == i + 1
+        assert RAW_CSI_HTTP_FRAME_STRUCT.unpack(after.raw_prefix)[4] == b"session-01".ljust(16, b"\0")
+        assert after.device_id is None and after.firmware_version is None
+        assert after.frontend == "diagnostic" and after.transport == "usb"
+        assert after.device_ticks_us == row["device_ticks_us"] == 1 + i * 100_000
+        first_rx = (0xFFFFFF00 - 1) % CHANNEL_SHAPE_BIN_US + 1
+        assert after.wifi_rx_ts_us == row["wifi_rx_ts_us"] == first_rx + i * 99_997
+        unwrapped_rx = 0xFFFFFF00 + i * 99_997
+        assert (unwrapped_rx - after.wifi_rx_ts_us) % CHANNEL_SHAPE_BIN_US == 0
+        assert after.wifi_rx_start_ts_ns == row["wifi_rx_start_ts_ns"] == 1 + i * 99_997_000
+        elapsed_us = i * (101_003 if host_clock else 500_000)
+        assert after.host_monotonic_ns == elapsed_us * 1000
+        assert after.timestamp == elapsed_us / 1_000_000
+
+    with pytest.raises(FileExistsError):
+        export_capture(source, destination, "session-02")
+    assert hashlib.sha256(destination.read_bytes()).hexdigest() == index["sha256"]
+
+
+def test_v9_export_joins_unframed_chunks_without_mixing_receipt_clocks(tmp_path):
+    chunks = [tmp_path / f"part-{seq}.parquet" for seq in range(3)]
+    for seq, path in enumerate(chunks, 1):
+        packet, _ = csi_io.parse_csi_record(_v9_record(bytes(106), seq=seq), timestamp=1_700_000_000 + seq)
+        packet.host_monotonic_ns = seq * 100_000_000 if seq < 3 else None
+        with csi_io.V9ParquetWriter(path) as writer:
+            writer.write(packet)
+    capture = tmp_path / "joined.parquet"
+    with pytest.raises(ValueError, match="receipt clocks"):
+        export_capture(chunks, capture, "session-01")
+    assert not capture.exists()
+    index = export_capture(chunks[:2], capture, "session-01")
+    assert index["duration_us"] == 100_000
+    event = dict(first_sequence=1, last_sequence=2, start_us=0, end_us=100_001)
+    assert verify_recording(dict(index, path=capture, annotations=[event], exclusions=[], first_sample_us=0)) == 2
 
 
 def test_direct_raw_receiver_negotiates_v8_and_feeds_shared_packet_parser():
