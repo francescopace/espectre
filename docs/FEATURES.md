@@ -338,6 +338,25 @@ The first candidate occupancy gate was invalid because host column-cache identit
 
 **Decision:** Keep `80 ms`. The only quiet-safe challenger buys a small average-CV improvement at the cost of worse paired tails and approximately `54%` more trajectory-bin capacity; the coarser `100 ms` resource candidate fails quiet safety and weak-link recall
 
+#### Wi-Fi RX clock alignment in V8 replay
+
+**Decision.** Keep the published recordings unchanged. The [High Accuracy tracker](../tools/lib/ml_feature_trackers.py) assigns packets to bins with `wifi_rx_ts_us // 80_000`. Shifting the first timestamp to 1 µs preserves packet intervals but can move packets across bin boundaries. When removing a clock origin, subtract whole 80 ms bins and preserve the offset across file boundaries. This timing effect also explains the [V9 replay results](#stbc-estimate-combining-on-c6).
+
+**Published motion recordings.** Matching the [120 Parquet files](https://huggingface.co/datasets/espectre-dev/motion/tree/29f566104f16387eb9e5eb4f8a25bcc507e955ce) to their original NPZ files by ordered I/Q bytes confirmed identical Wi-Fi RX timestamps, device ticks, and packet sequences across all 2,129,776 packets. Only 37 recordings explicitly declare V8. The other 83 have no recorded version.
+
+**Controlled replay.** Replay each of the 37 V8 recordings independently with the [frozen High Accuracy policy](../tools/lib/frozen_presence.py) at 100 packets/s, a 1,000 ms window, 250 ms evaluations, a 0.5 threshold, four ON confirmations, and three OFF confirmations. The deterministic comparison used all 673,317 packets without fitting or a random split. The table counts differences from the published clock after simulating `rx - rx[0] + 1`. Packet selection and readiness stayed identical.
+
+| Recording label | Files | Ready evaluations | Changed scores | Changed motion states |
+|---|---:|---:|---:|---:|
+| Empty | 11 | 12,614 | 5,267 | 0 |
+| Static presence | 13 | 8,896 | 4,486 | 0 |
+| Motion | 13 | 4,523 | 1,613 | 45 |
+| **Total** | **37** | **26,033** | **11,366** | **45** |
+
+Five motion recordings accounted for all 45 state differences. The largest change was 16 of 348 evaluations in one recording. The simulated shift introduced no additional empty-room alarms in this sample. Subtracting `((rx[0] - 1) // 80_000) * 80_000` from every RX timestamp reproduced every score and state exactly. None of these 37 recordings crossed a 32-bit RX clock wrap.
+
+**Presence evidence and limits.** The [606 presence recordings](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201) contained 17,336,726 packets and 601 distinct initial offsets modulo 80 ms. None started at 0 or 1 µs modulo 80 ms. Ten retained NPZ files matched directly. Reconstructing NPZ files from public packet columns and archived metadata reproduced 121 original SHA-256 digests, including seven of those ten. This confirms original RX timing for 124 distinct recordings (3,661,705 packets). The remaining 482 lack source-level confirmation. Rounding of host timestamps can prevent exact NPZ reconstruction. Separately, all 60 [C5 profile recordings](https://huggingface.co/datasets/espectre-dev/presence/tree/de3fdf18b4686455aa45356037ad7a07d9af8201/c5-profiles) matched their source clocks and payloads across 6,658,005 packets.
+
 <a id="lightweight-production-turbulence-pair"></a>
 
 ### Complementarity of turbulence autocorrelation and aggregated IQR
@@ -1446,7 +1465,7 @@ These private C5 trials lack a positive control. The [C6 trials](#stbc-estimate-
 
 RMS reduced the median distance between consecutive unit-normalized 56-tone magnitude profiles from 0.0275 to 0.0228 and from 0.0289 to 0.0236 compared with the first estimate. The second estimate alone gave 0.0406 and 0.0394. Without timed actions, a smaller step can reflect less noise or weaker responses to movement.
 
-**Replay timing.** High Accuracy groups samples into [80 ms bins](../tools/lib/ml_feature_trackers.py) on the Wi-Fi RX clock. Setting the first RX timestamp to one microsecond preserved all intervals but changed 44 HT20 and five HT40 decisions. Lightweight was unchanged. Subtracting whole bins preserved relative timing and bin assignments for all 251,506 packets. The corrected public exports reproduced all scores and states exactly across 2,310 HT20 and 7,786 HT40 guided evaluations, including unknown intervals. Use the pinned revisions for replication.
+**Replay timing.** High Accuracy groups samples into [80 ms bins on the Wi-Fi RX clock](#wi-fi-rx-clock-alignment-in-v8-replay). Setting the first RX timestamp to one microsecond preserved all intervals but changed 44 HT20 and five HT40 decisions. Lightweight was unchanged. Subtracting whole bins preserved relative timing and bin assignments for all 251,506 packets. The corrected public exports reproduced all scores and states exactly across 2,310 HT20 and 7,786 HT40 guided evaluations, including unknown intervals. Use the pinned revisions for replication.
 
 **Guided motion.** One seated minute per width contained three movement and stillness cycles, with 6,000 HT20 and 5,925 HT40 packets. Excluding the first three seconds of each phase left 21 seconds per class. The table counts motion-labelled updates with the debounced state ON at fixed thresholds (Lightweight 0.662185, High Accuracy 0.5), a 1,000 ms window, four ON confirmations, and three OFF confirmations. Each cell gives Lightweight / High Accuracy out of 83 updates each for HT20 or 81 each for HT40. Each column uses the same packets across methods. The two widths were recorded separately.
 
