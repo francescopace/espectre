@@ -160,7 +160,11 @@ Coordinate data transfer and publication separately with the maintainers. Descri
 
 ### Data privacy
 
-CSI contains no images or audio, but it is not anonymous. Device IDs, timestamps, names, room labels, radio metadata, and detected activity can identify people or reveal private information.
+`./espectre collect` pseudonymizes new V8 and V9 recordings before writing to disk. It replaces the device ID, uses relative clocks, and omits network endpoints, USB paths, firmware identities, contributor names, and free text. The saved signal, packet order, radio measurements, and timing intervals are preserved. Existing recordings and catalog entries stay unchanged.
+
+Run consecutive trials and parallel receivers from the same checkout. The CLI keeps a random key and a monotonic time reference in `.cache/collect/session.json` outside the dataset. This lets the validator match quiet and motion recordings from the same device. The next collection starts a new group after three hours without a new collection or if the monotonic clock moves backwards. Clearing the cache also breaks the link between groups. Keep the cache private.
+
+Activity and radio data can still reveal private information. The CLI preserves labels and custom directory names. Terminal output, filesystem dates, older files, entries added by hand, and captures from other tools may contain identifying information.
 
 - Record only where you have the right to, tell the people affected, and follow privacy laws.
 - Before sharing, confirm permission to redistribute the data. Review filenames, the Parquet footer, and `data/recordings.json`. Replace device and room identifiers with pseudonyms, omit original dates and wall-clock times, and remove endpoints, contributor identifiers, and free text.
@@ -185,17 +189,17 @@ data/
 └── mixed/*.parquet
 ```
 
-New files use `{label}_{chip}_{num_sc}sc_{device_token}_{timestamp}_{save_index}.parquet`. Each file holds one receiver. Published recordings use pseudonymous names. For a separate directory passed to `--data-dir`, use the same label folders and name its catalog `dataset_info.json`.
+New CLI files use `{label}_{chip}_{num_sc}sc_{device_token}_{random_token}_{save_index}.parquet`. Each file holds one receiver. For a separate directory passed to `--data-dir`, use the same label folders and name its catalog `dataset_info.json`.
 
 ### Catalog fields
 
-The local catalog in `data/recordings.json` combines imported and newly collected entries. For published recordings, the installer assigns artificial dates to `collected_at` to preserve grouping and within-day intervals for pairing. Use the packet clocks for signal timing.
+The local catalog in `data/recordings.json` combines imported and newly collected entries. The installer and CLI assign artificial dates to `collected_at` to preserve grouping and intervals for pairing. New CLI groups start on artificial dates from 2100 onwards. Use the packet clocks for signal timing.
 
 | Field | Meaning |
 |-------|---------|
 | `filename`, `chip`, `subcarriers`, `device_id` | Which file and device |
 | `sha256` | File digest from the published motion index, when available |
-| `contributor`, `collected_at`, `description` | Who, when, and notes |
+| `contributor`, `collected_at`, `description` | New CLI entries have a blank contributor, an artificial date, and a description based on the label |
 | `duration_ms`, `num_packets` | Length of the recording |
 | `environment` | Room name (set by hand) |
 | `dataset_role` | `train`, `selection`, `holdout`, or `exclude` (`mixed` always uses `exclude`). `selection` files are used to choose between candidate models; `holdout` files stay sealed until the final check of the chosen model. The trainer treats a missing role as `exclude`, but the validator fails until every entry has one |
@@ -234,15 +238,15 @@ Each labelled capture has one row per packet. `csi_data` is a fixed-width binary
 | `phy_mode` | `str[N]` | Per-record PHY mode; current sensing rows use `ht` |
 | `ltf_type` | `str[N]` | Per-record LTF type; current sensing rows use `ht-ltf` |
 | `channel_width` | `str[N]` | Per-record channel width; current sensing rows use `20` |
-| `device_id` | `uint64` | Stable pseudonymous device identifier |
+| `device_id` | `uint64` | Receiver pseudonym, stable within a [collection group](#data-privacy) |
 | `transport` | `str` | CSI output used by `collect`: `http` or `usb` |
-| `endpoint`, `transport_target` | `str` | HTTP stream URL or local USB port used for CSI |
+| `endpoint`, `transport_target` | `str` | Blank in new CLI recordings |
 | `requested_pps` | `float` | Requested UDP rate or expected external peer rate |
 | `observed_pps`, `effective_pps` | `float` | Rate estimated from capture packet intervals |
 | `raw_protocol_version` | `uint8` | Raw stream framing version, currently `1` |
 | `record_version` | `uint8` | CSI record version, currently `8` for labelled captures |
 | `frontend` | `str` | Device frontend (`native`, `esphome`, or `matter`) |
-| `firmware_version`, `firmware_identity` | `str` | Firmware provenance reported by the Direct `device` resource |
+| `firmware_version`, `firmware_identity` | `str` | Blank in new CLI recordings |
 | `fresh_record_total`, `raw_fresh_record_total` | `uint64` | Final sent-record counter |
 | `raw_drop_total` | `uint64` | Final count of raw records not transmitted |
 | `send_backpressure_total`, `raw_send_backpressure_total` | `uint64` | Final failed-send backpressure counter |
@@ -302,9 +306,9 @@ The dataset validator and the C++ test loader use the same view, so skipped rows
 
 #### Private V9 recordings
 
-Use [`collect --record-version 9`](CLI.md#collect) to inspect original driver bytes without detector sampling or label assignment. The device still applies [capture and traffic checks](CSI.md#detector-input-and-raw-collection). Keep the directory private. The binary headers contain device and session identifiers, and the timing and radio data can reveal activity. See [data privacy](#data-privacy).
+Use [`collect --record-version 9`](CLI.md#collect) to inspect original driver bytes without detector sampling or label assignment. The device still applies [capture and traffic checks](CSI.md#detector-input-and-raw-collection). Review [data privacy](#data-privacy) before sharing.
 
-Each `capture-*.parquet` file contains one row per packet. The binary columns `frame_prefix`, `record_header`, and `payload` preserve the [wire frame](API.md#csi-record-layout), including both estimates and any trailing bytes. Payload lengths may vary within a file. Scalar columns expose clocks, sequence numbers, counters, radio metadata, firmware, frontend, and transport. A second estimate shares the first estimate's packet timestamp.
+Each `capture-*.parquet` file contains one row per packet. The CLI replaces the session ID in `frame_prefix` with a random token for the entire run. It writes the receiver pseudonym and relative device clocks into `record_header` and uses the same clocks in the scalar columns. The rest of the [wire frame](API.md#csi-record-layout) stays intact. The `payload` column preserves both estimates and any trailing bytes. Payload lengths may vary within a file. A second estimate shares the first estimate's packet timestamp.
 
 Use the streaming reader in capture order. The example reads a session saved with `--output-dir .tmp/experiments/receiver`.
 
@@ -328,9 +332,11 @@ For HT40, `project_v9_ht40_sums` returns the signed 16-bit sums of adjacent I/Q 
 
 Use `ht_smoothing_recommended(packet)` from `tools.lib.csi_io` to read the [HT smoothing recommendation](API.md#csi-record-layout) on any supported chip. Keep `None` (unknown) separate from `False` (off). For [HT40 detector replay](../tools/README.md#c5-precision-and-bandwidth-replay), call `process_v9_sums(packet, timestamp_us)` on a separate `Ht40Realigner` instance for each link. It uses the first estimate and applies no smoothing correction to STBC. Reserve `process_v9` for the rounded comparison.
 
-To save packets from your own receiver, use `with V9ParquetWriter(path) as writer:` from `tools.lib.csi_io` and call `writer.write(packet)` for each V9 packet. The writer creates a new file and flushes bounded batches.
+To save packets from your own receiver, use `with V9ParquetWriter(path) as writer:` from `tools.lib.csi_io` and call `writer.write(packet)` for each V9 packet. The writer creates a new file and flushes bounded batches. This low-level API stores the metadata you supply. Only the CLI applies the privacy rules automatically.
 
-Use `device_ticks_us` for elapsed time on one device. The optional `wifi_rx_ts_us` wraps at 32 bits. Host `timestamp` (wall-clock seconds) and `host_monotonic_ns` measure receipt, including buffering delays. Device clocks and stream sequences are local to each board. Matching sequence numbers do not establish that two boards measured the same transmission.
+Use `device_ticks_us` for elapsed time on one device. Each device clock starts at one on its first valid reading in a CLI capture. The optional `wifi_rx_ts_us` wraps at 32 bits. Host `timestamp` (seconds) and `host_monotonic_ns` (nanoseconds) measure elapsed time from the first packet across all chunks, including buffering delays.
+
+To align parallel V9 captures on the same host, check that `clock_group` matches in each `summary.json`. Add each run's `session_offset_ns` to its `host_monotonic_ns` to obtain a common timeline. Device clocks and stream sequences are local to each board. Matching sequence numbers do not establish that two boards measured the same transmission.
 
 Check `summary.json` for completion status, per-file counts, sequence gaps, device drops, and send backpressure. A device drop can also appear as a sequence gap, so avoid adding these counts. Check the STBC counts by source, band, and PHY, keeping unknown observations separate. Compare like sources and layouts. Automatic gain control makes absolute amplitudes unreliable across packets.
 

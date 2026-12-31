@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -18,7 +19,14 @@ from espectre_cli import device_discovery, host
 from espectre_cli.device_discovery import DiscoveredDevice, ESPECTRE_DIRECT_PORT, ESPECTRE_SERVICE_TYPE
 from tools.lib.parquet_io import read_parquet_arrays
 from tools.home_assistant_addon.espectre_traffic_generator import ExternalTrafficGenerator
-from tools.lib import csi_io, detector_loader
+from tools.lib import collect_privacy, csi_io, detector_loader
+
+
+@pytest.fixture
+def private_session(monkeypatch, tmp_path):
+    session = tmp_path / "cache" / "session.json"
+    monkeypatch.setattr(collect_privacy, "_SESSION_FILE", session)
+    return session
 
 
 def discovered_device(
@@ -139,7 +147,7 @@ def test_v9_negotiation_precedes_traffic_changes(transport, traffic):
 
 
 @pytest.mark.parametrize("outcome,exit_code", [("complete", None), ("interrupted", 130), ("failed", 1)])
-def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, outcome, exit_code):
+def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, private_session, outcome, exit_code):
     output = tmp_path / "session"
     args = build_parser().parse_args([
         "collect", "--record-version", "9", "--duration", "2", "--chunk-seconds", "1",
@@ -147,15 +155,23 @@ def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, 
     ])
     clock = [0.0]
     monkeypatch.setattr(host.time, "monotonic", lambda: clock[0])
+    origin = 72_000_000_000_000
+    monkeypatch.setattr(host.time, "monotonic_ns", lambda: origin)
     monkeypatch.setattr(host, "_resolve_collect_target_via_discovery", lambda args: None)
     receiver = csi_io.DirectRawCSIReceiver("localhost", record_version=9)
     receiver.start_session = MagicMock()
     receiver.bind_stream = MagicMock()
     receiver.wait_for_valid_csi = MagicMock(side_effect=AssertionError("V9 must bypass detector readiness"))
     receiver.stop = MagicMock()
+    receiver._firmware_version = "private-build"
     generator = MagicMock(sent_packets=12, send_errors=1)
     monkeypatch.setattr(host, "_prepare_raw_http_collection", lambda *_: (receiver, generator, 5555))
     records = []
+    prefixes = []
+    session = b"private-session!"
+    device = 0xA1B2C3D4E5F6
+    flags = (csi_io.RAW_CSI_FLAG_FRESH | csi_io.RAW_CSI_FLAG_WIFI_RX_TS_VALID
+             | csi_io.RAW_CSI_FLAG_WIFI_RX_START_TS_NS_VALID)
 
     def run(*, timeout, quiet):
         assert quiet and 0 < timeout <= 1
@@ -165,16 +181,24 @@ def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, 
             seq = len(records) + 1
             payload = bytes([seq]) * (128 * estimates)
             header = csi_io.CSI_HEADER_STRUCT.pack(
-                csi_io.RAW_CSI_RECORD_MAGIC, 9, csi_io.CSI_V9_HEADER_SIZE, 5, csi_io.RAW_CSI_FLAG_FRESH,
-                seq, 64, len(payload), 1, seq * 10000, 0, 0, 44, -50, -90, 0, seq, seq, 3, 3, 1,
+                csi_io.RAW_CSI_RECORD_MAGIC, 9, csi_io.CSI_V9_HEADER_SIZE, 5, flags,
+                seq, 64, len(payload), device, seq * 10000, (seq * 10000 - 25000) % 2**32,
+                seq * 10000000, 44, -50, -90, 0, seq, seq, 3, 3, 1,
             )
             extra = csi_io.CSI_V9_METADATA_STRUCT.pack(
                 5, 8, 1, 1, estimates, stbc, source, 0, 0, 0, 0, 0, 128, 128 if estimates == 2 else 0,
                 0, 0, len(payload),
             )
             records.append(header + extra + payload)
+            prefixes.append(csi_io.RAW_CSI_HTTP_FRAME_STRUCT.pack(
+                csi_io.RAW_CSI_RESPONSE_MAGIC, 1, 9, 60, session, seq, len(records[-1]), 0, seq, 0, 0,
+            ))
             packet, _ = csi_io.parse_csi_record(records[-1], derive_complex=False)
+            packet.raw_prefix = prefixes[-1]
+            packet.host_monotonic_ns = origin + seq * 10_000_037
+            receiver._stream_sequence = seq
             receiver._dispatch_direct_packet(packet)
+            assert (packet.raw_record, packet.raw_prefix, packet.device_id) == (records[-1], prefixes[-1], device)
         clock[0] += timeout
         if clock[0] == 2:
             receiver.raw_drop_total = 7
@@ -202,9 +226,71 @@ def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, 
     groups = {row["source"]: row for row in summary["groups"]}
     assert groups["ap_unicast"] == dict(source="ap_unicast", band="5g", phy="vht", yes=2, no=2, unknown=2, total=6)
     assert groups["direct_peer"]["no"] == groups["ack"]["unknown"] == 2
-    saved = [packet.raw_record for chunk in summary["chunks"]
-             for packet in csi_io.iter_v9_packets(output / chunk["file"])]
-    assert saved == records
+    assert summary["session_offset_ns"] == 10_000_037
+    assert summary["clock_group"]
+    assert session.decode() not in json.dumps(summary)
+    saved = [row for chunk in summary["chunks"] for row in csi_io.iter_v9_rows(output / chunk["file"])]
+    packets = [packet for chunk in summary["chunks"] for packet in csi_io.iter_v9_packets(output / chunk["file"])]
+    alias = packets[0].device_id
+    token = csi_io.RAW_CSI_HTTP_FRAME_STRUCT.unpack(packets[0].raw_prefix)[4]
+    assert alias not in (None, device)
+    assert token != session
+    for i, (row, packet, record, prefix) in enumerate(zip(saved, packets, records, prefixes, strict=True)):
+        expected = list(csi_io.CSI_HEADER_STRUCT.unpack_from(record))
+        expected[8:12] = [alias, 1 + i * 10000, 1 + i * 10000, 1 + i * 10000000]
+        assert packet.raw_record == csi_io.CSI_HEADER_STRUCT.pack(*expected) + record[csi_io.CSI_HEADER_STRUCT.size:]
+        assert packet.raw_prefix == prefix[:8] + token + prefix[24:]
+        assert row["firmware"] is None
+        assert row["host_monotonic_ns"] == i * 10_000_037
+        assert row["timestamp"] == i * 10_000_037 / 1e9
+        for field in ("device_ticks_us", "wifi_rx_ts_us", "wifi_rx_start_ts_ns"):
+            assert row[field] == getattr(packet, field)
+
+
+def test_v9_parallel_receivers_share_only_a_relative_host_clock(monkeypatch, private_session):
+    origin = 90_123_456_789
+    monkeypatch.setattr(host.time, "monotonic_ns", lambda: origin)
+    first = collect_privacy.CollectionPrivacy()
+    monkeypatch.setattr(host.time, "monotonic_ns", lambda: origin + 45)
+    second = collect_privacy.CollectionPrivacy()
+    header = csi_io.CSI_HEADER_STRUCT.pack(
+        csi_io.RAW_CSI_RECORD_MAGIC, 9, csi_io.CSI_V9_HEADER_SIZE, 5, csi_io.RAW_CSI_FLAG_FRESH,
+        1, 64, 128, 99, 0, 0, 0, 44, -50, -90, 0, 1, 1, 3, 3, 1,
+    )
+    extra = csi_io.CSI_V9_METADATA_STRUCT.pack(5, 8, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 128, 0, 0, 0, 128)
+    packet, _ = csi_io.parse_csi_record(header + extra + bytes(128), timestamp=1_700_000_000)
+    packet.host_monotonic_ns = origin + 50
+    a = first.v9_packet(packet)
+    packet.host_monotonic_ns = origin + 75
+    b = second.v9_packet(packet)
+    assert a.device_id == b.device_id != 99
+    assert first.device_id(100) != a.device_id
+    assert first.clock_summary()["clock_group"] == second.clock_summary()["clock_group"]
+    assert first.clock_summary()["session_offset_ns"] == 50
+    assert second.clock_summary()["session_offset_ns"] == 75
+    assert a.host_monotonic_ns == b.host_monotonic_ns == 0
+    assert a.raw_prefix is a.device_ticks_us is a.wifi_rx_ts_us is a.wifi_rx_start_ts_ns is None
+
+    fallback = collect_privacy.CollectionPrivacy()
+    packet.host_monotonic_ns = None
+    assert fallback.v9_packet(packet).timestamp == 0
+    packet.timestamp += 0.125
+    packet.host_monotonic_ns = origin + 125_000_075
+    saved = fallback.v9_packet(packet)
+    assert saved.timestamp == 0.125
+    assert saved.host_monotonic_ns is None
+    assert fallback.clock_summary() == {}
+
+
+def test_v9_default_output_name_is_independent_of_wall_time(monkeypatch):
+    monkeypatch.setattr(host.time, "time_ns", lambda: 1700000000000000000)
+    names = []
+    for _ in range(2):
+        args = build_parser().parse_args(["collect", "--record-version", "9"])
+        host._validate_v9_options(args)
+        names.append(args.output_dir.name)
+    assert names[0] != names[1]
+    assert all("1700000000000000000" not in name for name in names)
 
 
 def test_collect_rejects_unsafe_label_before_resolving_device(monkeypatch) -> None:
@@ -247,7 +333,7 @@ def test_collect_allows_live_inspection_without_label(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("label", [None, "capture"])
-def test_collect_duration_expires_after_packets_stop(monkeypatch, tmp_path, label):
+def test_collect_duration_expires_after_packets_stop(monkeypatch, tmp_path, private_session, label):
     clock = [0.0]
     saved_packets = []
     monkeypatch.setattr(host.time, "monotonic", lambda: clock[0])
@@ -314,6 +400,96 @@ def test_collect_duration_expires_after_packets_stop(monkeypatch, tmp_path, labe
     assert receiver.stopped
     assert generator_stops
     assert saved_packets == ([packet] if label else [])
+    assert private_session.exists() == bool(label)
+
+
+@pytest.mark.parametrize("transport", ["http", "usb"])
+def test_v8_cli_saves_pseudonymous_pair_without_private_metadata(
+    monkeypatch, tmp_path, private_session, transport,
+):
+    from tools.lib.dataset_quality.pairing import PAIR_MAX_DELTA_SECONDS, refresh_pair_metadata
+
+    root = tmp_path / "data"
+    catalog = root / "recordings.json"
+    monkeypatch.setattr(csi_io.dataset_metadata, "DATA_DIR", root)
+    monkeypatch.setattr(csi_io.dataset_metadata, "DATASET_INFO_FILE", catalog)
+    monkeypatch.setattr(csi_io, "get_git_username", lambda: pytest.fail("must not query the Git user"))
+    monkeypatch.setattr(host.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(host, "_run_post_collect_quality_checks", lambda _paths: True)
+    monkeypatch.setattr(host, "_start_raw_http_collection", lambda *_: None)
+    monkeypatch.setattr(detector_loader, "detector_needs_startup_calibration", lambda _kind: False)
+    clock = [86400]
+    monkeypatch.setattr(host.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(host.time, "monotonic_ns", lambda: clock[0] * 1_000_000_000)
+    device = 0x1122334455667788
+    address = "192.0.2.1"
+    endpoint = "http://192.0.2.1:8080" if transport == "http" else "/dev/cu.private-port"
+    packets = [csi_io.CSIPacket(
+        timestamp=1_700_000_000 + i / 100, seq_num=i + 1, num_subcarriers=64,
+        iq_raw=np.arange(-64, 64, dtype=np.int8) + i, device_id=device, chip="c6",
+        source_ip=address, transport=transport, transport_target=endpoint, frontend="native",
+        firmware_identity="private-identity", firmware_version="private-build",
+        device_ticks_us=8_000_000 + i * 10_000, wifi_rx_ts_us=(i * 10_000 - 5_000) % 2**32,
+        wifi_rx_start_ts_ns=9_000_000_000 + i * 10_000_000,
+        channel=6, rssi_dbm=-55, phy_mode="ht", ltf_type="ht-ltf", channel_width="20",
+    ) for i in range(3)]
+
+    def collect(label):
+        receiver = MagicMock(effective_socket_rcvbuf_bytes=None)
+
+        def run(**_kwargs):
+            for packet in packets:
+                receiver.add_callback.call_args.args[0](packet)
+            clock[0] += 1
+
+        receiver.run = run
+        monkeypatch.setattr(host, "_prepare_raw_http_collection", lambda *_: (receiver, None, 5555))
+        args = build_parser().parse_args([
+            "collect", "--target", address, "--label", label, "--transport", transport, "--duration", "1",
+            "--ready-stable-seconds", "0", "--contributor", "private-user", "--description", "private-room",
+            *(["--usb-port", endpoint] if transport == "usb" else []),
+        ])
+        args.direct_endpoint = "http://192.0.2.1:8080"
+        args.traffic_target = address
+        args.expected_discovery_device_id = device
+        monkeypatch.setattr(host, "_resolve_collect_target_via_discovery", lambda args: None)
+        host.collect_csi_data(args)
+        return json.loads(catalog.read_text())["files"][label][-1]
+
+    static = collect("static_presence")
+    clock[0] += 59
+    motion = collect("motion")
+    assert static["device_id"] == motion["device_id"] != f"{device:016x}"
+    assert (datetime.fromisoformat(motion["collected_at"]) - datetime.fromisoformat(static["collected_at"])).total_seconds() == 60
+    files = json.loads(catalog.read_text())["files"]
+    for label, entries in files.items():
+        entry, = entries
+        entry["dataset_role"] = "train"
+        path = root / label / entry["filename"]
+        sample = read_parquet_arrays(path)
+        assert f"dev{entry['device_id']}" in path.name
+        assert int(sample["device_id"]) == int(entry["device_id"], 16)
+        assert sample["collected_at"].item() == entry["collected_at"]
+        assert sample["transport"].item() == transport
+        assert entry["contributor"] == ""
+        for field in ("firmware_identity", "firmware_version", "endpoint", "transport_target"):
+            assert sample[field].item() == entry[field] == ""
+        np.testing.assert_array_equal(sample["csi_data"], [packet.iq_raw for packet in packets])
+        np.testing.assert_array_equal(sample["device_ticks_us"], [1, 10001, 20001])
+        np.testing.assert_array_equal(sample["wifi_rx_ts_us"], [1, 10001, 20001])
+        np.testing.assert_array_equal(sample["wifi_rx_start_ts_ns"], [1, 10000001, 20000001])
+        np.testing.assert_array_equal(sample["stream_seq_num"], [1, 2, 3])
+        np.testing.assert_array_equal(sample["rssi_dbm"], [-55] * 3)
+        assert entry["detector_admitted_packets"] == 3
+    refresh_pair_metadata(files)
+    assert files["static_presence"][0]["optimal_pair_motion_file"] == motion["filename"]
+    assert all(packet.device_id == device and packet.transport_target == endpoint for packet in packets)
+    assert json.loads(catalog.read_text())["created_at"].startswith("2100-")
+    assert json.loads(catalog.read_text())["updated_at"] == motion["collected_at"]
+    for marker in (address, endpoint, f"{device:016x}", str(device), "private-", json.loads(private_session.read_text())["key"]):
+        assert marker not in catalog.read_text()
+    clock[0] += PAIR_MAX_DELTA_SECONDS + 1
+    assert collect("motion")["device_id"] != motion["device_id"]
 
 
 @pytest.mark.parametrize(

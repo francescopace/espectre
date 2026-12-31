@@ -305,6 +305,8 @@ See [Wi-Fi scan and BSSID selection](API.md#wi-fi-scan-and-bssid-selection) for 
 - **Driver capture** uses `--record-version 9` to save [private V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) without a dataset label or detector readiness check.
 - **Inventory** uses `--info` to list the recordings in `data/recordings.json`, one table per environment, without touching any device.
 
+Every V8 and V9 recording uses [pseudonymous device IDs and relative clocks](ML_DATA_COLLECTION.md#data-privacy) over HTTP and USB. No flag is needed. Use neutral labels and directory names. The terminal can still show real device IDs and addresses during discovery and collection.
+
 On a fresh checkout, [download the motion dataset](../tools/README.md#motion-dataset) before saving your first labelled recording. The installer and the collector share a local catalog. The installer stops if it finds a different catalog or a modified recording.
 
 On macOS, `collect` checks the selected receiver’s USB configuration before opening the stream. If the configuration request stalls after a board reset, it verifies the receiver’s identity and asks macOS to enumerate that USB device again. It waits up to three seconds for the same receiver to return on the same physical port, even if macOS assigns it a new serial device path.
@@ -323,6 +325,7 @@ On macOS, `collect` checks the selected receiver’s USB configuration before op
 | `--source-ip` | Local unicast IPv4 address for the host UDP sender. Omit it for automatic interface selection. The CLI rejects `0.0.0.0` before changing the device’s traffic mode and ignores this option with `--no-udp`. |
 | `--duration` | Stop after N seconds |
 | `--label` | Use 1–64 ASCII letters, digits, `_`, or `-`, starting with a letter or digit. Choose [`mixed`](ML_DATA_COLLECTION.md#labels) for recordings with changing activity. The collector excludes them from motion training |
+| `--contributor`, `--description` | Accepted for compatibility with V8 scripts. The CLI discards both values before saving |
 | `--start-delay` | Wait N seconds before starting; requires `--duration` |
 | `--pps` | Target host UDP sends per second (default 100), or expected peer rate with `--no-udp`. Stored as the requested rate. |
 | `--detector` | `lightweight` or `high_accuracy` for the readiness check; a comma-separated list compares both in live view |
@@ -371,7 +374,7 @@ On HTTP, when the stream closes or after eight seconds without data, the CLI rea
 
 **Saving labelled V8 recordings.** The collector writes `data/<label>/*.parquet`. Concurrent collectors take turns updating `data/recordings.json`. All files in a capture are registered together. If saving fails, the CLI removes that capture's new files and keeps the previous catalog. Keep both the recordings and the catalog out of Git. Review the [privacy guidance](ML_DATA_COLLECTION.md#data-privacy) before sharing any data.
 
-After saving, each file is checked for integrity, signal quality, occupancy, and continuity. Occupancy is measured on full detector windows: below 85% gives a warning, below 70% fails. A failed file is kept for diagnosis, but `collect` exits with an error. Each file records the device, firmware, endpoint, requested and measured rate, and format versions.
+After saving, each file is checked for integrity, signal quality, occupancy, and continuity. Occupancy below 85% of full detector windows gives a warning, and below 70% fails. A failed file is kept for diagnosis, but `collect` exits with an error. Each file records the receiver pseudonym, chip, frontend, transport, requested and measured rates, and format versions.
 
 Terms in the output:
 

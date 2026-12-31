@@ -58,7 +58,7 @@ def _add_collect_parser(
     collect_parser = subparsers.add_parser(name, **parser_kwargs)
     collect_parser.add_argument(
         "--record-version", type=int, choices=(8, 9), default=8,
-        help="V8 live or dataset capture (default) or V9 unfiltered research capture to private Parquet files",
+        help="V8 live or labelled capture (default) or V9 unfiltered capture. Both pseudonymize saved metadata",
     )
     collect_parser.add_argument("--output-dir", type=Path,
                                 help="New directory for V9 files (default: a new directory under .tmp/experiments)")
@@ -132,8 +132,8 @@ def _add_collect_parser(
             "A comma-separated list is supported for parallel live status only (default: lightweight)"
         ),
     )
-    collect_parser.add_argument("--contributor", "-c", help="GitHub username of the contributor")
-    collect_parser.add_argument("--description", help="Description for the collected samples")
+    collect_parser.add_argument("--contributor", "-c", help="Accepted for V8 compatibility and omitted from saved data")
+    collect_parser.add_argument("--description", help="Accepted for V8 compatibility and omitted from saved data")
     collect_parser.set_defaults(handler=collect_csi_data)
     return collect_parser
 

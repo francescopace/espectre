@@ -13,6 +13,7 @@ from __future__ import annotations
 import ipaddress
 import http.client
 import queue
+import secrets
 import socket
 import struct
 import subprocess
@@ -25,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -62,6 +63,9 @@ from tools.lib.temporal_csi_sampler import (
     minimum_valid_slots,
     temporal_window_slots,
 )
+
+if TYPE_CHECKING:
+    from .collect_privacy import CollectionPrivacy
 
 setup_paths()
 
@@ -1652,13 +1656,15 @@ class CSICollector:
         expected_device_id: Optional[int] = None,
         detector_algorithm: str = "classic",
         target_pps: Optional[int] = None,
+        privacy: CollectionPrivacy | None = None,
     ):
         self.label = dataset_metadata.validate_dataset_label(label)
         self.port = port
         self.bind_host = bind_host
         self.chip = None
-        self.contributor = contributor or get_git_username()
-        self.description = description
+        self.privacy = privacy
+        self.contributor = None if privacy else contributor or get_git_username()
+        self.description = None if privacy else description
         self.expected_source_hosts = list(dict.fromkeys(expected_source_hosts or []))
         self.expected_device_count = max(1, int(expected_device_count)) if expected_device_count is not None else 1
         self.expected_device_id = int(expected_device_id) if expected_device_id is not None else None
@@ -1717,9 +1723,9 @@ class CSICollector:
 
     def _generate_filename(self, num_subcarriers: int, device_id: int) -> str:
         self._sample_count += 1
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        token = secrets.token_hex(12) if self.privacy else datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         chip = self.chip or "unknown"
-        return f"{self.label}_{chip}_{num_subcarriers}sc_{format_device_token(device_id)}_{timestamp}_{self._sample_count:04d}.parquet"
+        return f"{self.label}_{chip}_{num_subcarriers}sc_{format_device_token(device_id)}_{token}_{self._sample_count:04d}.parquet"
 
     def _build_default_description(self) -> str:
         if self.label == dataset_metadata.MIXED_LABEL:
@@ -1767,6 +1773,8 @@ class CSICollector:
         saved_files: List[Path] = []
         with dataset_metadata.dataset_info_lock():
             info = dataset_metadata.load_dataset_info()
+            if self.privacy and not dataset_metadata.DATASET_INFO_FILE.exists():
+                info["created_at"] = self.privacy.catalog_time()
             try:
                 for device_id in sorted(packets_by_device):
                     saved_files.append(self._save_sample(packets_by_device[device_id], device_id, info))
@@ -1818,12 +1826,22 @@ class CSICollector:
             "temporal_occupancy_slots": provenance_sampler.occupancy_slots,
             "temporal_window_slots": provenance_sampler.window_slots,
         }
+        first = self.privacy.metadata(packets[0]) if self.privacy else packets[0]
+        saved_id = first.device_id
+        source = {
+            "transport": first.transport,
+            "transport_target": first.transport_target or "",
+            "endpoint": first.transport_target or "",
+            "frontend": first.frontend or "",
+            "firmware_version": first.firmware_version or "",
+            "firmware_identity": first.firmware_identity or "",
+        }
         sample = {
             "csi_data": csi_data,
             "num_subcarriers": packets[0].num_subcarriers,
             "label": self.label,
             "chip": self.chip or "unknown",
-            "collected_at": datetime.now().isoformat(),
+            "collected_at": self.privacy.catalog_time() if self.privacy else datetime.now().isoformat(),
             "duration_ms": duration_ms,
             "format_version": self.FORMAT_VERSION,
             "stream_seq_num": np.array([packet.seq_num for packet in packets], dtype=np.uint32),
@@ -1834,10 +1852,8 @@ class CSICollector:
             "phy_mode": np.array([packet.phy_mode for packet in packets]),
             "ltf_type": np.array([packet.ltf_type for packet in packets]),
             "channel_width": np.array([packet.channel_width for packet in packets]),
-            "device_id": np.uint64(device_id),
-            "transport": packets[0].transport,
-            "transport_target": packets[0].transport_target or "",
-            "endpoint": packets[0].transport_target or "",
+            "device_id": np.uint64(saved_id),
+            **source,
             "effective_pps": np.float64(average_packet_rate),
             "observed_pps": np.float64(average_packet_rate),
             "requested_pps": np.float64(
@@ -1847,9 +1863,6 @@ class CSICollector:
             ),
             "raw_protocol_version": np.uint8(packets[0].raw_protocol_version or 0),
             "record_version": np.uint8(packets[0].record_version),
-            "frontend": packets[0].frontend or "",
-            "firmware_version": packets[0].firmware_version or "",
-            "firmware_identity": packets[0].firmware_identity or "",
             "raw_fresh_record_total": np.uint64(packets[-1].fresh_record_total or len(packets)),
             "fresh_record_total": np.uint64(packets[-1].fresh_record_total or len(packets)),
             "raw_drop_total": np.uint64(packets[-1].raw_drop_total or 0),
@@ -1870,7 +1883,13 @@ class CSICollector:
             },
         }
 
-        device_ticks = [packet.device_ticks_us for packet in packets]
+        def clock_values(name: str):
+            values = [getattr(packet, name) for packet in packets]
+            if self.privacy:
+                return [self.privacy.relative(device_id, name, value) for value in values]
+            return values
+
+        device_ticks = clock_values("device_ticks_us")
         if all(value is not None for value in device_ticks):
             sample["device_ticks_us"] = np.array(device_ticks, dtype=np.uint64)
 
@@ -1881,8 +1900,8 @@ class CSICollector:
                     dtype=dtype,
                 )
 
-        add_optional_array("wifi_rx_ts_us", [packet.wifi_rx_ts_us for packet in packets], np.uint32)
-        add_optional_array("wifi_rx_start_ts_ns", [packet.wifi_rx_start_ts_ns for packet in packets], np.uint64)
+        add_optional_array("wifi_rx_ts_us", clock_values("wifi_rx_ts_us"), np.uint32)
+        add_optional_array("wifi_rx_start_ts_ns", clock_values("wifi_rx_start_ts_ns"), np.uint64)
         add_optional_array("channel", [packet.channel for packet in packets], np.uint8)
         add_optional_array("rssi_dbm", [packet.rssi_dbm for packet in packets], np.int16)
         # Keep the sentinel rather than the generic 0 fill: 0 dBm would read as a
@@ -1895,7 +1914,7 @@ class CSICollector:
         )
 
         label_dir = self._get_label_dir()
-        filename = self._generate_filename(packets[0].num_subcarriers, device_id)
+        filename = self._generate_filename(packets[0].num_subcarriers, saved_id)
         filepath = label_dir / filename
         atomic_save_parquet(filepath, sample)
 
@@ -1908,14 +1927,12 @@ class CSICollector:
                 duration_ms=duration_ms,
                 collected_at=sample["collected_at"],
                 description=self.description,
-                device_id=device_id,
+                device_id=saved_id,
                 average_packet_rate=average_packet_rate,
                 nominal_packet_rate=nominal_packet_rate,
                 admission_provenance=admission_provenance,
                 transport_metadata={
-                    "transport": packets[0].transport,
-                    "transport_target": packets[0].transport_target or "",
-                    "endpoint": packets[0].transport_target or "",
+                    **source,
                     "effective_pps": round(float(average_packet_rate), 3),
                     "observed_pps": round(float(average_packet_rate), 3),
                     "requested_pps": float(
@@ -1925,9 +1942,6 @@ class CSICollector:
                     ),
                     "raw_protocol_version": int(packets[0].raw_protocol_version or 0),
                     "record_version": int(packets[0].record_version),
-                    "frontend": packets[0].frontend or "",
-                    "firmware_version": packets[0].firmware_version or "",
-                    "firmware_identity": packets[0].firmware_identity or "",
                     "raw_fresh_record_total": int(
                         packets[-1].fresh_record_total or len(packets)
                     ),
@@ -1972,7 +1986,7 @@ class CSICollector:
         if self.label not in info["labels"]:
             label_description = dataset_metadata.MIXED_LABEL_DESCRIPTION if mixed else ""
             info["labels"][self.label] = {"description": label_description}
-        info["updated_at"] = datetime.now().isoformat()
+        info["updated_at"] = collected_at if self.privacy else datetime.now().isoformat()
         if filename and num_subcarriers:
             info.setdefault("files", {})
             info["files"].setdefault(self.label, [])

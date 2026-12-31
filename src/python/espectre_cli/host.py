@@ -13,6 +13,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import secrets
 import signal
 import socket
 import sys
@@ -393,13 +394,14 @@ def _validate_v9_options(args) -> None:
     if not math.isfinite(args.chunk_seconds) or args.chunk_seconds <= 0:
         raise ValueError("--chunk-seconds must be positive and finite")
     if args.output_dir is None:
-        args.output_dir = Path(".tmp/experiments") / f"csi-v9-{time.time_ns()}"
+        args.output_dir = Path(".tmp/experiments") / f"csi-v9-{secrets.token_hex(12)}"
     if args.output_dir.exists():
         raise ValueError("--output-dir must be a new directory")
 
 
 def _run_v9_collect(args) -> None:
     """Write all V9 records without loading the motion or dataset pipelines."""
+    from tools.lib.collect_privacy import CollectionPrivacy
     from tools.lib.collect_traffic import CollectTrafficGenerator
     from tools.lib.csi_io import DirectRawCSIReceiver, V9ParquetWriter
     from .device_transport import DirectClient
@@ -410,6 +412,7 @@ def _run_v9_collect(args) -> None:
     if not args.preserve_traffic:
         print("External traffic mode will persist on the device.", flush=True)
     _wait_before_collection(args.start_delay)
+    privacy = CollectionPrivacy()
     receiver, generator, _ = _prepare_raw_http_collection(
         args, DirectClient, DirectRawCSIReceiver, CollectTrafficGenerator,
     )
@@ -430,6 +433,7 @@ def _run_v9_collect(args) -> None:
             "device_drops": receiver.raw_drop_total, "send_backpressure": receiver.raw_send_backpressure_total,
             "final_stream_sequence": receiver.raw_final_stream_sequence,
             "final_fresh_record_total": receiver.raw_final_fresh_record_total,
+            **privacy.clock_summary(),
         }
         if generator is not None:
             summary.update(udp_sent=generator.sent_packets, udp_errors=generator.send_errors)
@@ -458,7 +462,7 @@ def _run_v9_collect(args) -> None:
             writer = V9ParquetWriter(output / name)
             chunks.append({"file": name, "records": 0})
             rotate_at = now + args.chunk_seconds
-        writer.write(packet)
+        writer.write(privacy.v9_packet(packet))
         chunks[-1]["records"] += 1
         counts[meta.source_name, meta.band_name, packet.phy_mode, meta.stbc_name] += 1
 
@@ -1416,6 +1420,10 @@ def _run_live_collect(args) -> None:
     transport = getattr(args, "transport", "http")
     requested_pps = float(args.pps)
     try:
+        if save_enabled:
+            from tools.lib.collect_privacy import CollectionPrivacy
+
+            privacy = CollectionPrivacy()
         receiver, traffic_generator, traffic_port = _prepare_raw_http_collection(
             args, DirectClient, DirectRawCSIReceiver, CollectTrafficGenerator)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -1426,8 +1434,7 @@ def _run_live_collect(args) -> None:
         capture_writer = CSICollector(
             label=label,
             port=0,
-            contributor=getattr(args, "contributor", None),
-            description=getattr(args, "description", None),
+            privacy=privacy,
             bind_host="127.0.0.1",
             expected_device_count=1,
             expected_source_hosts=targets,
@@ -1642,8 +1649,8 @@ def _run_live_collect(args) -> None:
             print(f"  {Fore.CYAN}Ready gate:{Style.RESET_ALL} disabled")
         else:
             print(f"  {Fore.CYAN}Ready gate:{Style.RESET_ALL} {ready_stable_seconds:.1f}s below threshold before saving")
-        if getattr(args, "description", None):
-            print(f"  {Fore.CYAN}Description:{Style.RESET_ALL} {args.description}")
+        if getattr(args, "contributor", None) or getattr(args, "description", None):
+            print("  The collector omits contributor names and free text from saved recordings.")
     else:
         print(f"  {Fore.CYAN}Save:{Style.RESET_ALL}      disabled")
     print()

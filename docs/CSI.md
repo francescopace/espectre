@@ -326,7 +326,7 @@ The HT smoothing flag describes a recommendation in the received HT frame. It ca
 
 In a [two-device setup](#two-device-sensing), the receiver measures direct data frames and the sender measures returning ACKs. Their directions, training fields, and receive chains differ. To isolate a precision change, compare repeated captures on the same receiver, keeping the source, band, channel, and training field fixed. Retain unknown STBC values when reporting the share of packets with usable evidence.
 
-See [CSI collection](API.md#csi-collection) for framing and drop counters, and [private V9 recordings](ML_DATA_COLLECTION.md#private-v9-recordings) for offline analysis.
+The [CLI](CLI.md#collect) replaces identifiers and rebases clocks [before saving V8 and V9 recordings](ML_DATA_COLLECTION.md#data-privacy). The [wire format](API.md#csi-collection), drop counters, and [V9 driver payloads](ML_DATA_COLLECTION.md#private-v9-recordings) stay unchanged.
 
 ## Measured CSI capture throughput
 
