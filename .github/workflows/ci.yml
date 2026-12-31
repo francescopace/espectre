@@ -5,7 +5,7 @@ on:
     branches: ['**']
     tags: ['**']
   pull_request:
-    branches: [develop]
+    branches: [develop, main]
   workflow_dispatch:
 
 permissions:

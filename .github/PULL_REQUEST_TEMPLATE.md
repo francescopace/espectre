@@ -1,4 +1,4 @@
-> **Note:** open pull requests against `develop`. Pull requests to `main` are not accepted.
+> Open contributions against `develop`. Only maintainers promoting this repository's `develop` branch for a release should target `main`.
 
 ## Description
 

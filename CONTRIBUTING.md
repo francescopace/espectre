@@ -65,7 +65,7 @@ The runners check each minimum before rounding. With Python's `--target`, the mi
 
 ## Pull requests
 
-Open pull requests against `develop`; `main` is only for releases. Explain the problem, what changes, and how you tested it, and include the documentation updates. All required CI checks must pass, and at least one reviewer must approve.
+Open contributions against `develop`. Only release pull requests from this repository's `develop` branch may target `main`. Explain the problem, what changes, and how you tested it, and include the documentation updates. All required CI checks must pass, and at least one reviewer must approve.
 
 ### Commits
 

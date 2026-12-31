@@ -2624,6 +2624,29 @@ def test_pages_verifier_enforces_exact_artifact_contracts(
         verifier.require_file("../outside")
 
 
+@pytest.mark.parametrize(("base", "head", "source", "allowed"), [
+    ("develop", "feature", "contributor/espectre", True),
+    ("main", "develop", "francescopace/espectre", True),
+    ("main", "develop", "contributor/espectre", False),
+    ("main", "feature", "francescopace/espectre", False),
+    ("main", "release/3.3.0", "francescopace/espectre", False),
+    ("main", "develop", "", False),
+])
+def test_only_the_repository_develop_branch_can_target_main(base, head, source, allowed):
+    workflow = yaml.load((WORKFLOWS_DIR / "pr-target-check.yml").read_text(), Loader=yaml.BaseLoader)
+    ci = yaml.load((WORKFLOWS_DIR / "ci.yml").read_text(), Loader=yaml.BaseLoader)
+    for config in (workflow, ci):
+        assert base in config["on"]["pull_request"]["branches"]
+    step = workflow["jobs"]["check-target"]["steps"][0]
+    assert step["env"]["HEAD_REPOSITORY"] == "${{ github.event.pull_request.head.repo.full_name }}"
+    result = subprocess.run(
+        ["bash", "-eu", "-c", step["run"]], capture_output=True,
+        env={"GITHUB_BASE_REF": base, "GITHUB_HEAD_REF": head, "HEAD_REPOSITORY": source,
+             "GITHUB_REPOSITORY": "francescopace/espectre"},
+    )
+    assert result.returncode == (0 if allowed else 1)
+
+
 @pytest.mark.parametrize(
     ("event", "ref", "deleted", "fork", "signed", "publication"),
     [

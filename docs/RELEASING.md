@@ -47,6 +47,8 @@ For the [`release/3.3.0` CI run](https://github.com/francescopace/espectre/actio
 
 Two Native ESP32-C5 devices reached `develop` build `18e9f275`, one through the signed catalog and one over USB. Both then installed the signed branch build through [local OTA](../src/cpp/frontend/native/README.md#local-ota-uploads), retained their settings, and resumed sensing. These checks cover successful upgrades. See the [roadmap](ROADMAP.md) for the remaining hardware tests.
 
+The [first Native Beta promotion](https://github.com/francescopace/espectre/actions/runs/52812902113) published `3.2.3-90-gf296b30` from `release/3.3.0`. The live catalog signature verified against the enrolled key. Each of the six targets had one OTA entry whose URL, size, and SHA-256 digest matched the GitHub release asset metadata. Installation through Device settings still needs a hardware check.
+
 For ESPHome, the version must fit in 31 UTF-8 bytes. CI rejects longer values before building and checks the signed OTA application descriptor against the requested version.
 
 The web flasher checks the startup log only if the Improv probe fails. If the log lacks the ESPHome version, the flasher reads the application descriptor selected by the OTA metadata. When the selection is uncertain, it shows only the information shared by the populated slots. It ignores older descriptors that report the ESPHome calendar version.
@@ -144,7 +146,7 @@ Before the first upload, the repository owner must complete these steps:
 
 ### CI and publication
 
-`ci.yml` runs on every branch and tag push, on pull requests to `develop`, and on manual runs:
+`ci.yml` runs on every branch and tag push, on pull requests to `develop` and `main`, and on manual runs. Only a release pull request from the same repository's `develop` branch can target `main`. Wait for all required checks and approval before using **Rebase and merge**.
 
 1. `Prepare Build`, `Website Unit Tests`, `C++ Unit Tests`, and `Python Unit Tests` run in parallel. Preparation chooses the version, artifact names, signing mode, and publication channel.
 2. When all four pass, the ESPHome, Matter, Native, and Arduino builds, `Build SDK Package`, and `Build Traffic Generator Image` start in parallel. The image job builds the image, checks its web UI in a container, and builds the `amd64` and `arm64` OCI archive.

@@ -3,27 +3,23 @@ name: PR Target Check
 on:
   pull_request:
     branches: [main, develop]
+    types: [opened, reopened, synchronize, edited]
 
 permissions:
   contents: read
 
 jobs:
   check-target:
-    name: Verify PR targets develop
+    name: Verify PR target
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check PR target branch
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
-          if [ "${{ github.base_ref }}" = "main" ]; then
-            echo "::error::PRs should target 'develop', not 'main'."
-            echo ""
-            echo "Please:"
-            echo "1. Close this PR"
-            echo "2. Open a new PR targeting the 'develop' branch"
-            echo ""
-            echo "See CONTRIBUTING.md for details on the branching model."
+          if [[ "$GITHUB_BASE_REF" == main &&
+                ( "$GITHUB_HEAD_REF" != develop || "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ) ]]; then
+            echo "::error::Only the repository's develop branch can target main for a release. Retarget this PR to develop."
             exit 1
           fi
-
-          echo "PR target is '${{ github.base_ref }}': check passed."
