@@ -14,7 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Browser tools and USB installation
 
-- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
+- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
 - The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
 - Lost serial bytes no longer stop the USB installer or close its console. The installer waits for an outstanding serial write before requesting Matter setup codes. If a board drops its USB port when the installer restarts it, the installer shows the boot mode steps. Error messages distinguish a port that cannot be opened from a disconnected board.
 - If the first Wi-Fi connection fails, Native now reports the error over USB as soon as it clears the failed settings. You can retry immediately. When the retry succeeds, sensing resumes unless you stopped it.

@@ -161,7 +161,6 @@
     {
       "name": "tool-breathing",
       "group": "tools",
-      "pathLabel": "Breathing",
       "title": "Breathing | ESPectre",
       "description": "Explore a Wi-Fi waveform and estimated breathing rhythms in Demo. Live readings require an ESP32-C5 running Native firmware with presence support.",
       "staticPath": "/tools/breathing/",

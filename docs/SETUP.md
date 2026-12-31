@@ -34,7 +34,7 @@ Use desktop Chrome or Edge. Firefox, Safari, and mobile browsers cannot flash ov
 
 Choose `Release` for official firmware, `Preview` for builds from `main` ([`snapshot`](https://github.com/francescopace/espectre/releases/tag/snapshot)), or `Develop` for builds from `develop` ([`snapshot-dev`](https://github.com/francescopace/espectre/releases/tag/snapshot-dev)).
 
-For live [presence detection and breathing estimates](https://espectre.dev/guides/detection/#detection-presence), use an ESP32-C5 running Native firmware that advertises the `presence` event over Direct. You can also try Demo without a device.
+For live [presence detection](https://espectre.dev/guides/detection/#detection-presence), use an ESP32-C5 running Native firmware that advertises the `presence` event over Direct. You can also try Demo without a device.
 
 1. Connect the board over USB.
 2. Open [espectre.dev/tools/flash](https://espectre.dev/tools/flash/), select **Connect USB device**, and choose the board.
@@ -106,6 +106,6 @@ To test a signed beta on any of the six [Native chips](#check-the-hardware), cho
 
 If **Beta** is missing on older Native firmware, first install a newer version that supports Beta from an existing published channel. Reconnect after the restart. OTA only installs newer versions, even when you change channels. If the beta is older than your installed version, wait for a newer build.
 
-A signed CI build only appears in Device settings once it reaches a published channel. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/) or [Breathing](https://espectre.dev/tools/breathing/).
+A signed CI build only appears in Device settings once it reaches a published channel. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/).
 
 The installer checks each published download before it writes flash. OTA details are in each frontend guide. Signing keys, rotation, and recovery are in [firmware signing](RELEASING.md#firmware-signing).

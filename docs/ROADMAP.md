@@ -17,7 +17,7 @@
 
 It also moves official ESPHome images to the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API, and removes the external component.
 
-Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
+Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
 
 **Items**:
 

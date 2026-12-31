@@ -304,6 +304,18 @@ describe('website navigation contracts', () => {
         );
     });
 
+    it('offers the same tools through the index and the section menu', () => {
+        const window = { ESPectreRouteManifest: routeManifest };
+        runRegistry(window);
+        const menuPaths = [...window.ESPectreRoutes.membersOf('tools')]
+            .filter(entry => entry.name !== 'tools')
+            .map(entry => entry.staticPath);
+        const indexPaths = [...read('docs/web/content/tools.html')
+            .matchAll(/<a\b[^>]*\bhref="(\/tools\/[^"#?]+\/)"[^>]*>/g)]
+            .map(match => match[1]);
+        assert.deepEqual(indexPaths.sort(), menuPaths.sort());
+    });
+
     it('lists the guides in the section menu in the same order as the guides index', () => {
         const window = { ESPectreRouteManifest: routeManifest };
         runRegistry(window);
