@@ -34,7 +34,7 @@ Use desktop Chrome or Edge. Firefox, Safari, and mobile browsers cannot flash ov
 
 Choose `Release` for official firmware, `Preview` for builds from `main` ([`snapshot`](https://github.com/francescopace/espectre/releases/tag/snapshot)), or `Develop` for builds from `develop` ([`snapshot-dev`](https://github.com/francescopace/espectre/releases/tag/snapshot-dev)).
 
-For live [presence detection](https://espectre.dev/guides/detection/#detection-presence), use an ESP32-C5 running Native firmware that advertises the `presence` event over Direct. You can also try Demo without a device.
+For live [presence detection and breathing estimates](https://espectre.dev/guides/detection/#detection-presence), use an ESP32-C5 running Native firmware that advertises the `presence` event over Direct. You can also try Demo without a device.
 
 1. Connect the board over USB.
 2. Open [espectre.dev/tools/flash](https://espectre.dev/tools/flash/), select **Connect USB device**, and choose the board.
@@ -102,6 +102,6 @@ Official Native and ESPHome images accept only signed OTA updates. This affects 
 
 To update an official Native device over Wi-Fi, connect in [Device settings](https://espectre.dev/tools/device-settings/) and open **Update firmware**. Choose the published channel named in the test instructions under **Update type**. Check **Target version** before selecting **Update device**. After the restart, reconnect and check the installed version.
 
-A signed CI build only appears in Device settings once it reaches a published channel. OTA only installs newer versions, even when you change channels. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/).
+A signed CI build only appears in Device settings once it reaches a published channel. OTA only installs newer versions, even when you change channels. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/) or [Breathing](https://espectre.dev/tools/breathing/).
 
 The installer checks each published download before it writes flash. OTA details are in each frontend guide. Signing keys, rotation, and recovery are in [firmware signing](RELEASING.md#firmware-signing).

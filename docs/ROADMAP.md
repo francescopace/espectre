@@ -17,7 +17,7 @@ The [Native ESP32-C5 trial](../src/cpp/frontend/native/README.md#experimental-st
 
 **Next priority** — Record a continuous transition from an occupied room to an empty room and test the detector on independent links in other rooms. The [overnight C5 replays](FEATURES.md#clocked-occupancy-comparison) cover one bedroom. The separate empty-room controls on channels 3 and 40 support false-alarm checks, but they cannot establish how quickly presence clears after the last person leaves.
 
-Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only.
+Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](https://espectre.dev/tools/breathing/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only.
 
 ### Remaining work
 
