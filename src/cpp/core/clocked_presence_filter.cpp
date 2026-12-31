@@ -891,8 +891,12 @@ bool BreathingProjections::start(const Tick &tick, bool motion_ready) noexcept {
   unsigned mask = 0;
   for (unsigned i = 0; i < 3; ++i)
     if (available_[i] == 120) mask |= 1U << i;
-  if (quiet_ < 12 || !mask) {
+  if (quiet_ < 12) {
     tracker.reset();
+    return false;
+  }
+  if (!mask) {
+    tracker.reset_projections();
     return false;
   }
   tracker.begin(waves_, mask);

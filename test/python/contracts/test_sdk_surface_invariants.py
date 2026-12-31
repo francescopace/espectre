@@ -64,6 +64,7 @@ CORE_PUBLIC_HEADERS = {
 }
 CORE_IMPLEMENTATION_HEADERS = {
     "core/breathing_recovery.h",
+    "core/breathing_spatial.h",
     "core/breathing_spectrum.h",
     "core/breathing_tracker.h",
     "core/clocked_presence_filter.h",

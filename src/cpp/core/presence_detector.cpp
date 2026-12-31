@@ -135,7 +135,8 @@ void PresenceDetector::begin_(uint64_t sample_us, uint8_t channel) {
   end_scan_();
   breathing_.reset();
   recovery_.reset();
-  filter_primary_ = false;
+  filter_primary_ = refine_secondary_ = false;
+  vht20_.reset();
   view_ = 3;
   clock_.reset(channel > 14 ? Band::GHz5 : Band::GHz2);
   pending_ = false;
@@ -172,7 +173,11 @@ void PresenceDetector::finish_bin_(bool deadline) {
     // Drop late refinements at the next boundary. An unfinished recovery
     // leaves the rejected primary suppressed, never an old rate.
     if (deadline && scan_ != Scan::Idle) {
-      if (scan_ == Scan::Pair) breathing_.tracker.reset();
+      if (scan_ == Scan::Pair || scan_ == Scan::Spatial) {
+        breathing_.tracker.reset();
+        vht20_.reset();
+        refine_secondary_ = false;
+      }
       end_scan_();
     }
     run_step();
@@ -190,7 +195,10 @@ void PresenceDetector::close_bin_() {
   bin_ = {};
   start_ += INTERVAL;
   result_ = {};
+  if (vht20_tracking_()) vht20_.before_ingest(clock_.core);
   grouped_ = clock_.begin(input, votes_.moving, work_, result_);
+  refine_secondary_ = grouped_ && vht20_tracking_();
+  if (vht20_tracking_() && !clock_.core.used) vht20_.reset();
   if (shared_breathing_ && (clock_.band == Band::GHz5 ? clock_.c5_vht20 : clock_.c5_ht20)) {
     if (clock_.core.used) recovery_.sample(clock_.core, signal);
     else recovery_.reset();
@@ -230,6 +238,7 @@ void PresenceDetector::run_step() {
       result_.rates[1] = 0;
       filter_primary_ = true;
       if (breathing_.start(result_, motion_ready_)) {
+        if (vht20_tracking_()) breathing_.tracker.start_recovery(result_.rates[0]);
         new (&spectrum_) clocked_detail::BreathingSpectrum{};
         scan_ = Scan::Pair;
       }
@@ -261,6 +270,24 @@ void PresenceDetector::run_step() {
     if (recovery_.step(clock_.core, recovery_work_, result_)) end_scan_();
     return;
   }
+  if (refine_secondary_) {
+    refine_secondary_ = false;
+    if (!motion_ready_ || result_.e.motion || result_.on != Decision::Occupied) {
+      // A veto must not add another step after motion recovery.
+      vht20_.reset();
+    } else {
+      new (&spatial_work_) clocked_detail::SpatialWork;
+      scan_ = Scan::Spatial;
+      if (vht20_.begin(clock_.core, spatial_work_, result_)) return;
+    }
+  } else if (scan_ == Scan::Spatial && !vht20_.step(spatial_work_)) {
+    return;
+  }
+  if (scan_ == Scan::Spatial) {
+    vht20_.finish(result_, breathing_.tracker);
+    end_scan_();
+    return;
+  }
   pending_ = false;
   ++sequence_;
   if (!valid_bin_) clear_result_();
@@ -288,6 +315,7 @@ void PresenceDetector::advance_(uint64_t sample_us) {
     sequence_ += static_cast<uint32_t>((next - start_) / INTERVAL);
     start_ = next;
     clock_.reset(clock_.band);
+    vht20_.reset();
     breathing_.reset();
     recovery_.reset();
     bin_ = {};
@@ -300,13 +328,15 @@ void PresenceDetector::advance_(uint64_t sample_us) {
   while (sample_us - start_ >= INTERVAL) close_bin_();
 }
 
-bool PresenceDetector::admit_packet_(uint64_t sample_us, uint8_t channel) {
+bool PresenceDetector::admit_packet_(uint64_t sample_us, uint8_t channel, bool ht40) {
   if (!channel) {
     reset();
     return false;
   }
-  if (channel_ != channel) begin_(sample_us, channel);
-  else if (sample_us <= last_) return false;
+  if (channel_ != channel || ht40_ != ht40) {
+    begin_(sample_us, channel);
+    ht40_ = ht40;
+  } else if (sample_us <= last_) return false;
   last_ = sample_us;
   advance_(sample_us);
   return true;
@@ -320,7 +350,7 @@ void PresenceDetector::process_packet(uint64_t sample_us, const int8_t *iq, size
 #if CONFIG_ESPECTRE_HT40_PAIRS_2G || CONFIG_ESPECTRE_HT40_PAIRS_5G
 void PresenceDetector::process_ht40_packet(uint64_t sample_us, const std::array<int16_t, HT20_CSI_LEN> &sums,
                                           uint8_t channel, const PacketAmplitudes &amplitudes) {
-  if (admit_packet_(sample_us, channel)) bin_.add(sums.data(), sums.size(), amplitudes);
+  if (admit_packet_(sample_us, channel, true)) bin_.add(sums.data(), sums.size(), amplitudes);
 }
 #endif
 

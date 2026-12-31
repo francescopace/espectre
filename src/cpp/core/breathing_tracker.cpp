@@ -12,7 +12,9 @@
 namespace espectre::clocked_detail {
 namespace {
 constexpr unsigned CONFIRM = 4, JOINT = 3, REACQUIRE = 3;
-constexpr float MATCH = RATE_TOLERANCE, CONFIRMED_DB = 6.f;
+constexpr float MATCH = RATE_TOLERANCE, CONFIRMED_DB = 6.f, NEW_DB = 8.f;
+constexpr int MATCH_BINS = static_cast<int>(10 * MATCH);
+constexpr unsigned RECOVERY_STEPS = 24;  // 120 seconds at a five-second cadence.
 constexpr unsigned VIEWS = 3;
 using Rates = std::array<float, 2>;
 
@@ -23,6 +25,13 @@ bool separated(float low, float high) noexcept {
   for (int k = 2; k <= 4; ++k)
     if (std::abs(high - static_cast<float>(k) * low) < 2.f - epsilon) return false;
   return true;
+}
+
+float partner(float primary, const Rates &pair) noexcept {
+  const unsigned closer = std::abs(primary - pair[1]) < std::abs(primary - pair[0]);
+  const float other = pair[1 - closer];
+  if (std::abs(primary - pair[closer]) > MATCH) return 0;
+  return separated(std::min(primary, other), std::max(primary, other)) ? other : 0;
 }
 
 bool matches(const Rates &a, const Rates &b) noexcept {
@@ -81,7 +90,7 @@ void BreathingTracker::View::consider(const SpectralPeak (&peaks)[2], const Pair
   for (unsigned k = 0; k < 2; ++k) {
     const int index = match(peaks[k].rate);
     const bool confirmed = index >= 0 && tracks[index].hits >= CONFIRM;
-    if (peaks[k].db < (confirmed ? CONFIRMED_DB : 8.f) || !supported(fit, k, confirmed)) continue;
+    if (peaks[k].db < (confirmed ? CONFIRMED_DB : NEW_DB) || !supported(fit, k, confirmed)) continue;
     next.eligible[k] = peaks[k].rate;
     // Rank first by accepted peak count, then by matches to existing tracks.
     next.rank += 3 + (index >= 0);
@@ -119,8 +128,16 @@ void BreathingTracker::reset() noexcept {
   stage_ = Stage::Idle;
   signals_ = nullptr;
   anchor_ = {};
+  recovery_ = {};
+  evidence_ = {};
   age_ = 0;
   rates[0] = rates[1] = 0;
+}
+
+void BreathingTracker::reset_projections() noexcept {
+  const Pair displayed = recovery_.displayed;
+  reset();
+  recovery_.displayed = displayed;
 }
 
 void BreathingTracker::begin(const float (*signals)[120], unsigned valid_mask) noexcept {
@@ -129,12 +146,132 @@ void BreathingTracker::begin(const float (*signals)[120], unsigned valid_mask) n
     return;
   }
   signals_ = signals;
+  evidence_.primary = 0;
   mask_ = valid_mask;
   rates[0] = rates[1] = 0;
   if (anchor_[0] > 0 && ++age_ > REACQUIRE) anchor_ = {};
   for (auto &pair : nearby_) pair = {};
   view_ = proposals_ = 0;
   stage_ = Stage::Start;
+}
+
+void BreathingTracker::start_recovery(float primary) noexcept {
+  evidence_ = {};
+  evidence_.primary = primary;
+  if (!recovery_.anchor[0]) return;
+  if (++recovery_.age > RECOVERY_STEPS) {
+    recovery_.anchor = {};
+    return;
+  }
+  evidence_.reference = partner(primary, recovery_.anchor);
+}
+
+void BreathingTracker::FitCache::consider(unsigned view, const SpectralPeak (&pair)[2],
+                                           const PairPower &fit) noexcept {
+  if (pair[0].db < CONFIRMED_DB || pair[1].db < CONFIRMED_DB ||
+      !supported(fit, 0, true) || !supported(fit, 1, true)) return;
+  const float rate = partner(primary, {pair[0].rate, pair[1].rate});
+  if (!rate) return;
+  const float score = std::min(fit.full[0], fit.full[1]);
+  if (score > strength && std::abs(rate - reference) <= MATCH) {
+    strength = score;
+    secondary = .5f * (rate + reference);
+  }
+
+  // At most four combinations span a primary and a distinct secondary
+  // among four peaks (two times two). Keep the original fit order.
+  const bool strong = pair[0].db >= NEW_DB && pair[1].db >= NEW_DB &&
+                      supported(fit, 0, false) && supported(fit, 1, false);
+  for (auto &vote : votes[view]) {
+    if (vote) continue;
+    const auto bin = static_cast<std::int16_t>(10 * rate + .5f);
+    vote = strong ? bin : -bin;
+    break;
+  }
+}
+
+float BreathingTracker::FitCache::consensus() const noexcept {
+  // A strong fit needs support from a different projection. Each view has
+  // one vote in each neighborhood, even if several combinations qualify.
+  int medians[12];
+  unsigned n = 0;
+  for (const auto &row : votes) {
+    for (int center : row) {
+      if (center <= 0) continue;
+      int group[VIEWS];
+      unsigned size = 0;
+      for (const auto &view : votes) {
+        int near = 0;
+        for (int vote : view)
+          if (vote && std::abs(std::abs(vote) - center) <= MATCH_BINS) near = std::abs(vote);
+        if (near) group[size++] = near;
+      }
+      if (size < 2) continue;
+      // Preserve half-bin medians exactly until the final conversion.
+      const int median = size == 2 ? group[0] + group[1]
+                                   : 2 * std::clamp(group[2], std::min(group[0], group[1]), std::max(group[0], group[1]));
+      unsigned pos = n++;
+      while (pos && medians[pos - 1] > median) {
+        medians[pos] = medians[pos - 1];
+        --pos;
+      }
+      medians[pos] = median;
+    }
+  }
+  if (!n || medians[n - 1] - medians[0] > 2 * MATCH_BINS) return 0;
+  return .025f * (medians[(n - 1) / 2] + medians[n / 2]);
+}
+
+float BreathingTracker::recover(float primary, float original) noexcept {
+  if (original > 0) {
+    recovery_.anchor = {std::min(primary, original), std::max(primary, original)};
+    recovery_.age = 0;
+    recovery_.repeats = 0;
+    recovery_.previous = 0;
+    return original;
+  }
+  if (!primary || primary != evidence_.primary) {
+    recovery_.repeats = 0;
+    recovery_.previous = 0;
+    return 0;
+  }
+  const float fresh = evidence_.consensus();
+  if (!fresh) recovery_.repeats = 0;
+  else if (std::abs(fresh - recovery_.previous) > MATCH) recovery_.repeats = 1;
+  else if (recovery_.repeats < JOINT) ++recovery_.repeats;
+  recovery_.previous = fresh;
+  const float rate = evidence_.secondary;
+  if (rate && separated(std::min(primary, rate), std::max(primary, rate))) return rate;
+  return recovery_.repeats == JOINT && separated(std::min(primary, fresh), std::max(primary, fresh)) ? fresh : 0;
+}
+
+bool BreathingTracker::FitCache::ambiguous(float rate) const noexcept {
+  unsigned views = 0;
+  for (const auto &row : peaks) {
+    for (auto bin : row) {
+      if (!bin) continue;
+      const float peak = bin * .1f;
+      if (std::abs(peak - 2 * rate) <= MATCH || std::abs(2 * peak - rate) <= MATCH) {
+        if (++views >= 2) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+float BreathingTracker::guard(float primary, float secondary) noexcept {
+  const Pair current{std::min(primary, secondary), std::max(primary, secondary)};
+  const bool original = recovery_.anchor[0] && recovery_.age == 0;
+  if (!original && secondary > 0) {
+    const auto &last = recovery_.displayed;
+    if (last[0] && !matches(last, current)) secondary = 0;
+    // On the first miss after an original pair, avoid bridging to a
+    // competing octave visible on at least two projections.
+    else if (recovery_.age == 1 && (evidence_.ambiguous(primary) || evidence_.ambiguous(secondary))) secondary = 0;
+  }
+  recovery_.displayed = secondary > 0 ? current : Pair{};
+  return secondary;
 }
 
 void BreathingTracker::next_candidate(BreathingSpectrum &work) noexcept {
@@ -211,6 +348,13 @@ bool BreathingTracker::step(BreathingSpectrum &work) noexcept {
   }
   if (stage_ == Stage::Scan) {
     if (!work.step(spectrum_)) return false;
+    if (recovery_.age == 1 && evidence_.primary) {
+      for (unsigned i = 0; i < spectrum_.count; ++i) {
+        const auto &peak = spectrum_.peaks[i];
+        if (peak.db >= CONFIRMED_DB)
+          evidence_.peaks[view_][i] = static_cast<std::uint16_t>(10 * peak.rate + .5f);
+      }
+    }
     if (anchor_[0] > 0) {
       Pair &nearby = nearby_[view_];
       for (unsigned i = 0; i < spectrum_.count; ++i) {
@@ -228,6 +372,7 @@ bool BreathingTracker::step(BreathingSpectrum &work) noexcept {
   if (!work.step_fit(fit_)) return false;
   if (stage_ == Stage::Fit) {
     views_[view_].consider(peaks_, fit_, best_);
+    if (evidence_.primary) evidence_.consider(view_, peaks_, fit_);
     next_candidate(work);
     return false;
   }

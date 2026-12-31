@@ -511,6 +511,189 @@ void test_shared_pair_requires_confirmation_and_fresh_support_on_both_axes() {
   update(7, false);
 }
 
+struct PairReplay {
+  clocked_detail::BreathingTracker tracker{};
+  clocked_detail::BreathingSpectrum work{};
+  float waves[3][120]{};
+
+  void signal(unsigned view, unsigned a, unsigned b = 0) {
+    for (unsigned i = 0; i < 120; ++i)
+      waves[view][i] = .5f * std::sin(i * a * PHASE) + .42f * std::sin(i * b * PHASE);
+  }
+
+  float update(unsigned mask, float primary, float alternate = 0) {
+    tracker.begin(waves, mask);
+    tracker.start_recovery(primary);
+    while (!tracker.step(work)) {}
+    const float original = tracker.rates[1];
+    if (original) primary = tracker.rates[0];
+    const float second = tracker.recover(primary, original);
+    return tracker.guard(primary, second ? second : alternate);
+  }
+};
+
+void test_compact_recovery_requires_three_agreements_and_never_anchors_itself() {
+  PairReplay replay;
+  replay.signal(0, 12, 18);
+  replay.signal(1, 12, 18);
+  replay.signal(2, 12);
+  for (int i = 0; i < 2; ++i) TEST_ASSERT_EQUAL_FLOAT(0, replay.update(3, 12));
+  TEST_ASSERT_FLOAT_WITHIN(.1f, 18, replay.update(3, 12));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.tracker.rates[1]);
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(4, 12));  // Only the primary is present.
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(1, 12));  // One fit cannot reuse a recovered pair.
+  replay.tracker.reset();
+  for (int i = 0; i < 2; ++i) TEST_ASSERT_EQUAL_FLOAT(0, replay.update(3, 12));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(3, 0));  // Missing primary interrupts the vote.
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(3, 12));
+}
+
+void test_compact_anchor_expires_at_two_minutes_and_requires_a_current_fit() {
+  PairReplay replay;
+  replay.signal(0, 12, 18);
+  replay.signal(1, 12);
+  for (int i = 0; i < 6; ++i) replay.update(1, 12);
+  TEST_ASSERT_FLOAT_WITHIN(.1f, 18, replay.tracker.rates[1]);
+  for (int i = 0; i < 23; ++i) TEST_ASSERT_EQUAL_FLOAT(0, replay.update(2, 12));
+  TEST_ASSERT_FLOAT_WITHIN(.1f, 12, replay.update(1, 18));  // Primary can change sides.
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.tracker.rates[1]);
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(1, 18));  // Previous recovery did not refresh the anchor.
+  replay.tracker.reset();
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(1, 12));
+}
+
+void test_recovery_guard_preserves_originals_and_checks_continuity_and_octaves() {
+  PairReplay replay;
+  replay.signal(0, 12, 18);
+  replay.signal(1, 24);
+  replay.signal(2, 24);
+  for (int i = 0; i < 5; ++i) replay.update(1, 12);
+  TEST_ASSERT_FLOAT_WITHIN(.1f, 18, replay.update(1, 12));
+  // A candidate from a separate spatial estimator may bridge an isolated
+  // miss only if the other projections do not corroborate a competing octave.
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(6, 12, 18));
+  TEST_ASSERT_EQUAL_FLOAT(18, replay.update(6, 12, 18));  // First-miss check only.
+  TEST_ASSERT_EQUAL_FLOAT(12, replay.update(6, 18, 12));  // Same pair, different order.
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(6, 12, 21));
+  for (int i = 0; i < 5; ++i) replay.update(1, 12, 21);
+  TEST_ASSERT_FLOAT_WITHIN(.1f, 18, replay.update(1, 12));
+  TEST_ASSERT_FLOAT_WITHIN(.1f, 18, replay.update(2, 12, 18));  // Only one octave vote.
+}
+
+void test_recovery_guard_survives_missing_projections_but_not_a_gap_or_motion() {
+  clocked_detail::BreathingProjections projections{};
+  clocked_detail::Tick tick{};
+  tick.on = clocked_detail::Decision::Occupied;
+  for (int i = 0; i < 12; ++i) TEST_ASSERT_FALSE(projections.start(tick, true));
+  auto &tracker = projections.tracker;
+  // Spatial estimates can still arrive without a full minute on any projection.
+  TEST_ASSERT_EQUAL_FLOAT(21, tracker.guard(12, 21));
+  TEST_ASSERT_FALSE(projections.start(tick, true));
+  TEST_ASSERT_EQUAL_FLOAT(0, tracker.guard(12, 18));
+  TEST_ASSERT_FALSE(projections.start(tick, true));
+  TEST_ASSERT_EQUAL_FLOAT(18, tracker.guard(12, 18));
+  tick.e.motion = true;
+  TEST_ASSERT_FALSE(projections.start(tick, true));
+  TEST_ASSERT_EQUAL_FLOAT(21, tracker.guard(12, 21));
+}
+
+// Orthogonal DCT coordinates expose a weak second source. Putting both
+// sinusoids on the same axis makes the second disappear in the residual.
+struct SpatialReplay {
+  clocked_detail::BreathingSpatial tracker{};
+  clocked_detail::SpatialWork work{};
+
+  float update(float second, bool same_axis = false, bool first_half_only = false) {
+    for (int i = 0; i < 120; ++i) {
+      const float first = .08f * std::sin(i * 12 * PHASE);
+      const float other = first_half_only && i >= 60 ? 0.f : .05f * std::cos(i * second * PHASE);
+      work.samples[i][0] = .21f + first + (same_axis ? other : 0.f);
+      work.samples[i][1] = -.12f + (same_axis ? 0.f : other);
+      work.samples[i][2] = .0002f * i;
+    }
+    TEST_ASSERT_TRUE(tracker.begin(work, 12));
+    TEST_ASSERT_FALSE(tracker.step(work));
+    // No earlier second rate is visible while the next check runs.
+    TEST_ASSERT_EQUAL_FLOAT(0, tracker.secondary());
+    unsigned steps = 1;
+    while (!tracker.step(work)) TEST_ASSERT_TRUE(++steps < 70);
+    return tracker.secondary();
+  }
+};
+
+void test_spatial_pair_requires_current_independent_support_and_three_matching_updates() {
+  static_assert(sizeof(clocked_detail::SpatialWork) <= sizeof(clocked_detail::Scratch));
+  SpatialReplay replay;
+  for (int i = 0; i < 3; ++i) TEST_ASSERT_EQUAL_FLOAT(0, replay.update(24));  // Harmonic of 12.
+  for (int i = 0; i < 3; ++i) TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18, true));
+  for (int i = 0; i < 3; ++i) TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18, false, true));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(21));  // Break the sequence.
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));
+  TEST_ASSERT_FLOAT_WITHIN(.01f, 18, replay.update(18));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18, true));  // No stale output from the anchor.
+  TEST_ASSERT_FLOAT_WITHIN(.01f, 18, replay.update(18));
+  replay.tracker.reset();
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));
+}
+
+void test_spatial_pair_reacquisition_expires_and_accepts_swapped_originals() {
+  SpatialReplay replay;
+  replay.tracker.observe(18, 12);
+  for (int i = 0; i < 2; ++i) TEST_ASSERT_FALSE(replay.tracker.begin(replay.work, 0));
+  TEST_ASSERT_FLOAT_WITHIN(.01f, 18, replay.update(18));  // Third update, 15 seconds.
+  for (int i = 0; i < 3; ++i) replay.tracker.observe(0, 0);
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));
+  replay.tracker.observe(0, 0);
+  TEST_ASSERT_EQUAL_FLOAT(0, replay.update(18));  // Missing primary interrupts the vote.
+}
+
+void test_spatial_ring_needs_a_quiet_minute_and_prefers_confirmed_spatial_rates() {
+  clocked_detail::State state{};
+  clocked_detail::Vht20Breathing spatial;
+  clocked_detail::SpatialWork work{};
+  PairReplay replay;
+  replay.signal(0, 12, 21);
+  replay.signal(1, 12, 21);
+  float signal[clocked_detail::WIDTH]{}, noise[clocked_detail::WIDTH]{};
+  std::fill_n(signal, 12, 1.f / 12);
+  for (int tick = 1; tick <= 30; ++tick) {
+    for (int i = (tick - 1) * 10; i < tick * 10; ++i) {
+      signal[12] = .08f * std::sin(i * 12 * PHASE);
+      signal[13] = .05f * std::cos(i * 18 * PHASE);
+      spatial.before_ingest(state);
+      TEST_ASSERT_TRUE(state.ingest({signal, noise, true}));
+    }
+    clocked_detail::Tick result{};
+    result.on = clocked_detail::Decision::Occupied;
+    result.rates[0] = 12;
+    if (tick >= 12 && tick <= 14) {
+      replay.tracker.begin(replay.waves, 3);
+      replay.tracker.start_recovery(12);
+      while (!replay.tracker.step(replay.work)) {}
+    } else {
+      replay.tracker.reset();
+    }
+    if (tick == 16) {
+      spatial.reset();
+      continue;
+    }
+    const bool scan = spatial.begin(state, work, result);
+    TEST_ASSERT_EQUAL((tick >= 12 && tick <= 15) || tick >= 28, scan);
+    if (scan) {
+      while (!spatial.step(work)) {}
+    }
+    spatial.finish(result, replay.tracker);
+    TEST_ASSERT_EQUAL_FLOAT(12, result.rates[0]);
+    // At 14 the confirmed 18 cpm wins over a conflicting compact 21 cpm.
+    // The reset at 16 requires a full minute and three confirmations.
+    TEST_ASSERT_EQUAL_FLOAT(tick == 14 || tick == 15 || tick == 30 ? 18 : 0, result.rates[1]);
+  }
+}
+
 void test_moving_primary_continuation_needs_both_anchors_and_expires() {
   clocked_detail::BreathingRecovery filter;
   const auto update = [&](float rate, bool moving, bool ready = true) {
@@ -898,6 +1081,13 @@ int process() {
   RUN_TEST(test_wave_updates_between_decisions_and_clears_on_loss_or_reset);
   RUN_TEST(test_deferred_spectrum_publishes_exactly_once_before_the_next_bin);
   RUN_TEST(test_shared_pair_requires_confirmation_and_fresh_support_on_both_axes);
+  RUN_TEST(test_compact_recovery_requires_three_agreements_and_never_anchors_itself);
+  RUN_TEST(test_compact_anchor_expires_at_two_minutes_and_requires_a_current_fit);
+  RUN_TEST(test_recovery_guard_survives_missing_projections_but_not_a_gap_or_motion);
+  RUN_TEST(test_recovery_guard_preserves_originals_and_checks_continuity_and_octaves);
+  RUN_TEST(test_spatial_pair_requires_current_independent_support_and_three_matching_updates);
+  RUN_TEST(test_spatial_pair_reacquisition_expires_and_accepts_swapped_originals);
+  RUN_TEST(test_spatial_ring_needs_a_quiet_minute_and_prefers_confirmed_spatial_rates);
   RUN_TEST(test_moving_primary_continuation_needs_both_anchors_and_expires);
   RUN_TEST(test_recovery_matches_python_fits_handoff_and_periodicity);
   RUN_TEST(test_c5_shared_pair_preserves_a_higher_primary);

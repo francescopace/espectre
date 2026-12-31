@@ -22,6 +22,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 ### Remaining work
 
 - [ ] Profile and split [spatial preparation on the C5](FEATURES.md#clocked-occupancy-comparison) into smaller steps. Run High Accuracy and shared two-frequency tracking at 100 packets/s on HT20 and VHT20 under sustained Direct and MQTT traffic. Verify CPU load, RAM headroom, and scan completion. Check that runtime stays below 8 ms and the full active cycle below 10 ms. Measure preemption, publication jitter, and missed bins.
+- [ ] Validate secondary recovery on independent VHT20 nights with timed exits, single-occupant controls, and independent rate references.
 - [ ] Validate B/BOTH with Clocked on independent C5 links with motion enabled, including [HT20 Balance](FEATURES.md#ht20-balance-on-c5). Measure occupied cold starts, response to movement outside an empty room, and time to clear after the last exit. Cover Wi-Fi Raw (LLTF) and External (HT20 and VHT20).
 - [ ] Complete the [HT20 baseline](#r0--ht20-baseline). Ship any CSI rate or processing window changes the detector needs, with C++/Python parity.
 - [ ] Validate [experimental HT40 sensing](#r1--csi-capture-options) on Native, ESPHome, and Matter at 2.4 GHz on each frontend's supported chips and at 5 GHz on C5. Ship it on configurations that meet the sensing, resource, and C++/Python parity criteria.
@@ -65,6 +66,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Reuse the C5 spectral scan for [HT20 breathing estimates](FEATURES.md#ht20-balance-on-c5). Check coverage, continuity, and preservation of both candidate peaks against the previous detector.
 - [x] Port [shared two-frequency tracking](FEATURES.md#shared-frequency-memory-on-c5) to C5 HT20 and VHT20. Display the rate closest to the previous primary first. The C++ and Python replays agreed on rate availability and display order across all 19,535 emitted decisions and retained all 2,137 pairs.
 - [x] Filter the primary breathing rate during motion on C5 HT20 and VHT20. [Recover supported estimates](FEATURES.md#shared-frequency-memory-on-c5) and verify C++ and Python agreement without changing motion or occupancy decisions.
+- [x] Recover missing secondary rates on C5 VHT20 using [existing joint fits and spatial separation](FEATURES.md#shared-frequency-memory-on-c5). Keep original pairs and primary rates unchanged.
 - [x] Share the [Native C5 loop budget](ALGORITHMS.md#clocked-occupancy-comparison) between motion, presence, and breathing. Preserve the High Accuracy model, compare the scheduled outputs against synchronous replay, and measure active cycles on both bands.
 - [x] Implement the experimental room occupancy estimate in [`presence`](API.md#events). Combine motion and stationary evidence every five seconds and report an unknown state when the evidence is insufficient.
 - [x] Reuse the [amplitude shares and adaptive contrasts](FEATURES.md#stationary-presence-without-an-empty-room-reference) for stationary evidence. Show separate motion and presence states on a shared timeline in [Motion & presence](https://espectre.dev/tools/monitor/).

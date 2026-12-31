@@ -23,6 +23,7 @@ set(ESPECTRE_CORE_SOURCES
     "${ESPECTRE_CPP_ROOT}/core/presence_detector.cpp"
     "${ESPECTRE_CPP_ROOT}/core/clocked_presence_filter.cpp"
     "${ESPECTRE_CPP_ROOT}/core/breathing_recovery.cpp"
+    "${ESPECTRE_CPP_ROOT}/core/breathing_spatial.cpp"
     "${ESPECTRE_CPP_ROOT}/core/breathing_spectrum.cpp"
     "${ESPECTRE_CPP_ROOT}/core/breathing_tracker.cpp"
     "${ESPECTRE_CPP_ROOT}/core/temporal_csi_sampler.cpp"

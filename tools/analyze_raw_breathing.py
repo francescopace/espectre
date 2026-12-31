@@ -26,8 +26,8 @@ from tools.analyze_breathing_tracks import (
     spectral_peaks,
 )
 from tools.analyze_presence_motion import c5_inputs, packets
-from tools.c5_lltf import compare_profiles as cp
 from tools.lib import presence_replay as pr
+from tools.lib.breathing_spatial import SecondaryRecovery
 from tools.lib.clocked_presence import Clocked, project_shares
 from tools.lib.presence_dataset import PresenceDataset
 from tools.lib.presence_detector import PresenceDetector
@@ -99,6 +99,8 @@ def native_blocks(dataset, session):
 
 def profile_blocks(dataset, session):
     """Use the verified paired catalog, excluding the visit and restarting across gaps."""
+    from tools.c5_lltf import compare_profiles as cp
+
     for row, ref, gaps in cp.recordings(dataset, session, None):
         raw, t, radio, pad = cp.read(row)
         if gaps:
@@ -451,6 +453,7 @@ def replay(
     offset_samples=0,
     clocked_rates=None,
     motion_ready=None,
+    c5_vht20=False,
 ):
     waves = display_waves(frames)
     trackers = {}
@@ -460,6 +463,7 @@ def replay(
     previous = None
     primary = None
     motion_filter = MotionFilter()
+    recovery = SecondaryRecovery() if c5_vht20 else None
     recent = deque(maxlen=3)
     if STEP != pr.STRIDE or WINDOW % STEP:
         raise ValueError("Incompatible waveform and tracking clocks")
@@ -473,6 +477,7 @@ def replay(
         available = False
         hits = {}
         compact_views = []
+        compact_fits = []
         pooled_groups = []
         if active:
             for name, signal in zip(AXES, waves[end - WINDOW : end].T, strict=True):
@@ -487,6 +492,7 @@ def replay(
                 groups = candidates(signal, peaks=peaks)
                 if name in AXES[1:4]:
                     compact_views.append((signal, peaks))
+                    compact_fits.append((peaks, groups))
                     pooled_groups.extend(groups)
                 pair = tracker.advance(groups)
                 if tracker.joint >= 3:
@@ -535,12 +541,29 @@ def replay(
                 )
                 reason = motion_recovery(history, primary, recent)
             recent.append((primary, secondary) if known else (None, None))
+            # Extra secondary estimates never enter the original tracker,
+            # selective motion filter, or primary recovery history.
+            recovered = primary if reason else filtered
+            if recovery is not None:
+                modes = None
+                if active and (
+                    motion_ready is None
+                    or np.all(motion_ready[i + 1 - HISTORY : i + 1])
+                ):
+                    modes = (
+                        frames[i + 1 - HISTORY : i + 1, :, 0, 12:15]
+                        .reshape(WINDOW, 3)
+                        .astype(np.float32)
+                    )
+                _, secondary = recovery.advance(
+                    recovered, secondary, compact_fits, modes
+                )
             row.update(
                 primary_cpm=primary,
                 secondary_cpm=secondary,
                 quiet_primary_cpm=None if motion[i] else primary,
                 filtered_primary_cpm=filtered,
-                recovered_primary_cpm=primary if reason else filtered,
+                recovered_primary_cpm=recovered,
                 recovery_reason=reason,
             )
         yield row
@@ -585,6 +608,7 @@ def main():
                 offset_samples=offset,
                 clocked_rates=rates if native else None,
                 motion_ready=motion_ready,
+                c5_vht20=native and profile == "vht20",
             )
             stop = len(times) - int(bool(offset))
             for time, present, veto, current, result in zip(

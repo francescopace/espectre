@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "breathing_recovery.h"
+#include "breathing_spatial.h"
 #include "csi_types.h"
 
 namespace espectre {
@@ -52,6 +53,8 @@ class PresenceDetector {
    * to the previous unfiltered primary comes first. A gap or tie favors the
    * lower rate. During motion a fresh single rate requires continuity with
    * a quiet estimate or independent support in the last 30 seconds of CSI.
+   * On VHT20, additional secondary estimates require a quiet minute,
+   * support from current projections, and a check for ambiguous harmonics.
    * Changing the option clears history. Native enables it on both profiles.
    */
   void set_shared_breathing(bool enabled) {
@@ -142,8 +145,11 @@ class PresenceDetector {
   };
 
   void begin_(uint64_t sample_us, uint8_t channel);
-  bool admit_packet_(uint64_t sample_us, uint8_t channel);
+  bool admit_packet_(uint64_t sample_us, uint8_t channel, bool ht40 = false);
   void clear_result_();
+  bool vht20_tracking_() const {
+    return shared_breathing_ && clock_.c5_vht20 && channel_ > 14 && !ht40_;
+  }
   void close_bin_();
   void finish_bin_(bool deadline = false);
   void end_scan_();
@@ -156,12 +162,15 @@ class PresenceDetector {
     clocked_detail::Scratch work_{};
     clocked_detail::BreathingSpectrum spectrum_;
     clocked_detail::RecoveryWork recovery_work_;
+    clocked_detail::SpatialWork spatial_work_;
   };
   clocked_detail::BreathingProjections breathing_;
   clocked_detail::BreathingRecovery recovery_;
-  enum class Scan : uint8_t { Idle, Pair, Recovery };
+  clocked_detail::Vht20Breathing vht20_{};
+  enum class Scan : uint8_t { Idle, Pair, Recovery, Spatial };
   Scan scan_ = Scan::Idle;
-  bool shared_breathing_ = false, filter_primary_ = false;
+  bool shared_breathing_ = false, filter_primary_ = false, ht40_ = false;
+  bool refine_secondary_ = false;
   uint8_t view_ = 3;
   clocked_detail::Tick result_{};
   Accumulator bin_;

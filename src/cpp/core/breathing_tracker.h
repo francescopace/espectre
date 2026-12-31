@@ -24,7 +24,18 @@ struct BreathingTracker {
   bool step(BreathingSpectrum &work) noexcept;
   // Cancel pending work and clear all history on a veto or link change.
   void reset() noexcept;
+  // The spatial estimator can still supply a pair on a quiet update
+  // without complete projections. Keep only the preceding display for it.
+  void reset_projections() noexcept;
   float rates[2]{};  // Current low and high rates, or two zeros.
+
+  // VHT20 only. Arm after begin(), before the first spectrum slice. After
+  // the primary is final, recover a secondary using only this scan's fits.
+  void start_recovery(float primary) noexcept;
+  float recover(float primary, float original) noexcept;
+  // Call once with the final candidate, including missing estimates. The
+  // display history stays separate from the original pair and primary.
+  float guard(float primary, float secondary) noexcept;
 
  private:
   using Pair = std::array<float, 2>;
@@ -47,6 +58,23 @@ struct BreathingTracker {
     void consider(const SpectralPeak (&peaks)[2], const PairPower &fit, Candidate &best) const noexcept;
     Pair advance(const Pair &eligible) noexcept;
   };
+
+  // Recovered estimates never refresh the anchor or the three view tracks.
+  struct Recovery {
+    Pair anchor{}, displayed{};
+    float previous = 0;
+    Count age = 0, repeats = 0;
+  } recovery_;
+  struct FitCache {
+    float primary = 0, reference = 0, strength = 0, secondary = 0;
+    // Tenths of a cycle/min. Negative votes require a stronger vote from
+    // another projection. Zero denotes an unused entry.
+    std::array<std::int16_t, 4> votes[3]{};
+    std::array<std::uint16_t, 4> peaks[3]{};
+    void consider(unsigned view, const SpectralPeak (&pair)[2], const PairPower &fit) noexcept;
+    float consensus() const noexcept;
+    bool ambiguous(float rate) const noexcept;
+  } evidence_{};
 
   View views_[3]{};
   Pair anchor_{};
