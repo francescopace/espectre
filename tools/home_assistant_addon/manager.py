@@ -516,7 +516,13 @@ class Manager:
         node = next((n for n in self.map_inputs[1] if n["id"] == payload["id"] and n["kind"] == "sensor"), None)
         if not node or not node["can_control"] or self.latest_map["inventory_error"]:
             raise MapActionError("Sensor unavailable.")
-        if not supports_control(node["sensing_controls"], setting, value):
+        controls = node["sensing_controls"]
+        if setting == "calibrate" and controls.get("calibrate") and controls.get("calibrating"):
+            # A live sample can finish calibration before the next map refresh.
+            # Only a fresh, explicit idle state can override the cached busy flag.
+            node["sensing_controls"] = await self.ha.set_control(node["id"], setting, value, require_idle=True)
+            return
+        if not supports_control(controls, setting, value):
             raise MapActionError("This sensor does not currently offer the requested sensing control.")
         node["sensing_controls"] = await self.ha.set_control(node["id"], setting, value)
 

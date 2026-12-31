@@ -1708,6 +1708,85 @@ def test_ha_panel_actions_use_internal_services_and_check_returned_state(outcome
     asyncio.run(exercise())
 
 
+def test_ha_panel_guards_calibration_while_the_press_is_unconfirmed(monkeypatch):
+    async def exercise():
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        fake = _PanelHomeAssistantServer()
+        app = web.Application()
+        app.router.add_get("/core/websocket", fake.websocket)
+        received, release = asyncio.Event(), asyncio.Event()
+        command = ha_client.Connection.command
+
+        async def lose_first_reply(connection, kind, **kwargs):
+            result = await command(connection, kind, **kwargs)
+            if kwargs.get("service") == "press" and not received.is_set():
+                received.set()
+                await release.wait()
+                raise TimeoutError
+            return result
+
+        monkeypatch.setattr(ha_client.Connection, "command", lose_first_reply)
+        async with TestServer(app) as server:
+            ha = ha_client.HomeAssistant("test-supervisor-secret",
+                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"))
+            first = asyncio.create_task(ha.set_control("sensor-a", "calibrate", None))
+            try:
+                await asyncio.wait_for(received.wait(), 3)
+                with pytest.raises(ha_client.HomeAssistantError):
+                    await ha.set_control("sensor-a", "calibrate", None)
+            finally:
+                release.set()
+                with pytest.raises(ha_client.HomeAssistantError):
+                    await first
+            with pytest.raises(ha_client.HomeAssistantError):
+                await ha.set_control("sensor-a", "calibrate", None)
+            assert sum(call.get("service") == "press" for call in fake.calls) == 1
+    asyncio.run(exercise())
+
+
+def test_ha_panel_rechecks_calibration_before_the_next_map_refresh():
+    from tools.home_assistant_addon import manager
+
+    async def exercise():
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        fake = _PanelHomeAssistantServer()
+        app = web.Application()
+        app.router.add_get("/core/websocket", fake.websocket)
+        async with TestServer(app) as server:
+            ha = ha_client.HomeAssistant("test-supervisor-secret",
+                                         endpoint=str(server.make_url("/core/websocket")).replace("http:", "ws:"))
+            panel = manager.Manager(ha, _MapGenerator())
+            sensor, = ha_client.build_inventory(*fake.inventory)
+            sensor["kind"] = "sensor"
+            panel.map_inputs = ([], [sensor], {}, {}, None)
+            panel.latest_map = {"inventory_error": None}
+            request = {"action": "sensing", "id": sensor["id"], "setting": "calibrate"}
+            status = next(s for s in fake.inventory[2] if s["entity_id"] == "binary_sensor.renamed_calibrating")
+            status["last_changed"] = "2026-12-30T12:00:00Z"
+            await panel.edit_sensing(request)
+            assert sensor["sensing_controls"]["calibrating"]
+            # A second client can press before HA sees the start, even if a map
+            # refresh has already replaced the optimistic local state.
+            with pytest.raises(ha_client.HomeAssistantError):
+                await panel.edit_sensing(request)
+            sensor["sensing_controls"] = ha_client.build_inventory(*fake.inventory)[0]["sensing_controls"]
+            assert not sensor["sensing_controls"]["calibrating"]
+            with pytest.raises(ha_client.HomeAssistantError):
+                await panel.edit_sensing(request)
+            sensor["sensing_controls"]["calibrating"] = True
+            for state in ("on", "unavailable"):
+                status["state"] = state
+                with pytest.raises(ha_client.HomeAssistantError):
+                    await panel.edit_sensing(request)
+            assert sum(call.get("service") == "press" for call in fake.calls) == 1
+            status.update(state="off", last_changed="2026-12-30T12:00:10Z")
+            await panel.edit_sensing(request)
+            assert sum(call.get("service") == "press" for call in fake.calls) == 2
+    asyncio.run(exercise())
+
+
 def test_ha_panel_sensing_controls_use_confirmed_ha_settings_and_gate_calibration():
     async def exercise():
         from aiohttp import web
