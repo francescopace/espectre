@@ -141,7 +141,9 @@ void NativeDirectFrontend::refresh() {
   config.allow_http_loopback_origins = true;
 #endif
   const auto client_count_changed = [this](size_t client_count) {
+#ifdef ESPECTRE_SDK_HAS_PRESENCE
     if (this->client_count_ == 0U && client_count != 0U) this->presence_published_ = false;
+#endif
     this->client_count_ = client_count;
     this->owner_.update_live_telemetry_enabled_();
   };
@@ -181,13 +183,16 @@ void NativeDirectFrontend::loop() {
   if (service_ != nullptr && service_->running()) {
     raw_session_controller_.ensure_runtime_consistency();
     service_->loop();
+#ifdef ESPECTRE_SDK_HAS_PRESENCE
     if (client_count_ != 0U) publish_presence_if_due_();
+#endif
   }
   if (peer_discovery_ != nullptr) {
     peer_discovery_->loop();
   }
 }
 
+#ifdef ESPECTRE_SDK_HAS_PRESENCE
 void NativeDirectFrontend::publish_presence_if_due_() {
   const RuntimeSnapshot &snapshot = owner_.runtime_.snapshot();
   if (!snapshot.presence_enabled) return;
@@ -216,9 +221,12 @@ void NativeDirectFrontend::publish_presence_if_due_() {
   presence_sequence_ = snapshot.presence_sequence;
   presence_published_ms_ = now;
 }
+#endif
 
 void NativeDirectFrontend::shutdown() {
+#ifdef ESPECTRE_SDK_HAS_PRESENCE
   presence_published_ = false;
+#endif
   raw_session_controller_.detach();
   if (service_ != nullptr && service_->running()) {
     service_->shutdown();
@@ -370,7 +378,9 @@ IDirectHttpService::DeferredRequestResult NativeDirectFrontend::handle_deferred_
 
 std::string NativeDirectFrontend::capabilities_payload() const {
   auto profile = owner_.command_capability_profile_(true);
+#ifdef ESPECTRE_SDK_HAS_PRESENCE
   profile.set(EspectreEvent::PRESENCE, owner_.runtime_.snapshot().presence_enabled);
+#endif
   return espectre_capabilities_payload(owner_.device_config_, owner_.mqtt_protocol_device_info_(), profile);
 }
 
@@ -418,6 +428,7 @@ std::string NativeDirectFrontend::wifi_payload(bool mqtt_safe) const {
   }
   append_json_pair(&out, "bssid", wifi.bssid.c_str());
   append_json_pair(&out, "band", wifi.band.c_str());
+#ifdef ESPECTRE_SDK_HAS_WIFI_BAND_CONTROL
   if (wifi_info_.band_control) {
     append_json_pair(&out, "band_policy", wifi_band_policy_name(wifi_info_.band_policy));
     append_json_pair(&out, "band_change_result", wifi_info_.band_change_result.c_str());
@@ -425,6 +436,7 @@ std::string NativeDirectFrontend::wifi_payload(bool mqtt_safe) const {
     out += ",\"band_rollback\":true,\"band_rollback_seconds\":" +
            std::to_string(WifiProvisioningService::BAND_ROLLBACK_SECONDS);
   }
+#endif
   out += ",\"channel\":" + std::to_string(static_cast<unsigned>(wifi.channel));
   out += ",\"rssi_dbm\":";
   out += wifi.rssi_dbm == INT16_MIN ? "null" : std::to_string(wifi.rssi_dbm);

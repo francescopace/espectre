@@ -140,7 +140,7 @@ ctest --test-dir .cache/sdk-compat -L '^sdk-compatibility$' --no-tests=error --o
 
 CMake reads the released SDK, traffic service, protocol, and Direct bridge tests from Git, including the old traffic generator implementation. They compile against the current headers and link to the current host libraries. CI runs them after coverage and mutation testing so the results stay separate. A missing release commit or test file fails configuration.
 
-The same build also compiles the current Native adapters against SDK 3.2.3 headers. This checks that [external SDK builds](../../docs/CLI.md#building-against-an-sdk-bundle) still work without the optional Direct upload handler. The compile check keeps the two SDK versions in separate targets.
+The same build compiles the Native frontend, Direct, MQTT, Home Assistant, and command adapters against SDK 3.2.3 headers. It checks [external SDK compatibility](../../docs/CLI.md#building-against-an-sdk-bundle) without local uploads, presence events, shared scheduling, or band control. This check covers compilation of the adapters only. The compile check keeps the two SDK versions in separate targets.
 
 ## Code coverage
 

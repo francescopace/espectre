@@ -163,10 +163,12 @@ void HomeAssistantMqttFrontend::schedule_discovery() {
     settings_.command_request_topic = espectre_topic(owner_.device_config_, "commands/request");
     settings_.supports_traffic_target_mac = profile.supports(EspectreDirectMethod::SET_TRAFFIC_GENERATOR_TARGET_MAC);
   }
+#ifdef ESPECTRE_SDK_HAS_WIFI_BAND_CONTROL
   if (profile.supports(EspectreDirectMethod::SET_WIFI_BAND)) {
     settings_.wifi_state_topic = espectre_topic(owner_.device_config_, "wifi");
     settings_.command_request_topic = espectre_topic(owner_.device_config_, "commands/request");
   }
+#endif
   const auto &config = owner_.runtime_.effective_config();
   settings_.motion_hits_max = config.motion_hits_max;
   settings_.profile_allows_wifi_raw =

@@ -39,10 +39,12 @@ class NativeFrontend : public IRuntimeListener {
   ~NativeFrontend();
 
   void set_runtime_config(const RuntimeConfig &config);
+#ifdef ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET
   void set_loop_budget(SensingLoopBudget &budget) {
     loop_budget_ = &budget;
     runtime_.set_loop_budget(budget);
   }
+#endif
   void set_device_config(const EspectreDeviceConfig &config);
   void set_device_info(const EspectreDeviceInfo &info);
   void set_peer_discovery_service(IPeerDiscoveryService *service);
@@ -114,7 +116,9 @@ class NativeFrontend : public IRuntimeListener {
   WifiScanCallback wifi_scan_callback_{};
   DeviceConfigChangeCallback device_config_change_callback_{};
   RuntimeFrontendController runtime_;
+#ifdef ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET
   SensingLoopBudget *loop_budget_{nullptr};
+#endif
   EspectreDeviceConfig device_config_{};
   EspectreDeviceInfo device_info_{};
   RuntimeEventMailbox runtime_events_{};

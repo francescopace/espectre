@@ -423,6 +423,8 @@ ESPectre guarantees source compatibility for the stable C++ API within a major v
 - **Minor releases** may introduce larger features, deprecate APIs, and extend open enums. Handle unknown values of `CsiCaptureProfile` and `CsiCapturePolicy`.
 - **Major releases** may break stable APIs. See the [changelog](CHANGELOG.md) for migration notes.
 
+The services SDK defines `ESPECTRE_SDK_HAS_PRESENCE`, `ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET`, and `ESPECTRE_SDK_HAS_WIFI_BAND_CONTROL` when their APIs are available at build time. Frontends that also target SDK 3.2.3 can use `#ifdef` for these APIs. Check the running device’s capabilities before offering a control.
+
 Initialize configuration and snapshot structs with their defaults and set fields by name. Compatible releases may append fields. For example, SDK 3.2.3 keeps the limit of 20 motion hits unless the integration opts in to a higher limit.
 
 The core-only detector interface in `espectre_core_sdk.h` may change in a minor release while presence detection is experimental. Detector coefficients can change in fixes, so telemetry values are not bit-exact across releases.

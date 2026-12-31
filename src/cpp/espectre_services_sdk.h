@@ -20,6 +20,12 @@
  */
 #include "espectre_protocol_sdk.h"
 
+// Build-time API availability for frontends using an extracted SDK. Device
+// capabilities still depend on the target and the active runtime configuration.
+#define ESPECTRE_SDK_HAS_WIFI_BAND_CONTROL 1
+#define ESPECTRE_SDK_HAS_PRESENCE 1
+#define ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET 1
+
 #include "runtime/csi_traffic_service.h"
 #include "runtime/esp_idf/device_config_store.h"
 #include "runtime/esp_idf/direct_http_service_esp_idf.h"

@@ -128,11 +128,13 @@ void NativeMqttFrontend::handle_command_(const std::string &payload) {
     publish_command_result(result);
     return;
   }
+#ifdef ESPECTRE_SDK_HAS_WIFI_BAND_CONTROL
   // A replay on subscription must never undo a local rollback or a reboot.
   if (command.command == "set_wifi_band" && transport_->command_retained()) {
     ESP_LOGW(TAG, "Ignoring retained Wi-Fi band request");
     return;
   }
+#endif
   publish_command_result(owner_.dispatch_command_(command, FrontendCommandOrigin::MQTT, false));
 }
 

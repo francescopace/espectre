@@ -201,9 +201,11 @@ void sync_frontend_wifi_info() {
   info.channel = wifi_config.channel;
   info.has_saved_config = wifi_config.has_saved_config;
   info.band_policy = wifi_config.band_policy;
+#ifdef ESPECTRE_SDK_HAS_WIFI_BAND_CONTROL
   info.band_control = ESPECTRE_WIFI_DUAL_BAND;
   info.band_change_id = g_wifi_provisioning.band_change_id();
   info.band_change_result = g_wifi_provisioning.band_change_result();
+#endif
   info.apply_state = espectre::wifi_provisioning_apply_state_name(g_wifi_provisioning.apply_state());
   info.apply_message = g_wifi_provisioning.apply_message();
   info.scan_pending = g_wifi_provisioning.scan_pending();
@@ -278,9 +280,15 @@ espectre::EspectreDeviceConfig make_device_config() {
 }
 
 void espectre_loop_task(void *arg) {
+#ifdef ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET
   auto *budget = static_cast<espectre::SensingLoopBudget *>(arg);
+#else
+  (void) arg;
+#endif
   while (true) {
+#ifdef ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET
     if (budget) budget->begin(esp_timer_get_time());
+#endif
     g_wifi_manager.loop();
     g_wifi_provisioning.loop();
     if (g_improv_serial != nullptr) {
@@ -290,7 +298,11 @@ void espectre_loop_task(void *arg) {
       g_mdns_bootstrap_responder->loop();
     }
     if (g_frontend != nullptr) {
+#ifdef ESPECTRE_SDK_HAS_WIFI_BAND_CONTROL
       g_frontend->hold_pending_traffic_restart(g_wifi_provisioning.has_deferred_radio_work());
+#else
+      g_frontend->hold_pending_traffic_restart(g_wifi_manager.has_deferred_radio_work());
+#endif
       g_frontend->loop();
     }
 #if CONFIG_ESPECTRE_RECOVERY_BUTTON_ENABLED
@@ -299,7 +311,11 @@ void espectre_loop_task(void *arg) {
       g_recovery_button->update(pressed, static_cast<uint32_t>(esp_timer_get_time() / 1000));
     }
 #endif
+#ifdef ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET
     const uint32_t delay_ms = budget ? budget->delay_ms(esp_timer_get_time()) : 10U;
+#else
+    constexpr uint32_t delay_ms = 10U;
+#endif
     const TickType_t ticks = pdMS_TO_TICKS(delay_ms);
     vTaskDelay(ticks ? ticks : 1U);
   }
@@ -377,7 +393,7 @@ extern "C" void app_main() {
     return;
   }
 
-#if CONFIG_IDF_TARGET_ESP32C5
+#if CONFIG_IDF_TARGET_ESP32C5 && defined(ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET)
   static espectre::SensingLoopBudget sensing_budget;
 #endif
   static espectre::EspIdfMqttTransport mqtt_transport;
@@ -387,12 +403,12 @@ extern "C" void app_main() {
   static espectre::EspIdfPeerDiscoveryService peer_discovery;
   static espectre::HttpsOtaService ota_service("native", CONFIG_IDF_TARGET, kOtaReleaseChannel);
   static espectre::NativeFrontend frontend(&mqtt_transport, &ota_service, &direct_service);
-#if CONFIG_IDF_TARGET_ESP32C5
+#if CONFIG_IDF_TARGET_ESP32C5 && defined(ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET)
   auto *budget = &sensing_budget;
   frontend.set_loop_budget(sensing_budget);
   direct_service.set_loop_budget(sensing_budget);
 #else
-  espectre::SensingLoopBudget *budget = nullptr;
+  void *budget = nullptr;
 #endif
   const espectre::EspectreDeviceConfig device_config = make_device_config();
   const std::string device_id = espectre::format_espectre_device_id(device_config.device_id);

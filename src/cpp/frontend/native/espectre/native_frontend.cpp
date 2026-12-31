@@ -114,7 +114,9 @@ void NativeFrontend::resume_after_wifi_reconfigure() {
 }
 
 bool NativeFrontend::setup() {
+#ifdef ESPECTRE_SDK_HAS_PRESENCE
   runtime_.config().experimental_presence = true;
+#endif
   update_live_telemetry_enabled_();
   if (!runtime_.setup(this)) {
     ESP_LOGE(TAG, "ESPectre runtime setup failed");
@@ -263,9 +265,11 @@ void NativeFrontend::drain_pending_runtime_events_() {
   while (runtime_events_.take_motion_state(snapshot)) {
     mqtt_frontend_->home_assistant().publish_motion(snapshot.motion_state);
   }
+#ifdef ESPECTRE_SDK_HAS_SENSING_LOOP_BUDGET
   // Only the replaceable movement sample can wait. State changes above
   // still reach subscribers in the same pass.
   if (loop_budget_ && loop_budget_->defer_telemetry(esp_timer_get_time())) return;
+#endif
   if (runtime_events_.take_live_telemetry(snapshot)) {
     const uint32_t now = now_ms_();
     const char *frontend = device_info_.frontend.empty() ? "native" : device_info_.frontend.c_str();

@@ -50,6 +50,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Restrict creation, updates, and deletion of single-level `release/*` branches to repository administrators.
 - [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
 - [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
+- [x] Compile the Native Direct, MQTT, Home Assistant, and command adapters against [SDK 3.2.3 headers](CLI.md#building-against-an-sdk-bundle) without requiring newer sensing and Wi-Fi APIs.
 - [x] Retry failed station capability renegotiation and include the Wi-Fi association wrapper in host coverage.
 - [x] Reduce the cost of full Direct diagnostics reads, preserve the shared response format, and verify simultaneous motion event delivery over Direct and MQTT on Native C5.
 - [x] Retain [station feedback suppression](CSI.md#station-beamforming-feedback) after the [C5 receiver and transmitter trials](FEATURES.md#vht-feedback-and-csi-gaps-on-c5). Require [independent radio and frontend checks](#r1--csi-capture-options) before narrowing it. Keep 802.11ax association and HE CSI capture as separate decisions.

@@ -62,7 +62,7 @@ ESPECTRE_SDK_ROOT=/path/to/extracted-sdk/src/cpp ./espectre micro build --chip c
 
 This checks that the firmware builds with the published SDK alone. Changing or unsetting the variable reconfigures the build. Docker builds mount the bundle read-only. The firmware version still comes from your checkout. See the [frontend layer](ARCHITECTURE.md#srccppfrontend) for the source boundaries.
 
-Native builds with SDK 3.2.3 support catalog updates. Local OTA uploads also require an SDK with a Direct HTTP upload handler. Check `ota.local_upload` on the running device before using [Native OTA](#native-ota).
+Native builds with SDK 3.2.3 support catalog updates. Use the SDK from this checkout for C5 presence and breathing, the shared loop budget, and Wi-Fi band selection. Local OTA uploads require an SDK with a Direct HTTP upload handler. Check `ota.local_upload` on the running device before using [Native OTA](#native-ota).
 
 ### Optional compiler cache
 

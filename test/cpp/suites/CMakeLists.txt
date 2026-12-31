@@ -538,6 +538,9 @@ if(ESPECTRE_TEST_SDK_COMPATIBILITY)
     )
     file(ARCHIVE_EXTRACT INPUT "${sdk_compat_dir}/headers.tar" DESTINATION "${sdk_compat_dir}/${native_sdk_commit}")
     add_library(sdk_compat_native_direct OBJECT EXCLUDE_FROM_ALL
+        "${ESPECTRE_FRONTEND_ROOT}/native/espectre/home_assistant_mqtt_frontend.cpp"
+        "${ESPECTRE_FRONTEND_ROOT}/native/espectre/native_command_bindings.cpp"
+        "${ESPECTRE_FRONTEND_ROOT}/native/espectre/native_mqtt_frontend.cpp"
         "${ESPECTRE_FRONTEND_ROOT}/native/espectre/native_direct_frontend.cpp"
         "${ESPECTRE_FRONTEND_ROOT}/native/espectre/native_frontend.cpp"
     )
