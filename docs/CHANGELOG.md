@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - work in progress
 
+### Browser tools and USB installation
+
+- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
+- Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
+
 ### ESPHome and SDK
 
 - Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.

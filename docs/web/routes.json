@@ -151,9 +151,9 @@
     {
       "name": "tool-monitor",
       "group": "tools",
-      "pathLabel": "Motion detection",
-      "title": "Motion detection | ESPectre",
-      "description": "View ESPectre motion live, adjust detection settings, recalibrate the room, and inspect device diagnostics.",
+      "pathLabel": "Motion & presence",
+      "title": "Motion & presence | ESPectre",
+      "description": "Monitor motion live. Try experimental presence detection in Demo or on an ESP32-C5 with compatible Native firmware from the Develop channel.",
       "staticPath": "/tools/monitor/",
       "analyticsName": "monitor"
     },

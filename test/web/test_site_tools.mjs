@@ -1298,6 +1298,52 @@ describe('Direct connection lifecycle', () => {
         });
     }
 
+    for (const [source, selection] of [['address', { deviceId: '', frontend: '' }], ['discovery', {}]]) {
+        it(`receives presence via SSE on an ${source} connection and invalidates on reconnect`, async () => {
+            const f = connection();
+            const fields = new Map();
+            f.context.$ = selector => {
+                if (!selector.startsWith('.js-mon-presence')) return null;
+                if (!fields.has(selector)) {
+                    const classes = new Set();
+                    fields.set(selector, { hidden: true, classList: {
+                        toggle: (cls, active) => active ? classes.add(cls) : classes.delete(cls),
+                        contains: cls => classes.has(cls),
+                    } });
+                }
+                return fields.get(selector);
+            };
+            f.state.events = ['motion', 'presence'];
+            f.state.sensing = { enabled: true };
+            await f.connect(selection);
+            const panel = fields.get('.js-mon-presence');
+            const warmup = fields.get('.js-mon-presence-warmup');
+            const state = fields.get('.js-mon-presence-state');
+            const progress = fields.get('.js-mon-presence-progress');
+            assert.equal(f.conn.status, 'connected');
+            assert.equal(panel.hidden, false);
+            f.sendEvent('presence', { state: 'ON', score: null, timestamp_ms: 500, warmup_s: 1 });
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(warmup.hidden, false);
+            assert.equal(state.classList.contains('detected'), true);
+            assert.equal(progress.value, progress.max - 1);
+            f.sendEvent('presence', { state: 'ON', score: 4.25, timestamp_ms: 1000 });
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(warmup.hidden, true);
+            assert.equal(state.classList.contains('detected'), true);
+            f.state.stream.close();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(state.classList.contains('detected'), false);
+            assert.equal(progress.value, 0);
+            f.state.events = ['motion'];
+            await f.nextTimer();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(f.conn.status, 'connected');
+            assert.equal(panel.hidden, true);
+            f.run('directClient.close()');
+        });
+    }
+
     it('pins an address-only connection to the verified device across reconnects', async () => {
         const f = connection();
         await f.connect({ deviceId: '', frontend: '' });
@@ -7283,6 +7329,36 @@ describe('device HTTP request budgets', () => {
         }
     });
 
+    it('rechecks the selected access point when Direct reconnects during Wi-Fi verification', async () => {
+        const runtime = loadDeviceHttpRuntime();
+        const selected = '02:00:00:00:00:01';
+        const previous = '02:00:00:00:00:02';
+        const stale = Promise.withResolvers();
+        const reads = [stale.promise, { connected: true, bssid: selected, pinned_bssid: selected, apply_state: 'applied' }];
+        const calls = [], results = [];
+        runtime.context.document.getElementById = () => ({ value: selected });
+        runtime.context.track = (_name, event) => results.push(event.result);
+        const client = { connected: true, request: async (method, path) => {
+            calls.push([method, path]);
+            if (method === 'put') return { current_bssid: previous };
+            return reads.shift();
+        } };
+        runtime.setClient(client);
+        await runtime.context.cfgSaveWifi();
+        const verifying = runtime.context.requestConfigVerification();
+        runtime.context.forgetDirectResources(client);
+        const session = runtime.context.directResourceSession(client);
+        stale.resolve({ connected: true, bssid: previous, pinned_bssid: previous, apply_state: 'rolled_back' });
+        await verifying;
+        assert.deepEqual(results, ['accepted']);
+        assert.equal(session.snapshots.has('wifi'), false);
+        await runtime.nextTimer();
+        assert.deepEqual(results, ['accepted', 'success']);
+        assert.equal(session.snapshots.get('wifi').bssid, selected);
+        assert.deepEqual(calls, [['put', 'wifi/bssid'], ['get', 'wifi'], ['get', 'wifi']]);
+        assert.equal(runtime.timers.size, 0);
+    });
+
     it('bounds Wi-Fi verification when the device stays offline or never finishes applying', async () => {
         for (const state of ['connecting', 'disconnected', 'applying']) {
             const runtime = loadDeviceHttpRuntime();
@@ -7397,6 +7473,71 @@ describe('device HTTP request budgets', () => {
         assert.equal(calls.length, 4);
         assert.equal(runtime.run('wifiScanActive'), false);
         assert.equal(runtime.timers.size, 0);
+    });
+
+    function settingsWifiSession(live = false) {
+        const runtime = loadDeviceHttpRuntime();
+        const calls = [];
+        const device = { connected: true, channel: 3 };
+        const client = {
+            connected: true,
+            capabilities: { events: live ? ['sensing', 'wifi'] : ['sensing'], resources: ['wifi', 'mqtt'] },
+            request: async (_method, path) => {
+                calls.push(path);
+                if (path === 'sensing') return { calibrating: false };
+                return path === 'wifi' ? { ...device } : {};
+            },
+        };
+        runtime.setClient(client);
+        runtime.run("route = 'tool-configure'");
+        const app = runAppShell({
+            route: 'tool-configure', deviceToolsReady: true, directClient: client,
+            directResourceSessions: runtime.run('directResourceSessions'), pendingLiveDestination: '', dropdownOpen: false,
+            configClearResolve: null, cancelWifiScan() {}, cancelDirectDiscovery() {}, renderConnection() {},
+            applyRoute() { runtime.run(`route = '${app.route}'`); },
+        });
+        function reopenSettings() {
+            app.setRoute('tool-monitor');
+            app.setRoute('tool-configure');
+        }
+        return { ...runtime, device, calls, client, reopenSettings };
+    }
+
+    it('refreshes only stale Wi-Fi data when reopening settings', async () => {
+        for (const live of [false, true]) {
+            const f = settingsWifiSession(live);
+            await f.context.refreshDirectDevice();
+            const { snapshots } = f.context.directResourceSession(f.client);
+            assert.equal(snapshots.get('wifi').channel, 3);
+            f.device.channel = 11;
+            if (live) snapshots.set('wifi', { ...f.device });
+            f.reopenSettings();
+            await f.context.refreshDirectDevice();
+            assert.equal(snapshots.get('wifi').channel, 11);
+            assert.equal(f.calls.filter(path => path === 'wifi').length, live ? 1 : 2);
+            assert.equal(f.calls.filter(path => path === 'sensing').length, 1);
+        }
+    });
+
+    it('ignores pending Wi-Fi reads from a previous settings visit', async () => {
+        const f = settingsWifiSession();
+        const { client } = f;
+        const started = Promise.withResolvers(), earlier = Promise.withResolvers();
+        const request = client.request;
+        client.request = (method, path, body) => {
+            if (path !== 'wifi') return request(method, path, body);
+            client.request = request;
+            started.resolve();
+            return earlier.promise;
+        };
+        const first = f.context.refreshDirectDevice();
+        await started.promise;
+        f.reopenSettings();
+        f.device.channel = 11;
+        const settings = f.context.refreshDirectDevice();
+        earlier.resolve({ ...f.device, channel: 3 });
+        await Promise.all([first, settings]);
+        assert.equal(f.context.directResourceSession(client).snapshots.get('wifi').channel, 11);
     });
 
     it('loads settings on demand and shares concurrent refresh reads', async () => {
@@ -12574,11 +12715,11 @@ function loadDemoMonitor() {
         customElements: { get: () => true },
         Date: class extends Date { static now() { return now; } },
         document: { getElementById: element },
-        $: (selector) => selector === '.js-mon-chart' ? null : element(selector),
+        $: element,
         $$: () => [],
         setTimeout: (callback) => { connect = callback; return 1; },
         setInterval: (callback) => { tick = callback; return 1; },
-        requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+        requestAnimationFrame: () => 0, cancelAnimationFrame() {},
         toast() {}, track() {}, cancelDirectDiscovery() {},
         evaluateConfigVerification() {},
         monitorEditOrCancel() {},
@@ -12596,13 +12737,20 @@ function loadDemoMonitor() {
     context.setStatus = (status) => { state.status = status; };
     context.applySysinfo = context.applySensingSnapshot;
     context.applyRemoteThreshold = (threshold) => { state.threshold = Number(threshold); };
+    element('.js-mon-chart').getContext = () => null;
+    element('.js-mon-chart').getBoundingClientRect = () => ({ width: 0 });
     context.monitorInit();
     vm.runInContext("route = 'tool-monitor'", context);
 
     const demo = {
         state, element, context,
         simulateMotion: context.simulateDemoMotion,
+        presenceState: () => vm.runInContext('monitor.presence?.state ?? null', context),
         chartTimes: () => Array.from(vm.runInContext('monitor.points', context), point => point.at),
+        receiveMotionAt(time, stamp) {
+            now = time;
+            context.ingestDirectEvent('motion', { timestamp_ms: stamp, score: 0.21, state: 'idle' });
+        },
         feedAt(time, score) {
             now = time;
             context.monitorFeed(score, state.threshold);
@@ -12666,6 +12814,419 @@ function loadDemoMonitor() {
 }
 
 describe('Monitor session and controls', () => {
+    function recordPresenceCanvas(chart) {
+        const paths = [];
+        const strokes = [];
+        const markers = [];
+        const ticks = [];
+        let dash = [];
+        const ctx = {
+            clearRect() { paths.length = 0; strokes.length = 0; markers.length = 0; ticks.length = 0; },
+            fillRect(x, y, w, h) { markers.push({ x, y, w, h, color: this.fillStyle }); },
+            fillText(_label, x, y) { ticks.push({ x, y }); },
+            setLineDash(pattern) { dash = Array.from(pattern); },
+            stroke() { strokes.push({ dash, path: paths.at(-1), color: this.strokeStyle }); },
+            beginPath() { paths.push([]); },
+            moveTo(x, y) { paths.at(-1).push([x, y, 'move']); },
+            lineTo(x, y) { paths.at(-1).push([x, y, 'line']); },
+        };
+        Object.assign(chart, { height: 160, getContext: () => ctx, getBoundingClientRect: () => ({ width: 600 }) });
+        return { chart, paths, strokes, markers, ticks };
+    }
+
+    function attachMonitorCanvas({ context, element }) {
+        const canvas = recordPresenceCanvas(element('.js-mon-chart'));
+        context.getComputedStyle = () => ({ getPropertyValue: name => name });
+        context.requestAnimationFrame = draw => { draw(); return 0; };
+        context.monitorResizeChart();
+        return {
+            ...canvas,
+            xAtAge: ms => canvas.chart.width * (60000 - ms) / 60000,
+            bands: () => canvas.markers.filter(rect => rect.color === '--ok'),
+            threshold: () => canvas.strokes.find(s => s.dash.length)?.path,
+            score: () => canvas.strokes.find(s => !s.dash.length && s.color === '--accent')?.path,
+        };
+    }
+
+    function presenceChartSession() {
+        const demo = loadDemoMonitor();
+        const { context, connectDirect } = demo;
+        const monitor = attachMonitorCanvas(demo);
+        context.clearTimeout = () => {};
+        connectDirect({ events: ['motion', 'presence'] });
+        context.syncMonitorPresence();
+        return {
+            ...demo, ...monitor,
+            send: (stamp, overrides = {}) => context.ingestDirectEvent('presence', {
+                timestamp_ms: stamp >>> 0, state: 'ON', ...overrides,
+            }),
+        };
+    }
+
+    it('retains the latest Direct presence verdict until the Monitor fragment becomes available', () => {
+        const { context, send, element, bands } = presenceChartSession();
+        context.$ = () => null;
+        send(1000, { score: 3 });
+        send(500, { state: 'OFF' });
+        context.$ = element;
+        context.syncMonitorPresence();
+        assert.equal(element('.js-mon-presence').hidden, false);
+        assert.equal(bands().length, 1);
+        context.$ = () => null;
+        send(1500, { state: null, warmup_s: 30 });
+        context.$ = element;
+        context.syncMonitorPresence();
+        assert.equal(element('.js-mon-presence-warmup').hidden, false);
+        assert.equal(element('.js-mon-presence-progress').value, 0);
+        context.resetMonitorPresence();
+        assert.equal(element('.js-mon-presence').hidden, true);
+        assert.equal(bands().length, 0);
+    });
+
+    it('keeps motion-only charts advancing across MicroPython tick wrap and missing timestamps', () => {
+        for (const capabilities of [{ events: ['motion'] }, {}]) {
+            const demo = loadDemoMonitor();
+            const { score, bands } = attachMonitorCanvas(demo);
+            demo.connectDirect(capabilities);
+            demo.context.syncMonitorPresence();
+            const stamps = [2 ** 30 - 250, 0, 250, undefined];
+            const times = stamps.map((_, i) => i * 250);
+            stamps.forEach((stamp, i) => demo.receiveMotionAt(times[i], stamp));
+            assert.deepEqual(demo.chartTimes(), times);
+            assert.equal(score().length, times.length);
+            assert.equal(bands().length, 0);
+            assert.equal(demo.element('.js-mon-presence').hidden, true);
+        }
+    });
+
+    it('shares one time axis between motion and the presence verdict across device clock wrap', () => {
+        assert.equal(toolContent.monitor.match(/<canvas\b/g).length, 1);
+        assert.match(toolContent.monitor, /<canvas[^>]*\bjs-mon-chart\b[^>]*aria-describedby="motion-chart-note"/);
+        assert.match(toolContent.monitor, /class="js-mon-presence-details" hidden>\s*<div class="mon-legend">/);
+        const { context, send, bands, ticks, threshold, score, presenceState, xAtAge } = presenceChartSession();
+        const motion = (stamp, value) => context.ingestDirectEvent('motion', {
+            timestamp_ms: stamp >>> 0, state: value > 0.5 ? 'motion' : 'idle', score: value,
+        });
+        // Events can arrive in a burst, with the presence stream lagging behind motion.
+        motion(-1000, 0.1);
+        motion(-500, 0.8);
+        motion(0, 0.2);
+        send(-1000, { state: 'OFF', score: 30 });
+        send(-500, { score: 0.1 });
+        send(0, { score: 0.1 });
+        assert.equal(presenceState(), 'ON');
+        motion(500, 0.1);
+        send(500, { state: 'OFF', score: 30 });
+        assert.equal(presenceState(), 'OFF');
+        assert.deepEqual(score().map(([x]) => x), [1500, 1000, 500, 0].map(xAtAge));
+        assert.deepEqual(threshold().map(([x]) => x), score().map(([x]) => x));
+        assert.equal(bands().length, 1);
+        const [band] = bands();
+        assert.equal(band.x, score()[1][0]);
+        assert.equal(band.x + band.w, score().at(-1)[0]);
+        assert.ok(ticks.length && ticks.every(tick => tick.y < band.y));
+        assert.ok(score().every(([, y]) => y < band.y));
+        send(61500, { state: 'OFF', score: 1 });
+        assert.equal(bands().length, 0);
+    });
+
+    it('marks isolated presence reports without bridging lost samples or drawing an extra score', () => {
+        const { send, score, threshold, bands, xAtAge } = presenceChartSession();
+        for (const stamp of [0, 1000, 2000, 3000]) {
+            send(stamp, { score: 3 });
+        }
+        assert.equal(score(), undefined);
+        assert.equal(threshold(), undefined);
+        const dots = bands();
+        assert.equal(dots.length, 4);
+        for (const [i, dot] of dots.entries()) {
+            const sampleX = xAtAge(3000 - i * 1000);
+            assert.ok(dot.x <= sampleX && sampleX <= dot.x + dot.w);
+            if (i) assert.ok(dots[i - 1].x + dots[i - 1].w < dot.x);
+        }
+    });
+
+    it('breaks the band on unknowns, replaces duplicate verdicts, and honors sparse heartbeats', () => {
+        const { send, bands, presenceState, xAtAge } = presenceChartSession();
+        send(0, { score: null });
+        send(5000, { score: null });
+        assert.equal(bands()[0].w, xAtAge(0) - xAtAge(5000));
+        send(5500, { state: null });
+        assert.equal(presenceState(), null);
+        send(6500, { state: 'OFF', score: 5 });
+        assert.equal(bands().length, 1);
+        send(6500, { state: 'ON', score: 0 });
+        send(7000, { score: 0 });
+        assert.equal(bands().length, 2);
+        assert.equal(bands()[0].x + bands()[0].w, xAtAge(1500));
+        assert.equal(bands()[1].x, xAtAge(500));
+        send(7000, { state: 'OFF' });
+        send(6500, { state: 'ON' });
+        assert.equal(presenceState(), 'OFF');
+        assert.equal(bands().length, 2);
+    });
+
+    it('keeps older devices’ presence verdicts usable without a score', () => {
+        const { send, bands, presenceState, xAtAge } = presenceChartSession();
+        for (let i = 0; i < 61; i++) send(i * 500);
+        assert.equal(presenceState(), 'ON');
+        assert.equal(bands()[0].x, xAtAge(30000));
+        send(30500, { score: 3 });
+        assert.equal(bands().length, 1);
+        assert.equal(bands()[0].x, xAtAge(30500));
+    });
+
+    it('shows early occupancy while a new presence window warms up', () => {
+        const { send, bands, element, presenceState } = presenceChartSession();
+        const warmup = element('.js-mon-presence-warmup');
+        send(30000, { score: 3 });
+        assert.equal(bands().length, 1);
+        send(30500, { warmup_s: 25, score: null });
+        assert.equal(presenceState(), 'ON');
+        assert.equal(warmup.hidden, false);
+        assert.equal(element('.js-mon-presence-progress').value, 5);
+        assert.equal(bands().length, 1);
+        send(31000, { score: null });
+        assert.equal(presenceState(), 'ON');
+        assert.equal(warmup.hidden, true);
+        assert.equal(bands().length, 1);
+        send(55500, { score: 0.5 });
+        assert.equal(presenceState(), 'ON');
+        assert.equal(bands().length, 2);
+    });
+
+    it('shows simulated motion as presence while the demo warms up', () => {
+        const demo = loadDemoMonitor();
+        const { bands } = attachMonitorCanvas(demo);
+        demo.simulateMotion();
+        for (let i = 0; i < 20; i++) demo.nextReading();
+        assert.equal(demo.presenceState(), 'ON');
+        assert.equal(demo.element('.js-mon-presence-progress').value, 5);
+        assert.equal(bands().length, 1);
+    });
+
+    it('simulates stationary presence after 30 seconds with a bounded history independent of motion', () => {
+        const demo = loadDemoMonitor();
+        const { element, context, state } = demo;
+        const { bands } = attachMonitorCanvas(demo);
+        const progress = element('.js-mon-presence-progress');
+        assert.equal(element('.js-mon-presence').hidden, false);
+        assert.equal(progress.max, 30);
+        assert.equal(progress.value, 0);
+        for (let i = 0; i < 119; i++) demo.nextReading();
+        assert.equal(progress.value, 29);
+        assert.equal(bands().length, 0);
+        demo.nextReading();
+        assert.equal(state.motion, false);
+        assert.equal(bands().length, 1);
+        assert.equal(demo.presenceState(), 'ON');
+        demo.simulateMotion();
+        for (let i = 0; i < 6; i++) demo.nextReading();
+        assert.equal(state.motion, true);
+        assert.equal(demo.presenceState(), 'ON');
+        assert.equal(bands().length, 1);
+        for (let i = 0; i < 260; i++) demo.nextReading();
+        const timeline = vm.runInContext('monitor.presence.timeline', context);
+        assert.equal(timeline.length, 121);
+        assert.equal(timeline.at(-1).stamp - timeline[0].stamp, 60000);
+        assert.ok(timeline.every((p, i) => i === 0 || p.stamp - timeline[i - 1].stamp === 500));
+        assert.equal(bands().length, 1);
+        vm.runInContext("route = 'tool-theremin'", context);
+        for (let i = 0; i < 260; i++) demo.nextReading();
+        vm.runInContext("route = 'tool-monitor'", context);
+        demo.nextReading();
+        assert.equal(bands().length, 1);
+        assert.equal(bands()[0].w, 2, 'The demo must not backfill unobserved verdicts');
+        element('.js-simulate-presence').listeners.click();
+        assert.equal(bands().length, 0);
+        assert.equal(demo.presenceState(), 'OFF');
+    });
+
+    it('skips demo warm-up, switches room state, and isolates the next session', () => {
+        const demo = loadDemoMonitor();
+        const { context, element, connect, connectDirect, nextReading, presenceState } = demo;
+        const toggle = element('.js-simulate-presence').listeners.click;
+        const { chart, bands, xAtAge } = attachMonitorCanvas(demo);
+        assert.equal(element('.js-simulate-presence').hidden, false);
+        assert.equal(element('.js-mon-presence-warmup').hidden, false);
+        toggle();
+        assert.equal(element('.js-mon-presence-warmup').hidden, true);
+        assert.equal(bands().length, 1);
+        assert.ok(bands()[0].x >= chart.width - 2, 'Skipping warm-up must not backfill presence');
+        context.ingestDirectEvent('presence', { state: 'OFF', score: 0, timestamp_ms: 500 });
+        assert.equal(bands().length, 1);
+        assert.equal(presenceState(), 'ON');
+        toggle();
+        assert.equal(bands().length, 0);
+        assert.equal(presenceState(), 'OFF');
+        toggle();
+        nextReading();
+        nextReading();
+        assert.equal(bands().length, 1);
+        demo.feedAt(905, 0.1);
+        toggle();
+        assert.equal(presenceState(), 'OFF');
+        assert.ok(Math.abs(bands()[0].x + bands()[0].w - xAtAge(405)) < 1e-9);
+        connect();
+        assert.equal(presenceState(), null);
+        assert.equal(bands().length, 0);
+        assert.equal(element('.js-mon-presence-progress').value, 0);
+        connectDirect({ events: ['motion'] });
+        context.syncMonitorPresence();
+        toggle();
+        assert.equal(element('.js-mon-presence').hidden, true);
+    });
+
+    it('gates experimental presence on Direct events and draws timestamped samples independently of motion', () => {
+        const { context, element, chart, bands, connectDirect, chartTimes, presenceState, send } = presenceChartSession();
+        const panel = element('.js-mon-presence');
+        const state = element('.js-mon-presence-state');
+        panel.hidden = true;
+        connectDirect({ events: ['motion'], features: { presence: true } });
+        send(1000, { score: 3.25 });
+        assert.equal(panel.hidden, true);
+        assert.equal(element('.js-mon-presence-details').hidden, true);
+        assert.equal(element('.js-mon-presence-caption').hidden, true);
+        assert.equal(element('.js-simulate-presence').hidden, true);
+        connectDirect({ events: ['motion', 'presence'] });
+        context.syncMonitorPresence();
+        const unknown = state.textContent;
+        assert.equal(panel.hidden, false);
+        assert.equal(element('.js-mon-presence-details').hidden, false);
+        assert.equal(element('.js-mon-presence-caption').hidden, false);
+        assert.equal(bands().length, 0);
+        send(0xffffffff - 249, { score: 3.25 });
+        assert.notEqual(state.textContent, unknown);
+        assert.equal(presenceState(), 'ON');
+        send(250, { score: 3.25 });
+        assert.equal(bands().length, 1);
+        assert.equal(bands()[0].w, chart.width * 500 / 60000);
+        assert.deepEqual(chartTimes(), []);
+        send(250, { score: 3.25 });
+        send(200, { state: 'OFF' });
+        assert.equal(presenceState(), 'ON');
+        assert.equal(bands().length, 1);
+        chart.getBoundingClientRect = () => ({ width: 300 });
+        context.monitorResizeChart();
+        assert.equal(chart.width, 300);
+        assert.equal(bands()[0].w, 300 * 500 / 60000);
+        send(1250, { score: 3.25 });
+        assert.equal(bands().length, 2);
+        send(1750, { score: 3.25 });
+        assert.equal(bands()[1].w, chart.width * 500 / 60000);
+        send(2250, { state: 'OFF', score: 0 });
+        assert.equal(bands().length, 2);
+        assert.equal(bands()[1].w, chart.width * 1000 / 60000);
+        assert.equal(presenceState(), 'OFF');
+        assert.notEqual(state.textContent, unknown);
+        send(2750, { state: null, score: null });
+        assert.equal(bands().length, 2);
+        assert.equal(state.textContent, unknown);
+        assert.equal(presenceState(), null);
+        context.resetMonitorLiveView();
+        assert.equal(panel.hidden, true);
+    });
+
+    it('shows only device-reported seconds while collecting a new presence window', () => {
+        const { context, element, connectDirect } = loadDemoMonitor();
+        const warmup = element('.js-mon-presence-warmup');
+        const remaining = element('.js-mon-presence-countdown');
+        const progress = element('.js-mon-presence-progress');
+        const note = element('.js-mon-presence-note');
+        let expire;
+        context.setTimeout = callback => { expire = callback; return 1; };
+        context.clearTimeout = () => {};
+        connectDirect({ events: ['presence'] });
+        context.syncMonitorPresence();
+        assert.equal(warmup.hidden, true);
+        const send = (timestamp_ms, warmup_s, state = null) =>
+            context.ingestDirectEvent('presence', { timestamp_ms, state, warmup_s });
+        for (const [stamp, seconds] of [[1000, 30], [2000, 29], [5000, 26], [6000, 30]]) {
+            send(stamp, seconds);
+            assert.equal(warmup.hidden, false);
+            assert.equal(Number.parseInt(remaining.textContent, 10), seconds);
+            assert.equal(progress.max, 30);
+            assert.equal(progress.value, 30 - seconds);
+            assert.equal(note.hidden, true);
+        }
+        send(5500, 25);
+        assert.equal(progress.value, 0);
+        for (const value of [undefined, null, 0, -1, 31, 1.5, '20']) {
+            send(7000, 15);
+            send(7000, value);
+            assert.equal(warmup.hidden, true);
+            assert.equal(remaining.textContent, '');
+            assert.equal(note.hidden, false);
+        }
+        send(8000, 1, 'OFF');
+        assert.equal(warmup.hidden, true);
+        send(9000, 20);
+        expire();
+        assert.equal(warmup.hidden, true);
+        assert.equal(note.hidden, true);
+        assert.equal(remaining.textContent, '');
+        assert.equal(progress.value, 0);
+        send(10000, 25);
+        context.resetMonitorPresence(true);
+        assert.equal(warmup.hidden, true);
+        assert.equal(progress.value, 0);
+    });
+
+    it('clears stale presence on silence, disconnect, replacement, and unsupported clients', () => {
+        const demo = loadDemoMonitor();
+        const { context, element, connectDirect, presenceState } = demo;
+        const panel = element('.js-mon-presence');
+        const { bands } = attachMonitorCanvas(demo);
+        const state = element('.js-mon-presence-state');
+        let expire;
+        context.setTimeout = callback => { expire = callback; return 1; };
+        context.clearTimeout = () => {};
+        const capabilities = { events: ['presence'] };
+        const frame = { timestamp_ms: 500, state: 'ON', score: 7.89 };
+        connectDirect(capabilities);
+        context.syncMonitorPresence();
+        assert.equal(presenceState(), null);
+        const warmingUp = state.textContent;
+        context.ingestDirectEvent('presence', frame);
+        assert.equal(presenceState(), 'ON');
+        assert.equal(bands().length, 1);
+        expire();
+        assert.equal(bands().length, 0);
+        assert.equal(presenceState(), null);
+        assert.notEqual(state.textContent, warmingUp);
+        context.ingestDirectEvent('presence', frame);
+        const old = expire;
+        context.resetMonitorPresence(true);
+        assert.equal(presenceState(), null);
+        assert.equal(bands().length, 0);
+        assert.notEqual(state.textContent, warmingUp);
+        connectDirect(capabilities);
+        context.ingestDirectEvent('presence', { ...frame, score: null });
+        old();
+        assert.equal(presenceState(), 'ON');
+        assert.equal(bands().length, 1);
+        connectDirect({ events: [] });
+        context.syncMonitorPresence();
+        assert.equal(panel.hidden, true);
+        assert.equal(presenceState(), null);
+    });
+
+    it('shows the latest motion score, plots its threshold, and clears both on reset', () => {
+        const { context, element, feedAt, state, chartTimes } = loadDemoMonitor();
+        const score = element('.js-mon-move');
+        context.resetMonitorLiveView();
+        const missing = score.textContent;
+        for (const [time, value, limit] of [[0, 0.75, 0.5], [1000, 0, 0.25]]) {
+            state.threshold = limit;
+            const point = feedAt(time, value);
+            assert.equal(Number(score.textContent), point.m);
+            assert.equal(point.t, limit);
+        }
+        context.resetMonitorLiveView();
+        assert.equal(score.textContent, missing);
+        assert.deepEqual(chartTimes(), []);
+    });
+
     it('coalesces repaints, plots motion bands with the threshold, and clears all traces on reset', () => {
         const { context, feedAt, state, chartTimes } = loadDemoMonitor();
         const calls = [], paths = [], labels = [], frames = new Map();
@@ -12679,7 +13240,7 @@ describe('Monitor session and controls', () => {
             stroke() {}, setLineDash() {},
         };
         let width = 300;
-        const canvas = { width: 0, height: 100, getContext: () => ctx, getBoundingClientRect: () => ({ width }) };
+        const canvas = { width: 0, height: 100, tabIndex: -1, getContext: () => ctx, getBoundingClientRect: () => ({ width }) };
         const lookup = context.$;
         context.$ = selector => selector === '.js-mon-chart' ? canvas : lookup(selector);
         context.getComputedStyle = () => ({ getPropertyValue: () => '' });
@@ -12897,15 +13458,28 @@ describe('Monitor motion hits', () => {
         }
     });
 
-    it('simulates a finite pulse through the normal threshold and reading counts', () => {
-        for (const tool of ['monitor', 'theremin']) {
-            assert.match(toolContent[tool], /<button\b[^>]*type="button"[^>]*\bjs-simulate-motion\b[^>]*>/);
-        }
+    it('supports pointer input on both demo surfaces and a motion button in Theremin', () => {
+        assert.match(toolContent.monitor, /<canvas\b[^>]*\bdata-demo-motion\b/);
+        assert.match(toolContent.theremin, /<button\b[^>]*type="button"[^>]*\bjs-simulate-motion\b[^>]*>/);
+        assert.match(toolContent.theremin, /<div\b[^>]*\bdata-demo-motion\b/);
+    });
+
+    it('simulates a finite pulse from the focused demo chart using the normal threshold and reading counts', () => {
         const demo = loadDemoMonitor();
+        const chart = demo.element('.js-mon-chart');
+        assert.equal(chart.tabIndex, 0);
+        const keydown = (key, repeat = false) => {
+            let prevented = false;
+            chart.listeners.keydown({ key, repeat, preventDefault() { prevented = true; } });
+            return prevented;
+        };
+        assert.equal(keydown('Tab'), false);
+        assert.equal(keydown('Enter', true), true);
+        assert.equal(demo.nextReading().on, false);
         const onHits = 12;
         const offHits = 2;
         demo.setHits(onHits, offHits);
-        demo.simulateMotion();
+        assert.equal(keydown(' '), true);
         const readings = Array.from({ length: 32 }, () => demo.nextReading());
         const rise = readings.findIndex(p => p.m >= p.t);
         const fall = readings.findIndex((p, i) => i > rise && p.m < p.t);
@@ -12914,9 +13488,14 @@ describe('Monitor motion hits', () => {
         assert.equal(readings.findIndex((p, i) => i >= fall && !p.on), fall + offHits - 1);
         assert.equal(demo.state.motion, false);
 
-        demo.simulateMotion();
+        assert.equal(keydown('Enter'), true);
+        assert.ok(demo.nextReading().m > 0.1);
         demo.connect();
         assert.ok(Array.from({ length: onHits }, () => demo.nextReading()).every(p => p.m < p.t));
+        demo.connectDirect({ events: ['motion'] });
+        demo.context.syncMonitorPresence();
+        assert.equal(chart.tabIndex, -1);
+        assert.equal(keydown(' '), false);
     });
 
     it('limits writes to the range the connected device lists', () => {
@@ -13101,7 +13680,7 @@ describe('website tool contracts', () => {
                 rememberConnectionOrigin() {}, connectionParams: () => ({}),
                 setStatus: (status) => { state.status = status; },
                 syncFirmwareUpdateNotice() {}, markToolReady() {},
-                applySysinfo() {}, monitorResetChart() {},
+                applySysinfo() {}, monitorResetChart() {}, updateDemoPresence() {},
                 setDirectConnectionHelp: (...args) => { if (args[0]) errors.push(args); },
                 toast: (...args) => errors.push(args),
                 makeDirectClient(endpoint) {

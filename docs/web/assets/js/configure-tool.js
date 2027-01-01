@@ -197,8 +197,11 @@
         try {
             const snapshot = await (sensing ? readConfirmedSensing(client, { refreshControls: true })
                 : client.request('get', pending.resource));
-            if (pendingConfigVerification !== pending || directClient !== client
-                    || directResourceSessions.get(client) !== session) return;
+            if (pendingConfigVerification !== pending || directClient !== client) return;
+            if (directResourceSessions.get(client) !== session) {
+                if (pending.waitForReconnect) scheduleConfigVerification(pending);
+                return;
+            }
             const config = { [pending.resource]: snapshot };
             if (!sensing) {
                 rememberDirectResource(client, pending.resource, snapshot);

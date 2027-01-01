@@ -304,6 +304,18 @@ describe('website navigation contracts', () => {
         );
     });
 
+    it('offers the same tools through the index and the section menu', () => {
+        const window = { ESPectreRouteManifest: routeManifest };
+        runRegistry(window);
+        const menuPaths = [...window.ESPectreRoutes.membersOf('tools')]
+            .filter(entry => entry.name !== 'tools')
+            .map(entry => entry.staticPath);
+        const indexPaths = [...read('docs/web/content/tools.html')
+            .matchAll(/<a\b[^>]*\bhref="(\/tools\/[^"#?]+\/)"[^>]*>/g)]
+            .map(match => match[1]);
+        assert.deepEqual(indexPaths.sort(), menuPaths.sort());
+    });
+
     it('lists the guides in the section menu in the same order as the guides index', () => {
         const window = { ESPectreRouteManifest: routeManifest };
         runRegistry(window);
@@ -1749,7 +1761,7 @@ describe('website application lifecycle', () => {
         const snapshots = new Map([['wifi', {}], ['sensing', {}]]);
         const client = { capabilities: { events: ['sensing'] } };
         Object.assign(context, {
-            route: 'sdk-api', directClient: client, directResourceSessions: new Map([[client, { snapshots }]]),
+            route: 'sdk-api', directClient: client, directResourceSessions: new Map([[client, { snapshots, pending: new Map() }]]),
             applyRoute() {},
         });
         window.location.search = '?api=controller&member=setup&ref=guide';

@@ -1337,7 +1337,7 @@
                 chip: 'esp32-c5',
                 frontend: 'native',
                 proto_version: '1.0',
-                firmware_version: '3.0.0-dev',
+                firmware_version: '3.3.0-dev',
                 supports_wifi_bssid: 'true',
                 supports_wifi_clear: 'true',
                 supports_mqtt_config: 'true',
@@ -1380,6 +1380,7 @@
             applySysinfo(demoSysinfoSnapshot);
             if (openView === 'live') completeLiveConnectionNavigation();
             monitorResetChart();
+            updateDemoPresence();
             let t = 0;
             const demoTickSec = evaluationIntervalMs() / 1000;
             demoTimer = setInterval(() => {
@@ -1400,6 +1401,7 @@
                 if (demoInputEnergy < 0.01) demoInputEnergy = 0;
                 const motionState = demoMotionState(conn.movement);
                 monitorFeed(conn.movement, conn.threshold, motionState);
+                if (route === 'tool-monitor') updateDemoPresence();
                 applyLiveTelemetry(conn.movement, conn.threshold, motionState);
             }, evaluationIntervalMs());
         }, 600);

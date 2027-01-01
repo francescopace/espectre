@@ -85,9 +85,21 @@ If you save new settings while a confirmed removal is pending, Device settings w
 
 After you change the OTA channel or reconnect to the device, Device settings checks the selected channel again before allowing installation. If an installation fails, the firmware dialog keeps the device’s error visible. If another channel replaces the installation check or the check times out before download, the dialog reports that it could not confirm the update. Verify the installed version, then select **Check again** to check the same channel, or choose another channel.
 
-In Demo mode, select **Simulate motion** in the Monitor or Theremin to generate a short burst of movement. You can also move the pointer or drag on the chart or pitch display. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight. The sound control mutes both music and movement sounds, including during the countdown and flight.
+In Demo mode, move the pointer or drag on the Monitor chart or Theremin pitch display to simulate motion. For a short burst, focus the Monitor chart and press Space or Enter, or select **Simulate motion** in Theremin. In the game, focus the canvas and hold Space or Up Arrow to fly. Releasing the key or moving focus away stops manual flight. The sound control mutes both music and movement sounds, including during the countdown and flight.
 
 The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.
+
+### Presence in the Monitor
+
+For live presence detection, connect over Direct to an ESP32-C5 running [Native firmware from the Develop channel](../SETUP.md#official-images-and-personal-builds). The build must advertise the `presence` event. Choose **Demo** to try it without a compatible device.
+
+[Motion & presence](https://espectre.dev/tools/monitor/) plots the motion score and threshold over the last 60 seconds. In Demo or when a Direct device advertises the `presence` event, the Monitor shows separate **Motion** and **Presence** states. A green band below the time axis marks intervals when the detector reported `ON`. Gaps can mean missing data, so they do not establish that the room was empty. The presence `score` remains available over Direct. The Monitor draws the band from `state` alone.
+
+Motion can trigger presence during warm-up. In Demo, wait 30 seconds or select **Skip warm-up**. **Simulate empty room** and **Simulate presence** change the simulated stationary presence independently of motion.
+
+The Breathing and Gesture detection cards link to the [research plan](https://espectre.dev/roadmap/#roadmap-research-title).
+
+### Device settings and live connections
 
 The confirmation dialogs for clearing Wi-Fi settings, removing MQTT settings, and erasing device data focus **Cancel** when they open. Select the destructive action explicitly to proceed.
 

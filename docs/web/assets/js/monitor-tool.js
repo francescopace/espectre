@@ -13,6 +13,9 @@
     /* ============================================================= monitor */
 
     const MONITOR_CHART_WINDOW_MS = 60 * 1000;
+    const MONITOR_PRESENCE_WINDOW_S = 30;
+    const MONITOR_PRESENCE_SAMPLE_MS = 500;
+    const MONITOR_PRESENCE_MAX_POINTS = MONITOR_CHART_WINDOW_MS / MONITOR_PRESENCE_SAMPLE_MS + 1;
     const MONITOR_CALIBRATION_FALLBACK_MS = 45 * 1000;
     const MONITOR_CALIBRATION_SAFETY_MS = 90 * 1000;
     // Menu entry that reveals the typed MAC field; never sent to the device.
@@ -32,6 +35,7 @@
         demoMove: 0.05,
         points: [],
         chartFrame: 0,
+        presence: null,
         lastTelemetryAt: 0,
         startedAt: 0,
         connectedAt: 0,
@@ -68,6 +72,7 @@
     }
 
     function monitorResetChart() {
+        resetMonitorPresence();
         monitor.points = [];
         monitor.lastTelemetryAt = 0;
         if (monitor.chartFrame) {
@@ -87,13 +92,8 @@
             session.motion = null;
         }
         monitorResetChart();
-        const stateEl = $('.js-mon-state');
-        if (stateEl) {
-            stateEl.textContent = '—';
-            stateEl.classList.remove('motion');
-        }
-        const moveEl = $('.js-mon-move');
-        if (moveEl) moveEl.textContent = '—';
+        monitorSetState('.js-mon-state', '—', 'motion', false);
+        monitorSetStat('.js-mon-move', null, 3, '');
         monitorStats({});
         monitorDiagStatus('');
         resetMonitorReportView();
@@ -110,8 +110,19 @@
         });
     }
 
-    function monitorFeed(movement, threshold, state) {
-        const now = Date.now();
+    // Only the presence stream guarantees a shared 32-bit clock. Keep browser
+    // time for motion-only devices, including MicroPython with shorter ticks.
+    function monitorEventTime(stamp) {
+        if (!supportsDirectPresence() || !Number.isInteger(stamp) || stamp < 0 || stamp > 0xffffffff) return Date.now();
+        const session = directResourceSession(directClient);
+        const previous = session.chartClock;
+        const at = previous ? previous.at + ((stamp - previous.stamp) | 0) : Date.now();
+        session.chartClock = { stamp, at };
+        return at;
+    }
+
+    function monitorFeed(movement, threshold, state, stamp) {
+        const now = monitorEventTime(stamp);
         const motion = state !== null && state !== undefined
             ? state === 1 || state === 'motion'
             : movement >= threshold;
@@ -129,14 +140,17 @@
                 && (monitor.points[0].at < oldest || monitor.points.length > monitorChartMaxPoints())) {
             monitor.points.shift();
         }
-        const stateEl = $('.js-mon-state');
-        if (stateEl) {
-            stateEl.textContent = motion ? 'MOTION' : 'IDLE';
-            stateEl.classList.toggle('motion', motion);
-        }
-        const movementEl = $('.js-mon-move');
-        if (movementEl) movementEl.textContent = movement.toFixed(3);
+        monitorSetState('.js-mon-state', motion ? 'Detected' : 'Idle', 'motion', motion);
+        monitorSetStat('.js-mon-move', movement, 3, '');
         monitorQueueChart();
+    }
+
+    function monitorSetState(selector, label, activeClass, active) {
+        const element = $(selector);
+        if (!element) return;
+        // Announce state transitions only, even when samples arrive several times a second.
+        if (element.textContent !== label) element.textContent = label;
+        element.classList.toggle(activeClass, active);
     }
 
     function monitorStat(value, digits, suffix) {
@@ -160,23 +174,142 @@
         monitorSetStat('.js-mon-loop', data.loop_time_ms, 2, ' ms');
     }
 
-    function monitorDrawChart() {
-        const canvas = $('.js-mon-chart');
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        const width = canvas.width;
-        const height = canvas.height;
-        ctx.clearRect(0, 0, width, height);
-        if (width < 2 || height < 2 || monitor.points.length < 2) return;
+    function resetMonitorPresence(disconnected = false) {
+        const previous = monitor.presence;
+        if (!previous) return;
+        if (previous.expiry) clearTimeout(previous.expiry);
+        monitor.presence = disconnected ? { status: 'Disconnected' } : null;
+        renderMonitorPresence();
+    }
 
-        const styles = getComputedStyle(document.documentElement);
-        const accent = styles.getPropertyValue('--accent').trim() || '#4f6bff';
-        const accentSoft = styles.getPropertyValue('--accent-soft').trim() || 'rgba(79, 107, 255, 0.09)';
+    function monitorRecordVerdict(p, interval) {
+        const timeline = p.timeline ??= [];
+        // A demo toggle replaces the current half-second bin, even between timer ticks.
+        const at = conn.mode === 'demo' ? conn.connectedAt + p.stamp : monitorEventTime(p.stamp);
+        if (timeline.at(-1)?.stamp === p.stamp) timeline.pop();
+        timeline.push({ at, stamp: p.stamp, state: p.state, interval });
+        while (timeline[0].at < at - MONITOR_CHART_WINDOW_MS || timeline.length > MONITOR_PRESENCE_MAX_POINTS) {
+            timeline.shift();
+        }
+    }
+
+    // The Native C5 demo shares the motion timer, but presence can stay on while motion is idle.
+    function updateDemoPresence(toggle = false) {
+        if (conn.mode !== 'demo' || !demoSysinfoSnapshot) return;
+        const p = monitor.presence ??= {};
+        const elapsed = Math.max(p.stamp ?? 0, Date.now() - conn.connectedAt);
+        const stamp = Math.floor(elapsed / MONITOR_PRESENCE_SAMPLE_MS) * MONITOR_PRESENCE_SAMPLE_MS;
+        if (!toggle && p.stamp === stamp) return;
+        const clockTick = Math.floor(stamp / 5000) !== Math.floor(p.stamp / 5000);
+        p.stamp = stamp;
+        const warmingUp = p.demoStationary === undefined;
+        p.warmup = warmingUp && !toggle ? Math.max(0, MONITOR_PRESENCE_WINDOW_S - Math.floor(stamp / 1000)) : 0;
+        if (!p.warmup && (warmingUp || toggle)) p.demoStationary = !p.demoStationary;
+        // Motion can assert occupancy before the stationary detector is ready.
+        p.demoMotion ||= conn.motion;
+        if (clockTick || toggle || (warmingUp && !p.warmup)) {
+            p.state = p.demoMotion || p.demoStationary ? 'ON' : p.warmup ? null : 'OFF';
+            p.demoMotion = false;
+        }
+        monitorRecordVerdict(p, MONITOR_PRESENCE_SAMPLE_MS);
+        renderMonitorPresence();
+    }
+
+    function presenceDemoAction(signal) {
+        if (signal?.warmup) return 'Skip warm-up';
+        return signal?.demoStationary ? 'Simulate empty room' : 'Simulate presence';
+    }
+
+    function renderMonitorPresence() {
+        const p = monitor.presence;
+        const panel = $('.js-mon-presence');
+        if (!panel) return;
+        const active = p?.state === 'ON';
+        const status = p?.status;
+        panel.hidden = !p;
+        $('.js-mon-presence-details').hidden = !p;
+        $('.js-mon-presence-caption').hidden = !p;
+        const button = $('.js-simulate-presence');
+        if (button) {
+            button.hidden = conn.mode !== 'demo' || !p;
+            const action = presenceDemoAction(p);
+            if (!button.hidden && button.textContent !== action) button.textContent = action;
+        }
+        const label = status || (active ? 'Detected' : p?.state === 'OFF' ? 'Not detected' : 'Unknown');
+        monitorSetState('.js-mon-presence-state', label, 'detected', active);
+        const note = $('.js-mon-presence-note');
+        const warmup = $('.js-mon-presence-warmup');
+        const progress = $('.js-mon-presence-progress');
+        warmup.hidden = !p?.warmup;
+        $('.js-mon-presence-countdown').textContent = p?.warmup ? p.warmup + ' s left' : '';
+        progress.max = MONITOR_PRESENCE_WINDOW_S;
+        progress.value = p?.warmup ? progress.max - p.warmup : 0;
+        note.hidden = !p || !!status || !!p.state || !!p.warmup;
+        const chart = $('.js-mon-chart');
+        if (chart) {
+            const demo = conn.mode === 'demo' && !!p;
+            if (chart.tabIndex !== (demo ? 0 : -1)) {
+                chart.tabIndex = demo ? 0 : -1;
+                chart.setAttribute('aria-describedby', demo ? 'motion-chart-note monitor-demo-hint' : 'motion-chart-note');
+            }
+            monitorQueueChart();
+        }
+    }
+
+    function supportsDirectPresence() {
+        const events = directClient?.capabilities?.events;
+        return conn.mode === 'direct' && directClient?.connected && directClient.compatible !== false
+            && Array.isArray(events) && events.includes('presence');
+    }
+
+    function syncMonitorPresence(data) {
+        if (conn.mode === 'demo') {
+            if (!data) renderMonitorPresence();
+            return;
+        }
+        if (!supportsDirectPresence()) {
+            resetMonitorPresence();
+            return;
+        }
+        if (monitor.presence?.client !== directClient) {
+            resetMonitorPresence();
+            monitor.presence = { client: directClient };
+        }
+        const p = monitor.presence;
+        if (data) {
+            const stamp = data.timestamp_ms;
+            if (!Number.isInteger(stamp) || stamp < 0 || stamp > 0xffffffff) return;
+            const elapsed = (stamp - p.stamp) >>> 0;
+            if (p.stamp !== undefined && elapsed >= 0x80000000) return;
+            p.status = '';
+            p.stamp = stamp;
+            p.state = ['ON', 'OFF'].includes(data.state) ? data.state : null;
+            // Occupancy can be known while the device collects a new signal window.
+            p.warmup = (data.state === null || p.state === 'ON') && Number.isInteger(data.warmup_s)
+                && data.warmup_s > 0 && data.warmup_s <= MONITOR_PRESENCE_WINDOW_S ? data.warmup_s : null;
+            // Native sends half-second samples, whole-second warm-up changes,
+            // or five-second heartbeats when amplitude evidence is unavailable.
+            const interval = p.warmup ? 1000 : data.score === null ? 5000 : MONITOR_PRESENCE_SAMPLE_MS;
+            monitorRecordVerdict(p, interval);
+        }
+        if (data || !p.expiry) {
+            clearTimeout(p.expiry);
+            p.expiry = setTimeout(() => {
+                if (monitor.presence !== p) return;
+                monitor.presence = { client: p.client, status: 'No data' };
+                renderMonitorPresence();
+            }, 12000);
+        }
+        renderMonitorPresence();
+    }
+
+    function monitorChartAxes(canvas, ctx, now, footer = 0) {
+        const { width, height } = canvas;
+        const styles = getComputedStyle(canvas);
         const dim = styles.getPropertyValue('--dim').trim() || '#888';
         const border = styles.getPropertyValue('--border').trim() || '#e6e9ee';
         const labelH = 16;
-        const plotH = Math.max(8, height - labelH);
-        const now = monitor.points[monitor.points.length - 1].at;
+        const plotH = Math.max(8, height - labelH - footer);
         const t0 = now - MONITOR_CHART_WINDOW_MS;
         const x = (at) => ((at - t0) / MONITOR_CHART_WINDOW_MS) * width;
         const y = (v) => plotH - Math.min(1, Math.max(0, v)) * (plotH - 8) - 4;
@@ -201,6 +334,44 @@
             ctx.fillText(label, px, plotH + 2);
         }
 
+        return { x, y, plotH, styles, dim };
+    }
+
+    function drawPresenceBand(ctx, timeline, x, styles, width, height) {
+        // Join only consecutive reports. A single verdict still gets a visible
+        // mark, including at the right edge, without extending through a gap.
+        let start = null;
+        for (const [i, sample] of timeline.entries()) {
+            if (!sample.state) continue;
+            start ??= sample.at;
+            const next = timeline[i + 1];
+            const adjacent = next && next.at - sample.at <= sample.interval * 1.5;
+            if (adjacent && next.state === sample.state) continue;
+            const end = adjacent ? next.at : sample.at;
+            const left = Math.min(width - 2, x(start));
+            ctx.fillStyle = styles.getPropertyValue(sample.state === 'ON' ? '--ok' : '--border').trim();
+            ctx.fillRect(left, height - 14, Math.max(2, x(end) - left), 6);
+            start = null;
+        }
+    }
+
+    function monitorDrawChart() {
+        const canvas = $('.js-mon-chart');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        const width = canvas.width;
+        const height = canvas.height;
+        ctx.clearRect(0, 0, width, height);
+        const timeline = monitor.presence?.timeline ?? [];
+        const motionTime = monitor.points.at(-1)?.at;
+        if (width < 2 || height < 2 || (!timeline.length && monitor.points.length < 2)) return;
+
+        const now = Math.max(motionTime ?? -Infinity, timeline.at(-1)?.at ?? -Infinity);
+        const { x, y, plotH, styles, dim } = monitorChartAxes(canvas, ctx, now, monitor.presence ? 20 : 0);
+        drawPresenceBand(ctx, timeline, x, styles, width, height);
+        if (monitor.points.length < 2) return;
+        const accent = styles.getPropertyValue('--accent').trim() || '#4f6bff';
+        const accentSoft = styles.getPropertyValue('--accent-soft').trim() || 'rgba(79, 107, 255, 0.09)';
         ctx.fillStyle = accentSoft;
         let bandStart = null;
         monitor.points.forEach((p) => {
@@ -214,7 +385,7 @@
             }
         });
         if (bandStart !== null) {
-            ctx.fillRect(x(bandStart), 0, Math.max(1, x(now) - x(bandStart)), plotH);
+            ctx.fillRect(x(bandStart), 0, Math.max(1, x(motionTime) - x(bandStart)), plotH);
         }
 
         ctx.strokeStyle = dim;
@@ -1264,6 +1435,13 @@
     }
 
     function monitorInit() {
+        syncMonitorPresence();
+        $('.js-mon-chart')?.addEventListener('keydown', event => {
+            if (conn.mode !== 'demo' || ![' ', 'Enter'].includes(event.key)) return;
+            event.preventDefault();
+            if (!event.repeat) simulateDemoMotion();
+        });
+        $('.js-simulate-presence')?.addEventListener('click', () => updateDemoPresence(true));
         occupancyComparison.init();
         const diagnostics = $('.device-live-diagnostics');
         if (diagnostics) {

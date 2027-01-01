@@ -356,6 +356,18 @@
         history.replaceState(history.state, '', url.pathname + url.search + url.hash);
     }
 
+    function invalidateSettingsSnapshots() {
+        const session = directClient && directResourceSessions.get(directClient);
+        if (!session) return;
+        const events = directClient.capabilities?.events;
+        const live = resource => Array.isArray(events) && events.includes(resource);
+        // A late Wi-Fi read must not populate the next settings visit.
+        if (!live('wifi')) session.pending.delete('wifi');
+        for (const resource of session.snapshots.keys()) {
+            if (!live(resource)) session.snapshots.delete(resource);
+        }
+    }
+
     /**
      * Single entry point for navigation. `force` applies the current route on
      * startup; without it a repeated route is ignored so one navigation never
@@ -377,11 +389,7 @@
         if (previousRoute === 'tool-configure' && target !== previousRoute && deviceToolsReady) {
             if (configClearResolve) closeConfigClearDialog(false);
             cancelWifiScan();
-            // Re-read resources without SSE updates on the next settings visit.
-            const session = directClient && directResourceSessions.get(directClient);
-            for (const resource of session?.snapshots.keys() || []) {
-                if (!directClient.capabilities?.events?.includes(resource)) session.snapshots.delete(resource);
-            }
+            invalidateSettingsSnapshots();
         }
         clearApiReferenceLocation(previousRoute, target);
         if (previousRoute === 'tool-raw-csi' && target !== 'tool-raw-csi'
@@ -623,9 +631,9 @@
         if (details) details.hidden = !calibrating;
         if (title) title.textContent = calibrating ? 'Calibrating' : demo ? 'Demo mode' : 'Device connected';
         if (message) {
-            const canSimulate = route === 'tool-monitor' || route === 'tool-theremin';
             message.textContent = calibrating ? 'Please stay still.' : !demo ? 'ESPectre is ready to use.'
-                : canSimulate ? 'Select Simulate motion, move the pointer, or drag on the display.'
+                : route === 'tool-monitor' ? 'Move the pointer or drag on the chart to simulate motion.'
+                : route === 'tool-theremin' ? 'Select Simulate motion, move the pointer, or drag on the display.'
                     : 'Move the pointer to simulate motion.';
         }
         el.hidden = (!demo && !direct && !calibrating) || dropdownOpen;

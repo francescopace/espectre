@@ -24,17 +24,17 @@
 <link rel="icon" type="image/svg+xml" href="/assets/images/brand/espectre-logo.svg?v=5c234009f6c5">
 <link rel="alternate icon" type="image/png" href="/assets/images/brand/favicon.png">
 <style>html[data-frame-guard] { visibility: hidden; }</style>
-<link rel="stylesheet" href="/assets/css/styles.css?v=2e9fffff8b20">
+<link rel="stylesheet" href="/assets/css/styles.css?v=e695e729923b">
 <noscript><style>html[data-frame-guard] { visibility: visible; }</style></noscript>
 <script src="/assets/js/route-bootstrap.js?v=58f6de142a63"></script>
-<script src="/assets/js/espectre-direct.js?v=90e9ff22d612" defer></script>
+<script src="/assets/js/espectre-direct.js?v=b9ffd80b3e6c" defer></script>
 <script src="/assets/js/browser-support.js?v=291f3503d77f" defer></script>
 <script src="/assets/js/route-registry.js?v=9031c8877a5c" defer></script>
 <script src="/assets/js/navigation.js?v=299dac82069a" defer></script>
 <script src="/assets/js/analytics.js?v=bca21784b3fb" defer></script>
-<script src="/assets/js/device-session.js?v=6a0b34cb5495" defer></script>
-<script src="/assets/js/direct-discovery.js?v=ce697cf2b866" defer></script>
-<script src="/assets/js/app.js?v=00888bd4466e" defer></script>
+<script src="/assets/js/device-session.js?v=931b5ee9136f" defer></script>
+<script src="/assets/js/direct-discovery.js?v=5703793a445f" defer></script>
+<script src="/assets/js/app.js?v=c84e93b53859" defer></script>
 </head>
 <body>
 
@@ -273,10 +273,10 @@
             <span class="home-card-action">Open settings →</span>
           </a>
           <a href="/tools/monitor/" class="home-tool-card">
-            <span class="home-card-label">MOTION DETECTION</span>
+            <span class="home-card-label">MOTION &amp; PRESENCE</span>
             <h3>Tune detection</h3>
-            <p>Watch motion as it happens and adjust sensitivity.</p>
-            <span class="home-card-action">Open motion detection →</span>
+            <p>Watch live motion, adjust sensitivity, or try presence in Demo.</p>
+            <span class="home-card-action">Open the monitor →</span>
           </a>
         </div>
       </div>
@@ -323,9 +323,9 @@
 
 <!-- ============================== Tools ============================== -->
 <template id="device-tool-scripts">
-  <script src="/assets/js/configure-tool.js?v=9d32fd087007"></script>
+  <script src="/assets/js/configure-tool.js?v=8b97a9c97639"></script>
   <script src="/assets/js/motion-hit-limits.js?v=d87f6cd90567"></script>
-  <script src="/assets/js/monitor-tool.js?v=aee40c48e6ed"></script>
+  <script src="/assets/js/monitor-tool.js?v=5504fa821c14"></script>
 </template>
 
 <main class="js-page page-narrow" data-page="tools" hidden>
@@ -351,12 +351,12 @@
   </div>
 </main>
 
-<!-- ============================== Motion detection ============================== -->
+<!-- ============================== Motion and presence ============================== -->
 <main class="js-page page-narrow page-tool" data-page="tool-monitor" data-page-path="tools"
   data-script-src="/assets/js/occupancy-comparison.js?v=288a1fac9465" hidden>
-  <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Motion detection</span></div>
+  <div class="breadcrumb"><a href="/tools/">Tools</a> <span class="crumb-sep">/</span> <span class="crumb-here">Motion &amp; presence</span></div>
   <div class="js-static-content">
-    <p class="guide-loading">Loading motion detection…</p>
+    <p class="guide-loading">Loading motion and presence…</p>
   </div>
 </main>
 
@@ -618,11 +618,11 @@
   <section class="device-connect-card connection-card demo-connect-card empty-state" data-connection-panel="demo" data-transport="demo" hidden>
     <span class="connection-card-eyebrow">Demo</span>
     <h2>Try it without a device</h2>
-    <p>Try the browser tools with simulated motion. <br>The demo does not connect to a device.</p>
+    <p>Try the browser tools with a simulated ESP32-C5. <br>The demo does not connect to a device.</p>
     <div class="demo-connect-summary">
       <ul class="demo-connect-list">
         <li>Move the pointer to generate simulated motion.</li>
-        <li>Try motion settings, signal views, and diagnostics.</li>
+        <li>Try stationary presence in the motion monitor.</li>
         <li>The demo does not read data from a device or local network.</li>
       </ul>
     </div>
@@ -731,7 +731,7 @@
       <select id="ota-channel">
         <option value="release" selected>Release</option>
         <option value="preview">Preview — for testing</option>
-        <option value="develop">Development — may be unstable</option>
+        <option value="develop">Develop — may be unstable</option>
       </select>
     </div>
     <div class="ota-details-grid">

@@ -260,10 +260,12 @@
         }
         try {
             options.signal?.throwIfAborted();
+            const { hostname } = new URL(url);
+            const loopback = hostname === 'localhost' || hostname === '[::1]';
             return await globalThis.fetch(url, {
                 ...options,
                 cache: 'no-store',
-                targetAddressSpace: 'local'
+                targetAddressSpace: loopback ? 'loopback' : 'local'
             });
         } catch (error) {
             if (!options.signal?.aborted && await localNetworkAccessState() === 'denied') {
