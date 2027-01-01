@@ -9,6 +9,7 @@
  */
 #include "test_harness.h"
 #include <cmath>
+#include <initializer_list>
 #include "filters.h"
 #include "l1_delta_tracker.h"
 #include "csi_format.h"
@@ -192,6 +193,24 @@ void test_hampel_filter_zero_mad_matches_stateful_behavior(void) {
     TEST_ASSERT_EQUAL_FLOAT(100.0f, hampel_filter(window, 5, 100.0f, 3.0f));
 }
 
+void test_hampel_filter_requires_mad_above_noise_floor(void) {
+    constexpr float floor = 1e-6f;
+    for (float mad : {std::nextafter(floor, 0.0f), floor, std::nextafter(floor, 1.0f)}) {
+        // The middle value is both the median and the MAD.
+        const float window[] = {0.0f, mad, 1.0f};
+        TEST_ASSERT_TRUE(hampel_filter(window, 3U, 1.0f, 3.0f) == (mad > floor ? mad : 1.0f));
+    }
+}
+
+void test_hampel_filter_requires_deviation_above_scaled_threshold(void) {
+    constexpr float limit = 3.0f * MAD_SCALE_FACTOR;
+    for (float value : {std::nextafter(limit, 0.0f), limit, std::nextafter(limit, limit + 1.0f)}) {
+        // The median stays at zero and the MAD stays at one.
+        const float window[] = {-1.0f, 0.0f, value};
+        TEST_ASSERT_TRUE(hampel_filter(window, 3U, value, 3.0f) == (value > limit ? 0.0f : value));
+    }
+}
+
 void test_l1_delta_tracker_filters_outlier(void) {
     L1DeltaTracker enabled;
     L1DeltaTracker disabled;
@@ -370,6 +389,8 @@ int process(void) {
     RUN_TEST(test_hampel_filter_detects_outlier);
     RUN_TEST(test_hampel_filter_passes_normal_value);
     RUN_TEST(test_hampel_filter_zero_mad_matches_stateful_behavior);
+    RUN_TEST(test_hampel_filter_requires_mad_above_noise_floor);
+    RUN_TEST(test_hampel_filter_requires_deviation_above_scaled_threshold);
     RUN_TEST(test_l1_delta_tracker_filters_outlier);
     
     // Edge cases

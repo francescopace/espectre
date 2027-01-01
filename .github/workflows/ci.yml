@@ -187,6 +187,29 @@ jobs:
           cmake --build test/cpp/build-coverage --target sdk_compatibility --parallel 2
           ctest --test-dir test/cpp/build-coverage -L '^sdk-compatibility$' --no-tests=error --output-on-failure
 
+      - name: Check C++ and Python parity on the primary CSI corpus
+        if: ${{ !github.event.deleted }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref_type == 'branch' && !github.event.created && !github.event.forced && github.event.before) || '' }}
+        run: |
+          # Run the full replay whenever there is no reliable comparison base.
+          if [[ -n "$BASE" ]] && git diff --quiet "$BASE" HEAD -- \
+              src/cpp/core/ src/cpp/runtime/ src/cpp/espectre_sources.cmake \
+              src/python/micro_espectre/ test/cpp/ data/ tools/lib/ \
+              tools/generate_performance_report.py tools/train_ml_model.py \
+              requirements.txt .github/workflows/ci.yml; then
+            echo "Sensing and replay inputs are unchanged."
+            exit 0
+          fi
+          # Compare all report metrics shared by the two implementations.
+          # The resource benchmark and augmented replays are report-only diagnostics.
+          python -u - <<'PY'
+          from tools.lib.cpp_parity import verify_cpp_report_parity
+          from tools.lib.performance_report import compute_performance_report_data
+
+          verify_cpp_report_parity(compute_performance_report_data(progress=print), progress=print)
+          PY
+
       - name: Build C++ coverage badge
         if: always() && hashFiles('.cache/reports/coverage/cpp/coverage-summary.json') != ''
         run: |
@@ -509,6 +532,40 @@ jobs:
           python tools/emulator/emulator_integration.py led --emulator "${ESP_EMU}" \
             --firmware .cache/replay/led-example-esp32s3.bin --ws2812 "${RUNNER_TEMP}/${KIT}/ws2812/ws2812.wasm" \
             --log .cache/reports/emulator/led.log | tee .cache/reports/emulator/led.json
+        shell: bash
+
+      - name: Set up Node.js for Monitor
+        if: matrix.frontend == 'esphome'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: docs/web/package-lock.json
+
+      - name: Stage Monitor dependencies and install Chromium
+        if: matrix.frontend == 'esphome'
+        run: |
+          npm --prefix docs/web ci --ignore-scripts
+          npm --prefix docs/web run stage:vendor
+          python -m pip install playwright==1.66.1
+          python -m playwright install --with-deps chromium --only-shell
+
+      - name: Verify the ESPHome S3 baseline image from release 3.2.3
+        if: matrix.frontend == 'esphome'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMAGE=espectre-esphome-3.2.3-esp32s3.bin
+          gh release download 3.2.3 --repo francescopace/espectre -p "${IMAGE}" -D "${RUNNER_TEMP}"
+          echo "5591bc20754e57774f590147d15068ab6e33bc3b47ddf28108541fe6240e71d7  ${RUNNER_TEMP}/${IMAGE}" | sha256sum -c -
+          echo "S3_BASELINE=${RUNNER_TEMP}/${IMAGE}" >> "${GITHUB_ENV}"
+
+      - name: Compare Monitor and CLI sensing controls on both ESPHome S3 images
+        if: matrix.frontend == 'esphome'
+        run: |
+          python tools/emulator/emulator_integration.py browser --emulator "${ESP_EMU}" \
+            --firmware .cache/replay/espectre-esphome-*-esp32s3.bin --baseline-firmware "${S3_BASELINE}" \
+            --log .cache/reports/emulator/browser.log | tee .cache/reports/emulator/browser.json
         shell: bash
 
       - name: Upload emulator replay report

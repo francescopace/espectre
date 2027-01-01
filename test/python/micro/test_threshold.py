@@ -19,8 +19,15 @@ from threshold import (
     GUARD_CONTINUE,
     GUARD_REJECT,
     GUARD_RESTART,
+    STARTUP_GATE_ANCHOR_RATIO,
     STARTUP_GATE_CHUNKS,
+    STARTUP_GATE_SPREAD_RATIO,
+    STARTUP_MOTION_CHUNK_SIZE,
+    STARTUP_MOTION_GAP_RATIO,
+    STARTUP_MOTION_TRIGGER_RATIO,
     STARTUP_NO_MOTION_FALLBACK_MARGIN,
+    STARTUP_QUIET_RETURN_RATIO,
+    STARTUP_QUIET_STABILITY_RATIO,
     CalibrationMotionGuard,
     StartupThresholdCalibrator,
     calculate_adaptive_threshold,
@@ -228,6 +235,63 @@ def test_startup_gate_accepts_clean_startup_with_max_formula() -> None:
     assert formula == "gated max x 1.1"
 
 
+@pytest.mark.parametrize(("ratio", "raised"), [
+    (STARTUP_GATE_SPREAD_RATIO, 1),
+    (STARTUP_GATE_ANCHOR_RATIO, STARTUP_GATE_CHUNKS - 1),
+])
+def test_quiet_gate_includes_exact_spread_and_anchor_limits(ratio: float, raised: int) -> None:
+    quiet = 0.25
+    limit = quiet * ratio
+    for level in (nextafter(limit, 0.0), limit, nextafter(limit, 1.0)):
+        tracker = StartupThresholdCalibrator(STARTUP_GATE_CHUNKS, gate_enabled=True)
+        # One raised chunk tests the maximum. All but one test the median.
+        feed(tracker, FakeDetector(), [quiet] * (STARTUP_GATE_CHUNKS - raised) + [level] * raised)
+        assert tracker.gate_accepted is (level <= limit)
+
+
+def test_discarded_peak_counts_only_within_the_quiet_anchor_limit() -> None:
+    quiet = 0.25
+    limit = quiet * STARTUP_GATE_ANCHOR_RATIO
+    for peak in (nextafter(limit, 0.0), limit, nextafter(limit, 1.0)):
+        tracker = StartupThresholdCalibrator(STARTUP_GATE_CHUNKS + 1, auto_factor=1.0, gate_enabled=True)
+        feed(tracker, FakeDetector(), [peak] + [quiet] * STARTUP_GATE_CHUNKS)
+        assert tracker.gate_accepted
+        assert tracker.calculate_threshold()[0] == (peak if peak <= limit else quiet)
+
+
+@pytest.mark.parametrize("side", [-1, 0, 1])
+def test_motion_first_calibration_ratio_boundaries(side: int) -> None:
+    def completes_early(*levels: float) -> bool:
+        budget = len(levels) * STARTUP_MOTION_CHUNK_SIZE + 1
+        tracker = StartupThresholdCalibrator(budget, gate_enabled=True)
+        detector = FakeDetector()
+        for level in levels:
+            detector.metric = level
+            tracker.observe_detector(detector, packet_weight=STARTUP_MOTION_CHUNK_SIZE)
+        return tracker.is_complete()
+
+    quiet, motion = 0.25, 0.75
+
+    def probe(ratio: float) -> float:
+        edge = quiet * ratio
+        return edge if side == 0 else nextafter(edge, 0.0 if side < 0 else 1.0)
+
+    anchor = probe(STARTUP_QUIET_STABILITY_RATIO)
+    assert completes_early(quiet, anchor, motion, motion, quiet, quiet) is (side <= 0)
+    trigger = probe(STARTUP_MOTION_TRIGGER_RATIO)
+    assert completes_early(quiet, quiet, trigger, trigger, quiet, quiet) is (side >= 0)
+    back = probe(STARTUP_QUIET_RETURN_RATIO)
+    assert completes_early(quiet, quiet, motion, motion, back, back) is (side <= 0)
+
+    # An isolated peak precedes a rising quiet baseline. It sets the motion floor,
+    # while the last two quiet chunks set the ceiling used by the strict gap test.
+    peak = probe(STARTUP_MOTION_GAP_RATIO)
+    low, middle = quiet * 0.70, quiet * 0.85
+    assert completes_early(
+        low, low, peak, middle, middle, middle, motion, motion, quiet, quiet
+    ) is (side > 0)
+
+
 @settings(max_examples=24, derandomize=True, deadline=None)
 @given(chunk_size=st.integers(2, 100))
 def test_quiet_gate_counts_a_partial_final_chunk_but_never_an_empty_one(chunk_size: int) -> None:
@@ -394,10 +458,11 @@ def test_motion_guard_counts_zero_weight_as_one_packet() -> None:
 def test_motion_guard_restarts_only_if_a_full_window_still_fits(
     reference: float, window: int, refill: int, weight: int
 ) -> None:
-    spent = refill + 2 * weight
+    spent = refill + 3 * weight
     for spare, verdict in [(-1, GUARD_REJECT), (0, GUARD_RESTART), (1, GUARD_RESTART)]:
         guard = CalibrationMotionGuard(reference, window, spent + window + spare)
         guard.skip(refill)
+        assert guard.observe(nextafter(reference, 0.0), weight) == GUARD_CONTINUE
         assert guard.observe(reference, weight) == GUARD_CONTINUE
         assert guard.observe(nextafter(reference, 1.0), weight) == verdict
         assert guard.used_packets == spent

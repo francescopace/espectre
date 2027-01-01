@@ -41,10 +41,10 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [ ] On ESP32-S2 with the built-in component, verify that Improv Serial over USB CDC returns complete device information and provisioning URLs in responses longer than 64 bytes.
 - [ ] Upgrade an official ESPectre 3.2.x ESPHome image over OTA to a signed 3.3.0 image built with that stable ESPHome version. After reboot, confirm that both the browser tools and the CLI can reach the device
 - [ ] Replace the development MicroPython pin with the first stable upstream release whose tag contains commit `d7af18cf8077` from the [ESP-IDF 6.1 port](https://github.com/micropython/micropython/pull/19725). Verify tag ancestry and rebuild all six Micro-ESPectre targets with ESP-IDF 6.1.1 before releasing ESPectre v3.3.0
-- [ ] Apply boundary value analysis to shared detector, calibration, sampler, and configuration limits. Test the value at each limit and the nearest values on both sides in C++ and Python.
-- [ ] Add host-side fuzzing for operations shared by MQTT and Direct HTTP. Verify that both transports accept or reject the same generated inputs and return matching application result codes.
-- [ ] Run full C++ and Python parity checks on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
-- [ ] Run an end-to-end test in a real browser against the firmware emulator over Direct HTTP. Verify that a settings change persists and that live detector state reaches the browser.
+- [x] Test shared motion detector, calibration, sampler, and configuration limits in C++ and Python at each boundary and on both sides.
+- [x] Compare [MQTT and Direct HTTP command results](../test/cpp/README.md#mqtt-and-direct-http-parity) for all six shared commands. Verify acceptance and application result codes for valid and invalid requests across all 127 nonempty combinations of sensing controls.
+- [x] Run the full [C++/Python parity check](../test/cpp/README.md#performance-report-parity-gate) on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
+- [x] Compare the [Monitor and CLI on an emulated ESP32-S3](../tools/README.md#firmware-integration-checks) with the official ESPHome 3.2.3 image. Verify all eight sensing fields and manual calibration, settings persistence across reconnects and restarts, and live motion and idle states in Chromium.
 - [x] Add four playable levels and boss fights to [Spectre & Rose](https://espectre.dev/tools/game/), with a browser demo and motion controls that adapt to the sensor's reporting interval.
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
 

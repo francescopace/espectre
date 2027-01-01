@@ -700,6 +700,40 @@ void test_csi_pipeline_motion_state_callback_honors_motion_off_hits(void) {
     TEST_ASSERT_EQUAL(MotionState::IDLE, last_motion_state);
 }
 
+void test_csi_pipeline_changes_state_on_the_exact_hit_even_at_the_counter_limit(void) {
+    constexpr unsigned low = RUNTIME_MOTION_HITS_MIN;
+    constexpr unsigned high = RUNTIME_MOTION_HITS_EXTENDED_MAX;
+    for (unsigned on : {low, low + 1U, high - 1U, high}) {
+        const unsigned off = high + low - on;
+        ReadinessDipDetectorMock detector;
+        CsiPipeline pipeline;
+        pipeline.init(&detector, &g_wifi_mock);
+        pipeline.set_motion_hit_thresholds(on, off);
+        pipeline.set_evaluation_interval_ms(TEST_EVALUATION_INTERVAL_MS);
+        std::vector<MotionState> edges;
+        pipeline.set_motion_state_callback([&](MotionState state, float, float) { edges.push_back(state); });
+
+        int8_t buffer[128];
+        wifi_csi_info_t info{};
+        fill_valid_csi_info_(&info, buffer);
+        uint32_t arrival_us = 1000000U;
+        process_timed_packets_(pipeline, info, arrival_us, 1U);  // Start the evaluation clock.
+        const auto check_edge = [&](MotionState state, unsigned hits) {
+            detector.motion = state == MotionState::MOTION;
+            const auto before = edges.size();
+            process_timed_packets_(pipeline, info, arrival_us, TEST_PACKETS_PER_EVALUATION_AT_100_PPS * (hits - 1U));
+            TEST_ASSERT_EQUAL(before, edges.size());
+            process_timed_packets_(pipeline, info, arrival_us, TEST_PACKETS_PER_EVALUATION_AT_100_PPS);
+            TEST_ASSERT_EQUAL(before + 1U, edges.size());
+            TEST_ASSERT_EQUAL(state, edges.back());
+            process_timed_packets_(pipeline, info, arrival_us, TEST_PACKETS_PER_EVALUATION_AT_100_PPS);
+            TEST_ASSERT_EQUAL(before + 1U, edges.size());
+        };
+        check_edge(MotionState::MOTION, on);
+        check_edge(MotionState::IDLE, off);
+    }
+}
+
 void test_csi_pipeline_not_ready_evaluations_hold_the_motion_state(void) {
     ReadinessDipDetectorMock detector;
     CsiPipeline manager;
@@ -1979,6 +2013,7 @@ int process(void) {
     RUN_TEST(test_csi_pipeline_motion_state_callback_honors_motion_on_hits);
     RUN_TEST(test_csi_pipeline_not_ready_evaluations_hold_the_motion_state);
     RUN_TEST(test_csi_pipeline_motion_state_callback_honors_motion_off_hits);
+    RUN_TEST(test_csi_pipeline_changes_state_on_the_exact_hit_even_at_the_counter_limit);
     RUN_TEST(test_csi_pipeline_periodic_callback_uses_filtered_motion_state);
     RUN_TEST(test_csi_pipeline_periodic_callback_reports_zero_packets_when_idle);
     RUN_TEST(test_csi_pipeline_evaluates_on_elapsed_packet_time);

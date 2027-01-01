@@ -137,9 +137,22 @@ void test_lightweight_detector_startup_evidence_is_bounded(void) {
   TEST_ASSERT_FLOAT_WITHIN(
       1e-6f, LIGHTWEIGHT_DEFAULT_THRESHOLD,
       adapted_from_constant_evidence(LIGHTWEIGHT_STARTUP_MIN_SAMPLES - 1U, 10.0f));
+  TEST_ASSERT_EQUAL_FLOAT(motion, adapted_from_constant_evidence(LIGHTWEIGHT_STARTUP_MIN_SAMPLES, 10.0f));
+  TEST_ASSERT_EQUAL_FLOAT(motion, adapted_from_constant_evidence(LIGHTWEIGHT_STARTUP_MIN_SAMPLES + 1U, 10.0f));
   // A very quiet session never adapts below the training idle q95.
   TEST_ASSERT_FLOAT_WITHIN(1e-5f, LIGHTWEIGHT_TRAIN_IDLE_Q95_LOGIT,
                            logit(adapted_from_constant_evidence(40U, -20.0f)));
+
+  LightweightDetector detector;
+  std::array<int8_t, HT20_CSI_LEN> packet;
+  packet.fill(20);
+  for (uint16_t i = 0; i < detector.get_window_size(); ++i) {
+    detector.process_packet(packet.data(), packet.size());
+  }
+  for (unsigned count = 1U; count <= LIGHTWEIGHT_STARTUP_SAMPLE_LIMIT + 1U; ++count) {
+    detector.update_state();
+    TEST_ASSERT_EQUAL(std::min<unsigned>(count, LIGHTWEIGHT_STARTUP_SAMPLE_LIMIT), detector.startup_logit_count_);
+  }
 }
 
 namespace {
@@ -157,6 +170,17 @@ void load_startup_evidence(LightweightDetector& detector, uint8_t count, uint8_t
 
 }  // namespace
 
+void test_lightweight_detector_burst_requires_a_strict_q95_drop(void) {
+  // Two constant levels put the original q95 on the peak and the trimmed q95 at zero.
+  constexpr float limit = LIGHTWEIGHT_STARTUP_BURST_LOGITS;
+  for (float peak : {std::nextafter(limit, 0.0f), limit, std::nextafter(limit, INFINITY)}) {
+    LightweightDetector detector;
+    detector.startup_logit_count_ = LIGHTWEIGHT_STARTUP_BASE_SAMPLES + 1U;
+    std::fill_n(detector.startup_logits_, LIGHTWEIGHT_STARTUP_BURST_SAMPLES, peak);
+    TEST_ASSERT_EQUAL(peak <= limit, detector.startup_calibration_conclusive());
+  }
+}
+
 void test_lightweight_detector_steps_calibration_past_a_burst(void) {
   LightweightDetector detector;
   // A clean base budget concludes at once.
@@ -167,13 +191,18 @@ void test_lightweight_detector_steps_calibration_past_a_burst(void) {
   TEST_ASSERT_FALSE(detector.startup_calibration_conclusive());
   // ...until the rest spans a clean base budget, and the burst never sets
   // the threshold.
-  load_startup_evidence(detector, LIGHTWEIGHT_STARTUP_BASE_SAMPLES + 20U, 15U, 12U, 3.0f);
+  constexpr uint8_t required = LIGHTWEIGHT_STARTUP_BASE_SAMPLES + LIGHTWEIGHT_STARTUP_BURST_SAMPLES;
+  load_startup_evidence(detector, required - 1U, 15U, 12U, 3.0f);
+  TEST_ASSERT_FALSE(detector.startup_calibration_conclusive());
+  load_startup_evidence(detector, required, 15U, 12U, 3.0f);
   TEST_ASSERT_TRUE(detector.startup_calibration_conclusive());
   detector.on_startup_calibration_complete();
   const float with_burst = detector.adapted_threshold_;
-  load_startup_evidence(detector, LIGHTWEIGHT_STARTUP_BASE_SAMPLES + 20U, 0U, 0U, 0.0f);
+  load_startup_evidence(detector, required, 0U, 0U, 0.0f);
   detector.on_startup_calibration_complete();
   TEST_ASSERT_FLOAT_WITHIN(1e-3f, detector.adapted_threshold_, with_burst);
+  load_startup_evidence(detector, required + 1U, 15U, 12U, 3.0f);
+  TEST_ASSERT_TRUE(detector.startup_calibration_conclusive());
 }
 
 void test_lightweight_detector_keeps_recurring_noise_in_its_threshold(void) {
@@ -277,10 +306,17 @@ void test_lightweight_detector_uncalibrated_abandon_lets_the_default_settle(void
   TEST_ASSERT_TRUE(detector.adapted_threshold_ready_);
   TEST_ASSERT_FLOAT_WITHIN(1e-6f, LIGHTWEIGHT_DEFAULT_THRESHOLD, detector.get_threshold());
   // ...and a quiet room still lowers it, never under the training idle q95.
-  for (unsigned i = 0U; i < packets; ++i) {
+  // The first complete window supplies evaluation one.
+  for (unsigned i = 0U; i < packets - 2U; ++i) {
     detector.process_packet(packet, sizeof(packet), nullptr, 0U);
     detector.update_state();
   }
+  TEST_ASSERT_EQUAL_FLOAT(LIGHTWEIGHT_DEFAULT_THRESHOLD, detector.get_threshold());
+  detector.process_packet(packet, sizeof(packet), nullptr, 0U);
+  detector.update_state();
+  TEST_ASSERT_TRUE(detector.get_threshold() < LIGHTWEIGHT_DEFAULT_THRESHOLD);
+  detector.process_packet(packet, sizeof(packet), nullptr, 0U);
+  detector.update_state();
   TEST_ASSERT_TRUE(detector.get_threshold() < LIGHTWEIGHT_DEFAULT_THRESHOLD);
   TEST_ASSERT_FLOAT_WITHIN(1e-5f, LIGHTWEIGHT_TRAIN_IDLE_Q95_LOGIT,
                            logit(detector.get_threshold()));
@@ -315,7 +351,7 @@ void test_lightweight_detector_honours_shared_state_contract(void) {
 
   LightweightDetector idle_target;
   test_support::assert_not_ready_evaluation_stays_idle(idle_target);
-  test_support::assert_threshold_equality_is_idle(idle_target);
+  test_support::assert_probability_boundaries(idle_target);
   test_support::assert_window_readiness(idle_target);
 }
 
@@ -329,6 +365,7 @@ int process(void) {
   RUN_TEST(test_lightweight_detector_startup_q95_adapts_threshold);
   RUN_TEST(test_lightweight_detector_startup_evidence_is_bounded);
   RUN_TEST(test_lightweight_detector_exposes_its_calibration_motion_ceiling);
+  RUN_TEST(test_lightweight_detector_burst_requires_a_strict_q95_drop);
   RUN_TEST(test_lightweight_detector_steps_calibration_past_a_burst);
   RUN_TEST(test_lightweight_detector_keeps_recurring_noise_in_its_threshold);
   RUN_TEST(test_manual_threshold_suspends_settling_until_recalibration);

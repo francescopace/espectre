@@ -70,6 +70,12 @@ The authoritative list is `test/cpp/suites/CMakeLists.txt`; the list above is fo
 - The launchers use all CPU cores. Set `CTEST_PARALLEL_LEVEL` to use fewer.
 - `test_packet_rate_adaptation` replays the first 60 seconds at 120, 100, and 80 pps. These are test rates, not a minimum supported rate.
 
+### MQTT and Direct HTTP parity
+
+`test_native_direct_frontend` compares serialized results for all six shared commands on fresh host fixtures. It checks acceptance and application codes for both transports, including unsupported settings, busy operations, incorrect JSON types, and values around documented limits. For successful diagnostics, it compares the HTTP body with the MQTT `data` object for the catalog and selected fields.
+
+The sensing test exercises 127 nonempty combinations of seven groups of fields. The two motion hit counts form one group because they must be set together. A fixed seed varies field order and selects one field to invalidate in each combination.
+
 ### Dataset test matrix
 
 Each of the `normal`, `reserved`, `weak`, `empty`, `long`, and `packet_rate` checks runs for every chip (ESP32, C3, S2, S3, C5, C6), named `test_<suite>.<gate>.<chip>`. Filter them with the labels `performance`, `chip:<chip>`, and `dataset:<gate>`.
@@ -104,6 +110,8 @@ See the [performance report](../../docs/performance/README.md) for results per c
 ### Performance report parity gate
 
 `tools/generate_performance_report.py` builds `test/cpp/build`, runs `test_motion_detection` and `test_long_recordings`, and compares their `selection + holdout` results with the Python numbers before writing the report. If they differ, it fails and lists the mismatched chip, detector, and metric. (The suites also replay `train` recordings, but those are not part of the comparison.)
+
+The C++ Unit Tests job runs the same comparison on the primary CSI corpus when sensing code, replay tools, tests, or data change. It also runs when CI has no reliable comparison base. CI skips the report-only resource benchmark and augmented replays, and leaves the published report unchanged.
 
 These two suites only check that replay counts and output are correct. The numeric targets are enforced by `test_validation_real_data.py::TestPerformanceMetrics` and by the report.
 

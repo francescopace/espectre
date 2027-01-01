@@ -72,13 +72,20 @@ def test_detector_probability_boundary_is_strict(detector_class, samples):
     assert 0.0 <= score <= 1.0
 
     # A threshold change must leave the score of the same CSI window intact.
-    for threshold in (0.0, math.nextafter(score, 0.0), score, math.nextafter(score, 1.0), 1.0):
+    for threshold in (
+        0.0, math.nextafter(0.0, 1.0),
+        math.nextafter(score, 0.0), score, math.nextafter(score, 1.0),
+        math.nextafter(1.0, 0.0), 1.0,
+    ):
         assert detector.set_threshold(threshold)
         result = detector.update_state()
         expected = MotionState.MOTION if score > threshold else MotionState.IDLE
         assert result["state"] == detector.get_state() == expected
         assert result["threshold"] == detector.get_threshold() == threshold
         assert result["probability"] == result["motion_metric"] == detector.get_motion_metric() == score
+    for invalid in (math.nextafter(0.0, -1.0), math.nextafter(1.0, 2.0)):
+        assert not detector.set_threshold(invalid)
+        assert detector.get_threshold() == 1.0
 
 
 @pytest.mark.parametrize("detector_class", _DETECTORS)
@@ -93,11 +100,28 @@ def test_detector_readiness_requires_a_full_window_and_occupancy(detector_class,
     assert not detector.is_ready()
     detector.advance_missing_slots(1)
     assert detector.is_ready()
+    detector.set_minimum_valid_samples(len(samples) + 1)
+    assert not detector.is_ready()
+    detector.set_minimum_valid_samples(len(samples) - 1)
+    assert detector.is_ready()
+    detector.set_minimum_valid_samples(len(samples))
     detector.update_state()
     detector.advance_missing_slots(1)  # Evict the first valid sample.
     assert not detector.is_ready()
     assert detector.total_packets == len(samples)
     assert detector.update_state()["motion_metric"] == 0.0
+
+
+@pytest.mark.parametrize("window", [L1_DELTA_LAG - 1, L1_DELTA_LAG, L1_DELTA_LAG + 1])
+def test_high_accuracy_requires_a_delta_only_when_one_fits(window):
+    detector = HighAccuracyDetector(window_size=window)
+    detector.set_minimum_valid_samples(window - 1)
+    detector.advance_missing_slots(1)
+    _feed(detector, bytes(window - 1))
+    # The first slot is missing, so no complete pair spans the lag.
+    assert detector.is_ready() is (window <= L1_DELTA_LAG)
+    detector.process_packet(bytes([1]) * EXPECTED_CSI_LEN, timestamp_us=window * 10_000)
+    assert detector.is_ready()
 
 
 @pytest.mark.parametrize("detector_class", _DETECTORS)

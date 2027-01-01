@@ -6,8 +6,11 @@
 #include "native_frontend_test_support.h"
 
 #include <cstring>
+#include <random>
 
+#include "esp_timer.h"
 #include "esp_wifi.h"
+#include "frontend/ota_protocol.h"
 #include "protocol_json.h"
 
 void test_native_frontend_direct_service_follows_station_address_lifecycle(void) {
@@ -372,7 +375,7 @@ void test_native_mqtt_tracks_the_associated_bssid_without_direct() {
   TEST_ASSERT_TRUE(frontend.setup());
   mqtt.emit_connection(true);
   auto check_retained_wifi = [&](const char *expected) {
-    const int index = mqtt_publish_index(espectre_topic(config, "wifi").c_str());
+    const int index = mqtt_publish_index(espectre_topic(config, "wifi"));
     TEST_ASSERT_TRUE(index >= 0);
     const auto &publication = mqtt_transport_mock::state.publishes[static_cast<size_t>(index)];
     TEST_ASSERT_TRUE(publication.retain);
@@ -776,6 +779,196 @@ void test_native_frontend_keeps_direct_available_for_a_legacy_mqtt_endpoint(void
 }
 
 
+namespace {
+
+// Give each transport a fresh frontend so that a successful first write
+// cannot change the outcome of the second one (especially calibration and OTA).
+void expect_command_parity(const char *command, const char *method, const std::string &path,
+                           const std::string &params, const std::string &expected_code,
+                           bool available = true) {
+  const std::string request = espectre_command_request_payload("compare", command, params);
+  TEST_ASSERT_FALSE(request.empty());
+  DirectRequest http;
+  const bool read = std::strcmp(method, "GET") == 0;
+  TEST_ASSERT_TRUE(parse_direct_http_request(method, "/espectre/v1/" + path, read ? "" : params,
+                                             &http, nullptr, &frontend_ota_protocol()));
+  TEST_ASSERT_EQUAL_STRING(command, http.command.c_str());
+  std::string mqtt_data;
+  for (bool via_mqtt : {true, false}) {
+    setUp();
+    auto &caps = frontend_runtime_shim::state.capabilities;
+    caps.supports_traffic_target_mac = available;
+    caps.supports_csi_sample_spacing = available;
+    ota_service_mock::state.start_update_result = available;
+    ota_service_mock::state.start_check_result = available;
+    MockMqttTransport mqtt;
+    MockDirectHttpService direct;
+    MockOtaService ota;
+    NativeFrontend frontend(&mqtt, &ota, &direct);
+    frontend.set_runtime_config(RuntimeConfig{});
+    EspectreDeviceConfig config;
+    config.device_id = 0x0000abcdeffedcbaULL;
+    config.mqtt_scheme = "mqtt";
+    config.mqtt_host = "localhost";
+    config.mqtt_port = 1883U;
+    frontend.set_device_config(config);
+    EspectreDeviceInfo info;
+    info.network.ip_address = "192.0.2.1";
+    frontend.set_device_info(info);
+    frontend.set_device_config_change_callback(
+        [available](const EspectreDeviceConfig &, bool, std::string *) { return available; });
+    TEST_ASSERT_TRUE(frontend.setup());
+    std::string response;
+    if (via_mqtt) {
+      mqtt.emit_command(request);
+      const int index = mqtt_publish_index(espectre_topic(config, "commands/result"));
+      TEST_ASSERT_TRUE_MESSAGE(index >= 0, request.c_str());
+      response = mqtt_transport_mock::state.publishes.at(index).payload;
+    } else {
+      response = direct.emit_request(http);
+      if (read && expected_code == "ok") {
+        // HTTP returns the selected diagnostics directly, MQTT wraps them in data.
+        TEST_ASSERT_TRUE_MESSAGE(mqtt_data == response, request.c_str());
+        continue;
+      }
+    }
+
+    const std::string context = (via_mqtt ? "MQTT " : "Direct ") + request + " -> " + response;
+    std::vector<JsonObjectField> fields;
+    TEST_ASSERT_TRUE_MESSAGE(parse_json_object_fields(response, &fields), context.c_str());
+    const auto *accepted = find_json_object_field(fields, "accepted");
+    const auto *code = find_json_object_field(fields, "code");
+    TEST_ASSERT_TRUE_MESSAGE(accepted && accepted->type == JsonValueType::BOOLEAN, context.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(code && code->type == JsonValueType::STRING, context.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(code->value == expected_code, context.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(accepted->value == (expected_code == "ok" ? "true" : "false"), context.c_str());
+    if (via_mqtt) {
+      TEST_ASSERT_TRUE_MESSAGE(extract_json_string(response, "command_id") == "compare", context.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(extract_json_string(response, "command") == command, context.c_str());
+      if (read && expected_code == "ok") {
+        const auto *data = find_json_object_field(fields, "data");
+        TEST_ASSERT_TRUE_MESSAGE(data && data->type == JsonValueType::OBJECT, context.c_str());
+        mqtt_data = data->value;
+      }
+    }
+  }
+}
+
+}  // namespace
+
+void test_shared_commands_return_the_same_application_results(void) {
+  for (bool available : {true, false}) {
+    expect_command_parity("update_device", "PATCH", "device", R"({"label":"Lab \"A\""})",
+                          available ? "ok" : "unavailable", available);
+    expect_command_parity("update_sensing", "PATCH", "sensing", R"({"csi_sample_spacing":"distinct"})",
+                          available ? "ok" : "unsupported", available);
+    for (const char *channel : {"{}", R"({"channel":"preview"})", R"({"channel":"release"})",
+                                R"({"channel":"develop"})"}) {
+      expect_command_parity("check_ota", "POST", "ota/checks", channel, available ? "ok" : "busy", available);
+      expect_command_parity("start_ota", "POST", "ota/updates", channel, available ? "ok" : "busy", available);
+    }
+  }
+  expect_command_parity("recalibrate", "POST", "sensing/calibrations", "{}", "ok");
+  expect_command_parity("recalibrate", "POST", "sensing/calibrations", R"({"enabled":false})", "invalid_params");
+  expect_command_parity("update_device", "PATCH", "device", R"({"label":false})", "invalid_params");
+  expect_command_parity("check_ota", "POST", "ota/checks", R"({"channel":"other"})", "invalid_params");
+  expect_command_parity("start_ota", "POST", "ota/updates", R"({"channel":true})", "invalid_params");
+}
+
+void test_generated_command_parameters_match_over_mqtt_and_direct(void) {
+  // The label limit counts bytes, including both bytes of the final accented letter.
+  constexpr auto limit = ESPECTRE_DEVICE_LABEL_MAX_LENGTH;
+  expect_command_parity("update_device", "PATCH", "device", R"({"label":""})", "ok");
+  for (size_t length : {limit - 1U, limit, limit + 1U}) {
+    const std::string label = std::string(length - 2U, 'A') + "é";
+    expect_command_parity("update_device", "PATCH", "device", R"({"label":")" + label + R"("})",
+                          length <= limit ? "ok" : "invalid_params");
+  }
+  // Exercise the same JSON types across the string parameters and the parameterless command.
+  for (const std::string value : {"false", "42", "[]", "{}", "null"}) {
+    const std::string channel = R"({"channel":)" + value + "}";
+    expect_command_parity("check_ota", "POST", "ota/checks", channel, "invalid_params");
+    expect_command_parity("start_ota", "POST", "ota/updates", channel, "invalid_params");
+    expect_command_parity("update_device", "PATCH", "device", R"({"label":)" + value + "}", "invalid_params");
+    expect_command_parity("recalibrate", "POST", "sensing/calibrations", channel, "invalid_params");
+  }
+  for (int percent : {-1, 0, 1, 99, 100, 101}) {
+    const std::string params = R"({"threshold":)" + std::to_string(percent / 100.0) + "}";
+    expect_command_parity("update_sensing", "PATCH", "sensing", params,
+                          percent >= 0 && percent <= 100 ? "ok" : "invalid_params");
+  }
+  constexpr int low = RUNTIME_MOTION_HITS_MIN;
+  constexpr int high = RUNTIME_MOTION_HITS_MAX;
+  for (int on : {low - 1, low, high, high + 1}) {
+    for (int off : {low - 1, low, high, high + 1}) {
+      const auto params = R"({"motion_on_hits":)" + std::to_string(on) + R"(,"motion_off_hits":)" +
+                          std::to_string(off) + "}";
+      const bool valid = on >= low && on <= high && off >= low && off <= high;
+      expect_command_parity("update_sensing", "PATCH", "sensing", params, valid ? "ok" : "invalid_params");
+    }
+  }
+}
+
+void test_generated_diagnostic_selections_match_over_mqtt_and_direct(void) {
+  const auto step = esp_timer_mock::step_us;
+  esp_timer_mock::step_us = 0;
+  expect_command_parity("read_diagnostics", "GET", "diagnostics", "{}", "ok");
+  const auto compare = [](const std::string &selection, const char *code) {
+    expect_command_parity("read_diagnostics", "GET", "diagnostics?fields=" + encode_urlencoded_component(selection),
+                          R"({"fields":)" + selection + "}", code);
+  };
+  compare("[]", "ok");
+  compare(R"(["*"])", "ok");
+  compare(R"(["unknown"])", "invalid_params");
+  compare("false", "invalid_params");
+  // Duplicates are permitted, but the wildcard must stand alone.
+  const std::string names[] = {"csi_hw_error_total", "traffic_tx_pps", "direct_http.send_failures"};
+  for (const auto &first : names) {
+    compare(R"([")" + first + R"("])", "ok");
+    compare(R"(["*",")" + first + R"("])", "invalid_params");
+    for (const auto &second : names) {
+      compare(R"([")" + first + R"(",")" + second + R"("])", "ok");
+    }
+  }
+  esp_timer_mock::step_us = step;
+}
+
+void test_generated_sensing_subsets_match_over_mqtt_and_direct(void) {
+  // Generate both a valid update and one with a single out-of-contract
+  // value for every non-empty subset. The seed keeps failures reproducible.
+  struct Field {
+    const char *valid;
+    const char *invalid;
+  };
+  std::mt19937 rng(330U);
+  constexpr Field fields[] = {
+      {R"("enabled":true)", R"("enabled":1)"},
+      {R"("threshold":0.35)", R"("threshold":1.01)"},
+      {R"("motion_on_hits":1,"motion_off_hits":20)", R"("motion_on_hits":1)"},
+      {R"("detector":"high_accuracy")", R"("detector":"other")"},
+      {R"("traffic_generator_mode":"external")", R"("traffic_generator_mode":false)"},
+      {R"("traffic_generator_target_mac":"02:00:00:00:00:01")", R"("traffic_generator_target_mac":"other")"},
+      {R"("csi_sample_spacing":"distinct")", R"("csi_sample_spacing":1)"},
+  };
+  expect_command_parity("update_sensing", "PATCH", "sensing", "{}", "invalid_params");
+  for (unsigned mask = 1; mask < (1U << std::size(fields)); ++mask) {
+    std::vector<Field> subset;
+    for (size_t i = 0; i < std::size(fields); ++i) {
+      if (mask & (1U << i)) subset.push_back(fields[i]);
+    }
+    std::shuffle(subset.begin(), subset.end(), rng);
+    for (const size_t replacement : {subset.size(), static_cast<size_t>(rng() % subset.size())}) {
+      std::string body = "{";
+      for (size_t i = 0; i < subset.size(); ++i) {
+        if (i) body += ',';
+        body += i == replacement ? subset[i].invalid : subset[i].valid;
+      }
+      expect_command_parity("update_sensing", "PATCH", "sensing", body + "}",
+                            replacement == subset.size() ? "ok" : "invalid_params");
+    }
+  }
+}
+
 // Updates one sensing field over Direct and then MQTT, and checks that the
 // capability flag, the published sensing message, and the Direct read agree.
 void expect_sensing_field_parity(const char *feature, const char *field_name,
@@ -903,6 +1096,10 @@ int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
+  RUN_TEST(test_shared_commands_return_the_same_application_results);
+  RUN_TEST(test_generated_command_parameters_match_over_mqtt_and_direct);
+  RUN_TEST(test_generated_diagnostic_selections_match_over_mqtt_and_direct);
+  RUN_TEST(test_generated_sensing_subsets_match_over_mqtt_and_direct);
   RUN_TEST(test_raw_destination_commands_publish_identical_direct_and_mqtt_state);
   RUN_TEST(test_sample_spacing_commands_publish_identical_direct_and_mqtt_state);
   RUN_TEST(test_native_motion_hits_default_limit_matches_direct_and_mqtt);
