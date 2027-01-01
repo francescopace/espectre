@@ -9,6 +9,8 @@
  */
 #include "frontend_command_engine.h"
 
+#include <utility>
+
 namespace espectre {
 
 const char *frontend_command_parse_error_code(const std::string &error) {
@@ -65,7 +67,7 @@ FrontendCommandResult FrontendCommandEngine::execute(
     result.accepted = true;
     result.code = "ok";
     result.message = message != nullptr ? message : "";
-    return result;
+    return std::move(result);
   };
   const auto supports = [&capabilities](EspectreDirectMethod method) {
     return capabilities.supports(method);

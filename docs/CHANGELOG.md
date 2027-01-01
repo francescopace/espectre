@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Firmware updates, Wi-Fi, and diagnostics
 
 - On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability. During renegotiation, the runtime ignores IP events from the previous connection and keeps retrying with increasing delays if the driver or access point rejects the connection.
+- Complete Direct diagnostics requests use fewer copies and avoid unnecessary field comparisons. The response fields and number formatting stay the same.
 
 ### Browser tools and USB installation
 
