@@ -216,6 +216,14 @@
     group.append(hint);
     body.append(group);
   }
+  function updateCalibration(n, button) {
+    const reading = sample(n);
+    const controls = reading.sensing_controls ?? n.sensing_controls;
+    const active = reading.fields?.calibrating?.value === null ?
+        n.sensing_controls.calibrating : controls.calibrating;
+    button.textContent = active ? "Calibrating…" : "Calibrate";
+    button.disabled = editing || !n.can_control || reading.can_control === false || !controls.calibrate || active;
+  }
   function inspector() {
     body.replaceChildren();
     $("inspector").hidden = !picked;
@@ -280,6 +288,14 @@
     if (n.kind === "sensor" && ["esphome", "mqtt"].includes(n.platform) && n.ha_device_id)
       dashboardControls(n.ha_device_id);
     body.append(readings(n));
+    for (const edge of model.edges) {
+      if (!edge.channel_mismatch || (edge.from !== n.id && edge.to !== n.id))
+        continue;
+      const warning = el("p", name(edge.from) + " and " + name(edge.to) +
+          " are on different Wi-Fi channels or bands. Wi-Fi Raw needs both devices on the same channel.");
+      warning.className = "csi-warning";
+      body.append(warning);
+    }
     if (n.kind !== "sensor") {
       if (n.kind === "device" && !n.mac)
         body.append(el("small", n.unavailable && n.origin !== "mdns" ? "Unavailable in Home Assistant. The manager will check for its network address again." : "A Wi-Fi MAC address is needed to use this device as a Wi-Fi Raw destination."));
@@ -294,13 +310,11 @@
     const choices = model.nodes.filter(d => pathAction(n.id, d.id));
     if (n.reason)
       body.append(el("p", n.reason));
-    if (flow?.from === n.id && flow.channel_mismatch)
-      body.append(el("p", n.name + " and " + name(peer) +
-          " are on different Wi-Fi channels or bands. Wi-Fi Raw needs both devices on the same channel."));
     if (!model.inventory_error && n.can_reset_raw_target && n.chip !== "ESP32-C6") {
       body.append(el("small", "The Wi-Fi Raw destination is still available. You can point it back to this sensor’s access point."));
       body.append(button("Reset Wi-Fi Raw destination to AP", () => change({action: "reset_raw_target", id: n.id})));
-    } else if (flow?.from === n.id && flow.channel_mismatch && model.choices[n.id]?.[n.ap]?.includes("wifi_raw")) {
+    } else if (!model.inventory_error && n.can_control && n.mode === "wifi_raw" && n.raw_target && n.raw_target !== "auto" &&
+               model.choices[n.id]?.[n.ap]?.includes("wifi_raw")) {
       body.append(button("Use Wi-Fi Raw with AP", () => change(pathAction(n.id, n.ap, "wifi_raw"))));
     }
     select(
@@ -327,7 +341,7 @@
     if (m)
       select(
           "Protocol", (modes?.length ? modes : [m]).map(id => [id, labels[id] ?? id]), m,
-          modes?.length > 1 ? v => change(pathAction(n.id, peer, v)) : null);
+          n.can_control && modes?.length > 1 ? v => change(pathAction(n.id, peer, v)) : null);
     if (n.chip === "ESP32-C6")
       body.append(el("small", "ESP32-C6 supports Wi-Fi Raw in receive mode only."));
     const controls = n.sensing_controls;
@@ -344,9 +358,9 @@
           value => change({action: "sensing", id: n.id, setting: key, value}) : null);
     }
     if (controls.calibrate) {
-      const calibrate = button(controls.calibrating ? "Calibrating…" : "Calibrate",
-          () => change({action: "sensing", id: n.id, setting: "calibrate"}));
-      calibrate.disabled ||= controls.calibrating || !n.can_control;
+      const calibrate = button("", () => change({action: "sensing", id: n.id, setting: "calibrate"}));
+      calibrate.dataset.calibrate = "";
+      updateCalibration(n, calibrate);
       body.append(calibrate);
     }
   }
@@ -588,6 +602,7 @@
     ++sequence;
     loading = false;
     const dashboard = payload.action === "create_dashboard";
+    const previous = latest?.get(payload.id);
     say(dashboard ? "Preparing dashboard…" : "Updating…");
     if (dashboard) {
       const hint = $("dashboard-hint");
@@ -616,6 +631,9 @@
         return;
       }
       model = result.topology;
+      // Do not let the pre-request sample immediately re-enable a calibration in progress.
+      if (payload.setting === "calibrate" && previous && latest.get(payload.id) === previous)
+        latest.set(payload.id, {...previous, sensing_controls: {...previous.sensing_controls, calibrating: true}});
       refreshed = Date.now();
       if (payload.action === "reset_raw_target")
         say("Wi-Fi Raw destination confirmed: auto (associated access point).");
@@ -754,6 +772,9 @@
       const n = current(), section = body.querySelector("[data-readings]");
       if (n && section)
         section.replaceWith(readings(n));
+      const calibrate = body.querySelector("[data-calibrate]");
+      if (n && calibrate)
+        updateCalibration(n, calibrate);
     },
     offline() {
       this.samples([]);

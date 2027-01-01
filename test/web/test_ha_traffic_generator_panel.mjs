@@ -175,3 +175,99 @@ it('reports an expired ingress session apart from a lost connection and keeps re
     assert.equal(f.samples.at(-1).length, 1);
     assert.equal(f.get('notice').textContent, '');
 });
+
+async function managerFixture(topology, onChange = () => topology) {
+    const script = readFileSync(new URL('../../tools/home_assistant_addon/static/manager.js', import.meta.url), 'utf8');
+    class Node extends Element {
+        dataset = {};
+        children = [];
+        pathname = '/config/apps';
+        constructor(tag) { super(); this.tag = tag; }
+        append(...items) { this.children.push(...items); }
+        replaceChildren(...items) { this.children = items; }
+        replaceWith(node) { Object.assign(this, node); }
+        add(option) { this.append(option); }
+        setAttribute(name, value) { this[name] = value; }
+        querySelector(selector) {
+            return this.find(node => selector.startsWith('.') ? node.className === selector.slice(1) :
+                selector.startsWith('[data-') && selector.slice(6, -1) in node.dataset);
+        }
+        find(match) {
+            if (match(this)) return this;
+            for (const child of this.children) {
+                const found = child.find(match);
+                if (found) return found;
+            }
+        }
+    }
+    const elements = new Map(), writes = [];
+    function get(id) {
+        if (!elements.has(id)) elements.set(id, new Node());
+        return elements.get(id);
+    }
+    const window = {setInterval() {}};
+    vm.runInNewContext(script, {
+        document: Object.assign(new Node(), {createElement: tag => new Node(tag), querySelector: get}),
+        window, $: get, matchMedia: () => ({matches: false, addEventListener() {}}),
+        requestAnimationFrame() {}, cancelAnimationFrame() {}, performance, csrf: 'demo',
+        ResizeObserver: class { observe() {} },
+        Option: class extends Node { constructor(text, value) { super(); this.value = value; } },
+        async api(path, payload) {
+            if (path === 'topology') return topology;
+            writes.push(JSON.parse(JSON.stringify(payload)));
+            return {topology: onChange(payload)};
+        },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    const open = id => get('map-nodes').find(n => n.dataset.id === id).dispatch('click');
+    return {open, body: get('inspector-body'), writes, manager: window.espectreManager};
+}
+
+it('updates calibration availability from live samples without waiting for a map refresh', async () => {
+    const sensor = {id: 'room', kind: 'sensor', mode: 'ping', can_control: true,
+        sensing_controls: {calibrate: true, calibrating: false}};
+    const f = await managerFixture({nodes: [sensor], inventory: [], choices: {}, edges: []});
+    f.open(sensor.id);
+    const button = f.body.find(n => n.tag === 'button');
+    assert.equal(button.disabled, false);
+    for (const [calibrate, calibrating, disabled] of [[true, true, true], [true, false, false], [false, false, true]]) {
+        f.manager.samples([{...sensor, sensing_controls: {calibrate, calibrating}}]);
+        assert.equal(button.disabled, disabled);
+    }
+    assert.deepEqual(f.writes, []);
+});
+
+it('does not re-enable a requested calibration from a stale sample', async () => {
+    const sensor = {id: 'room', kind: 'sensor', mode: 'ping', can_control: true,
+        sensing_controls: {calibrate: true, calibrating: false}};
+    const topology = {nodes: [sensor], inventory: [], choices: {}, edges: []};
+    const active = {...sensor, sensing_controls: {calibrate: true, calibrating: true}};
+    const f = await managerFixture(topology, () => ({...topology, nodes: [active]}));
+    f.open(sensor.id);
+    f.manager.samples([sensor]);
+    const button = () => f.body.querySelector('[data-calibrate]');
+    button().dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.writes, [{action: 'sensing', id: sensor.id, setting: 'calibrate'}]);
+    assert.equal(button().disabled, true);
+    f.manager.samples([active]);
+    f.manager.samples([sensor]);
+    assert.equal(button().disabled, false);
+});
+
+it('shows a channel conflict at both ends and lets a compatible sender return to its AP', async () => {
+    const sender = {id: 'sender', kind: 'sensor', mode: 'wifi_raw', can_control: true, ap: 'ap',
+        raw_target: '02:00:00:00:00:01', name: 'Sender'};
+    const peer = {id: 'peer', kind: 'sensor', mode: 'external', can_control: true, mac: sender.raw_target, name: 'Peer'};
+    const edge = {from: sender.id, to: peer.id, mode: 'wifi_raw', channel_mismatch: true};
+    const f = await managerFixture({nodes: [sender, peer], inventory: [], choices: {sender: {ap: ['wifi_raw']}}, edges: [edge]});
+    for (const id of [sender.id, peer.id]) {
+        f.open(id);
+        assert.ok(f.body.querySelector('.csi-warning'));
+    }
+    edge.channel_mismatch = false;
+    f.open(sender.id);
+    assert.deepEqual(f.writes, []);
+    f.body.find(n => n.tag === 'button').dispatch('click');
+    assert.deepEqual(f.writes, [{action: 'path', id: 'sender', peer: 'ap', mode: 'wifi_raw'}]);
+});

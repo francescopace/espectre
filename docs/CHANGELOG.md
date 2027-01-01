@@ -17,6 +17,11 @@ All notable changes to this project will be documented in this file.
 - Each level has three lives, a score multiplier, up to three stars, and its own animated scenery and soundtrack. The music speeds up during boss fights. The Router takes 4 hits to defeat, the Guardian takes 6, the Microwave takes 8, and the Glitch takes 12. A bar above each boss shows how many hits remain.
 - The browser saves the best scores and stars, with separate records for Demo and sensors. The game slows down for sensors that report less frequently and pauses if readings stop.
 
+### ESPectre Manager
+
+- Version 0.5.1 encrypts the saved map and device address cache. [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the files and their key together.
+- Version 0.5.2 keeps the map available when devices such as HomeKit Bridge report identifiers with more than two fields. You can calibrate again as soon as Home Assistant confirms completion, without waiting for the map to refresh. The manager warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
+
 ### ESPHome and SDK
 
 - Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.

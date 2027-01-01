@@ -166,6 +166,18 @@ def uptime_seconds(field, states):
         return None
 
 
+def registry_values(device, field, *kinds):
+    """Yield values from complete registry pairs, optionally filtered by domain or connection type."""
+    entries = device.get(field)
+    if not isinstance(entries, (list, tuple)):
+        return
+    for entry in entries:
+        # A longer identifier may contain a config entry ID where we expect a device ID.
+        match entry:
+            case [str(kind), str(value)] if not kinds or kind in kinds:
+                yield value
+
+
 def discovery_key(value):
     """Use a full device UUID or hardware address, never a display name."""
     key = str(value or "").lower().removeprefix("uuid:").replace("-", "").replace(":", "")
@@ -188,9 +200,8 @@ def device_ip(device):
 def network_addresses(devices, addresses):
     """Join HA's DHCP cache to registry devices by MAC, never by display name."""
     for device in devices:
-        matches = {addresses[re.sub(r"[^0-9a-f]", "", value.lower())]
-                   for kind, value in device.get("connections", []) if kind == "mac"
-                   and re.sub(r"[^0-9a-f]", "", value.lower()) in addresses}
+        matches = {addresses[mac] for value in registry_values(device, "connections", "mac")
+                   if (mac := re.sub(r"[^0-9a-f]", "", value.lower())) in addresses}
         device["_network_ip"] = next(iter(matches)) if len(matches) == 1 else None
 
 
@@ -205,6 +216,25 @@ def device_chip(device):
     if len(variants) == 1:
         return variants.pop()
     return "ESP32" if chips and not variants else None
+
+
+def wifi_channel(value):
+    """HA sensor states can report an integer channel as a decimal string."""
+    if isinstance(value, bool):
+        return None
+    try:
+        channel = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return int(channel) if channel.is_integer() and 1 <= channel <= 196 else None
+
+
+def band_from_channel(value):
+    """Infer an ESP32 station's band only when a channel is known."""
+    channel = wifi_channel(value)
+    if channel is None:
+        return None
+    return "2.4 GHz" if channel <= 14 else "5 GHz"
 
 
 def build_inventory(devices, entities, state_list):
@@ -480,6 +510,7 @@ class HomeAssistant:
         self.endpoint = endpoint
         self.confirmation_timeout = confirmation_timeout
         self.esphome_metadata = {}
+        self.pending_calibrations = {}
 
     async def enrich(self, session, devices, entities, states):
         """Read the configured host and original chip model from ESPHome diagnostics."""
@@ -617,7 +648,7 @@ class HomeAssistant:
                 raise HomeAssistantError(f"The sensor did not confirm {expected}.")
             await asyncio.sleep(0.25)
 
-    async def set_control(self, device_id, key, value, *, remember=None):
+    async def set_control(self, device_id, key, value, *, remember=None, require_idle=False):
         async with self.connect() as connection:
             devices, entities, states = await connection.registry_snapshot()
             rows = build_inventory(devices, entities, states)
@@ -633,8 +664,24 @@ class HomeAssistant:
                 raise HomeAssistantError("This sensor does not currently offer the requested sensing control.")
             entity = row["fields"][key]["entity_id"]
             if key == "calibrate":
-                await connection.command("call_service", domain="button", service="press",
-                                         target={"entity_id": entity}, service_data={})
+                activity = row["fields"]["calibrating"]
+                changed = next((s.get("last_changed") for s in states
+                                if s["entity_id"] == activity.get("entity_id")), None)
+                # A map refresh can race the first event from the sensor. Keep
+                # the pre-press idle sample invalid through the confirmation window.
+                clock = asyncio.get_running_loop().time
+                previous, deadline = self.pending_calibrations.get(device_id, (None, 0))
+                fresh_idle = activity["value"] == "off" and changed and previous != changed
+                if deadline is None or ((require_idle or clock() < deadline) and not fresh_idle):
+                    raise HomeAssistantError("The sensor has not confirmed that calibration has finished.")
+                # Reserve before yielding. The sensor may receive the press even
+                # if the service call times out before HA replies.
+                self.pending_calibrations[device_id] = (changed, None)
+                try:
+                    await connection.command("call_service", domain="button", service="press",
+                                             target={"entity_id": entity}, service_data={})
+                finally:
+                    self.pending_calibrations[device_id] = (changed, clock() + self.confirmation_timeout)
                 return {**row["sensing_controls"], "calibrating": True}
             if row["fields"][key]["value"] == value:
                 return row["sensing_controls"]

@@ -19,15 +19,15 @@ if __package__:
     from .map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, read_state, write_state
     from .traffic import target_address
     from .network_discovery import consistent_hardware, device_id
-    from .ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
-    from .ha_client import SENSING_OPTIONS, mac_address, supports_control
+    from .ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key, registry_values
+    from .ha_client import SENSING_OPTIONS, band_from_channel, mac_address, supports_control, wifi_channel
 else:
     from espectre_traffic_generator import PORT as DEFAULT_UDP_PORT
     from map_settings import DEFAULT_GROUP, GROUP_MEMBER, is_group, read_state, write_state
     from traffic import target_address
     from network_discovery import consistent_hardware, device_id
-    from ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key
-    from ha_client import SENSING_OPTIONS, mac_address, supports_control
+    from ha_client import HomeAssistantError, build_inventory, device_chip, device_ip, discovery_key, registry_values
+    from ha_client import SENSING_OPTIONS, band_from_channel, mac_address, supports_control, wifi_channel
 
 
 GENERATOR = "ha"
@@ -118,13 +118,17 @@ async def refresh_neighbor(ip):
 
 def radio_metadata(attributes):
     bssid = mac_address(attributes.get("bssid") or attributes.get("ap_mac"))
-    channel = attributes.get("channel")
     ssid = attributes.get("ssid")
     band = str(attributes.get("band") or "").lower().replace(" ", "").removesuffix("ghz")
     band = {"2g": "2.4", "5g": "5", "6g": "6"}.get(band, band)
-    return {"bssid": bssid, "channel": int(channel) if str(channel).isdigit() and 0 < int(channel) < 197 else None,
+    return {"bssid": bssid, "channel": wifi_channel(attributes.get("channel")),
             "ssid": ssid if isinstance(ssid, str) and ssid else None,
             "band": band + " GHz" if band in {"2.4", "5", "6"} else None}
+
+
+def conflicting_association(sensor, tracker):
+    """A tracker can still report the old AP after the sensor roams."""
+    return any(sensor.get(k) and tracker.get(k) and sensor[k] != tracker[k] for k in ("bssid", "channel"))
 
 
 def station_associations(states):
@@ -143,15 +147,13 @@ def station_associations(states):
 
 
 def mqtt_device_ids(device):
-    return {parsed for domain, value in device.get("identifiers", [])
-            if domain == "mqtt" and (parsed := device_id(value))}
+    return {parsed for value in registry_values(device, "identifiers", "mqtt") if (parsed := device_id(value))}
 
 
 def discovery_keys(device):
     keys = mqtt_device_ids(device)
-    keys.update(key for _, value in device.get("identifiers", []) if (key := discovery_key(value)))
-    keys.update(key for kind, value in device.get("connections", [])
-                if kind in {"mac", "upnp"} and (key := discovery_key(value)))
+    keys.update(key for value in registry_values(device, "identifiers") if (key := discovery_key(value)))
+    keys.update(key for value in registry_values(device, "connections", "mac", "upnp") if (key := discovery_key(value)))
     return keys
 
 
@@ -193,12 +195,12 @@ def registry_devices(inventory):
     for device in devices:
         key = device["id"]
         row = sensors.get(key)
-        addresses = {mac_address(v) for k, v in device.get("connections", []) if k == "mac"}
+        addresses = {mac_address(value) for value in registry_values(device, "connections", "mac")}
         addresses.discard(None)
         addresses = addresses or tracker_macs.get(key, set())
         mac = next(iter(addresses)) if len(addresses) == 1 else None
         if row and not mac:
-            ids = {mac_address(value) for domain, value in device.get("identifiers", []) if domain == "esphome"}
+            ids = {mac_address(value) for value in registry_values(device, "identifiers", "esphome")}
             ids.discard(None)
             mac = next(iter(ids)) if len(ids) == 1 else None
         ips = tracker_ips.get(key, set())
@@ -212,7 +214,10 @@ def registry_devices(inventory):
             if port is not None and port.is_integer() and 1 <= port <= 65535:
                 row["udp_port"] = int(port)
             entity_radio = radio_metadata({key: row["fields"][key]["value"] for key in ("channel", "ssid", "bssid")})
-            radio.update({k: v for k, v in entity_radio.items() if v and not radio.get(k)})
+            if conflicting_association(entity_radio, radio):
+                radio.clear()
+            radio.update({k: v for k, v in entity_radio.items() if v})
+            radio["band"] = band_from_channel(entity_radio["channel"]) or radio.get("band")
         nodes.append({**(row or {}), "id": key, "kind": "sensor" if row else "device",
                       "name": device.get("name_by_user") or device.get("name") or key,
                       "mac": mac, "ip_address": ip, "bssid": radio.get("bssid"),
@@ -328,7 +333,11 @@ def apply_native_snapshot(node, snapshot):
 
 
 def incompatible_channels(source, peer):
-    return any(source.get(k) and peer.get(k) and source[k] != peer[k] for k in ("channel", "band"))
+    # Non-ESP peers can report an explicit 6 GHz band with overlapping channel numbers.
+    first = source.get("band") or band_from_channel(source.get("channel"))
+    second = peer.get("band") or band_from_channel(peer.get("channel"))
+    return bool((first and second and first != second) or (
+        source.get("channel") and peer.get("channel") and source["channel"] != peer["channel"]))
 
 
 def route_options(source, peer):
@@ -507,7 +516,13 @@ class Manager:
         node = next((n for n in self.map_inputs[1] if n["id"] == payload["id"] and n["kind"] == "sensor"), None)
         if not node or not node["can_control"] or self.latest_map["inventory_error"]:
             raise MapActionError("Sensor unavailable.")
-        if not supports_control(node["sensing_controls"], setting, value):
+        controls = node["sensing_controls"]
+        if setting == "calibrate" and controls.get("calibrate") and controls.get("calibrating"):
+            # A live sample can finish calibration before the next map refresh.
+            # Only a fresh, explicit idle state can override the cached busy flag.
+            node["sensing_controls"] = await self.ha.set_control(node["id"], setting, value, require_idle=True)
+            return
+        if not supports_control(controls, setting, value):
             raise MapActionError("This sensor does not currently offer the requested sensing control.")
         node["sensing_controls"] = await self.ha.set_control(node["id"], setting, value)
 
@@ -533,8 +548,8 @@ class Manager:
         matches, hardware = await connection.discovery_snapshot(wanted) if wanted or self.discovery else ({}, {})
         await asyncio.gather(*(self.read_meross_radio(connection, d, uuid)
             for d in inventory[0] if d["id"] in self.state["placed"]
-            for domain, uuid in d.get("identifiers", [])
-            if domain == "meross_lan" and re.fullmatch(r"[a-fA-F0-9]{32}", uuid)))
+            for uuid in registry_values(d, "identifiers", "meross_lan")
+            if re.fullmatch(r"[a-fA-F0-9]{32}", uuid)))
 
         native = {r["id"] for r in build_inventory(*inventory) if r["platform"] == "mqtt"}
 
@@ -628,6 +643,8 @@ class Manager:
                 if len(addresses) == 1:
                     node["ip_address"] = addresses[0]
             radio = stations.get(node["mac"], {})
+            if node["kind"] == "sensor" and conflicting_association(node, radio):
+                continue
             for key in ("channel", "bssid", "ssid", "band"):
                 node[key] = node.get(key) or radio.get(key)
         if known != self.known_addresses:
@@ -724,11 +741,11 @@ class Manager:
             model = (device.get("model") or "").strip()
             maker = (device.get("manufacturer") or "").strip()
             device_subtitles[device["id"]] = hardware_subtitle(model, maker)
-            for kind, value in device.get("connections", []):
-                if kind == "mac" and (mac := mac_address(value)):
+            for value in registry_values(device, "connections", "mac"):
+                if mac := mac_address(value):
                     registry_by_mac.setdefault(mac, set()).add(device["id"])
-            for domain, value in device.get("identifiers", []):
-                if domain == "hassio" and value.endswith("_espectre_traffic_generator"):
+            for value in registry_values(device, "identifiers", "hassio"):
+                if value.endswith("_espectre_traffic_generator"):
                     addon_devices[value] = device["id"]
         ha["addon_devices"] = addon_devices
         for n in nodes:
