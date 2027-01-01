@@ -1612,11 +1612,15 @@ describe('website application lifecycle', () => {
         const close = get('.js-ota-close');
         const start = get('.js-ota-start');
         get('.js-ota-retry');
+        let reviewed = 0;
         Object.assign(window, {
             closeConfigClearDialog: decision => actions.push(decision), otaClose: () => actions.push('close'),
             cfgOtaStart: () => actions.push('start'), startManualOtaCheck: () => actions.push('check'),
+            syncOtaUpdateButton: () => reviewed++,
         });
         context.sharedDialogsInit();
+        ota.dispatchEvent(new Event('input'));
+        assert.equal(reviewed, 1);
         const click = node => node.dispatchEvent(new Event('click'));
         click(confirm);
         click(cancel);

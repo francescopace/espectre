@@ -2625,7 +2625,9 @@ def test_ha_panel_uses_active_sensor_for_same_station_and_ap(monkeypatch, active
             assert {"from": live, "to": "tv", "mode": "wifi_raw"} in topo["edges"]
 
 
-@pytest.mark.parametrize("scenario", ["native", "ha_bssid", "different_identity", "offline", "matter", "no_bssid"])
+@pytest.mark.parametrize("scenario", [
+    "native", "ha_bssid", "stale_channel", "stale_band", "different_identity", "offline", "matter", "no_bssid",
+])
 def test_ha_panel_identifies_native_ap_through_ha_and_retained_mqtt(scenario):
     from aiohttp import web
     from aiohttp.test_utils import TestServer
@@ -2641,6 +2643,7 @@ def test_ha_panel_identifies_native_ap_through_ha_and_retained_mqtt(scenario):
                       configuration_url="http://192.168.10.5")
         if scenario != "ha_bssid":
             next(s for s in fake.inventory[2] if s["entity_id"] == "sensor.renamed_bssid")["state"] = "unknown"
+        next(s for s in fake.inventory[2] if s["entity_id"] == "sensor.renamed_rssi")["state"] = "unknown"
         base = "custom/location/" + identity + "/"
         fake.retained = {
             base + "health": {"online": scenario != "offline", "uptime_s": 0},
@@ -2648,7 +2651,9 @@ def test_ha_panel_identifies_native_ap_through_ha_and_retained_mqtt(scenario):
                               "frontend": "native", "firmware": "MQTT version", "chip": "esp32c5"},
             base + "sensing": {"traffic_generator_target_mac": "02:22:33:44:55:66",
                                "csi_traffic_multicast_group": "239.1.1.1", "csi_traffic_udp_port": 6000},
-            base + "wifi": {"connected": True, "channel": 11, "band": "2g",
+            base + "wifi": {"connected": True, "rssi_dbm": -63,
+                            "channel": {"stale_channel": 11, "stale_band": None}.get(scenario, 6),
+                            "band": "5g" if scenario == "stale_band" else "2g",
                             "bssid": "" if scenario == "no_bssid" else "02:00:00:00:09:09"},
         }
         server_app = web.Application()
@@ -2672,6 +2677,7 @@ def test_ha_panel_identifies_native_ap_through_ha_and_retained_mqtt(scenario):
                 assert (node["group"], node["udp_port"]) == ("239.1.1.1", 6000)
             bssid = {"native": "02:00:00:00:09:09", "ha_bssid": "02:00:00:00:01:01"}.get(scenario)
             assert node["bssid"] == bssid and node["ap"] == "ap:" + (bssid or node["id"])
+            assert node.get("mqtt_rssi") == (-63 if scenario in {"native", "no_bssid"} else None)
 
     asyncio.run(exercise())
 
@@ -3336,6 +3342,38 @@ def test_ha_panel_dashboard_matches_example_and_preserves_edits() -> None:
     assert _request_dashboard(fake)["dashboard"] == {"url_path": _DASHBOARD_PATH, "created": False}
     assert [c["type"] for c in fake.calls if c["type"].startswith("lovelace/")] == [
         "lovelace/dashboards/list", "lovelace/config"]
+
+
+@pytest.mark.parametrize("layout", ["legacy", "v3"])
+@pytest.mark.parametrize("name", ["Calibrating", "Calibration Active"])
+def test_ha_panel_map_and_dashboard_share_esphome_calibration_names(layout, name):
+    fake = _dashboard_sensor()
+    _, entities, states = fake.inventory
+    eid = "binary_sensor.renamed_calibrating"
+    entity = next(e for e in entities if e["entity_id"] == eid)
+    entity["unique_id"] = _upstream_unique_id("binary_sensor", name, layout)
+    next(s for s in states if s["entity_id"] == eid)["state"] = "on"
+
+    row, = ha_client.build_inventory(*fake.inventory)
+    assert row["fields"]["calibrating"]["entity_id"] == eid
+    assert row["sensing_controls"]["calibrating"] is True
+    assert not ha_client.supports_control(row["sensing_controls"], "calibrate", None)
+    _request_dashboard(fake)
+    rows = [item["entity"] for section in fake.dashboard_config["views"][0]["sections"]
+            for card in section["cards"] for item in card.get("entities", [])]
+    assert rows.count(eid) == 1
+
+
+def test_ha_panel_map_and_dashboard_skip_ambiguous_calibration_status():
+    fake = _dashboard_sensor()
+    other = "binary_sensor.second_calibration"
+    _add_dashboard_entity(fake, other, "Calibrating")
+    row, = ha_client.build_inventory(*fake.inventory)
+    assert row["fields"]["calibrating"]["status"] == "missing"
+    _request_dashboard(fake)
+    rows = [item["entity"] for section in fake.dashboard_config["views"][0]["sections"]
+            for card in section["cards"] for item in card.get("entities", [])]
+    assert {other, "binary_sensor.renamed_calibrating"}.isdisjoint(rows)
 
 
 def test_ha_panel_dashboard_resolves_renamed_native_entities_on_one_device() -> None:

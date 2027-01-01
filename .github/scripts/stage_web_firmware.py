@@ -29,7 +29,7 @@ from build_firmware_manifest import (
     build_manifest,
     published_factory_filename,
 )
-from detect_git_version import detect_git_version
+from detect_git_version import detect_git_version, parse_version_core
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 IDF_APP_BIN = {
@@ -247,6 +247,23 @@ def read_json(path: Path) -> dict:
     if not isinstance(payload, dict):
         raise ValueError(f"{path} is not a JSON object")
     return payload
+
+
+def published_firmware_version(catalog: Path) -> str | None:
+    """Read the signed firmware identity, skipping unsigned or pre-v3 releases."""
+    if not catalog.is_file():
+        return None
+    manifest = read_json(catalog)
+    if "authentication" not in manifest:
+        return None
+    from firmware_signing import verify_manifest
+
+    # Verify the catalog before selecting a version. Staging also checks every
+    # downloaded image and the reconstructed same-origin manifest.
+    version = verify_manifest(manifest).get("version")
+    if not isinstance(version, str):
+        raise ValueError("Signed firmware catalog has no valid version")
+    return version if parse_version_core(version)[0] >= 3 else None
 
 
 def project_description(build_dir: Path) -> dict | None:

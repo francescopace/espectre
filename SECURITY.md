@@ -40,7 +40,7 @@ When reporting a vulnerability:
 
 - Official Native and ESPHome firmware accepts only OTA updates signed with the project key. Local builds are unsigned.
 - The website checks the signed catalog and every download before flashing Native, ESPHome, or Matter. A failed check blocks installation; only development hosts allow a one-time override (see [firmware signature verification](docs/web/README.md#firmware-signature-verification)).
-- [Local Native OTA](docs/API.md#local-ota-upload) requires a trusted LAN. Direct HTTP does not authenticate the operator or encrypt the transfer. Anyone with network access can attempt to interrupt sensing or install a compatible, newer application signed by the trusted key, including a release branch build.
+- [Native OTA](docs/API.md#ota-actions) requires a trusted LAN. Direct HTTP does not authenticate the operator or encrypt the transfer. Anyone who can reach the device or publish MQTT commands can request a catalog downgrade and supply the confirmation fields. Direct HTTP also accepts compatible [local uploads](docs/API.md#local-ota-upload) signed by the trusted key, including older builds. Restrict access to both transports. Older versions can reintroduce fixed vulnerabilities or fail to read newer settings.
 - Matter has no OTA and does not check signatures on the device.
 - Signatures prove who built the firmware and that it was not altered. They do not guarantee it starts, and do not prevent reinstalling an older signed version.
 - Hardware Secure Boot, flash encryption, and anti-rollback are off in these general-purpose builds.

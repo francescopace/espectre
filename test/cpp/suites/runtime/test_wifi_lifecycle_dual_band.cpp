@@ -294,7 +294,7 @@ void test_vht_reconnect_retries_synchronous_failures_without_an_ap_refusal(void)
   manager.unregister_handlers();
 }
 
-void test_late_registration_renegotiates_only_missing_station_capabilities(void) {
+static void set_connected_5g_station() {
   auto &driver = g_esp_wifi_mock;
   driver.primary_channel = 48;
   driver.current_config.sta.ssid[0] = 'a';
@@ -304,6 +304,64 @@ void test_late_registration_renegotiates_only_missing_station_capabilities(void)
   driver.bandwidths.ghz_2g = WIFI_BW_HT20;
   driver.bandwidths.ghz_5g = WIFI_BW_HT20;
   g_esp_netif_mock.ip_addr = 0x0101A8C0U;
+}
+
+void test_late_registration_retries_a_rejected_vht_reconnect(void) {
+  set_connected_5g_station();
+  esp_timer_mock::reset(0, 0);
+  auto &driver = g_esp_wifi_mock;
+  driver.connect_results[0] = ESP_ERR_NO_MEM;
+  driver.connect_result_count = 1;
+  WiFiLifecycleManager manager;
+  unsigned connections = 0;
+  TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers(
+      [&](const esp_netif_ip_info_t &) { ++connections; }, {}, WifiBandPolicy::AUTO));
+  TEST_ASSERT_EQUAL(1, driver.disconnect_call_count);
+  TEST_ASSERT_EQUAL(1, driver.connect_call_count);
+
+  // The rejected request produces no AP refusal. The old IP and the
+  // departure we requested must neither start sensing nor cancel the retry.
+  ip_event_got_ip_t ip{};
+  ip.ip_info.ip.addr = g_esp_netif_mock.ip_addr;
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  wifi_event_sta_disconnected_t left{};
+  left.reason = WIFI_REASON_ASSOC_LEAVE;
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &left);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(0, connections);
+  TEST_ASSERT_EQUAL(1, driver.connect_call_count);
+  esp_timer_mock::advance(1000000);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(2, driver.connect_call_count);
+  TEST_ASSERT_EQUAL(0, connections);
+
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, nullptr);
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(1, connections);
+  TEST_ASSERT_EQUAL(1, driver.disconnect_call_count);
+  manager.unregister_handlers();
+}
+
+void test_late_vht_change_keeps_mandatory_bandwidth_restart_failure_fatal(void) {
+  set_connected_5g_station();
+  auto &driver = g_esp_wifi_mock;
+  driver.bandwidths.ghz_5g = WIFI_BW_HT40;
+  driver.connect_results[0] = ESP_ERR_NO_MEM;
+  driver.connect_result_count = 1;
+  WiFiLifecycleManager manager;
+  TEST_ASSERT_EQUAL(ESP_ERR_NO_MEM, manager.register_handlers({}, {}, WifiBandPolicy::AUTO));
+  TEST_ASSERT_TRUE(driver.current_config.sta.vht_mu_beamformee_disabled);
+  TEST_ASSERT_EQUAL(1, driver.disconnect_call_count);
+  TEST_ASSERT_EQUAL(5, g_esp_event_mock.unregister_call_count);
+  esp_timer_mock::advance(60000000);
+  TEST_ASSERT_EQUAL(ESP_OK, manager.process_pending_events());
+  TEST_ASSERT_EQUAL(1, driver.connect_call_count);
+}
+
+void test_late_registration_renegotiates_only_missing_station_capabilities(void) {
+  set_connected_5g_station();
+  auto &driver = g_esp_wifi_mock;
   WiFiLifecycleManager manager;
   for (int attempt = 0; attempt < 2; ++attempt) {
     TEST_ASSERT_EQUAL(ESP_OK, manager.register_handlers({}, {}, WifiBandPolicy::AUTO));
@@ -316,17 +374,10 @@ void test_late_registration_renegotiates_only_missing_station_capabilities(void)
 }
 
 void test_failed_late_disconnect_does_not_consume_vht_renegotiation(void) {
+  set_connected_5g_station();
   auto &driver = g_esp_wifi_mock;
-  driver.primary_channel = 48;
-  driver.current_config.sta.ssid[0] = 'a';
-  driver.band_mode = WIFI_BAND_MODE_AUTO;
-  driver.protocols.ghz_2g = EXPECTED_PROTOCOL_2G;
-  driver.protocols.ghz_5g = EXPECTED_PROTOCOL_5G;
-  driver.bandwidths.ghz_2g = WIFI_BW_HT20;
-  driver.bandwidths.ghz_5g = WIFI_BW_HT20;
   driver.disconnect_result_count = 1;
   driver.disconnect_results[0] = ESP_FAIL;
-  g_esp_netif_mock.ip_addr = 0x0101A8C0U;
   WiFiLifecycleManager manager;
   TEST_ASSERT_EQUAL(ESP_FAIL, manager.register_handlers({}, {}, WifiBandPolicy::AUTO));
   TEST_ASSERT_TRUE(driver.current_config.sta.vht_mu_beamformee_disabled);
@@ -569,6 +620,8 @@ int process(void) {
   RUN_TEST(test_late_vht_registration_ignores_ip_from_previous_association);
   RUN_TEST(test_vht_restart_keeps_fresh_ip_when_station_roams_before_next_loop);
   RUN_TEST(test_vht_reconnect_retries_synchronous_failures_without_an_ap_refusal);
+  RUN_TEST(test_late_registration_retries_a_rejected_vht_reconnect);
+  RUN_TEST(test_late_vht_change_keeps_mandatory_bandwidth_restart_failure_fatal);
   RUN_TEST(test_late_registration_renegotiates_only_missing_station_capabilities);
   RUN_TEST(test_failed_late_disconnect_does_not_consume_vht_renegotiation);
   RUN_TEST(test_vht_mu_policy_skips_a_2g_connection);

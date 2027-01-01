@@ -42,6 +42,17 @@ binary_sensor:
     calibrating:
       name: Calibrating
 
+# ESPectre Manager uses this selector to find the sensor on the map.
+select:
+  - platform: espectre
+    traffic_generator_mode:
+      name: CSI Traffic Source
+
+text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: WiFi BSSID
+
 sensor:
   - platform: espectre
     movement:

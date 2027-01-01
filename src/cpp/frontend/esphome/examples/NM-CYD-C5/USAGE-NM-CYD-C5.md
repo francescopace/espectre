@@ -62,8 +62,15 @@ The touchscreen and Home Assistant share these entities.
 | Calibration Active | binary_sensor | ON while calibration is running |
 | Recalibrate | button | Starts recalibration |
 | WiFi Signal | sensor | Signal strength in dBm |
+| WiFi BSSID | text_sensor | Identifies the connected access point |
+| CSI Traffic Source | select | Chooses the traffic source and makes the device visible on the ESPectre Manager map |
+| CSI Packet Spacing | select | Chooses how to handle closely spaced packets |
+| Motion On Hits and Motion Off Hits | number | Set how many consecutive readings detect or clear motion |
+| Sensing Enabled | switch | Pauses or resumes sensing |
 
-If you are switching from the external component, check any automations that use diagnostics or advanced controls. ESPHome 2026.12.1 supports 1–20 consecutive readings for **Motion On Hits** and **Motion Off Hits**. See [moving to the built-in component](../../README.md#moving-to-the-built-in-component) for diagnostic sensors and the optional Wi-Fi Raw destination control.
+If you are switching from the external component, check any automations that use diagnostics or advanced controls. ESPHome 2026.12.3 accepts 1–20 consecutive readings for **Motion On Hits** and **Motion Off Hits**.
+
+For packet rates and occupancy in Manager, copy the [diagnostics block](../../README.md#entities-and-diagnostics) into the existing `sensor:` entry for `platform: espectre`, alongside `movement:`. The YAML already includes the traffic source, calibration state, and BSSID. With ESPHome 2026.12 or later, you can also add the Wi-Fi channel and the [Wi-Fi Raw destination control](../espectre-traffic-target-mac.yaml).
 
 ## 4. Screen layout and controls
 
@@ -95,14 +102,14 @@ external_components:
   - source:
       type: git
       url: https://github.com/francescopace/espectre
-      ref: main
+      ref: "3.2.4"
       path: src/cpp/frontend/esphome/components
     components: [espectre_direct]
 
 espectre_direct:
 ```
 
-If your YAML still has `ref: "3.2.3"`, `refresh: never`, or `sdk.version`, replace the first block with this one and remove `sdk.version`. Release 3.2.3 does not build Direct with ESPHome 2026.12.2 or later, and `refresh: never` keeps an old copy of `main`. To stay on a fixed version, set `ref` to the full SHA of a `main` commit that supports mDNS 1.16.1.
+When upgrading an existing Direct configuration, update the Git reference and remove any `espectre_direct.sdk.version` pin. The `3.2.4` tag selects the matching add-on and SDK. SDK 3.2.3 cannot use the mDNS version required by ESPHome 2026.12.2 and later. Check [SDK selection](../../README.md#the-component-built-into-esphome) if you previously set a local SDK path or a framework override.
 
 Validate and reinstall the configuration. This option downloads the add-on and its matching SDK from GitHub. ESPHome may report that a registry version was `replaced by None` when it selects the SDK directory from the checkout. See the [ESPHome guide](../../README.md#the-component-built-into-esphome) for SDK selection and supported controls.
 

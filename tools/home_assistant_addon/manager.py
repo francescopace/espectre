@@ -127,8 +127,8 @@ def radio_metadata(attributes):
 
 
 def conflicting_association(sensor, tracker):
-    """A tracker can still report the old AP after the sensor roams."""
-    return any(sensor.get(k) and tracker.get(k) and sensor[k] != tracker[k] for k in ("bssid", "channel"))
+    """Trackers and retained MQTT messages can still describe the previous AP after roaming."""
+    return any(sensor.get(k) and tracker.get(k) and sensor[k] != tracker[k] for k in ("bssid", "channel", "band"))
 
 
 def station_associations(states):
@@ -308,11 +308,11 @@ def apply_native_snapshot(node, snapshot):
         node["last_reported_uptime"] = uptime
     if wifi.get("connected") is True:
         radio = radio_metadata(wifi)
-        if not (node.get("bssid") and radio["bssid"] and node["bssid"] != radio["bssid"]):
+        if not conflicting_association(node, radio):
             node.update({k: v for k, v in radio.items() if v and not node.get(k)})
-        rssi = wifi.get("rssi_dbm")
-        if type(rssi) is int and -127 <= rssi <= 0 and node["fields"]["rssi"]["value"] is None:
-            node["mqtt_rssi"] = rssi
+            rssi = wifi.get("rssi_dbm")
+            if type(rssi) is int and -127 <= rssi <= 0 and node["fields"]["rssi"]["value"] is None:
+                node["mqtt_rssi"] = rssi
     target = sensing.get("traffic_generator_target_mac")
     if not node["raw_target"]:
         node["raw_target"] = "auto" if target == "auto" else mac_address(target)

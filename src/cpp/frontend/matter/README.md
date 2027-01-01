@@ -182,6 +182,21 @@ This map is for frontend maintainers; it is not required for commissioning an ex
 
 Published images use development IDs and the SDK's example attestation credentials. [Building a certified product](#building-a-certified-product) covers what changes in a product build.
 
+### Software version
+
+Matter reports the firmware identity as `SoftwareVersionString` and a 32-bit number as `SoftwareVersion`. Starting with 3.2.4, branch builds use the first release heading in the [changelog](../../../../docs/CHANGELOG.md) as their target. For each target, the [version encoder](app/espectre_matter_software_version.cmake) orders builds from lowest to highest.
+
+| Source | Example identity |
+| --- | --- |
+| `develop` or `release/*` | `3.2.4-dev.1185+gabcdef0` |
+| `main` | `3.2.4-preview.1186+gabcdef0` |
+| Release candidate tags | `3.2.4-rc1` through `3.2.4-rc9` |
+| Stable tag | `3.2.4` |
+
+CI run numbers range from 1 through 99,999. The commit hash identifies the source and does not affect the number. A local Git build up to 4,095 commits after a tag sorts immediately after that tag. For example, `3.2.4-5-gabcdef0` follows `3.2.4` and precedes `3.2.5-dev.1+gabcdef0`.
+
+Versions through 3.2.3 keep their original numbers. From 3.2.4 onward, the largest supported release is 15.31.31. CI stops if the identity exceeds 31 bytes or cannot be encoded. Local builds without a usable Git identity report zero and emit a warning.
+
 ## Building a certified product
 
 Published images are development devices. A certified Matter product also needs a vendor ID, per-device credentials written in the factory, and certification tests, which only the company that builds and sells the hardware can provide. The firmware is ready for that product build; the integrator does the rest.

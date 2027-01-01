@@ -426,9 +426,11 @@ esp_err_t WiFiLifecycleManager::apply_missed_started_policy_(bool &station_resta
   // Arduino and late SDK users can join before ESPectre owns the station.
   // New capabilities only take effect on a fresh association. Check them
   // before making any other radio changes that could drop the link.
-  bool policy_was_active = wifi_csi_policy_is_active_(band_policy_);
+  const bool radio_restart_required = !wifi_csi_policy_is_active_(band_policy_);
 #if ESPECTRE_WIFI_DUAL_BAND
-  if (update_vht_mu_policy_(vht_renegotiation_pending_)) policy_was_active = false;
+  const bool vht_restart = update_vht_mu_policy_(vht_renegotiation_pending_);
+#else
+  constexpr bool vht_restart = false;
 #endif
   const esp_err_t late_err = apply_started_csi_policy(band_policy_);
   started_policy_attempted_.store(true, std::memory_order_relaxed);
@@ -437,9 +439,11 @@ esp_err_t WiFiLifecycleManager::apply_missed_started_policy_(bool &station_resta
   if (late_err != ESP_OK) return late_err;
   started_policy_driver_generation_.store(
       wifi_driver_generation.load(std::memory_order_acquire), std::memory_order_relaxed);
-  if (policy_was_active) return ESP_OK;
+  if (!radio_restart_required && !vht_restart) return ESP_OK;
   const esp_err_t restart_err = restart_for_late_policy_();
-  station_restarted = restart_err == ESP_OK;
+  // For an optional VHT change, a successful disconnect followed by a
+  // scheduled retry also leaves us waiting for a fresh association.
+  station_restarted = restart_err == ESP_OK || (!radio_restart_required && late_policy_reconnect_due_us_ != 0U);
   return restart_err;
 }
 
@@ -635,9 +639,13 @@ esp_err_t WiFiLifecycleManager::register_handlers(wifi_connected_callback_t conn
   if (has_current_station && !started_policy_attempted_.load(std::memory_order_relaxed)) {
     bool station_restarted = false;
     const esp_err_t late_err = apply_missed_started_policy_(station_restarted);
-    if (late_err != ESP_OK) {
+    if (late_err != ESP_OK && !station_restarted) {
       unregister_handlers();
       return late_err;
+    }
+    if (late_err != ESP_OK) {
+      ESPECTRE_LOGW(WIFI_LIFECYCLE_TAG, "Retrying the VHT station reconnect from loop(): %s",
+                    esp_err_to_name(late_err));
     }
     restore_current_station = !station_restarted;
   }

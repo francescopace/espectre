@@ -16,7 +16,9 @@ import tempfile
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from firmware_signing import ESP32_SECRET, RSA_SECRET, REPO_ROOT, factory_app, private_key_from_secret, verify_app
+from firmware_signing import (
+    ESP32_SECRET, RSA_SECRET, REPO_ROOT, factory_app, private_key_from_secret, verify_app, verify_app_version,
+)
 
 NATIVE_APP = REPO_ROOT / "src/cpp/frontend/native/app"
 ESPHOME_EXAMPLES = REPO_ROOT / "src/cpp/frontend/esphome/examples"
@@ -60,15 +62,7 @@ def validate_images(factory: Path, ota: Path, key, *, legacy: bool, expected_ver
     if len(app) > size or data[address:address + len(app)] != app:
         raise ValueError("The factory image must contain the complete signed OTA application")
     if expected_version is not None:
-        # esp_app_desc_t follows the image and first segment headers (24 + 8 bytes).
-        descriptor = app[32:80]
-        if len(descriptor) != 48 or int.from_bytes(descriptor[:4], "little") != 0xABCD5432:
-            raise ValueError("Missing ESP-IDF application descriptor in the signed OTA image")
-        version, terminator, _ = descriptor[16:48].partition(b"\0")
-        if not terminator:
-            raise ValueError("Unterminated version in the signed OTA image")
-        if version != expected_version.encode("utf-8"):
-            raise ValueError(f"Signed OTA image version {version!r} differs from {expected_version!r}")
+        verify_app_version(app, expected_version)
 
 
 def build_native(directory: Path, key_path: Path, args, key) -> None:
@@ -88,7 +82,8 @@ def build_native(directory: Path, key_path: Path, args, key) -> None:
     subprocess.run(["bash", str(REPO_ROOT / ".github/scripts/build_native_firmware.sh")], env=env, check=True)
     build = NATIVE_APP / build_dir
     validate_sdkconfig(build / "sdkconfig", legacy=args.legacy)
-    validate_images(Path(os.environ["NATIVE_OUTPUT"]), Path(os.environ["NATIVE_OTA_OUTPUT"]), key, legacy=args.legacy)
+    validate_images(Path(os.environ["NATIVE_OUTPUT"]), Path(os.environ["NATIVE_OTA_OUTPUT"]), key,
+                    legacy=args.legacy, expected_version=os.environ.get("ESPECTRE_GIT_VERSION"))
 
 
 def build_esphome(key_path: Path, args, key) -> None:

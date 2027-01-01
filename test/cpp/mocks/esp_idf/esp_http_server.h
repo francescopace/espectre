@@ -116,6 +116,8 @@ typedef struct {
   char authorization[192];
   char upload_target[32];
   char upload_digest[96];
+  char upload_action[64];
+  bool upload_action_present;
   char transfer_encoding[32];
   char request_private_network[16];
   char allow_origin[192];

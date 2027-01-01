@@ -305,7 +305,7 @@ def verify_channel_version(manifest: dict) -> None:
         raise ValueError("Website channels require ESPectre version 3 or newer")
 
 
-def verify_firmware_channel(channel: str) -> None:
+def verify_firmware_channel(channel: str) -> dict:
     channel_dir = WEB_ROOT / "artifacts" / "firmware" / channel
     manifest_path = require_file(f"artifacts/firmware/{channel}/firmware-manifest-{channel}.json")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -360,6 +360,7 @@ def verify_firmware_channel(channel: str) -> None:
     from firmware_signing import verify_manifest
 
     verify_manifest(manifest, firmware_dir=channel_dir)
+    return manifest
 
 
 def verify_sdk_api_version() -> None:
@@ -411,7 +412,7 @@ def verify_sdk_api_version() -> None:
             raise ValueError(f"Generated SDK API fragment still contains duplicate local navigation: {fragment}")
 
 
-def verify_sdk_channel(channel: str) -> None:
+def verify_sdk_channel(channel: str) -> dict:
     require_file(f"artifacts/sdk/{channel}/index.html")
     manifest_path = require_file(f"artifacts/sdk/{channel}/sdk-manifest-{channel}.json")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -433,6 +434,17 @@ def verify_sdk_channel(channel: str) -> None:
     for artifact in artifacts:
         if not re.fullmatch(r"[0-9a-f]{64}", artifact.get("sha256", "")):
             raise ValueError(f"Invalid SDK SHA-256 metadata: {artifact}")
+    return manifest
+
+
+def verify_published_channel(channel: str) -> None:
+    firmware = verify_firmware_channel(channel)
+    sdk = verify_sdk_channel(channel)
+    # Rolling builds can use different versions for firmware and the SDK.
+    # Both sets of artifacts must still come from the same publication.
+    for field in ("release_tag", "commit"):
+        if not firmware.get(field) or firmware[field] != sdk.get(field):
+            raise ValueError(f"{channel} firmware and SDK {field} mismatch")
 
 
 def verify(args: argparse.Namespace) -> None:
@@ -474,14 +486,11 @@ def verify(args: argparse.Namespace) -> None:
         require_develop=args.require_develop,
     )
     if args.require_preview:
-        verify_firmware_channel("preview")
-        verify_sdk_channel("preview")
+        verify_published_channel("preview")
     if args.require_release:
-        verify_firmware_channel("release")
-        verify_sdk_channel("release")
+        verify_published_channel("release")
     if args.require_develop:
-        verify_firmware_channel("develop")
-        verify_sdk_channel("develop")
+        verify_published_channel("develop")
 
 
 def main() -> int:

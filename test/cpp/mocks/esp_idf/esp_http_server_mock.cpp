@@ -36,6 +36,10 @@ char *header_storage(const char *name, size_t *capacity) {
     *capacity = sizeof(g_httpd_mock.upload_digest);
     return g_httpd_mock.upload_digest;
   }
+  if (std::strcmp(name, "X-ESPectre-Install-Action") == 0) {
+    *capacity = sizeof(g_httpd_mock.upload_action);
+    return g_httpd_mock.upload_action;
+  }
   if (std::strcmp(name, "Transfer-Encoding") == 0) {
     *capacity = sizeof(g_httpd_mock.transfer_encoding);
     return g_httpd_mock.transfer_encoding;
@@ -104,6 +108,7 @@ void httpd_mock_reset(void) {
 void httpd_mock_set_header(const char *name, const char *value) {
   size_t capacity = 0U;
   char *target = header_storage(name, &capacity);
+  if (target == g_httpd_mock.upload_action) g_httpd_mock.upload_action_present = value != nullptr;
   if (target != nullptr) copy_string(target, capacity, value);
 }
 
@@ -155,7 +160,10 @@ esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *request,
   (void) request;
   size_t capacity = 0U;
   const char *value = header_storage(name, &capacity);
-  if (value == nullptr || std::strlen(value) + 1U > size) return ESP_ERR_INVALID_SIZE;
+  if (value == nullptr || (value == g_httpd_mock.upload_action && !g_httpd_mock.upload_action_present)) {
+    return ESP_ERR_NOT_FOUND;
+  }
+  if (std::strlen(value) + 1U > size) return ESP_ERR_INVALID_SIZE;
   std::strcpy(buffer, value);
   return ESP_OK;
 }

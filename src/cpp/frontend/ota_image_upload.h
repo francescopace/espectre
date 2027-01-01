@@ -93,7 +93,8 @@ static_assert(sizeof(AppPrefix) == sizeof(esp_image_header_t) + sizeof(esp_image
 
 inline bool install_local_ota_image(size_t length, const std::string &sha256, const std::string &current_version,
                                     const std::function<int(char *, size_t)> &read,
-                                    std::string &target_version, std::string &error) {
+                                    std::string &target_version, std::string &error,
+                                    const std::string &install_action, const std::function<bool()> &prepare) {
   using namespace ota_image_detail;
   target_version.clear();
   error.clear();
@@ -126,11 +127,18 @@ inline bool install_local_ota_image(size_t length, const std::string &sha256, co
       std::strncmp(prefix.app.project_name, "espectre-native", sizeof(prefix.app.project_name)) != 0 ||
       !std::memchr(prefix.app.version, 0, sizeof(prefix.app.version))) return fail("invalid Native OTA image");
   const std::string version(prefix.app.version);
-  if (compare_ota_versions(version, current_version) != OtaVersionComparison::NEWER)
-    return fail("OTA version is not newer");
+  const std::string action = ota_install_action(version, current_version);
+  if (action.empty()) return fail("unrecognized or divergent firmware version");
+  if (action == "downgrade" || action == "reinstall") {
+    if (install_action != action) return fail("OTA version is not newer, confirmation required");
+  } else if (!install_action.empty()) {
+    return fail("unexpected OTA confirmation");
+  }
 
   ImageHash hash;
   if (!hash.start()) return fail("SHA-256 unavailable");
+  // Keep sensing active through header validation and version confirmation.
+  if (!prepare || !prepare()) return fail("frontend unavailable for local upload");
   esp_ota_handle_t handle{};
   if (esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) return fail("OTA begin failed");
   auto abort = [&](const char *why) { esp_ota_abort(handle); return fail(why); };

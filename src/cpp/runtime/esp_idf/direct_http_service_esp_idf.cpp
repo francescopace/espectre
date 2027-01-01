@@ -183,6 +183,7 @@ bool EspIdfDirectHttpService::setup(const DirectHttpServiceConfig &config,
                                     RequestHandler request_handler,
                                     ClientCountCallback client_count_callback) {
   if (mutex_ == nullptr || raw_send_mutex_ == nullptr || !request_handler ||
+      (config.upload_handler && config.upload_action_handler) ||
       (config.allowed_origins.empty() && !config.allow_missing_origin) ||
       config.max_event_clients == 0U ||
       config.max_event_clients > 2U || config.max_pending_requests == 0U ||
@@ -208,7 +209,9 @@ bool EspIdfDirectHttpService::setup(const DirectHttpServiceConfig &config,
   httpd_config_t http_config = HTTPD_DEFAULT_CONFIG();
   http_config.task_priority = task_scheduling::kDirectHttpdPriority;
   // Match the catalog OTA worker for IDF image and signature verification.
-  if (config_.upload_handler && http_config.stack_size < 8192U) http_config.stack_size = 8192U;
+  if ((config_.upload_handler || config_.upload_action_handler) && http_config.stack_size < 8192U) {
+    http_config.stack_size = 8192U;
+  }
   http_config.server_port = config_.port;
   http_config.ctrl_port = static_cast<uint16_t>(http_config.ctrl_port + 1U);
   http_config.max_open_sockets = static_cast<uint16_t>(config_.max_event_clients + 5U);
@@ -823,6 +826,15 @@ esp_err_t EspIdfDirectHttpService::handle_upload_(httpd_req_t *request, const st
       sha256.find_first_not_of("0123456789abcdef") != std::string::npos) {
     return reject(kHttp400, "invalid image digest");
   }
+  // Distinguish an omitted action from a malformed, empty, or truncated header.
+  char action[32]{};
+  const esp_err_t action_result = httpd_req_get_hdr_value_str(request, "X-ESPectre-Install-Action",
+                                                              action, sizeof(action));
+  if (action_result != ESP_ERR_NOT_FOUND &&
+      (action_result != ESP_OK || !config_.upload_action_handler || action[0] == '\0' ||
+       std::strspn(action, "abcdefghijklmnopqrstuvwxyz_") != std::strlen(action))) {
+    return reject(kHttp400, "invalid install action");
+  }
   if (!lock_()) return reject(kHttp503, "Direct unavailable");
   const bool busy = stopping_.load(std::memory_order_acquire) || !inbound_.empty() ||
                     deferred_count_() != 0U || !completed_.empty() || pending_raw_open_.request != nullptr ||
@@ -842,7 +854,9 @@ esp_err_t EspIdfDirectHttpService::handle_upload_(httpd_req_t *request, const st
     return count;
   };
   std::string error;
-  const auto outcome = config_.upload_handler(request->content_len, sha256, reader, error);
+  const auto outcome = config_.upload_action_handler
+      ? config_.upload_action_handler(request->content_len, sha256, reader, error, action)
+      : config_.upload_handler(request->content_len, sha256, reader, error);
   if (outcome == DirectHttpServiceConfig::UploadResult::BUSY) return reject(kHttp409, "update unavailable");
   if (outcome != DirectHttpServiceConfig::UploadResult::ACCEPTED || remaining != 0U) {
     return reject(kHttp400, error.empty() ? "image rejected" : error.c_str());
@@ -873,7 +887,8 @@ esp_err_t EspIdfDirectHttpService::handle_request_(httpd_req_t *request) {
     (void) send_error_(request, kHttp429, "Direct request rate limit reached", origin);
     return ESP_FAIL;
   }
-  if (request->method == HTTP_PUT && config_.upload_handler && config_.upload_path == request->uri) {
+  if (request->method == HTTP_PUT && (config_.upload_handler || config_.upload_action_handler) &&
+      config_.upload_path == request->uri) {
     return handle_upload_(request, origin);
   }
   std::string content_type;

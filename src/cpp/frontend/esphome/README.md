@@ -2,7 +2,7 @@
 
 The ESPHome frontend turns ESPectre into a YAML component with Home Assistant entities. This guide covers Wi-Fi setup, entities, adoption, and builds. For installation, placement, and the first detection check, start with the [setup guide](../../../../docs/SETUP.md).
 
-This guide describes the external component, the one a YAML loads from this repository through `external_components`. It is deprecated and will be removed in ESPectre 3.3. ESPHome now has its own `espectre` component; see [moving to the built-in component](#moving-to-the-built-in-component).
+Most of this guide describes the external `espectre` component loaded from this repository through `external_components`. **ESPectre 3.2.0 deprecated the external component. ESPectre 3.3.0 will remove it.** If you maintain your own YAML, see [moving to the built-in component](#moving-to-the-built-in-component).
 
 ## Getting started
 
@@ -222,24 +222,24 @@ See [low occupancy](../../../../docs/TROUBLESHOOTING.md#low-occupancy) for when 
 
 The `release`, `preview`, and `develop` channels publish a full-flash image and an OTA image for each chip. Both detection profiles are included; Lightweight is the starting one.
 
-The example YAML and normal Device Builder builds are not signed, and a device with an official image rejects them over OTA. Install the first one over USB (see [official images and personal builds](../../../../docs/SETUP.md#official-images-and-personal-builds)), or enable ESPHome's `signed_ota_verification` with your own key.
+If the device runs an official image, [install your first personal build over USB](../../../../docs/SETUP.md#official-images-and-personal-builds). Official images reject unsigned OTA updates and images signed with your own key. You can enable ESPHome's `signed_ota_verification` in your personal build for subsequent updates.
 
 ### The component built into ESPHome
 
-Since ESPHome 2026.10, `espectre` is also built into ESPHome, so a YAML needs no `external_components` entry for sensing. See the [ESPHome documentation](https://esphome.io/components/espectre/) and the [website guide](https://espectre.dev/guides/esphome/), which compares the two components. Official images use the external component until ESPectre 3.3.
+Since ESPHome 2026.10, sensing needs only the built-in `espectre` component. ESPHome 2026.12.3 selects SDK 3.2.2 by default. Official ESPectre 3.2.x images still use the external component. See the [ESPHome documentation](https://esphome.io/components/espectre/) and the [website guide](https://espectre.dev/guides/esphome/) for supported options and examples.
 
-For a Seeed Studio XIAO ESP32-C3, C5, C6, or S3, start with the [XIAO example](examples/espectre-xiao.yaml). Set `xiao_board` to your model and add your Wi-Fi credentials and API encryption key to `secrets.yaml`. In Home Assistant, you can check motion, calibration status, and movement score, adjust the threshold, and recalibrate the sensor.
+For a Seeed Studio XIAO ESP32-C3, C5, C6, or S3, start with the [XIAO example](examples/espectre-xiao.yaml). Set `xiao_board` to your model and add your Wi-Fi credentials and API encryption key to `secrets.yaml`. Home Assistant shows motion, calibration, and movement score. The traffic source selector makes the device visible on the ESPectre Manager map. Keep the existing **Calibrating** name to preserve your automations.
 
 For the RockBase NM-CYD-C5 touchscreen, import the [standalone example](examples/espectre-cyd-c5.yaml) into ESPHome 2026.11.0 or later. The graph, touch controls, and Home Assistant work with Direct HTTP off. The [NM-CYD-C5 guide](examples/NM-CYD-C5/USAGE-NM-CYD-C5.md) covers USB installation, Wi-Fi setup, and the optional Direct add-on.
 
-Add `espectre_direct` to an ESPHome configuration with Wi-Fi to use the [browser tools](https://espectre.dev/tools/) and CLI with built-in sensing. Leave `espectre` out of `external_components` so ESPHome keeps its built-in component.
+To use the [browser tools](https://espectre.dev/tools/) and CLI over Direct HTTP, add `espectre_direct` to your Wi-Fi configuration. Load only the add-on from Git. Keep a single top-level `espectre:` block for built-in sensing.
 
 ```yaml
 external_components:
   - source:
       type: git
       url: https://github.com/francescopace/espectre
-      ref: main
+      ref: "3.2.4"
       path: src/cpp/frontend/esphome/components
     components: [espectre_direct]
 
@@ -248,9 +248,9 @@ espectre:
 espectre_direct:
 ```
 
-With ESPHome 2026.12.2 or later, use `ref: main` and remove `sdk.version`. Tag `3.2.3` and `sdk: {version: "3.2.3"}` fail to build there because SDK 3.2.3 does not support mDNS 1.16.1.
+**Upgrading Direct with ESPHome 2026.12.2 or later.** Set `ref: "3.2.4"` and remove any `sdk.version` pin. SDK 3.2.3 cannot use mDNS 1.16.1. Both `ref: "3.2.3"` and `sdk: {version: "3.2.3"}` select that incompatible SDK. This restriction applies when Direct is enabled.
 
-From ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout. To keep both versions fixed, set `ref` to the full SHA of a `main` commit that supports mDNS 1.16.1. With ESPHome 2026.12.1 or earlier, you can also use tag `3.2.3`. For development builds, use `ref: develop` to update both together. If you copy the add-on without the SDK, ESPHome selects the SDK.
+Since ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout. A release tag pins both together. For development builds, use `ref: develop` and remove `refresh: never` so ESPHome can fetch updates. If you copy the add-on without the SDK, ESPHome selects the SDK.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
@@ -258,14 +258,14 @@ From ESPectre 3.2.3, the add-on uses the SDK from its own Git or local checkout.
 | `raw_csi` | `true` | Offer CSI collection |
 | `sdk` | SDK from the add-on checkout, if present | Set either `version` for an exact registry release or `path` for a local SDK. The minimum depends on the built-in component. |
 
-The built-in component determines which SDK you can use, even if you leave both motion counts at their defaults or omit the number entities.
+The built-in component sets a minimum SDK version even if you leave both motion counts at their defaults or omit the number entities. The SDK must also support the mDNS version selected by ESPHome. **For ESPHome 2026.12.3 with Direct, use ESPectre 3.2.4.**
 
 | Built-in motion hit range | Minimum SDK for Direct |
 |---------------------------|------------------------|
 | No motion hit controls, or 1 through 20 | 3.2.0 |
 | 1 through 255 | 3.2.3, with `RuntimeConfig::motion_hits_max` and `RuntimeControlSink::motion_hits_max` |
 
-Leave `sdk` unset to use the matching checkout. With ESPHome 2026.12.1 or earlier, you can pin a published registry release with `espectre_direct.sdk.version`, for example `sdk: {version: "3.2.3"}`. The add-on checks the selected SDK during code generation. If an override is incompatible, remove it or select a compatible release or local directory. SDK 3.2.0 also excludes mDNS 1.15.0 when Direct is enabled.
+Leave `sdk` unset to use the matching checkout. To select a published registry release instead, set `espectre_direct.sdk.version` to an exact version. The add-on checks the motion hit range during code generation. Dependency resolution can still fail if the SDK excludes the selected mDNS version. For example, SDK 3.2.0 excludes mDNS 1.15.0 when Direct is enabled.
 
 For a local SDK, point `sdk.path` to the directory containing `espectre_sdk.h` in a checkout or extracted SDK bundle. Any directory name works. ESPHome resolves relative paths from the main YAML and then from the included package. To override the checkout without editing YAML, set `ESPECTRE_SDK_ROOT` to the absolute SDK directory. Explicit YAML settings take priority.
 
@@ -273,12 +273,12 @@ ESPHome applies `esp32.framework.components` last. A `francescopace/espectre` en
 
 ESPHome may warn that the SDK version was `replaced by None` when switching from a registry version to a directory. Check the `francescopace/espectre` dependency in the generated manifest to confirm which SDK it selected.
 
-The add-on serves the device and sensing resources, live events, CSI collection, and discovery. It never changes sensing itself: it hands each change to the built-in component, which applies it, updates its entity, and saves it. The device accepts a change only where the built-in component takes it:
+The add-on provides device and sensing resources, live events, CSI collection, and discovery. It passes changes to the built-in component. Threshold changes are temporary. To expose a control through Direct, declare the corresponding entity in YAML. Direct can request recalibration without a button entity.
 
 | ESPHome | Changes through the Direct API |
 |---------|-------------------------------|
-| 2026.10 | Recalibration and the traffic source |
-| 2026.11 and later | Also threshold, motion hits, detection profile, packet spacing, and the sensing switch, each when its entity type is in the YAML |
+| 2026.10 | Recalibration and the traffic source with `select.traffic_generator_mode` |
+| 2026.11 and later | Also threshold, motion hits, detection profile, packet spacing, and sensing, each with its own entity |
 | 2026.12 and later | Also the Wi-Fi Raw destination when the target MAC entity is enabled |
 
 On ESPHome 2026.12 or later, add the [optional CSI Traffic Target MAC entity](examples/espectre-traffic-target-mac.yaml) to change the Wi-Fi Raw destination in Home Assistant or through Direct. Use it with the `auto` or `lltf` capture profile on ESP32, S2, S3, C3, and C5. Omit it on ESP32-C6 and with `ht_vht`.
@@ -291,7 +291,30 @@ The device name, Wi-Fi credentials, and MQTT are not available through the add-o
 
 ### Moving to the built-in component
 
-Move when your ESPHome is 2026.11 or later; earlier versions take fewer changes through the Direct API. Remove `espectre` from `external_components`, add `espectre_direct` if you use the browser tools or the CLI, and declare the entities as platforms:
+These steps cover ESPHome 2026.12.3. **If you use Home Assistant, [upgrade it to 2026.9.0 or later first](https://esphome.io/blog/2026/12/16/esphome-2026-12/#upgrade-checklist).** Older versions recreate the device's entities when you update to ESPHome 2026.12. Keep a copy of the working YAML and note which entities your automations use. The built-in component creates only the entities you declare.
+
+1. Remove the external `espectre` source. If you also use other external components, keep their entries. Keep one top-level `espectre:` block and remove `direct_api` from it. For the browser tools or CLI, [add only `espectre_direct`](#the-component-built-into-esphome) from ESPectre 3.2.4.
+2. Convert the settings below. Keep your Wi-Fi and API configuration, including the existing encryption key. Both components require IPv4.
+3. Move the entities to their own platforms. Merge entries into existing lists such as `sensor:` and `select:`. Preserve names and YAML IDs used in automations, and check the resulting Home Assistant entity IDs after installation.
+4. Validate the YAML in Device Builder. When switching from an official image to your own build, install over USB.
+
+#### Sensing settings
+
+| External setting | Built-in equivalent |
+|---|---|
+| `segmentation_window_size_ms: 1000` | `window_size: 1000ms` |
+| `evaluation_interval_ms: 250` | `evaluation_interval: 250ms` |
+| `lowpass_enabled`, `lowpass_cutoff` | `lowpass_filter: {enabled: true, cutoff: 10Hz}` |
+| `hampel_enabled`, `hampel_window`, `hampel_threshold` | `hampel_filter: {enabled: true, window: 7, threshold: 3}` |
+| `csi_capture_profile: ht-vht` | `csi_capture_profile: ht_vht` |
+| `motion_on_hits`, `motion_off_hits` | Each accepts 1–20 in ESPHome 2026.12.3. Values above 20 require retuning, even with a newer SDK. |
+| `traffic_generator_target_ip: ""` | Omit the option to use the gateway. Set a unicast IP only for `ping`, `dns`, or `dns_tcp`. |
+| `traffic_generator_target_mac: auto` | Omit the option to use the access point. The runtime text entity still accepts `auto`. |
+| `csi_traffic_multicast_group` | Keep this option only with `traffic_generator_mode: external`. |
+
+The time and filter values above are examples. Keep your existing values and include the units. Wi-Fi Raw and its target MAC setting require an `auto` or `lltf` capture profile on ESP32, S2, S3, C3, or C5. An ESP32-C6 can receive Wi-Fi Raw traffic in `external` mode.
+
+#### Entities and diagnostics
 
 | External component, under `espectre:` | Built-in component |
 |----------------------------------------|--------------------|
@@ -299,18 +322,40 @@ Move when your ESPHome is 2026.11 or later; earlier versions take fewer changes 
 | `motion_sensor`, `calibration_active_sensor` | `binary_sensor` platform, `motion` and `calibrating` |
 | `threshold_number`, `motion_on_hits_number`, `motion_off_hits_number` | `number` platform, `threshold`, `motion_on_hits`, and `motion_off_hits` |
 | `detector_select`, `traffic_generator_mode_select`, `csi_sample_spacing_select` | `select` platform, `detection_algorithm`, `traffic_generator_mode`, and `csi_sample_spacing` |
-| `traffic_generator_target_mac_text` | ESPHome 2026.12: `text` platform, `traffic_generator_target_mac`, on Wi-Fi Raw senders |
+| `traffic_generator_target_mac_text` | ESPHome 2026.12 or later, [`text` platform, `traffic_generator_target_mac`](examples/espectre-traffic-target-mac.yaml), on Wi-Fi Raw senders |
 | `sensing_switch` | `switch` platform, `sensing` |
 | `recalibrate_button` | `button` platform |
-| The rate and occupancy sensors | `sensor` platform, `diagnostics` |
+| `traffic_rate_sensor`, `traffic_rx_rate_sensor`, `csi_missing_rate_sensor` | Under `sensor` → `diagnostics`, use `traffic_tx_rate`, `traffic_rx_rate`, and `csi_missing_slot_rate` |
+| Generator, callback, accepted, excess, and occupancy sensors | Under `sensor` → `diagnostics`, drop the `_sensor` suffix |
+| `diagnostics_button` | Use a template button with `component.update` on the diagnostics ID, or set a polling interval |
 | `wifi_channel_sensor` | ESPHome 2026.12 or later, `wifi_info` sensor, `channel` |
 | `wifi_rssi_sensor` | ESPHome's `wifi_signal` sensor |
-| `direct_api` | The `espectre_direct` add-on |
 
-On ESPHome 2026.12 or later, merge these entries into your YAML to show the current channel and connected access point in ESPectre Manager. The external component examples already expose both entities.
+ESPHome 2026.12.3 omits the admitted, filtered, stale, and out-of-order rates and the multicast group and UDP port sensors. Check dashboards and automations that use them. Diagnostics default to on-demand updates. Set `update_interval` or [request a sample with a button](https://esphome.io/components/espectre/#diagnostic-sensors).
+
+For ESPectre Manager, expose **CSI Traffic Source** so the device appears on the map. This example also lets Manager track calibration, show the connected access point, and compare received packets with accepted CSI. Both the map and dashboard recognize **Calibrating** and **Calibration Active**. Use one name and keep it when updating an existing sensor. If you already have a block for the same platform, merge the fields into it.
 
 ```yaml
+binary_sensor:
+  - platform: espectre
+    calibrating:
+      name: Calibration Active
+
+select:
+  - platform: espectre
+    traffic_generator_mode:
+      name: CSI Traffic Source
+
 sensor:
+  - platform: espectre
+    diagnostics:
+      update_interval: 10s
+      traffic_rx_rate:
+        name: Traffic RX Rate
+      csi_accepted_rate:
+        name: CSI Accepted Rate
+      csi_occupancy:
+        name: CSI Temporal Occupancy
   - platform: wifi_info
     channel:
       name: WiFi Channel
@@ -321,7 +366,7 @@ text_sensor:
       name: WiFi BSSID
 ```
 
-In the built-in component, `segmentation_window_size_ms` becomes `window_size`, `evaluation_interval_ms` becomes `evaluation_interval`, and the filter options become the `lowpass_filter` and `hampel_filter` blocks. The built-in diagnostics omit the admitted, filtered, stale, and out-of-order rates. The [ESPHome documentation](https://esphome.io/components/espectre/) lists every option and platform.
+The [complete entity example](https://espectre.dev/guides/esphome/#esphome-entities) also includes motion, movement score, threshold, detection profile, sensing, and recalibration. The [ESPHome documentation](https://esphome.io/components/espectre/) lists every option and platform.
 
 ### As an ESPHome external component
 

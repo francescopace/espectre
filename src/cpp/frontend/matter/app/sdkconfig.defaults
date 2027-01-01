@@ -55,7 +55,7 @@ CONFIG_DEVICE_PRODUCT_ID=0x8000
 # Occupancy Sensor (0x0107). CHIP declares this Kconfig value as a decimal integer.
 CONFIG_DEVICE_TYPE=263
 CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION=1
-# SoftwareVersion comes from PROJECT_VER_NUMBER, set from the git identity in CMakeLists.txt.
+# CMake sets PROJECT_VER_NUMBER from the same firmware identity as the version string.
 # Test Event Triggers are for certification testing; esp-matter enables them with a public key.
 CONFIG_TEST_EVENT_TRIGGER_ENABLED=n
 CONFIG_ENABLE_COMMISSIONABLE_DEVICE_TYPE=y

@@ -162,8 +162,24 @@ def factory_app(factory: bytes) -> tuple[int, int]:
     raise ValueError("Factory image has no initial application partition")
 
 
+def verify_app_version(app: bytes, expected_version: str, *, label: str = "Signed OTA") -> None:
+    # esp_app_desc_t follows the image and first segment headers (24 + 8 bytes).
+    descriptor = app[32:80]
+    if len(descriptor) != 48 or int.from_bytes(descriptor[:4], "little") != 0xABCD5432:
+        raise ValueError("Missing ESP-IDF application descriptor in the application image")
+    version, terminator, _ = descriptor[16:48].partition(b"\0")
+    if not terminator:
+        raise ValueError("Unterminated version in the application image")
+    if version != expected_version.encode("utf-8"):
+        raise ValueError(f"{label} image version {version!r} differs from {expected_version!r}")
+
+
 def verify_published_apps(manifest: dict, firmware_dir: Path, *, registry: Path | None = None) -> None:
     keys = trusted_keys(registry)
+    for artifact in manifest["frontends"].get("matter", {}).get("artifacts", []):
+        factory = (firmware_dir / artifact["filename"]).read_bytes()
+        address, size = factory_app(factory)
+        verify_app_version(factory[address:address + size], manifest["version"], label="Matter")
     for frontend in ("native", "esphome"):
         artifacts = manifest["frontends"][frontend]["artifacts"]
         for artifact in artifacts:
@@ -186,6 +202,7 @@ def verify_published_apps(manifest: dict, firmware_dir: Path, *, registry: Path 
             data = (firmware_dir / factory["filename"]).read_bytes()
             address, size = factory_app(data)
             app = image.read_bytes()
+            verify_app_version(app, manifest["version"])
             if len(app) > size or data[address:address + len(app)] != app:
                 raise ValueError(f"Factory image does not contain its signed OTA app: {factory['filename']}")
 

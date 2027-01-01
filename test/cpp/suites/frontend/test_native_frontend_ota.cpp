@@ -359,12 +359,14 @@ namespace {
 
 struct LocalOta : MockOtaService {
   PrepareLocalCallback prepare;
+  std::string last_action;
   void set_prepare_local_callback(PrepareLocalCallback callback) override {
     prepare = std::move(callback);
     ota_service_mock::state.status.local_upload = true;
   }
   UploadResult upload_image(size_t length, const std::string &hash, const std::string &version,
-                            const ImageReader &, std::string &) override {
+                            const ImageReader &, std::string &, const std::string &action) override {
+    last_action = action;
     if (length != 2000U || hash != "digest" || version != "1.2.3") return UploadResult::ACCEPTED;
     return prepare() ? UploadResult::REJECTED : UploadResult::BUSY;
   }
@@ -434,7 +436,7 @@ void test_native_local_ota_keeps_http_alive_and_rearms_after_failure() {
   frontend.set_provisioning_command_callback([](const std::string &, std::string *) { return true; });
   const auto &cfg = direct_http_service_mock::state.last_config;
   TEST_ASSERT_EQUAL_STRING("/espectre/v1/ota/image", cfg.upload_path.c_str());
-  TEST_ASSERT_TRUE(static_cast<bool>(cfg.upload_handler));
+  TEST_ASSERT_TRUE(static_cast<bool>(cfg.upload_action_handler));
   const auto status = direct.emit_request(DirectRequest{"ota-status", "ota", "{}"});
   TEST_ASSERT_TRUE(status.find("\"local_upload\":true") != std::string::npos);
   mqtt.emit_connection(true);
@@ -446,7 +448,9 @@ void test_native_local_ota_keeps_http_alive_and_rearms_after_failure() {
   TEST_ASSERT_TRUE(enabled.find("\"accepted\":true") != std::string::npos);
   using Result = DirectHttpServiceConfig::UploadResult;
   std::string error;
-  auto upload = [&]() { return cfg.upload_handler(2000U, "digest", {}, error); };
+  auto upload = [&](const std::string &action = {}) {
+    return cfg.upload_action_handler(2000U, "digest", {}, error, action);
+  };
   const auto change_wifi = [&]() {
     return direct.emit_deferred_request(77U, DirectRequest{"wifi-unpin", "clear_wifi_bssid", "{}"});
   };
@@ -474,10 +478,12 @@ void test_native_local_ota_keeps_http_alive_and_rearms_after_failure() {
   TEST_ASSERT_FALSE(events.empty());
   TEST_ASSERT_EQUAL_STRING("ota", events.back().event_name.c_str());
   TEST_ASSERT_TRUE(events.back().data_json.find("\"busy\":true") != std::string::npos);
-  TEST_ASSERT_TRUE(upload() == Result::REJECTED);
+  TEST_ASSERT_TRUE(upload("downgrade") == Result::REJECTED);
+  TEST_ASSERT_EQUAL_STRING("downgrade", ota.last_action.c_str());
   TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
   TEST_ASSERT_TRUE(direct.running());
   TEST_ASSERT_TRUE(upload() == Result::BUSY);
+  TEST_ASSERT_TRUE(ota.last_action.empty());
   const auto blocked = change_wifi();
   TEST_ASSERT_FALSE(static_cast<bool>(blocked.response_sent_callback));
   TEST_ASSERT_TRUE(blocked.response.find("\"accepted\":false") != std::string::npos);

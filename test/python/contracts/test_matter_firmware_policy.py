@@ -29,19 +29,43 @@ ORDERED_IDENTITIES = [
     "3.0.1",
     "3.1.0-rc1",
     "3.1.0",
+    "3.2.3",
+    "3.2.3-4095-gabcdef0",
+    "3.2.4-dev.1+gabcdef0",
+    "3.2.4-dev.4095+gabcdef0",
+    "3.2.4-dev.4096+gabcdef0",
+    "3.2.4-dev.99999+gabcdef0",
+    "3.2.4-preview.1+gabcdef0",
+    "3.2.4-preview.4095+gabcdef0",
+    "3.2.4-preview.4096+gabcdef0",
+    "3.2.4-preview.99999+gabcdef0",
+    "3.2.4-rc1",
+    "3.2.4-rc1-4095-gabcdef0",
+    "3.2.4-rc2",
+    "3.2.4-rc9-4095-gabcdef0",
+    "3.2.4",
+    "3.2.4-1-gabcdef0",
+    "3.2.4-4095-gabcdef0",
+    "3.2.5-dev.1+gabcdef0",
+    "3.2.31-4095-gabcdef0",
+    "3.3.0-dev.1185+gabcdef0",
+    "3.3.0-preview.1186+gabcdef0",
+    "3.3.0-rc1",
+    "3.3.0",
+    "3.31.31-4095-gabcdef0",
     "4.0.0",
+    "15.31.31-preview.99999+gabcdef0",
+    "15.31.31-4095-gabcdef0",
 ]
 
 
-def _run_cmake(tmp_path: Path, body: str) -> str:
+def _run_cmake(tmp_path: Path, body: str) -> subprocess.CompletedProcess[str]:
     cmake = shutil.which("cmake")
     if cmake is None:
         pytest.skip("cmake is not installed")
     script = tmp_path / "probe.cmake"
     script.write_text(f'include("{VERSION_MODULE}")\n{body}', encoding="utf-8")
-    result = subprocess.run([cmake, "-P", str(script)], check=False, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr or result.stdout
-    return result.stderr
+    return subprocess.run([cmake, "-P", str(script)], check=False, capture_output=True, text=True)
 
 
 def _encode(tmp_path: Path, identities: list[str]) -> dict[str, int]:
@@ -51,7 +75,9 @@ def _encode(tmp_path: Path, identities: list[str]) -> dict[str, int]:
         for identity in identities
     )
     values = {}
-    for line in _run_cmake(tmp_path, body).splitlines():
+    result = _run_cmake(tmp_path, body)
+    assert result.returncode == 0, result.stderr or result.stdout
+    for line in result.stderr.splitlines():
         if line.startswith("VERSION "):
             _, identity, value = line.split()
             values[identity] = int(value)
@@ -64,12 +90,43 @@ def test_software_version_follows_release_order(tmp_path: Path) -> None:
     assert encoded == sorted(encoded)
     assert len(set(encoded)) == len(encoded)
     assert all(0 < value < 2**32 for value in encoded)
+    assert values["3.0.0-rc2-5-gabcdef0"] == (3 << 27) | (2 << 12) | 5
     assert values["3.0.0"] == (3 << 27) | (15 << 12)
+    assert values["3.2.3"] == (3 << 27) | (2 << 21) | (3 << 16) | (15 << 12)
+    assert values["3.2.3-4095-gabcdef0"] == values["3.2.3"] + 4095
 
 
-def test_unencodable_identities_report_zero(tmp_path: Path) -> None:
-    values = _encode(tmp_path, ["0.0.0", "3.1.0-beta1", "3.0.0-rc10", "64.0.0", "3.0.0-4096-gabcdef0"])
-    assert set(values.values()) == {0}
+@pytest.mark.parametrize("identity", [
+    "3.2.4-dev.4096+gabcdef0", "3.2.4-preview.4096+gabcdef0", "15.31.31-preview.99999+gabcdef0",
+])
+def test_ci_build_number_is_independent_of_commit_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: str,
+) -> None:
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", identity)
+    other_commit = identity.replace("abcdef0", "789abcd")
+    values = _encode(tmp_path, [identity, other_commit])
+    assert values[identity] == values[other_commit] > 0
+
+
+@pytest.mark.parametrize("identity", [
+    "0.0.0", "3.2.3-4096-gabcdef0", "3.2.4-dev.0+gabcdef0", "3.2.4-dev.100000+gabcdef0",
+    "3.2.4-preview.0+gabcdef0", "3.2.4-preview.100000+gabcdef0", "15.31.31-preview.99999+gabcdef01",
+    "3.2.4-dev.1+gxyz", "3.2.4-rc1-4096-gabcdef0", "3.2.4-rc10", "3.2.4-4096-gabcdef0",
+    "3.2.32", "3.32.0", "16.0.0",
+])
+def test_ci_rejects_unencodable_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: str,
+) -> None:
+    monkeypatch.setenv("ESPECTRE_GIT_VERSION", identity)
+    result = _run_cmake(tmp_path, f'espectre_matter_software_version("{identity}" value)\n')
+    assert result.returncode != 0
+    assert "Cannot encode" in result.stderr
+
+
+def test_unencodable_identities_report_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ESPECTRE_GIT_VERSION", raising=False)
+    identities = ["0.0.0", "3.1.0-beta1", "3.0.0-rc10", "64.0.0", "3.0.0-4096-gabcdef0"]
+    assert _encode(tmp_path, identities) == dict.fromkeys(identities, 0)
 
 
 def test_build_sets_the_number_esp_matter_reports() -> None:

@@ -2,49 +2,58 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.3.0] - work in progress
+## [3.2.4] - 2027-01-02 - Local OTA updates and USB provisioning
 
-### Firmware updates, Wi-Fi, and diagnostics
+ESPectre 3.2.4 lets you test signed Native firmware on your local network before it reaches an OTA channel. It also improves USB installation, Wi-Fi recovery, and CSI reception on ESP32-C5.
 
-- The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. During the upload, Native rejects Wi-Fi changes over Direct and Improv Serial. Connected browser tools receive the result if the upload fails. Older official builds can gain local upload support through a [newer catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads).
-- Only repository administrators can create, update, or delete single-level `release/*` branches. Pushes to these branches produce [officially signed Native and ESPHome artifacts](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
-- On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability. During renegotiation, the runtime ignores IP events from the previous connection and keeps retrying with increasing delays if the driver or access point rejects the connection.
-- Complete Direct diagnostics requests use fewer copies and avoid unnecessary field comparisons. The response fields and number formatting stay the same.
+Official images now use **ESPHome 2026.12.3** and still include the external `espectre` component. **The external component has been deprecated since ESPectre 3.2.0 and will be removed in ESPectre 3.3.0.** If your YAML loads it from this repository, [switch to the component built into ESPHome](../src/cpp/frontend/esphome/README.md#moving-to-the-built-in-component).
 
-### Browser tools and USB installation
+### Highlights
 
-- [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
-- The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
-- Lost serial bytes no longer stop the USB installer or close its console. The installer waits for an outstanding serial write before requesting Matter setup codes. If a board drops its USB port when the installer restarts it, the installer shows the boot mode steps. Error messages distinguish a port that cannot be opened from a disconnected board.
-- If the first Wi-Fi connection fails, Native now reports the error over USB as soon as it clears the failed settings. You can retry immediately. When the retry succeeds, sensing resumes unless you stopped it.
-- If Native cannot apply or save new Wi-Fi settings, sensing stays paused until the previous network reconnects and gets an IP address.
-- Web Flash and `./espectre provision` now allow up to two minutes by default for Wi-Fi setup on Native and ESPHome, giving the board time to switch networks.
-- Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
+- **[Native OTA](CLI.md#native-ota).** Device settings and the CLI let you switch between Preview and Develop for the same release, reinstall a version, or explicitly confirm a downgrade. Native checks that the downloaded image matches the selected version. The CLI can also upload a signed application directly over a trusted LAN. Native validates the image header and confirmation before pausing sensing, blocks Wi-Fi changes during uploads, and notifies connected browser tools if an upload fails.
+- **Firmware versions.** Builds such as `3.2.4-dev.1186+gabcdef0` and `3.2.4-preview.1187+gf012345` use the target release and CI run number. Rewriting Git history no longer resets the number.
+- **USB provisioning.** Web Flash and `./espectre provision` now allow two minutes by default for Wi-Fi setup on Native and ESPHome. Web Flash explains setup failures and asks for confirmation if the firmware version changes between selection and installation.
 
-### Spectre & Rose
+### Fixes
 
-- [Spectre & Rose](https://espectre.dev/tools/game/) replaces the endless run with four levels you can play in any order. Spectre and Rose start side by side until the Glitch carries Rose away. Help Spectre rescue her in the ruins. You can skip the opening scene and the tutorial independently.
-- Each level has three lives, a score multiplier, up to three stars, and its own animated scenery and soundtrack. The music speeds up during boss fights. The Router takes 4 hits to defeat, the Guardian takes 6, the Microwave takes 8, and the Glitch takes 12. A bar above each boss shows how many hits remain.
-- The browser saves the best scores and stars, with separate records for Demo and sensors. The game slows down for sensors that report less frequently and pauses if readings stop.
+- **ESP32-C5.** ESPectre disables VHT multi-user feedback on stations that support 5 GHz to prevent the sustained CSI loss observed on ESP32-C5. Single-user feedback, HE feedback, and stations restricted to 2.4 GHz are unaffected.
+- **Wi-Fi recovery.** Retrying setup renegotiates the saved capability even after a failed disconnect. The runtime ignores stale IP events and retries rejected connections, including after a VHT change on ESP32-C5.
+- **Native.** After a failed first connection, Native clears the Wi-Fi settings and reports the error over USB. You can retry immediately. Sensing resumes on success unless you stopped it. If a network change fails, sensing stays paused until the previous network reconnects and gets an IP address.
+- **Web Flash.** Separate installation sessions no longer interfere. The installer reads metadata in smaller blocks, recovers from lost serial bytes without closing the console, and waits for pending writes before requesting Matter setup codes. It shows manual boot mode steps if the bootloader fails to respond or the USB port disappears during restart. Errors distinguish an unavailable catalog from a network failure and an inaccessible port from a disconnected board.
+- **Device settings.** Checking different OTA channels in two tabs no longer triggers repeated checks. Saving an unchanged MQTT broker on Preview and Develop preserves its password.
+- **Browser tools.** Direct connections retry for about a minute. Auto-tune repeats only the interrupted measurement if the same device reconnects with unchanged settings. When the browser blocks LAN access, the tools show guidance and skip discovery. Chromium users can connect to `localhost` and `[::1]`.
 
-### ESPectre Manager
+### ESPectre Manager 0.5.2
 
-- Version 0.5.1 encrypts the saved map and device address cache. [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the files and their key together.
-- Version 0.5.2 keeps the map available when devices such as HomeKit Bridge report identifiers with more than two fields. You can calibrate again as soon as Home Assistant confirms completion, without waiting for the map to refresh. The manager warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
+- Manager encrypts the saved map and device address cache on first use. The map stays available when devices such as HomeKit Bridge report identifiers with more than two fields.
+- Manager validates saved routes before migration, rejects invalid UDP source addresses before changing the device mode, and identifies sensors that need attention after an incomplete rollback.
+- Manager ignores stale radio data after roaming and warns both ends of a Wi-Fi Raw path when their bands or channels differ. The fixed destination stays in place until you choose to use the access point.
+- Manager recognizes both `Calibrating` and `Calibration Active`. You can calibrate again as soon as Home Assistant confirms completion, without waiting for the map to refresh.
 
-### ESPHome and SDK
+### Tools and integrations
 
-- Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
-- Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep its HTTP task alive through the response. The new fields change the structure layout. Rebuild existing integrations with the SDK. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
-- On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
-- Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
-- The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
-- `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
+- **[Motion & presence](https://espectre.dev/tools/monitor/).** Try the new presence timeline in Demo mode. Devices running 3.2.x still report motion only. Live readings require Native firmware for ESP32-C5 that advertises the `presence` event over Direct. We plan to offer this build on the [Develop channel](SETUP.md#web-flash-no-coding-required).
+- **ESPHome examples.** NM-CYD-C5 uses the built-in ESPHome component and exposes its display entities to Home Assistant. Both NM-CYD-C5 and XIAO keep sensing without an API client.
+- **[Spectre & Rose](https://espectre.dev/tools/game/).** Four levels replace the endless run. Rescue Rose from the Glitch, play in any order, and skip the opening scene or tutorial independently. Each level has three lives, a score multiplier, up to three stars, and its own scenery and soundtrack.
+- **Gameplay.** The game slows down for sensors that report less frequently and pauses when readings stop. It saves the best scores and stars separately for Demo and sensors. During boss fights the music speeds up and a bar shows hits remaining. The Router takes 4 hits, the Guardian 6, the Microwave 8, and the Glitch 12.
+- **Analysis tools.** CSI decoder changes invalidate cached replays. Performance and dataset quality reports use project defaults, independent of local settings and builds.
+- **Automated tests.** CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
+- **Publication.** A stable tag on `main` takes precedence over Preview, including when you retry a website deployment.
+- **Release branches.** Only administrators can create, update, or delete single-level `release/*` branches. Pushes produce [signed Native and ESPHome builds](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
 
-### Host tools
+### SDK
 
-- CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
-- Changes to CSI decoding now invalidate cached replays. Performance and dataset quality reports use project defaults, so local device settings and firmware builds no longer make them appear out of date.
+- **Direct.** The SDK supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1. Full Direct diagnostics use fewer copies and comparisons while preserving response fields and number formatting.
+- **Wi-Fi.** `StandaloneWifiService::station_update_result()` reports immediate and deferred driver results. Existing integrations need no source changes for this method.
+- **Provisioning.** `WifiProvisioningService` calls `prepare_callback` once for verification and rollback, then waits for reconnection before calling `resume_callback` during rollback. After a failed first setup, clearing settings triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
+- **Local uploads.** Applications using the optional binary upload callback in `DirectHttpServiceConfig` must keep the HTTP task alive through the response. Native builds with SDK 3.2.3 retain catalog updates and leave local uploads disabled.
+
+### Before you upgrade
+
+- **Native.** Older firmware may require a [catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads) to enable these options. Before downgrading, check that the older build can read your settings. You may need [USB recovery](SETUP.md#official-images-and-personal-builds) afterward.
+- **ESPectre Manager.** [Back up the app data](../tools/home_assistant_addon/DOCS.md#back-up-and-restore-the-map) so you can restore the encrypted files and their key together.
+- **ESPHome with Direct.** SDK 3.2.3 cannot use the mDNS version required by ESPHome 2026.12.2 and later. For [`espectre_direct` with the built-in component](../src/cpp/frontend/esphome/README.md#the-component-built-into-esphome), set `ref: "3.2.4"` and remove the `sdk.version` pin so the add-on uses the SDK from the same Git revision.
+- **SDK.** [Rebuild the SDK with the firmware](SDK.md#versioning) and recompile integrations. The layouts of `DirectHttpServiceConfig` and `StandaloneWifiService` have changed. On `CONFIG_SOC_WIFI_SUPPORT_5G` targets, the SDK wraps `esp_wifi_connect` for traffic generation. Remove any competing wrapper before linking.
 
 ---
 

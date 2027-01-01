@@ -5,7 +5,7 @@
 <article class="article guide-article" data-page-toc data-page-path="guides">
   <span class="guide-tag">ESPHOME · 5 MIN READ</span>
   <h1>Use the ESPectre component built into ESPHome</h1>
-  <p class="article-lead">ESPectre is part of ESPHome. Add motion sensing to any ESPHome YAML, with no external component.</p>
+  <p class="article-lead">Add Wi-Fi motion sensing to a supported ESP32 with the ESPectre component in ESPHome 2026.12.3.</p>
   <figure>
     <img src="/assets/images/guides/esphome-component-card.avif" alt="An ESP32 board connected to an abstract YAML configuration panel and a smart-home motion icon" width="1068" height="600" loading="eager">
     <figcaption>The component turns an ESPHome configuration into a Wi-Fi motion sensor for your home.</figcaption>
@@ -17,7 +17,7 @@
   </details>
 
   <h2 id="esphome-choose">Built-in or external component</h2>
-  <p>Both components use the ESPectre SDK. The built-in component lets you choose which entities to add. Official ESPectre images still use the external component. This guide covers ESPHome 2026.12.</p>
+  <p>Both components use the ESPectre SDK. Choose the built-in component if you maintain your own YAML. The <a href="/guides/setup/">official ESPHome images for ESPectre 3.2.4</a> use the external component and include Direct for the browser tools.</p>
   <div class="note"><strong>Updating an existing device?</strong> Update Home Assistant to 2026.9.0 or later before installing ESPHome 2026.12. Older versions remove and recreate the device’s entities. See the <a href="https://esphome.io/blog/2026/12/16/esphome-2026-12/#upgrade-checklist" target="_blank" rel="noopener">ESPHome upgrade checklist</a>.</div>
   <div class="table-wrap"><table>
     <caption class="sr-only">Built-in component compared with the external component</caption>
@@ -29,8 +29,10 @@
       <tr><td>Updates</td><td>With each ESPHome release</td><td>With each ESPectre release, signed for official images</td></tr>
     </tbody>
   </table></div>
-  <p>Start with the built-in component if you maintain your own YAML. For a ready-to-use sensor with browser tools, install an <a href="/guides/setup/">official image</a>.</p>
-  <p>The external component is deprecated. ESPectre 3.3 will remove it and switch official images to the built-in component. See <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-to-the-built-in-component" target="_blank" rel="noopener">how to migrate your configuration</a>.</p>
+  <h3 id="esphome-migrate">Move an existing sensor to the built-in component</h3>
+  <p>ESPectre 3.2.0 deprecated the external component. ESPectre 3.3.0 will remove it and switch official images to the built-in component.</p>
+  <p>Remove <code>espectre</code> from <code>external_components</code> and keep one top-level <code>espectre:</code> block. Follow the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#moving-to-the-built-in-component" target="_blank" rel="noopener">migration guide</a> to convert settings and move entities to their own platforms. For example, <code>evaluation_interval_ms: 250</code> becomes <code>evaluation_interval: 250ms</code>. If you use the browser tools or CLI, <a href="#esphome-limits">add Direct</a>.</p>
+  <p>If your device runs an official image, install your first personal build over USB. Check Home Assistant automations after the switch.</p>
 
   <h2 id="esphome-start">Your first configuration</h2>
   <p>Use ESP-IDF 5.5.3 or later on ESP32-C5 and ESP32-C6. On ESP32, ESP32-S2, ESP32-S3, and ESP32-C3, you can also use Arduino 3.3.7 or later.</p>
@@ -52,9 +54,9 @@ binary_sensor:
       <tr><td><code>detection_algorithm</code></td><td><code>lightweight</code> (default) or <code>high_accuracy</code>. See <a href="/guides/detectors/">detection profiles</a>.</td></tr>
       <tr><td><code>traffic_generator_mode</code></td><td><code>ping</code> (default), <code>dns</code>, <code>dns_tcp</code>, <code>wifi_raw</code>, or <code>external</code>. <code>wifi_raw</code> is unavailable on ESP32-C6 or with the <code>ht_vht</code> capture profile.</td></tr>
       <tr><td><code>traffic_generator_target_ip</code></td><td>A unicast IPv4 address for <code>ping</code>, <code>dns</code>, or <code>dns_tcp</code> traffic, instead of the gateway</td></tr>
-      <tr><td><code>traffic_generator_target_mac</code></td><td>Default destination for <code>wifi_raw</code>. Set a peer's unicast MAC address or omit this option to use the connected access point.</td></tr>
+      <tr><td><code>traffic_generator_target_mac</code></td><td>Default destination for <code>wifi_raw</code>. Set a peer's unicast MAC address or omit this option to use the connected access point. Only the runtime text entity accepts <code>auto</code>.</td></tr>
       <tr><td><code>csi_traffic_multicast_group</code></td><td>The multicast group of an external traffic source, with <code>external</code> mode</td></tr>
-      <tr><td><code>motion_on_hits</code>, <code>motion_off_hits</code></td><td>Consecutive readings to detect motion (default 4) or clear it (default 3). The component built into ESPHome 2026.12.0 accepts 1 to 20.</td></tr>
+      <tr><td><code>motion_on_hits</code>, <code>motion_off_hits</code></td><td>Consecutive readings to detect motion (default 4) or clear it (default 3). ESPHome 2026.12.3 accepts 1 to 20, including with Direct.</td></tr>
       <tr><td><code>csi_target_pps</code></td><td>CSI packets per second to aim for, from 1 to 500</td></tr>
       <tr><td><code>csi_sample_spacing</code></td><td><code>half_slot</code> (default) or <code>distinct</code>. On a busy channel, <code>distinct</code> keeps packets that arrive in back-to-back pairs.</td></tr>
       <tr><td><code>window_size</code>, <code>evaluation_interval</code></td><td>The detection window, from 1 to 2 seconds, and how often it is evaluated, from 10&nbsp;ms to 10&nbsp;s</td></tr>
@@ -64,13 +66,14 @@ binary_sensor:
   </table></div>
 
   <h2 id="esphome-entities">Entities</h2>
-  <p>The component creates only the entities you list. This example uses the entity names in the <a href="/guides/home-assistant/">Home Assistant guide</a>.</p>
+  <p>Keep the <code>espectre:</code> hub from the first example. Replace its <code>binary_sensor:</code> block with the entries below, merging any platforms you already use. The names match the <a href="/guides/home-assistant/">ESPectre Manager map and dashboard</a>.</p>
+  <p>The ESPectre Manager dashboard and map recognize both <em>Calibration Active</em> and <em>Calibrating</em>. If your configuration uses <em>Calibrating</em>, keep that name to preserve the entity ID used by your automations and dashboards.</p>
   <pre class="code"><code>binary_sensor:
   - platform: espectre
     motion:
       name: Motion
     calibrating:
-      name: Calibrating
+      name: Calibration Active
 
 sensor:
   - platform: espectre
@@ -78,6 +81,8 @@ sensor:
       name: Movement Score
     diagnostics:
       update_interval: 10s
+      traffic_rx_rate:
+        name: Traffic RX Rate
       csi_accepted_rate:
         name: CSI Accepted Rate
       csi_occupancy:
@@ -103,7 +108,8 @@ select:
     traffic_generator_mode:
       name: CSI Traffic Source
 
-  # ESPHome 2027.1+ on ESP32-C5 only. Uncomment the next three lines.
+  # Optional for ESP32-C5 with ESPHome 2027.1 or later.
+  # Leave these lines commented on ESPHome 2026.12.3.
   # - platform: wifi
   #   band_mode:
   #     name: WiFi Band Mode
@@ -117,7 +123,7 @@ button:
   - platform: espectre
     name: Recalibrate
 
-# ESPHome 2026.12+ only. Use this entity on Wi-Fi Raw senders.
+# Use this entity on Wi-Fi Raw senders.
 # Omit this block on ESP32-C6 or with the ht_vht capture profile.
 text:
   - platform: espectre
@@ -125,8 +131,8 @@ text:
       name: CSI Traffic Target MAC</code></pre>
   <ul class="checklist">
     <li><strong>Controls</strong> apply at runtime, without a new build. Numbers also cover <code>motion_on_hits</code> and <code>motion_off_hits</code>, and the selects also cover <code>csi_sample_spacing</code>. The <strong>Sensing</strong> switch pauses sensing and is restored after a reboot.</li>
-    <li><strong>WiFi Band Mode</strong> lets you choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em> in Home Assistant. On ESP32-C5 with ESPHome 2027.1 or later, uncomment the Wi-Fi selector above and leave <code>wifi.band_mode</code> unset or set it to <code>AUTO</code>. Changing bands reconnects Wi-Fi. Rebooting the device restores <em>Auto</em>.</li>
-    <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>traffic_rx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
+    <li><strong>WiFi Band Mode</strong> is an optional control for ESP32-C5 starting with ESPHome 2027.1. On that version or later, uncomment the Wi-Fi selector above and leave <code>wifi.band_mode</code> unset or set it to <code>AUTO</code>. In Home Assistant, choose <em>Auto</em>, <em>2.4 GHz</em>, or <em>5 GHz</em>. Changing bands reconnects Wi-Fi. Rebooting restores <em>Auto</em>.</li>
+    <li><strong>Diagnostics</strong> also include <code>generator_rate</code>, <code>traffic_tx_rate</code>, <code>csi_callback_rate</code>, <code>csi_missing_slot_rate</code>, and <code>csi_excess_rate</code>. They publish nothing until you set <code>update_interval</code> or call <code>component.update</code> on them.</li>
     <li><strong>ESPectre Manager</strong> uses <em>CSI Traffic Source</em> to show the sensor on its map. Select the sensor to <a href="/guides/home-assistant/#ha-dashboard">create a dashboard</a> or, with <em>CSI Traffic Target MAC</em> enabled, <a href="/guides/home-assistant/#ha-path">change the Wi-Fi Raw destination</a> at runtime under <em>Sensing path</em>.</li>
     <li><strong>WiFi Channel</strong> shows the current channel, and <strong>WiFi BSSID</strong> identifies the connected access point on the map. The external component examples already include both entities.</li>
     <li><strong>CSI Traffic Target MAC</strong> accepts a device’s Wi-Fi MAC address or <code>auto</code> to use the connected access point. Set it in Home Assistant or through the Direct API. The external component calls this entity <strong>Wi-Fi Raw Destination</strong>.</li>
@@ -141,13 +147,11 @@ text:
   </ul>
 
   <h2 id="esphome-limits">Direct API and current limits</h2>
-  <p>Follow the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-component-built-into-esphome" target="_blank" rel="noopener">Direct API setup</a> to add device discovery, live readings, and raw CSI collection to the built-in component.</p>
-  <p>From ESPectre 3.2.3, <code>espectre_direct</code> uses the SDK from the same Git revision as the add-on. If that SDK is missing, ESPHome chooses the version. To override this, set <code>sdk.version</code> or <code>sdk.path</code> in YAML. Both take priority over <code>ESPECTRE_SDK_ROOT</code>. With ESPHome 2026.12.2 or later, use <code>ref: main</code> and remove <code>sdk.version</code>: SDK 3.2.3 does not support mDNS 1.16.1.</p>
-  <p>ESPHome applies <code>esp32.framework.components</code> last. Remove any <code>francescopace/espectre</code> entry there to let Direct select the SDK. Direct checks the final version or local directory before compilation.</p>
-  <p>If your built-in component supports 255 readings, Direct needs SDK 3.2.3 or later, even with the default counts. Use the SDK from the add-on checkout or point <code>sdk.path</code> to a compatible one. An older component that accepts up to 20 readings keeps that limit after an SDK upgrade.</p>
+  <p>Follow the <a href="https://github.com/francescopace/espectre/blob/main/src/cpp/frontend/esphome/README.md#the-component-built-into-esphome" target="_blank" rel="noopener">Direct API setup</a> for device discovery, live readings, and raw CSI collection. Load only <code>espectre_direct</code> from the ESPectre repository and set <code>ref: "3.2.4"</code> in its Git source.</p>
+  <p>If you pinned <code>3.2.3</code>, update the Git reference and remove <code>espectre_direct.sdk.version</code> and any <code>francescopace/espectre</code> override under <code>esp32.framework.components</code>. The add-on uses the SDK from its own checkout by default. SDK 3.2.3 cannot use the mDNS 1.16.1 dependency required by ESPHome 2026.12.3.</p>
   <ul class="checklist">
-    <li><strong>Recalibration</strong> is always available. The traffic source needs the <code>select</code> platform. From ESPHome 2026.11, <code>select</code> also controls the detection profile and packet spacing, <code>number</code> controls the threshold and motion hits, and <code>switch</code> turns sensing on or off. Threshold changes are temporary.</li>
-    <li>To scan for <strong>access points</strong>, pin one by BSSID, or restore automatic selection in <a href="/tools/device-settings/">Device settings</a>, use <code>espectre_direct</code> from ESPectre 3.2.3 or later with SDK 3.2.2 or later. Older add-ons and SDKs offer read-only Wi-Fi status. Manage the device name, Wi-Fi credentials, and MQTT in YAML.</li>
+    <li>Direct can request <strong>recalibration</strong> without a button entity. Use <code>select</code> for the traffic source, detection profile, and packet spacing, <code>number</code> for the threshold and motion hits, and <code>switch</code> for sensing. Threshold changes are temporary.</li>
+    <li>Use <a href="/tools/device-settings/">Device settings</a> to scan for <strong>access points</strong>, pin one by BSSID, or restore automatic selection. Manage the device name, Wi-Fi credentials, and MQTT in YAML.</li>
     <li>Opening a <strong>raw CSI stream</strong> while the device verifies a new connection or restores the previous pin returns HTTP <code>409</code>. Retry after the change finishes.</li>
   </ul>
   <p>For every option and platform, see the <a href="https://esphome.io/components/espectre/" target="_blank" rel="noopener">ESPHome documentation</a>.</p>

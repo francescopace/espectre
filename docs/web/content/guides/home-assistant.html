@@ -85,7 +85,8 @@
     <p>If the TV is on the map but unavailable as a path, check its Wi-Fi MAC, band, and channel. In Home Assistant, enable the sensor’s <em>CSI Traffic Source</em> and <em>CSI Traffic Target MAC</em> entities. The external ESPHome component calls the destination <em>Wi-Fi Raw Destination</em>.</p>
 
     <h2 id="ha-check">Check reception and motion</h2>
-    <p>Select the receiving sensor. <em>Received</em> counts incoming packets per second. <em>Accepted CSI</em> counts those with valid CSI. The card’s <em>Sensing</em> percentage shows how often usable samples cover the sensing window. The card flags coverage below 70%. Once calibration finishes, walk across the path and watch <em>Movement</em> in the details and <em>Motion</em> or <em>Motion Detected</em> in Home Assistant.</p>
+    <p>Select the receiving sensor. <em>Received</em> shows incoming packets per second, and <em>Accepted CSI</em> shows the rate of valid CSI samples. The card’s <em>Sensing</em> percentage shows how often usable samples cover the sensing window. The card flags coverage below 70%.</p>
+    <p>If any of these readings are missing with the built-in ESPHome component, check that you expose <em>Traffic RX Rate</em>, <em>CSI Accepted Rate</em>, and <em>CSI Temporal Occupancy</em> with an <a href="/guides/esphome/#esphome-entities">update interval</a>. Once calibration finishes, walk across the path and watch <em>Movement</em> in the details and <em>Motion</em> or <em>Motion Detected</em> in Home Assistant.</p>
     <p>If <em>Accepted CSI</em> stays at zero, check the selected path. For external traffic, verify the recipient and protocol. For Wi-Fi Raw, check the peer’s band and channel. For more help, open <em>Settings → Apps → ESPectre Manager → Documentation</em> in Home Assistant and see <em>Troubleshooting</em>.</p>
 
     <section aria-labelledby="ha-dashboard">
@@ -127,7 +128,7 @@
           <tr><td>Entity-ID collision</td><td><code>sensor.espectre_c3_f61093_movement_score_2</code></td><td>Replace each affected complete entity ID</td></tr>
         </tbody>
       </table></div>
-      <p>Check renamed entities and numbered IDs individually. A suffix such as <code>_2</code> belongs to that entity alone. With the built-in ESPHome component, check for names such as <em>Motion</em>, <em>Calibrating</em>, and <em>CSI Accepted Rate</em>. That rate counts samples before temporal admission, so it can differ from <em>CSI Admitted Rate</em>.</p>
+      <p>Check renamed entities and numbered IDs individually. A suffix such as <code>_2</code> belongs to that entity alone. With the built-in ESPHome component, look for <em>Motion</em>, <em>Calibration Active</em> (or <em>Calibrating</em>), and <em>CSI Accepted Rate</em>. That rate counts samples before temporal admission, so it can differ from <em>CSI Admitted Rate</em>.</p>
 
       <details class="article-details" id="ha-recreate-ids">
         <summary>How to resolve duplicate MQTT entity IDs</summary>

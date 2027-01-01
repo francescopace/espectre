@@ -32,4 +32,10 @@ enum class OtaVersionComparison : int8_t {
 OtaVersionComparison compare_ota_versions(const std::string &candidate,
                                           const std::string &current);
 
+/** Classify a Native install separately from release ordering. Empty means ineligible. */
+std::string ota_install_action(const std::string &candidate, const std::string &current);
+
+/** Require a complete version that fits in the ESP-IDF app descriptor. */
+bool valid_ota_target(const std::string &version);
+
 }  // namespace espectre

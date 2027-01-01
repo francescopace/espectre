@@ -2576,9 +2576,11 @@ def test_pages_verifier_enforces_exact_artifact_contracts(
         frontends[frontend] = {"artifacts": artifacts}
     firmware_manifest = {
         "channel": "preview",
-        "version": "3.0.0-rc1-12-gabcdef1",
+        "commit": "a" * 40,
+        "version": "3.2.4-preview.1190+gaaaaaaa",
         "frontends": frontends,
     }
+    firmware_manifest["release_tag"] = "snapshot"
     firmware_manifest_path = firmware_dir / "firmware-manifest-preview.json"
     signing, key = firmware_trust
     signing.sign_manifest(firmware_manifest, key)
@@ -2589,7 +2591,7 @@ def test_pages_verifier_enforces_exact_artifact_contracts(
     firmware_manifest_path.write_text(json.dumps(firmware_manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="version 3 or newer"):
         verifier.verify_firmware_channel("preview")
-    firmware_manifest["version"] = "3.0.0-rc1-12-gabcdef1"
+    firmware_manifest["version"] = "3.2.4-preview.1190+gaaaaaaa"
 
     frontends["native"]["artifacts"].append(frontends["native"]["artifacts"][0])
     firmware_manifest_path.write_text(json.dumps(firmware_manifest), encoding="utf-8")
@@ -2601,6 +2603,7 @@ def test_pages_verifier_enforces_exact_artifact_contracts(
     sdk_manifest = {
         "schema_version": 2,
         "channel": "preview",
+        "commit": "a" * 40,
         "version": "3.0.0-rc1-12-gabcdef1",
         "release_tag": "snapshot",
         "artifacts": [
@@ -2609,7 +2612,13 @@ def test_pages_verifier_enforces_exact_artifact_contracts(
         ],
     }
     sdk_manifest_path.write_text(json.dumps(sdk_manifest), encoding="utf-8")
-    verifier.verify_sdk_channel("preview")
+    frontends["native"]["artifacts"].pop()
+    firmware_manifest_path.write_text(json.dumps(firmware_manifest), encoding="utf-8")
+    verifier.verify_published_channel("preview")
+    for field in ("commit", "release_tag"):
+        sdk_manifest_path.write_text(json.dumps({**sdk_manifest, field: "other"}), encoding="utf-8")
+        with pytest.raises(ValueError, match=f"{field} mismatch"):
+            verifier.verify_published_channel("preview")
     sdk_manifest["version"] = "2.8.0"
     sdk_manifest_path.write_text(json.dumps(sdk_manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="version 3 or newer"):
@@ -2647,6 +2656,185 @@ def test_only_the_repository_develop_branch_can_target_main(base, head, source, 
     assert result.returncode == (0 if allowed else 1)
 
 
+def test_firmware_version_tracks_release_targets_across_tags_and_rebases():
+    select = load_script("firmware_version").branch_version
+    notes = ("# Changelog\n\n## [3.2.4] - work in progress\n## [3.3.0] - work in progress\n"
+             "## [3.2.3] - released\n")
+    sha = "a" * 40
+    assert select("develop", 1185, sha, "3.2.3", notes) == "3.2.4-dev.1185+gaaaaaaa"
+    finalized = notes.replace("work in progress", "2027-01-02")
+    assert select("main", 1186, sha, "3.2.3", finalized) == "3.2.4-preview.1186+gaaaaaaa"
+    # The first heading wins even if a lower, untagged release follows it.
+    upcoming = "## [3.3.0] - work in progress\n## [3.2.4] - work in progress\n"
+    for stable in ("3.2.3", "3.2.4"):
+        assert select("main", 1188, sha, stable, upcoming) == "3.3.0-preview.1188+gaaaaaaa"
+    assert select("release/3.3.0", 1189, "b" * 40, "3.2.4", upcoming) == "3.3.0-dev.1189+gbbbbbbb"
+    assert select("release/3.3.0", 1190, sha, "3.2.3", notes) == "3.2.4-dev.1190+gaaaaaaa"
+    rc = "## [3.2.10-rc1] - 2027-01-02\n"
+    assert select("develop", 1191, sha, "3.2.9", rc) == "3.2.10-dev.1191+gaaaaaaa"
+    assert select("develop", 99999, sha, "3.2.3", notes).startswith("3.2.4-dev.99999+")
+    for number in (0, 100000):
+        with pytest.raises(ValueError, match="run number"):
+            select("develop", number, sha, "3.2.3", notes)
+    for branch in ("release/", "release/3.3.0/topic", "feature"):
+        with pytest.raises(ValueError):
+            select(branch, 1190, sha, "3.2.3", notes)
+    for invalid in ("# Changelog", "## [3.2.04] - invalid\n" + notes, "## [unreleased]\n" + notes):
+        with pytest.raises(ValueError, match="first release heading"):
+            select("develop", 1190, sha, "3.2.3", invalid)
+    for stable in ("3.2.4", "3.3.0"):
+        with pytest.raises(ValueError, match="next release"):
+            select("develop", 1190, sha, stable, notes)
+
+
+@pytest.mark.parametrize(("listing", "status"), [
+    ("", 0),  # First publication
+    ("snapshot-dev/firmware.bin\nsnapshot/firmware-manifest-preview.json", 0),  # Partial upload
+    ("snapshot-dev/firmware-manifest-develop.json", 0),
+    ("api-failed", 11),
+    ("download-failed", 12),
+])
+def test_cd_snapshot_catalog_lookup(tmp_path, listing, status):
+    workflow = yaml.safe_load((WORKFLOWS_DIR / "cd.yml").read_text())
+    step = next(s for s in workflow["jobs"]["release"]["steps"] if s.get("name", "").startswith("Check the published snapshot"))
+    stubs = """
+        gh() {
+          if [[ "$1" == api ]]; then
+            [[ "$LISTING" != api-failed ]] || return 11
+            if [[ "$LISTING" == download-failed ]]; then
+              echo snapshot-dev/firmware-manifest-develop.json
+            else
+              echo "$LISTING"
+            fi
+          else
+            [[ "$LISTING" != download-failed ]] || return 12
+            echo "$@"
+          fi
+        }
+        python() { echo "$@"; }
+    """
+    result = subprocess.run(
+        ["bash", "-eu", "-c", stubs + step["run"]], cwd=tmp_path, capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "RUNNER_TEMP": str(tmp_path), "GITHUB_REPOSITORY": "owner/repo",
+             "CHANNEL": "develop", "SNAPSHOT_TAG": "snapshot-dev", "LISTING": listing},
+    )
+    assert result.returncode == status
+    if "snapshot-dev/firmware-manifest-develop.json" in listing:
+        assert "release download snapshot-dev --pattern firmware-manifest-develop.json" in result.stdout
+        assert f"check-publication {tmp_path}/previous/firmware-manifest-develop.json" in result.stdout
+    else:
+        assert not result.stdout
+
+
+def test_rolling_ota_catalog_rejects_reordering_and_allows_identical_retry(tmp_path, firmware_trust):
+    signing, key = firmware_trust
+    versioning = load_script("firmware_version")
+    staging = importlib.import_module("stage_web_firmware")
+
+    def snapshot(version, sha="a", channel="develop"):
+        catalog = {
+            "channel": channel, "version": version, "frontends": {}, "commit": sha * 40,
+            "release_tag": "snapshot-dev" if channel == "develop" else "snapshot",
+        }
+        signing.sign_manifest(catalog, key)
+        return catalog
+
+    legacy = snapshot("3.2.3-107-gaaaaaaa")
+    current = snapshot("3.2.4-dev.1000+gaaaaaaa")
+    candidate = snapshot("3.2.4-dev.1001+gbbbbbbb", "b")
+    versioning.check_publication(legacy, current)
+    versioning.check_publication(current, candidate)
+    versioning.check_publication(current, snapshot(current["version"]))
+    changed = snapshot(current["version"])
+    changed["frontends"] = {"native": {"artifacts": [{
+        "build_type": "ota", "chip": "esp32c6", "chip_family": "ESP32-C6", "filename": "app.bin",
+        "size": 1, "sha256": "a" * 64,
+    }]}}
+    signing.sign_manifest(changed, key)
+    with pytest.raises(ValueError, match="Refusing to replace"):
+        versioning.check_publication(current, changed)
+    versioning.check_publication(current, snapshot("3.3.0-dev.1100+gaaaaaaa"))
+    with pytest.raises(ValueError, match="Refusing to replace"):
+        versioning.check_publication(current, snapshot("3.3.0-dev.999+gaaaaaaa"))
+    for older in (legacy, snapshot("3.2.4-dev.999+gaaaaaaa"), snapshot("3.2.4-dev.1000+gbbbbbbb", "b"),
+                  snapshot(current["version"], "b")):
+        with pytest.raises(ValueError, match="Refusing to replace"):
+            versioning.check_publication(current, older)
+    with pytest.raises(ValueError, match="channel"):
+        versioning.check_publication(current, snapshot("3.2.4-preview.1100+gaaaaaaa", channel="preview"))
+    preview = snapshot("3.2.4-preview.1190+gaaaaaaa", channel="preview")
+    versioning.check_publication(snapshot("3.2.3-28-gaaaaaaa", channel="preview"), preview)
+    with pytest.raises(ValueError, match="Refusing to replace"):
+        versioning.check_publication(preview, snapshot("3.2.4-preview.1189+gaaaaaaa", channel="preview"))
+
+    path = tmp_path / "firmware-manifest-develop.json"
+    path.write_text(json.dumps(candidate))
+    assert staging.published_firmware_version(path) == candidate["version"]
+    candidate["version"] = "3.3.0-dev.1185+gaaaaaaa"
+    path.write_text(json.dumps(candidate))
+    with pytest.raises(ValueError, match="signature"):
+        staging.published_firmware_version(path)
+    with pytest.raises(ValueError, match="signature"):
+        versioning.check_publication(current, candidate)
+
+
+def _branch_metadata(tmp_path, ref, *, event="push", deleted=False, fork=False, sha):
+    workflow = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["prepare"]["steps"] if s.get("id") == "metadata")
+    assert step["env"]["REPOSITORY_FORK"] == "${{ github.event.repository.fork }}"
+    output = tmp_path / "outputs"
+    output.write_text("")
+    kind, name = ref.split("/", 1)
+    subprocess.run(
+        ["bash", "-eu", "-c", step["run"]], cwd=tmp_path, check=True,
+        env={
+            "PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event,
+            "GITHUB_REF": f"refs/{ref}", "GITHUB_REF_NAME": name,
+            "GITHUB_REF_TYPE": "tag" if kind == "tags" else "branch",
+            "PUSH_DELETED": str(deleted).lower(), "REPOSITORY_FORK": str(fork).lower(),
+            "GITHUB_SHA": sha, "GITHUB_RUN_NUMBER": "1185",
+        },
+    )
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+def test_main_retry_after_stable_tag_keeps_tests_without_publishing_preview(tmp_path):
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    for script in ("detect_git_version.py", "firmware_version.py"):
+        shutil.copy(SCRIPTS_DIR / script, scripts)
+    changelog = tmp_path / "docs" / "CHANGELOG.md"
+    changelog.parent.mkdir()
+    changelog.write_text("## [3.2.4] - 2027-01-02\n")
+    _git("init", "--quiet", cwd=tmp_path)
+
+    def main_commit(message):
+        _git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "--allow-empty",
+             "--no-gpg-sign", "-m", message, cwd=tmp_path)
+        _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=tmp_path)
+        return _git("rev-parse", "HEAD", cwd=tmp_path)
+
+    main_commit("stable")
+    _git("-c", "tag.gpgSign=false", "tag", "3.2.3", cwd=tmp_path)
+    sha = main_commit("next release")
+    _git("-c", "tag.gpgSign=false", "tag", "3.2.4-rc1", cwd=tmp_path)
+    before = _branch_metadata(tmp_path, "heads/main", sha=sha)
+    assert before["publication"] == "snapshot" and before["sign"] == "true"
+    assert before["firmware_version"] == f"3.2.4-preview.1185+g{sha[:7]}"
+
+    _git("-c", "tag.gpgSign=false", "tag", "3.2.4", cwd=tmp_path)
+    after = _branch_metadata(tmp_path, "heads/main", sha=sha)
+    assert after["publication"] == "none" and after["sign"] == "false"
+    assert after["release_tag"] == after["artifact_suffix"] == "ci"
+    assert after["firmware_version"] == after["version"]
+
+    sha = main_commit("post-release change")
+    with pytest.raises(subprocess.CalledProcessError):
+        _branch_metadata(tmp_path, "heads/main", sha=sha)
+    changelog.write_text("## [3.3.0] - work in progress\n")
+    assert _branch_metadata(tmp_path, "heads/main", sha=sha)["firmware_version"] == f"3.3.0-preview.1185+g{sha[:7]}"
+
+
 @pytest.mark.parametrize(
     ("event", "ref", "deleted", "fork", "signed", "publication"),
     [
@@ -2663,29 +2851,106 @@ def test_only_the_repository_develop_branch_can_target_main(base, head, source, 
     ],
 )
 def test_branch_signing_and_publication(tmp_path, event, ref, deleted, fork, signed, publication):
-    workflow = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
-    step = next(s for s in workflow["jobs"]["prepare"]["steps"] if s.get("id") == "metadata")
-    assert step["env"]["REPOSITORY_FORK"] == "${{ github.event.repository.fork }}"
     scripts = tmp_path / ".github" / "scripts"
     scripts.mkdir(parents=True)
     (scripts / "detect_git_version.py").write_text('print("3.2.3-83-gbf303b8")\n')
+    shutil.copy(SCRIPTS_DIR / "firmware_version.py", scripts)
+    (tmp_path / "docs").mkdir()
+    first = "3.3.0" if ref.startswith("heads/release/") else "3.2.4"
+    (tmp_path / "docs/CHANGELOG.md").write_text(f"## [{first}] - work in progress\n## [3.2.3] - released\n")
+    _git("init", "--quiet", cwd=tmp_path)
+    _git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "--allow-empty",
+         "--no-gpg-sign", "-m", "stable", cwd=tmp_path)
+    for tag in ("3.2.3", "3.2.1", "3.3.0-rc1", "snapshot-dev"):
+        _git("-c", "tag.gpgSign=false", "tag", tag, cwd=tmp_path)
+    _git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "--allow-empty",
+         "--no-gpg-sign", "-m", "branch tip", cwd=tmp_path)
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=tmp_path)
     output = tmp_path / "outputs"
-    kind, name = ref.split("/", 1)
-    subprocess.run(
-        ["bash", "-eu", "-c", step["run"]], cwd=tmp_path, check=True,
-        env={
-            "PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event,
-            "GITHUB_REF": f"refs/{ref}", "GITHUB_REF_NAME": name,
-            "GITHUB_REF_TYPE": "tag" if kind == "tags" else "branch",
-            "PUSH_DELETED": str(deleted).lower(), "REPOSITORY_FORK": str(fork).lower(),
-        },
-    )
-    metadata = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    name = ref.split("/", 1)[1]
+    metadata = _branch_metadata(tmp_path, ref, event=event, deleted=deleted, fork=fork, sha="bf303b8" + "0" * 33)
     assert metadata["sign"] == str(signed).lower()
     assert metadata["publication"] == publication
+    assert metadata["version"] == "3.2.3-83-gbf303b8"
+    signed_versions = {
+        "main": "3.2.4-preview.1185+gbf303b8",
+        "develop": "3.2.4-dev.1185+gbf303b8",
+        "release/3.3.0": "3.3.0-dev.1185+gbf303b8",
+    }
+    assert metadata["firmware_version"] == (signed_versions[name] if signed else metadata["version"])
     if publication == "none":
         assert metadata["release_tag"] == metadata["artifact_suffix"] == "ci"
         assert metadata["ota_channel"] == "release"
+    else:
+        cd = yaml.safe_load((WORKFLOWS_DIR / "cd.yml").read_text(encoding="utf-8"))
+        resolve = next(s for s in cd["jobs"]["validate-run"]["steps"] if s.get("id") == "firmware")
+        assert resolve["env"]["CI_NUMBER"] == "${{ fromJSON(steps.source.outputs.metadata).run_number }}"
+        def resolve_version():
+            output.unlink()
+            subprocess.run(
+                ["bash", "-eu", "-c", resolve["run"]], cwd=tmp_path, check=True,
+                env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "GITHUB_REF_NAME": name,
+                     "GITHUB_REF_TYPE": "branch", "GITHUB_SHA": "bf303b8" + "0" * 33,
+                     "CI_NUMBER": "1185", "GITHUB_RUN_NUMBER": "32"},
+            )
+            return output.read_text().strip()
+
+        assert resolve_version() == f"version={metadata['firmware_version']}"
+        _git("-c", "tag.gpgSign=false", "tag", "3.2.4", cwd=tmp_path)
+        assert resolve_version() == "version="
+        assert "steps.firmware.outputs.version != ''" in cd["jobs"]["validate-run"]["outputs"]["current"]
+
+
+@pytest.mark.parametrize(("branch", "tagged", "channel"), [
+    ("main", False, "preview"),
+    ("main", True, None),
+    ("3.2.4", True, "release"),
+])
+def test_pages_retry_respects_stable_tag_on_same_commit(branch, tagged, channel):
+    workflow = yaml.safe_load((WORKFLOWS_DIR / "pages.yml").read_text())
+    source, *steps = workflow["jobs"]["deploy-pages"]["steps"]
+    assert source["id"] == "source"
+    assert all(step["if"] == "steps.source.outputs.deploy == 'true'" for step in steps)
+    harness = """
+    const {branch, tagged} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    const sha = 'a'.repeat(40);
+    const repository = {full_name: 'francescopace/espectre'};
+    const context = {ref: 'refs/heads/main', payload: {repository,
+      inputs: {pages_run_id: '42', pages_run_attempt: '2'}}};
+    const run = {head_repository: repository, head_branch: branch, head_sha: sha,
+      path: '.github/workflows/cd.yml', event: 'workflow_dispatch', run_attempt: 2};
+    const results = {
+      tags: [{name: '3.2.4', commit: {sha: tagged ? sha : 'b'.repeat(40)}},
+             {name: '3.2.4-rc1', commit: {sha}}, {name: 'snapshot', commit: {sha}}],
+      jobs: ['Validate Source Run', 'Create Release', 'Publish Website']
+        .map(name => ({name, run_attempt: 1, conclusion: 'success'})),
+      artifacts: [{name: 'github-pages-1'}, {name: 'website-sitemap-1'}],
+    };
+    const github = {
+      rest: {
+        repos: {compareCommitsWithBasehead: async () => ({data: {status: 'identical'}}), listTags: 'tags'},
+        actions: {getWorkflowRun: async () => ({data: run}), listJobsForWorkflowRun: 'jobs',
+                  listWorkflowRunArtifacts: 'artifacts'},
+      },
+      paginate: async method => results[method],
+    };
+    const outputs = {};
+    const core = {setOutput: (key, value) => outputs[key] = value, notice() {}, info() {},
+                  summary: {addLink: () => ({write() {}})}};
+    (async () => {
+    """ + source["with"]["script"] + """
+    })().then(() => console.log(JSON.stringify(outputs)));
+    """
+    result = subprocess.run(
+        ["node", "-e", harness], check=True, capture_output=True, text=True,
+        input=json.dumps({"branch": branch, "tagged": tagged}),
+    )
+    outputs = json.loads(result.stdout)
+    assert outputs.get("channel") == channel
+    assert (outputs.get("deploy") == "true") is (channel is not None)
+    if channel:
+        assert outputs["pages_artifact"] == "github-pages-1"
+        assert outputs["sitemap_artifact"] == "website-sitemap-1"
 
 
 def _run_publication_validation(
@@ -2700,7 +2965,7 @@ def _run_publication_validation(
     run = {
         "path": ".github/workflows/ci.yml", "event": "push", "status": "completed",
         "conclusion": "success", "head_sha": sha, "head_branch": ref.split("/", 1)[1],
-        "run_attempt": 2, "head_repository": {"full_name": repository}, **(source or {}),
+        "run_attempt": 2, "run_number": 1185, "head_repository": {"full_name": repository}, **(source or {}),
     }
     context = {
         "eventName": "workflow_dispatch", "ref": f"refs/{ref}", "sha": dispatch_sha or sha,
@@ -2758,6 +3023,7 @@ def _run_publication_validation(
     ({"dispatch_sha": "b" * 40}, "validated source revision"),
     ({"source": {"conclusion": "failure"}}, "cannot publish"),
     ({"source": {"event": "pull_request"}}, "matching CI push"),
+    ({"source": {"run_number": 0}}, "matching CI push"),
     ({"source": {"path": ".github/workflows/other.yml"}}, "matching CI push"),
     ({"source": {"head_repository": {"full_name": "other/espectre"}}}, "matching CI push"),
     ({"source": {"head_branch": "release/3.4.0"}}, "matching CI push"),
@@ -2780,6 +3046,7 @@ def test_cd_selects_the_authorized_publication_channel(ref, channel):
     assert "error" not in result
     assert result["outputs"]["current"] == "true"
     assert json.loads(result["outputs"]["metadata"])["channel"] == channel
+    assert json.loads(result["outputs"]["metadata"])["run_number"] == 1185
     assert _run_publication_validation(ref, dispatch="skipped")["outputs"] == {}
 
 
@@ -2957,7 +3224,8 @@ def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
     assert tag_validation["if"] == "github.ref_type == 'tag'"
     prepare_job = ci_jobs["prepare"]
     metadata = next(step for step in prepare_job["steps"] if step.get("id") == "metadata")
-    for output in ("publication", "version", "channel", "release_tag", "artifact_suffix", "ota_channel", "sign"):
+    for output in ("publication", "version", "firmware_version", "channel", "release_tag", "artifact_suffix",
+                   "ota_channel", "sign"):
         assert prepare_job["outputs"][output] == "${{ steps.metadata.outputs." + output + " }}"
     prepare = metadata["run"]
     assert "git merge-base --is-ancestor" in prepare
@@ -2970,7 +3238,10 @@ def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
     for job in ("build-esphome", "build-native", "build-matter", "build-sdk"):
         build = _workflow_job(ci, job)
         assert "prepare" in ci_jobs[job]["needs"]
-        assert "needs.prepare.outputs.version" in build
+        version_key = "version" if job == "build-sdk" else "firmware_version"
+        assert f"needs.prepare.outputs.{version_key}" in build
+    assert cd_jobs["publish-pages"]["env"]["VERSION"] == "${{ needs.release.outputs.firmware_version }}"
+    assert "needs.release.outputs.sdk_version" in _workflow_job(cd, "publish-arduino")
     for job in ("build-esphome", "build-native"):
         build = _workflow_job(ci, job)
         assert "needs.prepare.outputs.sign == 'true' && secrets.FIRMWARE_SIGNING_KEY_RSA" in build
@@ -2978,7 +3249,8 @@ def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
     published_channel_action = (
         REPO_ROOT / ".github" / "actions" / "stage-published-web-channel" / "action.yml"
     ).read_text(encoding="utf-8")
-    assert "detect_git_version.py" in published_channel_action
+    assert "published_firmware_version" in published_channel_action
+    assert "--require-signature" in published_channel_action
     assert cd.count("uses: ./.github/actions/stage-published-web-channel") == 3
     for tag in (preview_tag, develop_tag):
         assert f"release-tag: {tag}" in cd
@@ -3155,13 +3427,22 @@ def test_esp_idf_signatures_reject_unsigned_corrupt_and_wrong_key_images(tmp_pat
     builder.validate_images(tmp_path / "factory.bin", image, key, legacy=legacy, expected_version=version)
     with pytest.raises(ValueError, match="Signed OTA image version"):
         builder.validate_images(tmp_path / "factory.bin", image, key, legacy=legacy, expected_version="3.3.0")
-    catalog = {"frontends": {
+    catalog = {"version": version, "frontends": {
         "native": {"artifacts": [
             {"build_type": "ota", "chip": "esp32" if legacy else "esp32c6", "filename": "app.bin"},
             {"build_type": "factory", "chip": "esp32" if legacy else "esp32c6", "filename": "factory.bin"},
         ]}, "esphome": {"artifacts": []},
     }}
     signing.verify_published_apps(catalog, tmp_path)
+    with pytest.raises(ValueError, match="image version"):
+        signing.verify_published_apps({**catalog, "version": "3.2.4-dev.1185+gbf303b8"}, tmp_path)
+    matter = {"version": version, "frontends": {
+        "native": {"artifacts": []}, "esphome": {"artifacts": []},
+        "matter": {"artifacts": [{"build_type": "factory", "filename": "factory.bin"}]},
+    }}
+    signing.verify_published_apps(matter, tmp_path)
+    with pytest.raises(ValueError, match="Matter image version"):
+        signing.verify_published_apps({**matter, "version": "3.2.4-preview.1185+gbf303b8"}, tmp_path)
     factory[0x10000 + len(signed_app) - 1] ^= 1
     (tmp_path / "factory.bin").write_bytes(factory)
     with pytest.raises(ValueError, match="signed OTA app"):

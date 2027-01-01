@@ -87,6 +87,8 @@ If you save new settings while a confirmed removal is pending, Device settings w
 
 After you change the OTA channel or reconnect to the device, Device settings checks the selected channel again before allowing installation. If an installation fails, the firmware dialog keeps the device’s error visible. If another channel replaces the installation check or the check times out before download, the dialog reports that it could not confirm the update. Verify the installed version, then select **Check again** to check the same channel, or choose another channel.
 
+On firmware that reports an installation action, a check of another channel from a second browser tab or the CLI clears the displayed offer and your confirmation. Select **Check again** to refresh the offer. If you choose a new channel while the device is busy checking another one, Device settings checks your selection when the device is ready.
+
 In Demo mode, move the pointer or drag on the Monitor chart or Theremin pitch display to simulate motion. For a short burst, focus the Monitor chart and press Space or Enter, or select **Simulate motion** in Theremin.
 
 The Monitor applies the configured motion-on and motion-off reading counts to Demo state transitions and chart highlighting. The counts do not change the movement score. These settings remain active while navigating between tools and reset when a new demo session starts.

@@ -47,7 +47,6 @@ _TARGETS = {
 _ROLES = {
     **client.ENTITY_ROLES,
     "motion": ("binary_sensor", ("motion", "motion_sensor", "motion_detected")),
-    "calibrating": ("binary_sensor", (*client.ENTITY_ROLES["calibrating"][1], "calibrating")),
     "detector": ("select", (*client.ENTITY_ROLES["detector"][1], "detection_algorithm")),
     "threshold": ("number", ("threshold", "threshold_number")),
     "admitted": ("sensor", ("csi_admitted_rate",)),

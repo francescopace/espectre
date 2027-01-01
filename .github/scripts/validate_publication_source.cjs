@@ -27,6 +27,7 @@ module.exports = async ({ github, context, core, publication }) => {
     if (source.path !== '.github/workflows/ci.yml' || source.event !== 'push' ||
         source.head_repository?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
         source.head_sha !== sha || source.run_attempt !== attempt ||
+        !Number.isSafeInteger(source.run_number) || source.run_number <= 0 ||
         context.ref !== `refs/${snapshot ? 'heads' : 'tags'}/${source.head_branch}`) {
       throw new Error('The source must be the matching CI push run, commit, ref, and attempt.');
     }
@@ -67,7 +68,7 @@ module.exports = async ({ github, context, core, publication }) => {
   const channel = snapshot ? (source.head_branch === 'develop' ? 'develop' : 'preview') : 'release';
   const stable = !snapshot && !source.head_branch.includes('-');
   core.setOutput('metadata', JSON.stringify({
-    run_id: String(runId), head_sha: sha, head_branch: source.head_branch,
+    run_id: String(runId), run_number: source.run_number, head_sha: sha, head_branch: source.head_branch,
     created_at: source.created_at, publication, channel, stable,
     release_tag: snapshot ? (channel === 'develop' ? 'snapshot-dev' : 'snapshot') : source.head_branch,
     registry_url: snapshot ? 'https://components-staging.espressif.com' : 'https://components.espressif.com',

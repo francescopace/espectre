@@ -672,11 +672,15 @@
 
     function nativeBindsMqttCredentials(device) {
         // Native 3.2.3 first clears omitted credentials on a broker change.
-        if (device?.frontend !== 'native') return false;
-        const version = /^(\d+)\.(\d+)\.(\d+)(?:-\d+-g[0-9a-f]+)?$/.exec(device.firmware);
+        if (device?.frontend !== 'native' || typeof device.firmware !== 'string' || device.firmware.length > 31) return false;
+        const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-.*)?$/.exec(device.firmware);
         if (!version) return false;
+        const suffix = version[4];
+        const snapshot = /^-(?:dev|preview)\.[1-9]\d{0,4}\+g[0-9a-f]{7}$/.test(suffix);
+        if (suffix && !snapshot && !/^-\d+-g[0-9a-f]+$/.test(suffix)) return false;
         const [, major, minor, patch] = version.map(Number);
-        return major > 3 || (major === 3 && (minor > 2 || (minor === 2 && patch >= 3)));
+        // A 3.2.3 snapshot predates the fix's release. A Git build based on 3.2.3 follows it.
+        return major > 3 || (major === 3 && (minor > 2 || (minor === 2 && patch >= (snapshot ? 4 : 3))));
     }
 
     async function applyMqttChange(mqttParams, session, current) {
@@ -781,7 +785,12 @@
         const { state, channel } = status;
         const version = status.current_version || currentOtaSession()?.snapshots.get('device')?.firmware;
         const reconnected = installation.ota !== ota;
-        if (reconnected && version && version === installation.targetVersion) {
+        // Native stops Direct before reboot_scheduled can arrive. Another client
+        // may already have started a new catalog check when we reconnect.
+        const freshBoot = Number.isInteger(installation.bootId) && Number.isInteger(status.boot_id)
+            && installation.bootId !== status.boot_id;
+        if (reconnected && version && version === installation.targetVersion
+                && (installation.action !== 'reinstall' || installation.lastState === 'reboot_scheduled' || freshBoot)) {
             finishOtaTracking('success', null, 'reconnected');
             otaClose();
             toast('Device is back online on ' + version + '.');
@@ -839,7 +848,7 @@
         } else if (state === 'checking') {
             setOtaModalDescription('Checking for updates…');
         } else {
-            setOtaModalDescription('Check the installed version and choose which type of update to install.');
+            setOtaModalDescription('Choose a channel and review the firmware before installing it.');
         }
     }
 
@@ -850,6 +859,7 @@
     }
 
     function resetOtaChannelSelection() {
+        syncOtaConfirmation(null);
         otaDefaultChannel = '';
         otaChannelChanged = false;
         otaInstallationErrors.delete(directClient);
@@ -876,6 +886,7 @@
         const labels = {
             idle: 'Ready',
             checking: 'Checking',
+            superseded: 'Check again',
             update_available: 'Update available',
             up_to_date: 'Up to date',
             downloading: 'Downloading',
@@ -886,13 +897,63 @@
         return labels[value] || String(state || '—').replaceAll('_', ' ');
     }
 
-    function otaCommandFields(command) {
-        const channel = selectedOtaChannel();
-        return channel ? { command, channel } : { command };
+    const OTA_ACTION_LABELS = Object.freeze({
+        update: 'Update device', switch_channel: 'Switch channel', downgrade: 'Downgrade', reinstall: 'Reinstall'
+    });
+
+    function otaInstallOffer(ota, status) {
+        const { state, channel, install_action: action, target_version: targetVersion } = status;
+        if (!channel || channel !== ota.checkedChannel) return null;
+        // Legacy devices only offer newer builds and accept a channel alone.
+        if (action === undefined) return state === 'update_available' ? { channel, targetVersion } : null;
+        if (typeof action !== 'string' || !Object.hasOwn(OTA_ACTION_LABELS, action)
+                || typeof targetVersion !== 'string' || !targetVersion.trim()) return null;
+        const currentVersion = status.current_version || currentOtaSession()?.snapshots.get('device')?.firmware;
+        if (action === 'downgrade' && (typeof currentVersion !== 'string' || !currentVersion.trim())) return null;
+        const available = action === 'update' || action === 'switch_channel';
+        if (state !== (available ? 'update_available' : 'up_to_date')) return null;
+        const last = ota.offer;
+        // Repeated snapshots of the same offer must not erase a partially typed confirmation.
+        if (last?.action === action && last.checkId === status.check_id && last.bootId === status.boot_id
+                && last.channel === channel
+                && last.currentVersion === currentVersion && last.targetVersion === targetVersion) return last;
+        return { channel, targetVersion, currentVersion, action, checkId: status.check_id, bootId: status.boot_id };
+    }
+
+    let displayedOtaOffer = null;
+
+    function syncOtaConfirmation(offer) {
+        if (offer === displayedOtaOffer) return;
+        displayedOtaOffer = offer;
+        const warning = document.getElementById('ota-downgrade');
+        const confirmation = document.getElementById('ota-confirm');
+        if (!warning || !confirmation) return;
+        document.getElementById('ota-downgrade-word').value = '';
+        document.getElementById('ota-confirm-action').checked = false;
+        warning.hidden = offer?.action !== 'downgrade';
+        confirmation.hidden = !['reinstall', 'switch_channel'].includes(offer?.action);
+        if (!warning.hidden) {
+            document.getElementById('ota-downgrade-versions').textContent =
+                'Downgrade from ' + offer.currentVersion + ' to ' + offer.targetVersion;
+        } else if (!confirmation.hidden) {
+            const action = offer.action === 'reinstall' ? 'Reinstall' : 'Switch to';
+            document.getElementById('ota-confirm-label').textContent =
+                action + ' ' + offer.targetVersion + ' from the ' + offer.channel + ' channel and restart this device.';
+        }
+    }
+
+    function otaConfirmed(offer) {
+        if (offer.action === 'downgrade') {
+            return displayedOtaOffer === offer && document.getElementById('ota-downgrade-word')?.value === 'DOWNGRADE';
+        }
+        if (offer.action === 'switch_channel' || offer.action === 'reinstall') {
+            return displayedOtaOffer === offer && document.getElementById('ota-confirm-action')?.checked === true;
+        }
+        return true;
     }
 
     function otaCanStart(ota) {
-        return !!ota?.offer && !ota.start && !ota.busy && !ota.check
+        return !!ota?.offer && !ota.start && !otaTracking && !ota.busy && !ota.check
             && ota.offer.channel === selectedOtaChannel();
     }
 
@@ -903,13 +964,15 @@
         const channel = document.getElementById('ota-channel');
         if (channel) channel.disabled = !!installing;
         const retry = $('.js-ota-retry');
-        const canRetry = ota?.state === 'error' && !installing;
+        const canRetry = (ota?.state === 'error' || ota?.state === 'superseded') && !installing;
         if (retry) retry.hidden = !canRetry;
         const button = $('.js-ota-start');
         if (!button) return;
         button.hidden = canRetry;
-        button.disabled = !otaCanStart(ota);
-        button.textContent = installing ? 'Update in progress…' : 'Update device';
+        const offer = otaCanStart(ota) ? ota.offer : null;
+        syncOtaConfirmation(offer);
+        button.disabled = !offer || !otaConfirmed(offer);
+        button.textContent = installing ? 'Update in progress…' : OTA_ACTION_LABELS[offer?.action || 'update'];
     }
 
     function syncFirmwareUpdateNotice() {
@@ -921,6 +984,8 @@
         if (state === 'checking' || state === 'idle' || state === '') {
             status = 'idle';
             copy = 'Checking for updates…';
+        } else if (state === 'superseded') {
+            copy = 'Check again';
         } else if (ota?.busy || state === 'downloading' || state === 'applying') {
             status = 'busy';
             copy = 'Updating…';
@@ -930,6 +995,12 @@
         } else if (state === 'error') {
             status = 'error';
             copy = ota.message || 'Unable to check for updates';
+        } else if (ota?.offer?.action === 'switch_channel') {
+            status = 'update';
+            copy = 'Switch channel · ' + target;
+        } else if (ota?.offer?.action === 'downgrade' || ota?.offer?.action === 'reinstall') {
+            status = 'latest';
+            copy = ota.offer.action === 'downgrade' ? 'Older version · ' + target : 'Latest';
         } else if (ota?.offer) {
             status = 'update';
             copy = target && target !== '—'
@@ -952,12 +1023,11 @@
     }
 
     function renderOtaStatus(ota, status) {
-        const { state, channel, target_version: target } = status;
+        const { state, target_version: target } = status;
         ota.state = state;
         ota.message = status.message || '';
         ota.busy = sysinfoBoolean(status.busy);
-        ota.offer = state === 'update_available' && channel === ota.checkedChannel
-            ? { channel, targetVersion: target } : null;
+        ota.offer = otaInstallOffer(ota, status);
         const write = (id, value) => {
             const el = document.getElementById(id);
             if (el) el.textContent = value || '—';
@@ -965,7 +1035,7 @@
         write('cfg-ota-state', otaStateLabel(state));
         write('cfg-ota-target', target);
         write('cfg-ota-message', ota.message);
-        write('cfg-ota-available', state === 'checking' ? '—' : ota.offer ? 'Yes' : 'No');
+        write('cfg-ota-action', ota.offer && OTA_ACTION_LABELS[ota.offer.action || 'update']);
         syncOtaUpdateButton();
         syncFirmwareUpdateNotice();
         syncOtaModalDescription();
@@ -979,14 +1049,22 @@
         const terminal = ['update_available', 'up_to_date', 'error'].includes(state);
         const receivedAt = Date.now();
         const previous = ota.lastStatus;
-        // A signed delta orders wrapping 32-bit timestamps only within half a cycle.
-        // After a longer gap, let the next event establish a fresh baseline.
-        if (previous && (ota.check || ota.start || otaTracking) && receivedAt - ota.lastStatusAt < 2 ** 31) {
+        const pending = ota.check || ota.start || otaTracking;
+        // A new check can finish with the same version and timestamp as the last one.
+        const checkDelta = Number.isInteger(status.check_id) && Number.isInteger(previous?.check_id)
+            ? (status.check_id - previous.check_id) | 0 : null;
+        if (checkDelta < 0) return;
+        if (checkDelta === 0 && pending && terminal && previous.state === state && previous.channel === channel) return;
+        // Older firmware only has a wrapping 32-bit timestamp. After half a
+        // cycle, let the next event establish a fresh baseline.
+        if (previous && !checkDelta && (pending || ota.offer?.action)
+                && receivedAt - ota.lastStatusAt < 2 ** 31) {
             // A delayed snapshot must not finish a newer operation.
             if (Number.isFinite(status.timestamp_ms) && Number.isFinite(previous.timestamp_ms)
                     && ((status.timestamp_ms - previous.timestamp_ms) | 0) < 0) return;
             // The previous result may be delivered again after it started a queued check.
-            if (terminal && channel === previous.channel && state === previous.state
+            if (terminal && pending
+                    && channel === previous.channel && state === previous.state
                     && status.timestamp_ms === previous.timestamp_ms
                     && (Number.isFinite(status.timestamp_ms) || channel !== ota.check?.channel)) return;
         }
@@ -1019,8 +1097,13 @@
             otaInstallationErrors.delete(directClient);
         }
         if ((state === 'checking' || terminal) && otherChannel) {
-            if (!ota.state) renderOtaStatus(ota, { state: 'checking', busy: true });
-            else syncOtaUpdateButton();
+            if (ota.offer?.action) {
+                // Invalidate consent, but keep the completed channel. Automatically
+                // checking it again would make two tabs trigger each other indefinitely.
+                renderOtaStatus(ota, { state: 'superseded', message: 'Another client checked a different channel.' });
+            } else if (!ota.state) {
+                renderOtaStatus(ota, { state: 'checking', busy: true });
+            } else syncOtaUpdateButton();
             if (terminal && !installation && ota.checkedChannel !== selected) runOtaCheck();
             return;
         }
@@ -1046,7 +1129,7 @@
         ota.check = check;
         ota.checkedChannel = channel;
         renderOtaStatus(ota, checking);
-        monitorPublishCommand(otaCommandFields('check_ota'), {
+        monitorPublishCommand({ command: 'check_ota', channel }, {
             pendingMessage: '',
             statusFn: () => {}
         }).catch((error) => {
@@ -1068,6 +1151,7 @@
         const modal = $('.js-ota-modal');
         otaModalReturnFocus = returnFocus || document.activeElement;
         modal.hidden = false;
+        syncOtaUpdateButton();
         syncOtaModalDescription();
         syncModalOpenState();
         modal.querySelector('.modal-card').focus();
@@ -1077,6 +1161,7 @@
         const modal = $('.js-ota-modal');
         if (!modal || modal.hidden) return;
         modal.hidden = true;
+        syncOtaConfirmation(null);
         syncModalOpenState();
         if (restoreFocus && otaModalReturnFocus && otaModalReturnFocus.isConnected) {
             otaModalReturnFocus.focus();
@@ -1086,17 +1171,22 @@
 
     async function cfgOtaStart() {
         const ota = currentOtaSession()?.ota;
-        if (!otaCanStart(ota)) return;
+        if (!otaCanStart(ota) || !otaConfirmed(ota.offer)) return;
         const installation = { ...ota.offer, ota, client: directClient, startedAt: Date.now(), lastState: 'starting' };
         ota.start = installation;
         syncOtaUpdateButton();
         const description = $('.js-ota-modal') && $('.js-ota-modal').querySelector('.modal-description');
         const analyticsParams = {
-            channel: selectedOtaChannel(), transport: 'direct_http', input_mode: 'direct'
+            channel: installation.channel, transport: 'direct_http', input_mode: 'direct'
         };
         track('ota_update_attempt', { ...analyticsParams, result: 'attempt' });
         try {
-            await monitorPublishCommand(otaCommandFields('start_ota'), {
+            await monitorPublishCommand({
+                command: 'start_ota', channel: installation.channel,
+                ...(installation.action && {
+                    expected_version: installation.targetVersion, install_action: installation.action
+                })
+            }, {
                 pendingMessage: 'Starting firmware update…',
                 statusFn: (message) => { if (description) description.textContent = message; }
             });

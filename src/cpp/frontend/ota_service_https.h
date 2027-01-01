@@ -40,9 +40,11 @@ class HttpsOtaService : public IOtaService {
   bool start_check(const std::string &current_version, const std::string &channel) override;
   bool start_update(const std::string &current_version) override;
   bool start_update(const std::string &current_version, const std::string &channel) override;
+  bool start_update(const std::string &current_version, const std::string &channel,
+                    const std::string &expected_version, const std::string &install_action) override;
   void set_prepare_local_callback(PrepareLocalCallback callback) override;
   UploadResult upload_image(size_t length, const std::string &sha256, const std::string &current_version,
-                            const ImageReader &read, std::string &error) override;
+                            const ImageReader &read, std::string &error, const std::string &install_action = {}) override;
   EspectreOtaStatus status() const override;
   void set_status_callback(StatusCallback callback) override;
   void set_prepare_for_update_callback(PrepareForUpdateCallback callback) override;
@@ -67,6 +69,8 @@ class HttpsOtaService : public IOtaService {
     WorkerAction action{WorkerAction::CHECK};
     std::string current_version;
     std::string channel;
+    std::string expected_version;
+    std::string install_action;
   };
 
   struct ManifestInfo {

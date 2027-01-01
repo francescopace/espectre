@@ -56,6 +56,12 @@ struct EspectreOtaStatus {
   bool update_available{false};
   /** A signed Native image can be streamed over Direct HTTP. */
   bool local_upload{false};
+  /** Operation offered by the last completed catalog check. Empty otherwise. */
+  std::string install_action;
+  /** Catalog operation counter since boot, retained through completion. */
+  uint32_t check_id{0U};
+  /** Opaque boot identifier for confirming same-version reinstalls. */
+  uint32_t boot_id{0U};
 };
 
 /** OTA progress payload, for each `IOtaService` status callback worth publishing. */

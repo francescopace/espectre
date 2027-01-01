@@ -117,6 +117,11 @@ class IOtaService {
     }
     return start_update(current_version);
   }
+  /** Apply only the exact catalog version and operation confirmed by the caller. */
+  virtual bool start_update(const std::string &current_version, const std::string &channel,
+                            const std::string &expected_version, const std::string &install_action) {
+    return expected_version.empty() && install_action.empty() && start_update(current_version, channel);
+  }
   /** Register the loop-side admission hook before exposing a local upload route. */
   virtual void set_prepare_local_callback(PrepareLocalCallback) {}
   /**
@@ -125,7 +130,7 @@ class IOtaService {
    * Accepted means the boot partition was selected and a reboot was scheduled.
    */
   virtual UploadResult upload_image(size_t, const std::string &, const std::string &,
-                                    const ImageReader &, std::string &) {
+                                    const ImageReader &, std::string &, const std::string & = {}) {
     return UploadResult::REJECTED;
   }
   /** Current status. Safe to call from any task, including while an update runs. */

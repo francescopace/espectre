@@ -119,7 +119,7 @@ Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA upd
 
 - `release`, `preview`, and `develop` select the corresponding publication channel.
 - Clients cannot override the manifest host, image URL, chip, or target version.
-- The HTTPS service downloads only a strictly newer release, prerelease, or rolling `git describe` identity; stale manifests cannot trigger a downgrade.
+- The HTTPS service rechecks the selected channel, version, and action before downloading. It checks the image descriptor against the catalog before writing. Downgrades and reinstalls require explicit confirmation.
 - A successful update schedules a reboot into the new OTA slot.
 - A failed update restores Direct HTTP, MQTT, and the last requested sensing state. If a Wi-Fi scan or reconfiguration overlaps the update, sensing waits for both operations to finish.
 - USB reflashing with the full factory image remains the recovery path when OTA cannot complete.
@@ -139,9 +139,9 @@ Maintainers can use [`native ota`](../../../../docs/CLI.md#native-ota) to valida
 3. Choose the signed Native `-ota.bin` for the exact chip from a trusted release or [signed CI build](../../../../docs/RELEASING.md#ci-and-publication). The USB factory image is for serial installation only.
 4. Stop raw CSI collection and run [`native ota`](../../../../docs/CLI.md#native-ota). Check the device ID and version before confirming. After reboot, verify that sensing has resumed with the expected settings.
 
-Native requires a strictly newer application version. For two `git describe` builds based on the same tag, the candidate must have a larger commit distance. Different hashes at equal distance are unordered. A later build date alone does not qualify. Check that the chosen build also supports local upload if you will need it for the next update.
+Native applies the same [version rules](../../../../docs/API.md#ota-actions) to local uploads and catalog updates. You can switch between `3.3.0-dev.1192+gabcdef0` and `3.3.0-preview.1193+gf012345` in either direction. A lower release number, a lower run within a channel, or a move from stable to a prerelease of the same version requires downgrade confirmation. Local `git describe` builds based on the same tag still use commit distance. Check that the chosen build also supports local upload if you will need it for the next update.
 
-While receiving an image, Native pauses sensing and MQTT, keeps Direct running, and rejects new Wi-Fi credentials over Improv Serial. Other HTTP requests may have to wait. If the upload fails, Native sends an `ota` error event to connected Direct clients and restores the previous sensing state. You can then retry provisioning. The signed build reserves an 8 KiB HTTP server task stack instead of the ESP-IDF 6.1.1 default of 4 KiB. The writer allocates a 2 KiB buffer during the transfer.
+Native checks the image header and any required confirmation before pausing sensing and MQTT. Throughout the upload, Native keeps Direct running and rejects new Wi-Fi credentials over Improv Serial. Other HTTP requests may have to wait. If the upload fails, Native sends an `ota` error event to connected Direct clients and restores the previous sensing state. You can then retry provisioning. The signed build reserves an 8 KiB HTTP server task stack instead of the ESP-IDF 6.1.1 default of 4 KiB. The writer allocates a 2 KiB buffer during the transfer.
 
 The [local upload protocol](../../../../docs/API.md#local-ota-upload) schedules a reboot only after image verification. Keep USB recovery available for experimental builds. There is no automatic rollback if the new firmware fails to boot.
 
@@ -155,7 +155,7 @@ Reconnect over Improv Serial and provision the network again. If a BSSID pin is 
 
 ### OTA failed or an older release is required
 
-Reflash the full factory image over USB. This works without MQTT or saved browser settings. Install an older release only if its migration notes allow it, and erase flash if its saved settings are incompatible.
+Check the older release's migration notes and save your settings first. Use Device settings for a published channel or [the CLI](../../../../docs/CLI.md#native-ota) for a signed application. If the running firmware lacks downgrade support or fails to start, reflash the full factory image over USB. Erase flash if saved settings are incompatible.
 
 ### MQTT clients do not receive data
 

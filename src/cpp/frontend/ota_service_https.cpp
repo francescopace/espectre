@@ -20,6 +20,7 @@
 #include "esp_err.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "ota_image_upload.h"
@@ -97,6 +98,7 @@ HttpsOtaService::HttpsOtaService(const char *frontend, const char *chip, OtaRele
     default_channel_ = ESPECTRE_OTA_CHANNEL_RELEASE;
   }
   status_.default_channel = default_channel_;
+  status_.boot_id = esp_random();
   status_.channel = default_channel_;
   status_.manifest_url = espectre_ota_manifest_url(frontend_.c_str(), chip_.c_str(), default_channel_);
 }
@@ -201,10 +203,20 @@ bool HttpsOtaService::start_update(const std::string &current_version) {
 }
 
 bool HttpsOtaService::start_update(const std::string &current_version, const std::string &channel) {
+  return start_update(current_version, channel, {}, {});
+}
+
+bool HttpsOtaService::start_update(const std::string &current_version, const std::string &channel,
+                                    const std::string &expected_version, const std::string &install_action) {
+  if (expected_version.empty() != install_action.empty() || (!expected_version.empty() && channel.empty())) {
+    return false;
+  }
   WorkerRequest request;
   request.action = WorkerAction::START_UPDATE;
   request.current_version = current_version;
   request.channel = channel;
+  request.expected_version = expected_version;
+  request.install_action = install_action;
   return begin_request_(request);
 }
 
@@ -250,7 +262,7 @@ void HttpsOtaService::set_prepare_local_callback(PrepareLocalCallback callback) 
 
 IOtaService::UploadResult HttpsOtaService::upload_image(
     size_t length, const std::string &sha256, const std::string &current_version,
-    const ImageReader &read, std::string &error) {
+    const ImageReader &read, std::string &error, const std::string &install_action) {
 #if ESPECTRE_HAS_LOCAL_OTA
   if (!read || current_version.empty() || current_version == "unknown" || !status().local_upload) {
     error = "local upload unavailable";
@@ -265,10 +277,13 @@ IOtaService::UploadResult HttpsOtaService::upload_image(
   update_status_(progress);
 
   UploadResult result = UploadResult::REJECTED;
-  if (!request_prepare_for_update_(true)) {
-    error = "frontend unavailable for local upload";
+  const auto prepare = [this, &result]() {
+    if (request_prepare_for_update_(true)) return true;
     result = UploadResult::BUSY;
-  } else if (install_local_ota_image(length, sha256, current_version, read, progress.target_version, error)) {
+    return false;
+  };
+  if (install_local_ota_image(length, sha256, current_version, read, progress.target_version, error,
+                              install_action, prepare)) {
     progress.state = EspectreOtaState::REBOOT_SCHEDULED;
     progress.message = "ota applied, rebooting";
     // Keep ownership through reboot. Return to HTTPD so it can acknowledge
@@ -289,6 +304,7 @@ IOtaService::UploadResult HttpsOtaService::upload_image(
   (void)sha256;
   (void)current_version;
   (void)read;
+  (void)install_action;
   error = "local upload requires signed OTA verification";
   return UploadResult::REJECTED;
 #endif
@@ -337,48 +353,39 @@ void HttpsOtaService::run_worker_(const WorkerRequest &request) {
     return;
   }
 
-  if (request.action == WorkerAction::CHECK) {
-    EspectreOtaStatus result;
-    result.current_version = current_version;
-    result.target_version = manifest.version;
-    result.channel = channel;
-    result.manifest_url = manifest_url;
-    result.image_url = manifest.image_url;
-    const OtaVersionComparison comparison = compare_ota_versions(manifest.version, current_version);
-    if (comparison == OtaVersionComparison::UNORDERED) {
-      set_error_status_("unrecognized or divergent firmware version", current_version, manifest.version,
-                        manifest_url, manifest.image_url, channel);
-      return;
-    }
-    result.update_available = comparison == OtaVersionComparison::NEWER;
-    result.busy = false;
-    result.state = result.update_available ? EspectreOtaState::UPDATE_AVAILABLE : EspectreOtaState::UP_TO_DATE;
-    result.message = result.update_available ? "update available" : "already up to date";
-    ESPECTRE_LOGI(TAG, "%s current=%s target=%s", result.message.c_str(), current_version.c_str(),
-             manifest.version.c_str());
-    update_status_(result);
-    return;
-  }
-
   const std::string &image_url = manifest.image_url;
   const std::string &target_version = manifest.version;
-  const OtaVersionComparison comparison = compare_ota_versions(target_version, current_version);
-  if (comparison == OtaVersionComparison::UNORDERED) {
+  const std::string action = ota_install_action(target_version, current_version);
+  if (action.empty()) {
     set_error_status_("unrecognized or divergent firmware version", current_version, target_version,
                       manifest_url, image_url, channel);
     return;
   }
-  if (comparison != OtaVersionComparison::NEWER) {
+  // A snapshot can change after the operator reviews the offer. Never reuse
+  // a confirmation for a different version or for a different operation.
+  const bool confirmed = !request.expected_version.empty();
+  if (confirmed && (request.expected_version != target_version || request.install_action != action)) {
+    set_error_status_("OTA target or action changed, check again", current_version, target_version,
+                      manifest_url, image_url, channel);
+    return;
+  }
+  const bool available = action == "update" || action == "switch_channel";
+  const bool allowed_without_confirmation = action == "update" ||
+      (action == "switch_channel" && !request.channel.empty());
+  if (request.action == WorkerAction::CHECK || (!confirmed && !allowed_without_confirmation)) {
     EspectreOtaStatus result;
-    result.state = EspectreOtaState::UP_TO_DATE;
+    result.state = available ? EspectreOtaState::UPDATE_AVAILABLE : EspectreOtaState::UP_TO_DATE;
     result.current_version = current_version;
     result.target_version = target_version;
     result.channel = channel;
     result.manifest_url = manifest_url;
     result.image_url = image_url;
-    result.update_available = false;
-    result.busy = false;
-    result.message = comparison == OtaVersionComparison::SAME ? "already up to date" : "target is not newer";
+    result.install_action = action;
+    result.update_available = available;
+    if (action == "update") result.message = "update available";
+    else if (action == "switch_channel") result.message = "channel switch available";
+    else if (action == "downgrade") result.message = "downgrade requires confirmation";
+    else result.message = "already up to date";
     update_status_(result);
     return;
   }
@@ -403,7 +410,7 @@ void HttpsOtaService::run_worker_(const WorkerRequest &request) {
   downloading.channel = channel;
   downloading.manifest_url = manifest_url;
   downloading.image_url = image_url;
-  downloading.update_available = true;
+  downloading.update_available = available;
   downloading.message = "starting https ota";
   update_status_(downloading);
   ESPECTRE_LOGI(TAG, "downloading %s", image_url.c_str());
@@ -414,7 +421,36 @@ void HttpsOtaService::run_worker_(const WorkerRequest &request) {
   esp_https_ota_config_t ota_config{};
   ota_config.http_config = &http_config;
 
-  const esp_err_t err = esp_https_ota(&ota_config);
+  // Rolling URLs can be replaced even between the catalog and image GETs.
+  // Check the actual descriptor before writing, then let ESP-IDF verify and
+  // select the signed image on finish.
+  esp_https_ota_handle_t handle = nullptr;
+  esp_err_t err = esp_https_ota_begin(&ota_config, &handle);
+  if (err == ESP_OK) {
+    esp_app_desc_t descriptor{};
+    err = esp_https_ota_get_img_desc(handle, &descriptor);
+    if (err == ESP_OK &&
+        (!std::memchr(descriptor.version, 0, sizeof(descriptor.version)) ||
+         target_version != descriptor.version ||
+         (frontend_ == "native" && std::strncmp(descriptor.project_name, "espectre-native",
+                                                sizeof(descriptor.project_name)) != 0))) {
+      esp_https_ota_abort(handle);
+      set_error_status_("OTA image does not match the catalog", current_version, target_version,
+                        manifest_url, image_url, channel);
+      return;
+    }
+    if (err == ESP_OK) {
+      do {
+        err = esp_https_ota_perform(handle);
+      } while (err == ESP_ERR_HTTPS_OTA_IN_PROGRESS);
+    }
+    if (err == ESP_OK && esp_https_ota_is_complete_data_received(handle)) {
+      err = esp_https_ota_finish(handle);
+    } else {
+      esp_https_ota_abort(handle);
+      if (err == ESP_OK) err = ESP_FAIL;
+    }
+  }
   if (err != ESP_OK) {
     set_error_status_(esp_err_to_name(err), current_version, target_version, manifest_url, image_url, channel);
     return;
@@ -532,6 +568,8 @@ void HttpsOtaService::update_status_(const EspectreOtaStatus &status) {
   if (ensure_lock_()) {
     xSemaphoreTake(lock_, portMAX_DELAY);
     normalized.local_upload = status_.local_upload;
+    normalized.boot_id = status_.boot_id;
+    normalized.check_id = status_.check_id + (status.state == EspectreOtaState::CHECKING ? 1U : 0U);
     status_ = normalized;
     pending_status_ = normalized;
     status_callback_pending_ = true;

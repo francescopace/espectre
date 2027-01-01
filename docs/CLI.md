@@ -94,7 +94,7 @@ The virtual environment is `.venv/`, and each frontend keeps its own build direc
 | Namespace | Purpose |
 |-----------|---------|
 | `esphome` | Build, flash, validate, or monitor the ESPHome frontend |
-| `native` | Build, flash, or [upload signed Native firmware](#native-ota) |
+| `native` | Build, flash, or [install signed Native firmware over the network](#native-ota) |
 | `matter` | Build, flash, or read the pairing codes of the Matter frontend |
 | [`micro`](../src/python/micro_espectre/README.md#commands) | Build, flash, deploy, run, and verify Micro-ESPectre |
 | `monitor` | Show serial logs, reconnecting automatically |
@@ -203,18 +203,28 @@ Examples:
 
 #### `native ota`
 
-Use an explicit hostname or IPv4 address on a trusted LAN. Direct HTTP defaults to port `62587`. Replace the address and filename below with your target and the signed Native OTA application for its chip. See [setting up local uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) if the running firmware lacks this feature.
+Choose a catalog channel or a local signed Native application. Use an explicit hostname or IPv4 address on a trusted LAN, optionally followed by `:port`. Direct HTTP defaults to port `62587`. The CLI resolves the address once and checks that the device is idle with no raw CSI collection in progress.
 
 ```bash
 ./espectre direct get ota --endpoint http://192.168.1.50:62587
+./espectre native ota --target 192.168.1.50 --channel release
+./espectre native ota --target 192.168.1.50 --channel preview
+./espectre native ota --target 192.168.1.50 --channel develop
 ./espectre native ota --target 192.168.1.50 --firmware ./espectre-native-ci-esp32c5-ota.bin
 ```
 
-- `--target` accepts `host` or `host:port`. The CLI resolves the address once and uses it throughout the update.
-- `--firmware` selects a local application-only `.bin` file. The CLI checks the chip, Native project, and signature against the repository's enrolled public keys before sending the image.
-- Review the device ID and version change, then confirm installation and reboot. Scripts must pass `--yes` to skip the prompt.
+- `--channel` asks the device to check the selected catalog and waits up to 60 seconds for a fresh result. On firmware that reports `install_action`, the CLI sends the reviewed channel, version, and action together. If the catalog changes before installation, check again. Older firmware supports updates to newer versions only.
+- `--firmware` requires `ota.local_upload` and an application-only `.bin` file. The CLI checks the chip, Native project, and signature against the repository's enrolled public keys before sending [one binary PUT](API.md#local-ota-upload). See [setting up local uploads](../src/cpp/frontend/native/README.md#local-ota-uploads).
 
-The CLI requires `ota.local_upload` to be true, no active OTA job, and no raw CSI collection. The device enforces a strictly newer firmware version. The CLI sends [one binary PUT](API.md#local-ota-upload) and, after HTTP `202`, polls for up to 90 seconds to confirm the same device is running the expected version. The CLI never repeats the upload automatically. If confirmation fails, use `./espectre devices --frontend native` to locate the device and check its ID and version before trying again.
+Review the device ID, installed version, target version, and action. Confirm an update, channel switch, or reinstall at the prompt or pass `--yes`. Moving between `dev.N` and `preview.M` for the same `X.Y.Z` is a channel switch in either direction. A lower release number or a move from stable to a prerelease of the same version is a downgrade.
+
+For a downgrade, type the exact target version when prompted. Scripts must pass both `--yes` and `--confirm-downgrade VERSION`, including any build metadata. The following example authorizes a downgrade only if the release catalog offers exactly `3.2.3`.
+
+```bash
+./espectre native ota --target 192.168.1.50 --channel release --yes --confirm-downgrade 3.2.3
+```
+
+After acceptance, the CLI waits up to four minutes for a catalog install or 90 seconds for a local upload to confirm the same device is running the expected version. It never repeats the installation automatically. If confirmation fails, use `./espectre devices --frontend native` to locate the device and check its ID and version before trying again.
 
 ## Device and host commands
 
@@ -398,6 +408,7 @@ Commands go to the device's `commands/request` topic and results come back on `c
 - Change settings with `update_sensing`, for example `update_sensing threshold=0.35 motion_on_hits=4 motion_off_hits=3`.
 - `read_diagnostics` returns all values; use `read_diagnostics fields=traffic_tx_pps,csi_hw_error_total` for some, or `fields=[]` for the list.
 - `check_ota` and `start_ota` accept `channel=release|preview|develop`. Without it, the device uses its built-in default.
+- For an explicit OTA confirmation, copy `channel`, `target_version`, and `install_action` from the fresh `ota` result. Send the target as `expected_version`. For example, `start_ota release expected_version=3.2.3 install_action=downgrade` authorizes that exact downgrade. Reinstalls also require all three fields.
 - Results are marked `✓` or `✗ code: reason`.
 
 The built-in OTA default comes from `native build --ota-channel release|preview|develop`, or the `NATIVE_OTA_CHANNEL` variable; it is `release` otherwise.

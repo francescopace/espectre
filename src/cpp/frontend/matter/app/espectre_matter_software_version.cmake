@@ -1,37 +1,77 @@
 # ESPectre Matter software version
 #
-# Matter reports SoftwareVersion as a uint32 that must grow with every release.
-# esp-matter takes it from PROJECT_VER_NUMBER. This encodes the git-describe
-# identity in the same order as `compare_ota_versions()` in
-# `src/cpp/frontend/ota_version.cpp`:
-#
-#   major:5 | minor:6 | patch:5 | stage:4 | distance:12
-#
-# `stage` is N for an `rcN` prerelease (1-9) and 15 for a final release;
-# `distance` is the git-describe commit count. An identity that does not fit,
-# such as the local `0.0.0` fallback or another prerelease label, encodes as 0.
+# esp-matter reads the uint32 PROJECT_VER_NUMBER. Preserve the release order
+# used by compare_ota_versions() in src/cpp/frontend/ota_version.cpp.
+function(_espectre_matter_encode identity out_var)
+    string(LENGTH "${identity}" _bytes)
+    if(_bytes GREATER 31 OR NOT identity MATCHES "^(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)(.*)$")
+        return()
+    endif()
+    set(_major "${CMAKE_MATCH_1}")
+    set(_minor "${CMAKE_MATCH_2}")
+    set(_patch "${CMAKE_MATCH_3}")
+    set(_suffix "${CMAKE_MATCH_4}")
+    set(_version "${_major}.${_minor}.${_patch}")
+    if(_version VERSION_EQUAL "0.0.0" OR _patch GREATER 31)
+        return()
+    endif()
+
+    set(_stage 15)
+    set(_number 0)
+    if(_suffix MATCHES "^-(dev|preview)\\.([1-9][0-9]*)\\+g[0-9a-f]+$")
+        set(_stage 0)
+        set(_channel "${CMAKE_MATCH_1}")
+        set(_number "${CMAKE_MATCH_2}")
+    elseif(_suffix MATCHES "^-rc([1-9])(-([1-9][0-9]*)-g[0-9a-f]+)?$")
+        set(_stage "${CMAKE_MATCH_1}")
+        if(NOT "${CMAKE_MATCH_3}" STREQUAL "")
+            set(_number "${CMAKE_MATCH_3}")
+        endif()
+    elseif(_suffix MATCHES "^-([1-9][0-9]*)-g[0-9a-f]+$")
+        set(_number "${CMAKE_MATCH_1}")
+    elseif(NOT _suffix STREQUAL "")
+        return()
+    endif()
+    # CI runs and local git-describe distances have separate bounds.
+    if(_number GREATER 99999 OR (_stage GREATER 0 AND _number GREATER 4095))
+        return()
+    endif()
+
+    if(_version VERSION_LESS "3.2.4")
+        # Historical layout: major:5 | minor:6 | patch:5 | stage:4 | distance:12.
+        if(_minor GREATER 63 OR _stage EQUAL 0)
+            return()
+        endif()
+        math(EXPR _value
+            "(${_major} << 27) | (${_minor} << 21) | (${_patch} << 16) | (${_stage} << 12) | ${_number}")
+    else()
+        # From 3.2.4: major:4 | minor:5 | patch:5 | order:18.
+        # Reserve 100,000 positions per channel, then 4,096 per RC or stable tag.
+        if(_major GREATER 15 OR _minor GREATER 31)
+            return()
+        endif()
+        if(_stage EQUAL 0 AND _channel STREQUAL "preview")
+            math(EXPR _order "100000 + ${_number}")
+        elseif(_stage EQUAL 0)
+            set(_order "${_number}")
+        elseif(_stage LESS 15)
+            math(EXPR _order "200000 + (${_stage} - 1) * 4096 + ${_number}")
+        else()
+            math(EXPR _order "240000 + ${_number}")
+        endif()
+        math(EXPR _value "(${_major} << 28) | (${_minor} << 23) | (${_patch} << 18) | ${_order}")
+    endif()
+    set(${out_var} "${_value}" PARENT_SCOPE)
+endfunction()
 
 function(espectre_matter_software_version identity out_var)
     set(_value 0)
-    if(identity MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(-rc([1-9]))?(-([0-9]+)-g[0-9a-f]+)?$")
-        set(_major "${CMAKE_MATCH_1}")
-        set(_minor "${CMAKE_MATCH_2}")
-        set(_patch "${CMAKE_MATCH_3}")
-        set(_stage 15)
-        if(NOT "${CMAKE_MATCH_5}" STREQUAL "")
-            set(_stage "${CMAKE_MATCH_5}")
-        endif()
-        set(_distance 0)
-        if(NOT "${CMAKE_MATCH_7}" STREQUAL "")
-            set(_distance "${CMAKE_MATCH_7}")
-        endif()
-        if(_major LESS 32 AND _minor LESS 64 AND _patch LESS 32 AND _distance LESS 4096
-           AND NOT (_major EQUAL 0 AND _minor EQUAL 0 AND _patch EQUAL 0))
-            math(EXPR _value
-                "(${_major} << 27) | (${_minor} << 21) | (${_patch} << 16) | (${_stage} << 12) | ${_distance}")
-        endif()
-    endif()
+    _espectre_matter_encode("${identity}" _value)
     if(_value EQUAL 0)
+        # The CI container passes its selected identity explicitly. Never publish 0.
+        if(DEFINED ENV{ESPECTRE_GIT_VERSION} AND "$ENV{ESPECTRE_GIT_VERSION}" STREQUAL "${identity}")
+            message(FATAL_ERROR "Cannot encode '${identity}' as Matter SoftwareVersion")
+        endif()
         message(WARNING "Matter SoftwareVersion is 0: '${identity}' cannot be encoded")
     endif()
     set(${out_var} "${_value}" PARENT_SCOPE)

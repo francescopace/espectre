@@ -94,7 +94,7 @@ Use a fresh, empty destination outside the checkout for each example, target, an
 
 The verifier's `--docker` option mounts only the extracted consumer directory. To select another [pinned image](../.github/scripts/verify_sdk_component.py), add `--idf-version` to `build --docker`, for example `--idf-version 5.5.3`. For other versions, run both steps in the matching ESP-IDF environment, such as a shell inside the corresponding Docker image, and omit `--docker` and `--idf-version`.
 
-The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.17.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions. The range includes the mDNS versions that ESPHome pins: 1.14.0 in 2026.10, 1.15.0 from 2026.11 to 2026.12.1, and 1.16.1 in 2026.12.2. Before raising the upper bound, build Direct with the new version and confirm that `mdns_priv_receive_action` is still called from another source file, so `--wrap` intercepts it.
+The verifier checks the resolved lockfile after every build. The minimal, provisioning, and frontend support profiles download no external stacks. Direct adds `espressif/mdns`. MQTT uses the bundled client on ESP-IDF 5.5 and adds `espressif/mqtt` on ESP-IDF 6. The manifest selects mDNS through a Kconfig condition and limits it to `>=1.12.0,<1.17.0` because Direct's bootstrap responder uses `mdns_private.h`, `mdns_priv_receive_action`, and other private mDNS functions. The range covers the versions ESPHome pins, including 1.14.0 in 2026.10, 1.15.0 from 2026.11 to 2026.12.1, and 1.16.1 in 2026.12.2 and 2026.12.3. Before raising the upper bound, build Direct with the new version and confirm that `mdns_priv_receive_action` is still called from another source file, so `--wrap` intercepts it.
 
 ### SDK source compatibility
 
@@ -146,7 +146,7 @@ Before the first upload, the repository owner must complete these steps:
 
 `ci.yml` runs on every branch and tag push, on pull requests to `develop` and `main`, and on manual runs. Only a release pull request from the same repository's `develop` branch can target `main`. Wait for all required checks and approval before using **Rebase and merge**.
 
-1. `Prepare Build`, `Website Unit Tests`, `C++ Unit Tests`, and `Python Unit Tests` run in parallel. Preparation chooses the version, artifact names, signing mode, and publication channel.
+1. `Prepare Build`, `Website Unit Tests`, `C++ Unit Tests`, and `Python Unit Tests` run in parallel. Preparation chooses the firmware and SDK versions, artifact names, signing mode, and publication channel.
 2. When all four pass, the ESPHome, Matter, Native, and Arduino builds, `Build SDK Package`, and `Build Traffic Generator Image` start in parallel. The image job builds the image, checks its web UI in a container, and builds the `amd64` and `arm64` OCI archive.
 3. Each firmware build then runs its dependency audit. The [SDK build matrix](../.github/workflows/sdk-component.yml) checks minimal motion builds on ESP32, ESP32-S2 with Log V2, and ESP32-C5, and minimal diagnostics builds on ESP32-S3 and ESP32-C6. It tests individual service profiles on ESP32-C3 and Direct and MQTT together without a CA bundle on ESP32-C5. The `all` profile covers the motion example on ESP32-C3 and both examples on ESP32-C5 and ESP32-C6. Entries without an explicit ESP-IDF version use the [release toolchain](../src/python/espectre_cli/idf_container.py).
 4. When all three audits pass, the [emulator CSI replay](../tools/README.md#emulator-csi-replay) runs the ESPHome and Native images in esp-emu.
@@ -181,11 +181,29 @@ Only pushes to `main` and `develop` publish snapshots (not pull requests, other 
 
 To retry a failed publication, use **Re-run failed jobs** on the CD run while the source CI artifacts are retained. Retry failed checks on the original CI run; its final dispatch supplies the new attempt. A publisher rejects an older attempt after CI has been rerun. The original branch and commit remain the publication source, and superseded commits are skipped. Push CI runs on these branches and on tags, and publication runs, finish without automatic cancellation by newer runs; pending runs may be superseded. Other CI runs retain automatic cancellation.
 
-Snapshot versions:
+#### Firmware versions
+
+The [firmware version selector](../.github/scripts/firmware_version.py) reads the first release heading in the [changelog](CHANGELOG.md) at the source commit. The heading supplies the target `X.Y.Z`, whether it says “work in progress” or has a release date. A heading for `X.Y.Z-rcN` also targets `X.Y.Z`. The branch selects the stage. The CI run number is shared across branches and survives a rebase or a force push. A new push gets a new number. Retrying a run keeps its number. Gaps are normal.
+
+| Source | First changelog entry | Example firmware version |
+| --- | --- | --- |
+| `develop` (Develop) | `3.2.4` | `3.2.4-dev.1186+gabcdef0` |
+| `main` (Preview) | `3.2.4` | `3.2.4-preview.1187+gf012345` |
+| `release/3.3.0` (CI only) | `3.3.0` | `3.3.0-dev.1191+ga123456` |
+| `develop` (Develop) | `3.3.0` | `3.3.0-dev.1192+gabcdef0` |
+| `main` (Preview) | `3.3.0` | `3.3.0-preview.1193+gf012345` |
+
+Keep the next target first on each branch. For example, put `## [3.3.0] - work in progress` first before merging into `main` to publish a 3.3.0 Preview ahead of the tag. The heading selects the version only. The firmware includes the entire source commit. After a stable release, move the next target to the top before the next signed branch build. CI rejects a target at or below the highest stable tag reachable from `origin/main`. If the `main` commit itself already has a stable tag, branch CI still runs with test keys and leaves publication to tag CI. Release builds use the exact tag, including `-rcN`. Local builds and builds with test keys keep their Git versions.
+
+The release order for a given target is Develop, Preview, release candidates, and stable. The CI number orders builds within a stage. The short commit hash identifies the source and has no effect on ordering. [Native OTA](API.md#ota-actions) treats Develop and Preview for the same target as a channel switch in either direction. A lower target, an earlier build of the same channel, or a move from stable to a prerelease of the same target requires explicit downgrade confirmation. Before release, test both switches, refusal without confirmation, an explicitly confirmed downgrade, a changed catalog or image, and a same-version reinstall.
+
+CD verifies the source CI run number and checks embedded versions before signing the catalog. It skips a snapshot if the target has already shipped by the time CD validates the source. It refuses to replace a published snapshot with a lower version or an older run. A retry can republish the same version only for the same commit and signed artifact inventory. Before replacing the CI workflow or reaching run 99,999, plan a counter migration that preserves [Matter version ordering](../src/cpp/frontend/matter/README.md) and exceeds the last distributed build number.
+
+#### SDK snapshot versions
 
 - The registry version is the `git describe` version plus `.main` or `.develop`, for example `3.0.0-rc2-4-g0150604.main`. The `preview` channel is `.main`.
 - A branch push exactly on a stable tag becomes `<tag>-0-g<short-sha>.<branch>` (such as `3.0.0-0-g0150604.main`), so it stays a prerelease; tag publication keeps the exact tag.
-- The manifest, SDK version macros, example dependencies, and inventory all carry this version; the full commit is in the metadata and inventory. GitHub and website bundles keep their `git describe` version and rolling file names.
+- The registry manifest, SDK version macros, example dependencies, and inventory all carry this version. The metadata and inventory record the full commit. SDK bundles on GitHub and the website and the Arduino library keep their `git describe` version. The firmware and SDK catalogs share a commit and publication tag, but their versions can differ.
 - Uploading the same version again succeeds only if the registry contents match the CI artifact.
 
 The publish job ends after the upload action confirms processing, then the shared SDK verification matrix runs against staging. Website and coverage badge publication run alongside the registry jobs after the GitHub snapshot release succeeds. A publication or registry verification failure fails that run; the originating CI retains its check results. Snapshots never upload to the production registry.
@@ -226,7 +244,7 @@ For a release tag (prereleases such as `3.0.0-rc3` included):
 
 Notes:
 
-- No separate snapshot run on `main` is needed. Branch builds of `main` and `develop` always go to staging, even on a tagged commit. Older prereleases remain on staging.
+- No separate snapshot run on `main` is needed. Published branch builds of `main` and `develop` go to staging. CI skips Preview publication for a stable tag on the same `main` commit. Older prereleases remain on staging.
 - If the version already exists, its contents are compared first; any difference fails the run.
 - Registry lookups retry for a limited time to cover propagation delays, without accepting a different package.
 - A verification failure fails the CD run, but the GitHub release, website, and badges already published stay.
@@ -283,7 +301,7 @@ If the result is `false`, allow 24 hours from when the version appeared in Ardui
 
 ### Website deployment
 
-CD starts `pages.yml` on `main` after building and verifying the website, and waits for the deployment result. The separate branch run avoids the existing Pages issue with tag deployments reusing an older artifact for the same commit. It validates the source publication workflow, attempt, main ancestry, and completed prerequisite jobs, then downloads the Pages archive and sitemap from the successful website build attempt. A superseded snapshot website is rejected.
+CD starts `pages.yml` on `main` after building and verifying the website, and waits for the deployment result. The separate branch run avoids the existing Pages issue with tag deployments reusing an older artifact for the same commit. It validates the source publication workflow, attempt, main ancestry, and completed prerequisite jobs, then downloads the Pages archive and sitemap from the successful website build attempt. Pages rejects a snapshot from an older `main` commit. If the same commit now has a stable tag, Pages skips the Preview deployment and IndexNow notification, including on retries.
 
 The serialized Pages job uploads the verified website archive unchanged, including the API reference generated by that build. Each build replaces the generated reference tree and verifies that it contains exactly its current page inventory. The deployment checks the live channel catalogs and signing keys before notifying IndexNow.
 

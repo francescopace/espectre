@@ -175,10 +175,28 @@ int compare_parsed_versions(const ParsedVersion &candidate, const ParsedVersion 
   return candidate.commit_distance < current.commit_distance ? -1 : 1;
 }
 
-}  // namespace
+bool is_snapshot(const ParsedVersion &version) {
+  uint64_t run;
+  return version.git_hash.empty() && version.prerelease.size() == 2U &&
+         (version.prerelease[0] == "dev" || version.prerelease[0] == "preview") &&
+         parse_unsigned(version.prerelease[1], &run) && run > 0U;
+}
 
-OtaVersionComparison compare_ota_versions(const std::string &candidate,
-                                          const std::string &current) {
+// parse_version ignores build metadata when ordering releases. Validate it
+// separately for identifiers that must round-trip through the app descriptor.
+bool valid_descriptor_format(const std::string &version) {
+  if (version.empty() || version.size() >= 32U) return false;
+  const size_t metadata = version.find('+');
+  if (metadata != std::string::npos) {
+    for (const auto &part : split(version.substr(metadata + 1U), '.')) {
+      if (!is_valid_prerelease_identifier(part)) return false;
+    }
+  }
+  return true;
+}
+
+OtaVersionComparison compare_versions(const std::string &candidate, const std::string &current,
+                                       bool *switch_channel) {
   ParsedVersion parsed_candidate;
   if (!parse_version(candidate, &parsed_candidate)) {
     return OtaVersionComparison::UNORDERED;
@@ -189,6 +207,10 @@ OtaVersionComparison compare_ota_versions(const std::string &candidate,
   ParsedVersion parsed_current;
   if (!parse_version(current, &parsed_current)) {
     return OtaVersionComparison::UNORDERED;
+  }
+  if (switch_channel != nullptr) {
+    *switch_channel = parsed_candidate.core == parsed_current.core && is_snapshot(parsed_candidate) &&
+                      is_snapshot(parsed_current) && parsed_candidate.prerelease[0] != parsed_current.prerelease[0];
   }
   const int order = compare_parsed_versions(parsed_candidate, parsed_current);
   if (order < 0) {
@@ -202,6 +224,28 @@ OtaVersionComparison compare_ota_versions(const std::string &candidate,
     return OtaVersionComparison::UNORDERED;
   }
   return OtaVersionComparison::SAME;
+}
+
+}  // namespace
+
+OtaVersionComparison compare_ota_versions(const std::string &candidate, const std::string &current) {
+  return compare_versions(candidate, current, nullptr);
+}
+
+std::string ota_install_action(const std::string &candidate, const std::string &current) {
+  if (!valid_descriptor_format(candidate)) return {};
+  bool switch_channel = false;
+  const auto order = compare_versions(candidate, current, &switch_channel);
+  if (switch_channel) return "switch_channel";
+  if (order == OtaVersionComparison::NEWER) return "update";
+  if (order == OtaVersionComparison::OLDER) return "downgrade";
+  if (order == OtaVersionComparison::SAME) return "reinstall";
+  return {};
+}
+
+bool valid_ota_target(const std::string &version) {
+  ParsedVersion parsed;
+  return valid_descriptor_format(version) && parse_version(version, &parsed);
 }
 
 }  // namespace espectre

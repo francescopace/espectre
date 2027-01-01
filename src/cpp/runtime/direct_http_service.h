@@ -72,6 +72,14 @@ struct DirectHttpServiceConfig {
    * before returning ACCEPTED. Never retain the reader or stop HTTPD here.
    */
   std::function<UploadResult(size_t, const std::string &, const UploadReader &, std::string &)> upload_handler;
+  /**
+   * Alternative to upload_handler. The final argument is the optional
+   * X-ESPectre-Install-Action token (1–31 lowercase letters or underscores),
+   * or an empty string when absent. The application must validate its meaning
+   * against the image. Configure at most one upload callback.
+   */
+  std::function<UploadResult(size_t, const std::string &, const UploadReader &, std::string &,
+                             const std::string &)> upload_action_handler;
 };
 
 /** Counters of an IDirectHttpService since its last setup(). */

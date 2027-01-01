@@ -224,13 +224,14 @@ const ANALYTICS_NUMBER_LIMITS = Object.freeze({
 
 function normalizeFirmwareVersion(value) {
     if (typeof value !== 'string' || value.length > 48) return 'unknown';
-    const match = value.match(
-        /^v?([0-9]{1,2})\.([0-9]{1,3})\.([0-9]{1,3})(?:-((?:alpha|beta|rc)[0-9]*(?:-[0-9]{1,6}-g[0-9a-f]{7,40})?|main|develop|[0-9]{1,6}-g[0-9a-f]{7,40}))?$/i
-    );
+    const match = value.match(/^v?([0-9]{1,2})\.([0-9]{1,3})\.([0-9]{1,3})(?:-(.+))?$/i);
     if (!match) return 'unknown';
     const [, major, minor, patch, suffix = ''] = match;
     if (Number(minor) > 999 || Number(patch) > 999) return 'unknown';
     const core = `${Number(major)}.${Number(minor)}.${Number(patch)}`;
+    // Keep the release family without sending the CI run number or commit hash.
+    const snapshot = suffix.match(/^(dev|preview)\.[1-9][0-9]{0,4}\+g[0-9a-f]{7}$/);
+    if (snapshot) return `${core}-${snapshot[1]}`;
     if (/^(?:(?:alpha|beta|rc)[0-9]*-)?[0-9]{1,6}-g[0-9a-f]{7,40}$/i.test(suffix)) {
         return `${core}-dev`;
     }

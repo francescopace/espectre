@@ -30,7 +30,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      current: ${{ steps.source.outputs.current }}
+      current: ${{ steps.source.outputs.current == 'true' && steps.firmware.outputs.version != '' }}
+      firmware_version: ${{ steps.firmware.outputs.version }}
       metadata: ${{ steps.source.outputs.metadata }}
     permissions:
       actions: read
@@ -58,6 +59,19 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           python3 .github/scripts/validate_release.py --tag "$GITHUB_REF_NAME"
 
+      - name: Resolve firmware identity from the verified CI run
+        id: firmware
+        if: steps.source.outputs.current == 'true'
+        env:
+          CI_NUMBER: ${{ fromJSON(steps.source.outputs.metadata).run_number }}
+        run: |
+          version="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            version="$(python3 .github/scripts/firmware_version.py branch --skip-released \
+              --branch "$GITHUB_REF_NAME" --run-number "$CI_NUMBER" --sha "$GITHUB_SHA")"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   release:
     name: Create Release
     needs: validate-run
@@ -66,7 +80,8 @@ jobs:
     timeout-minutes: 20
     outputs:
       metadata: ${{ needs.validate-run.outputs.metadata }}
-      version: ${{ steps.package.outputs.version }}
+      sdk_version: ${{ steps.package.outputs.version }}
+      firmware_version: ${{ needs.validate-run.outputs.firmware_version }}
     permissions:
       contents: write
       actions: read
@@ -116,7 +131,7 @@ jobs:
       - name: List SDK files
         run: ls -la sdk/
 
-      - name: Select artifact version
+      - name: Select SDK and Arduino package version
         id: package
         run: |
           VERSION="$(python3 .github/scripts/detect_git_version.py --from-sdk-dir sdk)"
@@ -129,6 +144,8 @@ jobs:
           SOURCE_BRANCH: ${{ fromJSON(needs.validate-run.outputs.metadata).head_branch }}
           SOURCE_SHA: ${{ fromJSON(needs.validate-run.outputs.metadata).head_sha }}
           SOURCE_DATE: ${{ fromJSON(needs.validate-run.outputs.metadata).created_at }}
+          FIRMWARE_VERSION: ${{ needs.validate-run.outputs.firmware_version }}
+          SDK_VERSION: ${{ steps.package.outputs.version }}
         run: |
           if [ "$SOURCE_BRANCH" = "develop" ]; then
             echo "title=Development Build" >> "$GITHUB_OUTPUT"
@@ -140,6 +157,8 @@ jobs:
 
           Not recommended for production use. For official releases, use the [latest release](https://github.com/francescopace/espectre/releases/latest).
 
+          **Firmware:** $FIRMWARE_VERSION
+          **SDK:** $SDK_VERSION
           **Commit:** $SOURCE_SHA
           **Date:** $SOURCE_DATE
           EOF
@@ -205,7 +224,7 @@ jobs:
             --firmware-dir firmware \
             --output firmware/firmware-manifest-${{ fromJSON(needs.validate-run.outputs.metadata).channel }}.json \
             --channel "${{ fromJSON(needs.validate-run.outputs.metadata).channel }}" \
-            --version "${{ steps.package.outputs.version }}" \
+            --version "${{ needs.validate-run.outputs.firmware_version }}" \
             --release-tag "${{ fromJSON(needs.validate-run.outputs.metadata).release_tag }}" \
             --commit "${{ fromJSON(needs.validate-run.outputs.metadata).head_sha }}" \
             --compliance-url-prefix "https://espectre.dev/artifacts/firmware/${{ fromJSON(needs.validate-run.outputs.metadata).channel }}" \
@@ -225,7 +244,25 @@ jobs:
             --firmware-dir firmware \
             --output-dir firmware \
             --channel "${{ fromJSON(needs.validate-run.outputs.metadata).channel }}" \
-            --version "${{ steps.package.outputs.version }}"
+            --version "${{ needs.validate-run.outputs.firmware_version }}"
+
+      - name: Check the published snapshot before replacing it
+        if: fromJSON(needs.validate-run.outputs.metadata).publication == 'snapshot'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNAPSHOT_TAG: ${{ fromJSON(needs.validate-run.outputs.metadata).release_tag }}
+          CHANNEL: ${{ fromJSON(needs.validate-run.outputs.metadata).channel }}
+        run: |
+          # CD is serialized per ref. A rerun can share the branch tip with a newer publication.
+          catalog="firmware-manifest-$CHANNEL.json"
+          # A previous upload may have stopped before its catalog was published.
+          assets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | .tag_name + "/" + (.assets[] | select(.state == "uploaded") | .name)')"
+          if grep -Fxq "$SNAPSHOT_TAG/$catalog" <<< "$assets"; then
+            gh release download "$SNAPSHOT_TAG" --pattern "$catalog" --dir "$RUNNER_TEMP/previous"
+            python .github/scripts/firmware_version.py check-publication \
+              "$RUNNER_TEMP/previous/$catalog" "firmware/$catalog"
+          fi
 
       - name: Recheck source commit before publishing
         if: fromJSON(needs.validate-run.outputs.metadata).publication == 'snapshot'
@@ -483,7 +520,7 @@ jobs:
         env:
           DEPLOY_KEY: ${{ secrets.ARDUINO_MIRROR_DEPLOY_KEY }}
           GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-          VERSION: ${{ needs.release.outputs.version }}
+          VERSION: ${{ needs.release.outputs.sdk_version }}
           PUBLICATION: ${{ fromJSON(needs.release.outputs.metadata).publication }}
           SOURCE_SHA: ${{ fromJSON(needs.release.outputs.metadata).head_sha }}
         run: |
@@ -659,7 +696,7 @@ jobs:
 
     env:
       CHANNEL: ${{ fromJSON(needs.release.outputs.metadata).channel }}
-      VERSION: ${{ needs.release.outputs.version }}
+      VERSION: ${{ needs.release.outputs.firmware_version }}
       RELEASE_TAG: ${{ fromJSON(needs.release.outputs.metadata).release_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

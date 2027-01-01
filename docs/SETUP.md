@@ -63,9 +63,9 @@ If the browser cannot reach the device, see [Device not reachable](TROUBLESHOOTI
 
 ### Optional: external traffic generator
 
-On 64-bit Home Assistant OS, the **ESPectre Manager** add-on can send sensing traffic instead of each device's internal generator. Its map configures sensing paths, selects external traffic recipients, and shows live CSI diagnostics for ESPHome and Native MQTT devices. For Matter, open [Motion detection](https://espectre.dev/tools/monitor/), expand **Advanced sensing settings**, and set **Wi-Fi traffic source** to **External**.
+On 64-bit Home Assistant OS, the **ESPectre Manager** add-on can send sensing traffic instead of each device's internal generator. Its map configures sensing paths, selects external traffic recipients, and shows live CSI diagnostics for ESPHome and Native MQTT devices. For Matter, open [Motion & presence](https://espectre.dev/tools/monitor/), expand **Advanced sensing settings**, and set **Wi-Fi traffic source** to **External**.
 
-Match the add-on's `rate_pps` to the device's `csi_target_pps`, then check the CSI rate and sensing readiness in Motion detection. See the [add-on documentation](../tools/home_assistant_addon/DOCS.md) for installation and options, and [external sources](CSI.md#external-sources) for how external traffic works.
+Match the add-on's `rate_pps` to the device's `csi_target_pps`, then check the CSI rate and sensing readiness in Motion & presence. See the [add-on documentation](../tools/home_assistant_addon/DOCS.md) for installation and options, and [external sources](CSI.md#external-sources) for how external traffic works.
 
 On Home Assistant Container, or without Home Assistant, run the [Docker image](../tools/traffic_generator_docker/README.md) instead. Its web UI finds devices on the network and switches them to external traffic.
 
@@ -75,11 +75,11 @@ Keep the device out of metal enclosures and away from heavy obstacles. With the 
 
 If that link misses the area you want to monitor, two ESPectre devices let you choose both ends of a direct sensing link without moving the AP. Set one to `external` and the other to `wifi_raw`, with `traffic_generator_target_mac` set to the external device's Wi-Fi station MAC. Both still need Wi-Fi connectivity on the same channel. Follow [placement with two ESPectre devices](https://espectre.dev/guides/placement/#placement-pair) for the browser steps, and [two-device sensing](CSI.md#two-device-sensing) for firmware requirements. This setup lets you test different geometries; it does not guarantee an isolated detection zone.
 
-Open [Motion detection](https://espectre.dev/tools/monitor/) at the chosen spot and check that CSI packets arrive steadily and occupancy stays high. With a pair, check each device separately. The [placement guide](https://espectre.dev/guides/placement/) covers room layouts, RSSI ranges, and a repeatable test for missed movement and detections outside the intended area.
+Open [Motion & presence](https://espectre.dev/tools/monitor/) at the chosen spot and check that CSI packets arrive steadily and occupancy stays high. With a pair, check each device separately. The [placement guide](https://espectre.dev/guides/placement/) covers room layouts, RSSI ranges, and a repeatable test for missed movement and detections outside the intended area.
 
 ## Check the first detection
 
-The default Lightweight profile calibrates at startup. If you moved the device after the first boot, restart it in its final position. Keep the room quiet until Motion detection shows that calibration is complete and the detector is ready.
+The default Lightweight profile calibrates at startup. If you moved the device after the first boot, restart it in its final position. Keep the room quiet until Motion & presence shows that calibration is complete and the detector is ready.
 
 High Accuracy skips calibration but still needs a few seconds of valid CSI before it is ready. See [detection profile](TROUBLESHOOTING.md#detection-profile) to choose between the two.
 
@@ -100,8 +100,12 @@ Official Native and ESPHome images accept only signed OTA updates. This affects 
 - **ESPHome Device Builder:** after adopting an official image, install the first Builder image over USB. Later Builder updates can use the network.
 - **Matter:** has no OTA. Always update over USB. Matter firmware does not verify image signatures. Field updates are part of [building a certified product](../src/cpp/frontend/matter/README.md#building-a-certified-product).
 
-To update an official Native device over Wi-Fi, connect in [Device settings](https://espectre.dev/tools/device-settings/) and open **Update firmware**. Choose the published channel named in the test instructions under **Update type**. Check **Target version** before selecting **Update device**. After the restart, reconnect and check the installed version.
+To update an official Native device over Wi-Fi, connect in [Device settings](https://espectre.dev/tools/device-settings/) and open **Update firmware**. Choose a published channel under **Update type**. Check **Target version** and confirm the action shown. After the restart, reconnect and check the installed version.
 
-A signed CI build only appears in Device settings once it reaches a published channel. OTA only installs newer versions, even when you change channels. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/).
+A signed CI build only appears in Device settings once it reaches a published channel. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/).
+
+For the same release, you can switch between Develop and Preview in either direction. For example, moving from `3.3.0-preview.1193+gf012345` to `3.3.0-dev.1192+gabcdef0` only requires confirming **Switch channel**. You can also confirm **Reinstall** to install the same version again.
+
+Returning to 3.2.4 from a 3.3.0 test build, moving to an earlier run of the same channel, or moving from stable to a prerelease of the same version is a downgrade. Older firmware may lack security fixes or fail to read newer settings. Save your settings first. Type `DOWNGRADE` in Device settings and choose **Downgrade**, or follow the [CLI instructions](CLI.md#native-ota). If the installed firmware lacks these options, use [Web Flash over USB](#web-flash-no-coding-required). Web Flash asks for confirmation when it recognizes a downgrade.
 
 The installer checks each published download before it writes flash. OTA details are in each frontend guide. Signing keys, rotation, and recovery are in [firmware signing](RELEASING.md#firmware-signing).

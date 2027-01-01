@@ -346,6 +346,11 @@ describe('analytics privacy boundary', () => {
         const sanitize = api.sanitizeAnalyticsEvent;
         for (const [value, expected] of [
             ['v3.2.0-main', '3.2.0-main'], ['3.2.0-develop', '3.2.0-develop'],
+            ['3.2.4-99999-gabcdef0', '3.2.4-dev'], ['3.3.0-dev.99999+gabcdef0', '3.3.0-dev'],
+            ['3.3.0-preview.1+gabcdef0', '3.3.0-preview'], ['3.3.0-preview.99999+g0000001', '3.3.0-preview'],
+            ['3.3.0-preview.0+gabcdef0', 'unknown'], ['3.3.0-preview.100000+gabcdef0', 'unknown'],
+            ['3.3.0-preview.12+gABCDEF0', 'unknown'], ['3.3.0-preview.12+gabcdef0.private', 'unknown'],
+            ['3.3.0-dev.12+gabcdef0.private', 'unknown'], ['3.3.0-dev.12+gabcdef', 'unknown'],
             ['3.2.0-rc100', 'unknown'], [42, 'unknown'], ['3.2.0-' + '1'.repeat(60), 'unknown'],
         ]) {
             assert.equal(sanitize('firmware_catalog', { firmware_version: value }).firmware_version, expected);

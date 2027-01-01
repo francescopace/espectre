@@ -114,7 +114,7 @@ Sensors connected to the same access point share one access point on the map. Th
 
 Home Assistant uses built-in cards. Edit them in Home Assistant to change the layout or add newly enabled entities. Choosing **Create dashboard** again preserves your edits. If creation stops before the cards are saved, check **Settings → Dashboards** for an empty dashboard before retrying.
 
-With the built-in ESPHome component, use **Motion**, **Movement Score**, **Detection Profile**, **Threshold**, **Recalibrate**, and **Calibrating** for the entities you expose. See the example below for the diagnostic names. **CSI Accepted Rate** counts samples before temporal admission.
+With the built-in ESPHome component, use **Motion**, **Movement Score**, **Detection Profile**, **Threshold**, and **Recalibrate** for the entities you expose. For calibration status, the map and dashboard recognize either **Calibrating** or **Calibration Active**. Keep the existing name when updating a sensor. See the example below for the diagnostic names. **CSI Accepted Rate** counts samples before temporal admission.
 
 The graph shows the last 30 minutes when Home Assistant records **Movement Score**. Use **Refresh Diagnostics** or configure a diagnostic `update_interval` in ESPHome for fresh readings.
 

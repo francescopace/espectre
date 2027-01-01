@@ -1,3 +1,6 @@
+# ESPHome 2026.12 or later, built-in component only.
+# Omit this entity on ESP32-C6 or with csi_capture_profile: ht_vht.
+# Enter "auto" at runtime to use the access point. Omit the hub's MAC for that default.
 text:
   - platform: espectre
     traffic_generator_target_mac:

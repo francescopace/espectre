@@ -37,7 +37,7 @@ from .micro import (
     verify_installation,
 )
 from .mqtt_shell import EspectreMQTTShell
-from .native_ota import run_native_ota
+from .native_ota import OTA_CHANNELS, run_native_ota
 from .serial_monitor import run_serial_monitor
 from .targets import ESPHOME_CONFIGS, IDF_FRONTENDS
 
@@ -408,7 +408,7 @@ def _add_idf_namespace(subparsers, frontend: str) -> None:
             if frontend == "native":
                 command_parser.add_argument(
                     "--ota-channel",
-                    choices=("release", "preview", "develop"),
+                    choices=OTA_CHANNELS,
                     default=os.environ.get("NATIVE_OTA_CHANNEL", "release"),
                     help="Default OTA channel compiled into Native firmware (default: release, or NATIVE_OTA_CHANNEL)",
                 )
@@ -474,8 +474,12 @@ def _add_idf_namespace(subparsers, frontend: str) -> None:
             "ota", allow_abbrev=False, help="Install a signed Native application over Direct on a trusted LAN"
         )
         ota.add_argument("--target", required=True, help="Explicit Direct host or IPv4 address, optionally with a port")
-        ota.add_argument("--firmware", type=Path, required=True, help="Signed Native OTA application (.bin)")
+        source = ota.add_mutually_exclusive_group(required=True)
+        source.add_argument("--firmware", type=Path, help="Signed Native OTA application (.bin)")
+        source.add_argument("--channel", choices=OTA_CHANNELS, help="Check and install from the firmware catalog")
         ota.add_argument("--yes", action="store_true", help="Confirm installation and reboot without a prompt")
+        ota.add_argument("--confirm-downgrade", metavar="VERSION",
+                         help="With --yes, authorize a downgrade to exactly this firmware version")
         ota.set_defaults(handler=run_native_ota)
 
 

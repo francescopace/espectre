@@ -42,6 +42,7 @@ from .common import (
     Fore,
     Style,
 )
+from .native_ota import INSTALL_ACTIONS, OTA_CHANNELS, parse_ota_version
 from micro_espectre.branding import ASCII_BANNER
 _SHELL_ALIASES = {
     "s": "read_diagnostics",
@@ -86,14 +87,11 @@ def _mqtt_commands_from_catalog(payload: Dict[str, Any]) -> list[str]:
     return []
 
 
-_OTA_CHANNEL_NAMES = ("release", "preview", "develop")
-
-
 def _mqtt_completer_dict(commands: list[str]) -> Dict[str, Any]:
     """Build tab-completion entries from device commands plus local utilities."""
     completer: Dict[str, Any] = {}
     for name in commands:
-        completer[name] = dict.fromkeys(_OTA_CHANNEL_NAMES) if name in {"check_ota", "start_ota"} else None
+        completer[name] = dict.fromkeys(OTA_CHANNELS) if name in {"check_ota", "start_ota"} else None
     for alias, target in _SHELL_ALIASES.items():
         if target in completer:
             completer[alias] = completer[target]
@@ -127,10 +125,18 @@ def _mqtt_command_payload(command: str, args: list[str]) -> tuple[Dict[str, Any]
     """
     fields: Dict[str, Any] = {"command": command}
     positionals: list[str] = []
+    ota = command in {"check_ota", "start_ota"}
     for arg in args:
         key, sep, value = arg.partition("=")
         if sep and key.isidentifier():
-            if command == "read_diagnostics" and key == "fields":
+            if key == "command":
+                return None, "command cannot be overridden"
+            if ota:
+                allowed = {"channel", "expected_version", "install_action"} if command == "start_ota" else {"channel"}
+                if key not in allowed or key in fields:
+                    return None, f"invalid or duplicate OTA argument: {key}"
+                fields[key] = value
+            elif command == "read_diagnostics" and key == "fields":
                 try:
                     fields[key] = json.loads(value) if value.startswith("[") else value.split(",") if value else []
                 except ValueError:
@@ -142,18 +148,23 @@ def _mqtt_command_payload(command: str, args: list[str]) -> tuple[Dict[str, Any]
     if len(positionals) == 1 and command == "update_sensing":
         fields["threshold"] = _coerce_command_token(positionals[0])
         positionals = []
-    if len(positionals) == 1 and command in {"check_ota", "start_ota"}:
+    if len(positionals) == 1 and ota and "channel" not in fields:
         fields["channel"] = str(positionals[0])
         positionals = []
     if positionals:
         joined = " ".join(positionals)
         return None, f"unexpected argument: {joined}"
-    if command in {"check_ota", "start_ota"} and "channel" in fields:
-        channel = str(fields["channel"])
-        if channel not in _OTA_CHANNEL_NAMES:
-            choices = ", ".join(_OTA_CHANNEL_NAMES[:-1]) + ", and " + _OTA_CHANNEL_NAMES[-1]
-            return None, f"invalid ota channel (accepted: {choices})"
-        fields["channel"] = channel
+    if ota and "channel" in fields and fields["channel"] not in OTA_CHANNELS:
+        choices = ", ".join(OTA_CHANNELS[:-1]) + ", and " + OTA_CHANNELS[-1]
+        return None, f"invalid ota channel (accepted: {choices})"
+    if command == "start_ota" and ("expected_version" in fields or "install_action" in fields):
+        if ("channel" not in fields or fields.get("install_action") not in INSTALL_ACTIONS
+                or "expected_version" not in fields):
+            return None, "OTA confirmation requires channel, expected_version, and install_action"
+        try:
+            parse_ota_version(fields["expected_version"])
+        except ValueError as exc:
+            return None, str(exc)
     if command == "read_diagnostics" and "fields" not in fields:
         fields["fields"] = ["*"]
     return fields, None

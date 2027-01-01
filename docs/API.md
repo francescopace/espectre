@@ -160,7 +160,10 @@ OTA is available only on Native. It is a frontend extension: the sensing SDK doe
 | `timestamp_ms` | integer | Monotonic snapshot timestamp |
 | `busy` | boolean | An OTA check, download, or local upload is in progress |
 | `local_upload` | boolean, optional | The running firmware supports [local OTA upload](#local-ota-upload). Treat an absent field as false. |
-| `update_available` | boolean | The latest completed check found a newer image |
+| `check_id` | integer, optional | Unsigned 32-bit catalog operation counter. Starts at zero on boot and increments when a check or update starts. Compare it with the previous value to distinguish identical results. |
+| `boot_id` | integer, optional | Random 32-bit value generated at startup. When reinstalling the same version, verify that it changes on the same device, even if another client has already started a check. |
+| `install_action` | string, optional | `update`, `switch_channel`, `downgrade`, or `reinstall` after a successful check. Empty when there is no offer. Older firmware omits the field. |
+| `update_available` | boolean | A newer image or a same-release channel switch is available. A downgrade or reinstall reports `false` and `up_to_date` after a check. |
 | `current_version`, `target_version` | string | Running and candidate firmware versions |
 | `manifest_url`, `image_url` | string | Resolved release artifacts; empty before resolution |
 | `default_channel`, `channel` | string | Build default and channel used by the current or latest attempt |
@@ -315,13 +318,25 @@ Success returns HTTP `200`. `DELETE /mqtt` takes no parameters, clears the broke
 
 ### OTA actions
 
-`POST /ota/checks` and `POST /ota/updates` accept an optional channel:
+Use `POST /ota/checks` to read the offer for a published channel.
 
 ```json
 {"channel":"release"}
 ```
 
-Use `release`, `preview`, or `develop`. Send the selection on both the check and the update. Each request that omits the channel uses the firmware's build default. Clients cannot pass a URL or version. A started check or update returns `202`. If one is already running, the result is `409` with code `busy`. Progress is published as `ota` events and on the retained MQTT `ota` topic.
+Choose `release`, `preview`, or `develop`. Each request without a channel uses the build default. A started check or update returns `202`. A concurrent operation returns `409` with code `busy`. Follow [OTA status](#ota) through Direct HTTP, `ota` events, or the retained MQTT `ota` topic. Wait for the new check to finish on the requested channel before offering an installation.
+
+Display the running version, target, and action. Switching between Develop and Preview in either direction for the same `MAJOR.MINOR.PATCH` is a `switch_channel`, regardless of build number. A lower release, a lower run within a channel, or a move from stable to a prerelease of that release is a `downgrade`. Equal precedence means `reinstall`, even if only the build metadata differs. Unrecognized or divergent Git versions fail the check.
+
+After confirmation, send the channel, the exact `target_version` as `expected_version` (including build metadata), and the offered `install_action` to `POST /ota/updates`. For example, to return from a 3.3.0 test build to the published 3.2.4 release, require explicit approval for that older version before sending this request.
+
+```json
+{"channel":"release","expected_version":"3.2.4","install_action":"downgrade"}
+```
+
+The two confirmation fields require each other and an explicit channel. Native fetches the catalog again and rejects a different target or action. The downloaded application descriptor must match the catalog before installation. Clients cannot select an arbitrary version, URL, or chip. A request without confirmation fields can install a newer version or switch channels when the channel is explicit. It cannot reinstall or downgrade. For older firmware without `install_action`, send only the channel and only when `update_available` is true.
+
+Confirmation records operator intent. Anyone with access to Direct HTTP or permission to publish MQTT commands can send these fields. Restrict network and broker access accordingly.
 
 ### Local OTA upload
 
@@ -334,8 +349,9 @@ On Native, read `GET /ota` and check for `local_upload: true` and `busy: false`.
 | `Content-Length` | Exact positive byte count of the complete signed application. Omit `Transfer-Encoding`. |
 | `X-ESPectre-Device-ID` | Exact `device_id` from `GET /device` |
 | `X-ESPectre-SHA256` | 64 lowercase hexadecimal digits, computed over the entire body including padding and signature |
+| `X-ESPectre-Install-Action` | Required for `downgrade` or `reinstall` after confirmation. Omit for updates and channel switches. |
 
-Native checks that the image fits the inactive slot, targets the device chip, identifies the `espectre-native` project, and has a strictly newer version. It verifies the full upload digest, image length, and application signature before selecting that slot for boot. Use an application-only OTA image. Factory images contain additional partitions.
+Native checks that the image fits the inactive slot, targets the device chip, and identifies the `espectre-native` project. It determines the action from the embedded version using the [catalog rules](#ota-actions) and rejects missing or mismatched confirmations before pausing sensing and MQTT or writing to flash. It verifies the full upload digest, image length, and application signature before selecting that slot for boot. Use an application-only OTA image. Factory images contain additional partitions.
 
 HTTP `202` with an empty body means verification passed and a reboot is scheduled. Confirm the same device ID, chip, frontend, and expected firmware version with `GET /device` after reboot. If the connection drops before the response, check the installed version before deciding whether to try again. Never replay the PUT automatically.
 
@@ -427,7 +443,7 @@ Send commands to `commands/request`. `command_id`, `command`, and the parameters
 | `recalibrate` | none | `POST /sensing/calibrations` |
 | `read_diagnostics` | optional `fields` array | `GET /diagnostics`; snapshot returned in `data` |
 | `check_ota` | optional `channel` | `POST /ota/checks` |
-| `start_ota` | optional `channel` | `POST /ota/updates` |
+| `start_ota` | optional `channel`, or `channel`, `expected_version`, and `install_action` together | [`POST /ota/updates`](#ota-actions) |
 
 Use Direct HTTP for Wi-Fi scans, access point selection, clearing Wi-Fi credentials, broker settings, peer discovery, and raw CSI collection. To request diagnostics over MQTT, send `read_diagnostics`. Home Assistant Discovery is a separate layer on top.
 

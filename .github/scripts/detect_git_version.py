@@ -4,7 +4,7 @@
 """
 ESPectre - Git Describe Version
 
-Resolve the shared firmware/SDK identity from numeric git tags. Rolling GitHub
+Resolve the SDK and local build identity from numeric Git tags. Rolling GitHub
 tags such as `snapshot` and `snapshot-dev` are ignored so they cannot become the
 version string.
 

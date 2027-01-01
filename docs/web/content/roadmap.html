@@ -71,19 +71,18 @@
             <div class="roadmap-chapter-meta">
               <span class="release-badge page-release-badge roadmap-status status-planned">
                 <span class="dot" aria-hidden="true"></span>
-                <span>Planned · 2027</span>
+                <span>Planned</span>
               </span>
-              <span class="roadmap-release-version">v4.0</span>
+              <span class="roadmap-release-version">v4.x</span>
             </div>
-            <h2 id="roadmap-v4-title" data-toc-label="v4.0">Faster sensing, and nearby sensors that work as one.</h2>
-            <p>v4 lets nearby ESPectre devices work together, speeds up sensing with hardware acceleration, and adds an optional relay you can host yourself, for access from outside your home. Devices and browsers connect to the relay over secure WebSockets. Local Direct HTTP stays the default and keeps working without it.</p>
+            <h2 id="roadmap-v4-title" data-toc-label="v4.x">Sensors that work together on your network.</h2>
+            <p>Local sensing comes first. Each device keeps working if a nearby sensor goes offline or the internet connection drops.</p>
             <ul class="roadmap-chapter-points">
-              <li>Sensors find each other, share the traffic, and keep working when one goes offline.</li>
-              <li>Hardware acceleration processes more CSI and runs more detectors at once, while leaving room for networking.</li>
-              <li>Manage rooms and devices, see live and past state, and set up alerts.</li>
-              <li>Choose local only, your own relay, or the hosted <code>relay.espectre.dev</code>; raw CSI never leaves the device.</li>
-              <li>The relay launches only after pairing, per-device credentials, access revocation, user isolation, rate limits, reliable reconnects, and a security review are in place.</li>
+              <li><strong>v4.0 · Local coordination.</strong> Nearby sensors discover each other and coordinate Wi-Fi traffic when that improves sensing or reduces airtime.</li>
+              <li><strong>v4.1 · Remote access.</strong> An optional relay you can host yourself lets you check sensors from outside your home. It carries controls, status, and results over secure WebSockets and never forwards raw CSI.</li>
+              <li><strong>v4.2 · Managed installations.</strong> If operators need it, a hosted service could help them manage devices, review history, and set alerts. This depends on a stable relay protocol.</li>
             </ul>
+            <p>Before release, the relay must pass a security review and tests for pairing, per-device credentials, access revocation, user isolation, rate limits, and reconnection.</p>
           </div>
         </article>
 

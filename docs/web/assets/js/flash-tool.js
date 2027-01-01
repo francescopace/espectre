@@ -794,6 +794,31 @@
         return flashFrontendMatches(frontend, info) && actual !== '' && actual === target;
     }
 
+    // USB also works without a running OTA service. Only compare recognized ESPectre builds.
+    function flashBuildVersion(value) {
+        const match = /^v?(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:-(.+))?$/.exec(value);
+        if (!match) return null;
+        const core = match.slice(1, 4).map(Number);
+        const suffix = match[4];
+        if (!suffix) return { order: [...core, 2], number: 0 };
+        const snapshot = /^(dev|preview)\.([1-9]\d{0,4})(?:\+g[0-9a-f]{7})?$/.exec(suffix);
+        if (snapshot) return { order: [...core, 0], channel: snapshot[1], number: Number(snapshot[2]) };
+        const rc = /^rc[.-]?([1-9]\d*)$/.exec(suffix);
+        if (rc) return { order: [...core, 1], number: Number(rc[1]) };
+        const legacy = /^(\d+)-g[0-9a-f]{7,40}$/.exec(suffix);
+        return legacy ? { order: [...core, 2], number: Number(legacy[1]) } : null;
+    }
+
+    function flashIsDowngrade(current, target) {
+        const from = flashBuildVersion(current);
+        const to = flashBuildVersion(target);
+        if (!from || !to) return false;
+        const difference = from.order.findIndex((value, i) => value !== to.order[i]);
+        if (difference !== -1) return from.order[difference] > to.order[difference];
+        // Develop and Preview runs are comparable only within the same channel.
+        return from.channel === to.channel && from.number > to.number;
+    }
+
     function flashFrontendMatches(frontend, info) {
         if (!info) return false;
         if (flashIsMicroFirmware(info)) return false;
@@ -1754,7 +1779,16 @@
         if (flash.attempt) return;
         const erase = flash.requiresErase || $('.js-flash-force-erase').checked;
         const espHomeUpdate = flash.installChoice === 'update' && flash.detectedFrontend === 'esphome';
-        if ((erase || espHomeUpdate) && !await flashConfirmEraseDialog(erase, espHomeUpdate)) return;
+        const current = flash.currentInfo?.version;
+        const target = flash.targetVersion;
+        const downgrade = !flash.requiresErase && flashIsDowngrade(current, target);
+        if (erase || espHomeUpdate || downgrade) {
+            const review = flash.operation;
+            const artifact = flash.selectedArtifact;
+            if (!await flashConfirmEraseDialog(erase, espHomeUpdate, downgrade)) return;
+            if (review !== flash.operation || artifact !== flash.selectedArtifact ||
+                    current !== flash.currentInfo?.version || target !== flash.targetVersion) return;
+        }
         if (flash.attempt) return;
         // Stop waiting for the firmware installed before this one.
         const operation = ++flash.operation;
@@ -2747,19 +2781,29 @@
         if (resolve) resolve(confirmed);
     }
 
-    function flashConfirmEraseDialog(erase = true, espHomeUpdate = false) {
+    function flashConfirmEraseDialog(erase = true, espHomeUpdate = false, downgrade = false) {
         if (flash.eraseDialogResolve) flashCloseEraseDialog(false);
         const modal = $('.js-flash-erase-modal');
-        document.getElementById('flash-erase-modal-title').textContent = erase ? 'Erase device data?' : 'Install ESPHome?';
-        $('.js-flash-erase-description').textContent = erase
-            ? (flash.installChoice === 'change' ? 'Changing firmware type requires a full erase.'
-                : 'This installation will erase the existing device data.')
-            : 'This installation keeps the settings saved on your device.';
+        const title = document.getElementById('flash-erase-modal-title');
+        const description = $('.js-flash-erase-description');
+        const confirm = $('.js-flash-erase-confirm');
+        if (downgrade) {
+            title.textContent = erase ? 'Erase data and downgrade?' : 'Downgrade firmware?';
+            description.textContent = 'Replace ' + flash.currentInfo.version + ' with ' + flash.targetVersion
+                + '? Older firmware may contain known vulnerabilities and may be unable to read saved settings.';
+            confirm.textContent = erase ? 'Erase and downgrade' : 'Downgrade';
+        } else {
+            title.textContent = erase ? 'Erase device data?' : 'Install ESPHome?';
+            description.textContent = erase
+                ? (flash.installChoice === 'change' ? 'Changing firmware type requires a full erase.'
+                    : 'This installation will erase the existing device data.')
+                : 'This installation keeps the settings saved on your device.';
+            confirm.textContent = erase ? 'Erase and install' : 'Install ESPHome';
+        }
+        document.getElementById('flash-erase-modal-warning').hidden = !erase && !espHomeUpdate;
         $('.js-flash-erase-warning').hidden = !erase;
         $('.js-flash-ha-warning').hidden = !espHomeUpdate;
-        const confirm = $('.js-flash-erase-confirm');
-        confirm.textContent = erase ? 'Erase and install' : 'Install ESPHome';
-        confirm.className = (erase ? 'btn-danger' : 'btn-primary') + ' js-flash-erase-confirm';
+        confirm.className = (erase || downgrade ? 'btn-danger' : 'btn-primary') + ' js-flash-erase-confirm';
         flash.eraseDialogReturnFocus = document.activeElement;
         modal.hidden = false;
         syncModalOpenState();

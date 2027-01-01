@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <utility>
@@ -183,7 +184,25 @@ void test_sdk_validators_reject_out_of_range_parameters_before_dispatch(void) {
   }
 }
 
-void test_ota_version_ordering_blocks_downgrades_and_divergent_builds(void) {
+void test_ota_version_ordering_distinguishes_downgrades_and_divergent_builds(void) {
+  // The target release and phase take precedence over the CI run number.
+  const std::string ordered[] = {
+      "3.2.3-60-gabcdef0", "3.2.4-preview.99999+g1234567", "3.2.4", "3.2.4-1001-g7654321",
+      "3.3.0-dev.1+gabcdef0", "3.3.0-dev.999+gfffffff", "3.3.0-dev.1000+g0000001", "3.3.0-dev.99999+g0000002",
+      "3.3.0-preview.1+g1234567", "3.3.0-preview.999+gfffffff", "3.3.0-preview.1000+g0000001",
+      "3.3.0-preview.99999+g0000002", "3.3.0-rc1", "3.3.0-rc9", "3.3.0"};
+  for (size_t i = 1; i < std::size(ordered); ++i) {
+    for (size_t j = 0; j < i; ++j) {
+      const auto pair = ordered[i] + " > " + ordered[j];
+      TEST_ASSERT_TRUE_MESSAGE(compare_ota_versions(ordered[i], ordered[j]) == OtaVersionComparison::NEWER, pair.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(compare_ota_versions(ordered[j], ordered[i]) == OtaVersionComparison::OLDER, pair.c_str());
+    }
+  }
+  // SemVer build metadata identifies a commit without changing precedence.
+  TEST_ASSERT_TRUE(compare_ota_versions("3.3.0-dev.1000+gfffffff", "3.3.0-dev.1000+g0000001") ==
+                   OtaVersionComparison::SAME);
+  TEST_ASSERT_TRUE(compare_ota_versions("3.3.0-preview.1000+gfffffff", "3.3.0-preview.1000+g0000001") ==
+                   OtaVersionComparison::SAME);
   TEST_ASSERT_TRUE(compare_ota_versions("2.8.0-280-gac7af68", "2.8.0-279-gc63eaed") ==
                    OtaVersionComparison::NEWER);
   TEST_ASSERT_TRUE(compare_ota_versions("2.8.0-279-gc63eaed", "2.8.0-280-gac7af68") ==
@@ -812,6 +831,56 @@ void test_parse_espectre_command_rejects_oversized_payload_before_json_parsing(v
   TEST_ASSERT_TRUE(command.command_id.empty());
 }
 
+void test_ota_install_actions_keep_switches_separate_from_version_order(void) {
+  const std::string dev = "3.3.0-dev.1192+g1234567";
+  const std::string preview = "3.3.0-preview.1193+g7654321";
+  TEST_ASSERT_TRUE(ota_install_action(dev, preview) == "switch_channel");
+  TEST_ASSERT_TRUE(ota_install_action(preview, dev) == "switch_channel");
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0-dev.1", "3.3.0-preview.2") == "switch_channel");
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0-dev.1191", dev) == "downgrade");
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0-dev.1192+g7654321", dev) == "reinstall");
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0-dev.1193", dev) == "update");
+  TEST_ASSERT_TRUE(ota_install_action(dev, "3.3.1-preview.1") == "downgrade");
+  TEST_ASSERT_TRUE(ota_install_action(dev, "3.2.4-preview.9999") == "update");
+  TEST_ASSERT_TRUE(ota_install_action(dev, "3.3.0-rc.1") == "downgrade");
+  TEST_ASSERT_TRUE(ota_install_action(preview, "3.3.0") == "downgrade");
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0", preview) == "update");
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0-dev.foo", preview) == "downgrade");
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0-123-g1234567", "3.3.0-123-g7654321").empty());
+  TEST_ASSERT_TRUE(ota_install_action("3.3.0-dev.1+bad metadata", preview).empty());
+}
+
+void test_ota_confirmation_parameters_match_between_direct_and_mqtt(void) {
+  const auto parse_both = [](const std::string &name, const std::string &params, bool valid) {
+    std::string mqtt_error, direct_error;
+    EspectreCommand mqtt, direct;
+    const std::string mqtt_body = R"({"command_id":"test","command":")" + name + "\"," + params + "}";
+    TEST_ASSERT_EQUAL(valid, parse_espectre_command(mqtt_body, &mqtt, &mqtt_error, &frontend_ota_protocol()));
+    TEST_ASSERT_EQUAL(valid, parse_espectre_command_request("test", name, "{" + params + "}", &direct,
+                                                          &direct_error, ESPECTRE_PROTOCOL_VERSION,
+                                                          &frontend_ota_protocol()));
+    TEST_ASSERT_EQUAL_STRING(mqtt_error.c_str(), direct_error.c_str());
+    if (valid) {
+      TEST_ASSERT_TRUE(mqtt.extension_parameters == direct.extension_parameters);
+      TEST_ASSERT_TRUE(direct.extension_parameters == "{" + params + "}");
+    }
+  };
+  const std::string channel = R"("channel":"release",)";
+  const std::string version = R"("expected_version":"3.2.4",)";
+  const std::string action = R"("install_action":"downgrade")";
+  parse_both("start_ota", channel + version + action, true);
+  parse_both("check_ota", channel + version + action, false);
+  parse_both("start_ota", version + action, false);
+  parse_both("start_ota", channel + action, false);
+  parse_both("start_ota", channel + version + R"("install_action":"allow")", false);
+  parse_both("start_ota", channel + version + R"("install_action":true)", false);
+  parse_both("start_ota", channel + version + version + action, false);
+  parse_both("start_ota", channel + version + action + "," + action, false);
+  parse_both("start_ota", channel + R"("expected_version":"3.2.4\u0000bad",)" + action, false);
+  parse_both("start_ota", channel + R"("expected_version":true,)" + action, false);
+  parse_both("start_ota", channel + R"("expected_version":"3.2.4")", false);
+}
+
 void test_ota_status_payload_includes_expected_fields(void) {
   EspectreDeviceConfig config;
   config.device_id = 0x000000000000000AULL;
@@ -825,6 +894,9 @@ void test_ota_status_payload_includes_expected_fields(void) {
   status.default_channel = "release";
   status.channel = "preview";
   status.message = "update available";
+  status.install_action = "update";
+  status.check_id = 42U;
+  status.boot_id = 123456U;
   status.busy = false;
   status.update_available = true;
 
@@ -835,6 +907,9 @@ void test_ota_status_payload_includes_expected_fields(void) {
   TEST_ASSERT_TRUE(payload.find("\"current_version\":\"1.0.0\"") != std::string::npos);
   TEST_ASSERT_TRUE(payload.find("\"target_version\":\"1.1.0\"") != std::string::npos);
   TEST_ASSERT_TRUE(payload.find("\"update_available\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(payload.find("\"install_action\":\"update\"") != std::string::npos);
+  TEST_ASSERT_TRUE(payload.find("\"check_id\":42") != std::string::npos);
+  TEST_ASSERT_TRUE(payload.find("\"boot_id\":123456") != std::string::npos);
   TEST_ASSERT_TRUE(payload.find("\"manifest_url\":\"https://fw.example/manifest.json\"") != std::string::npos);
   TEST_ASSERT_TRUE(payload.find("\"default_channel\":\"release\"") != std::string::npos);
   TEST_ASSERT_TRUE(payload.find("\"channel\":\"preview\"") != std::string::npos);
@@ -1788,7 +1863,9 @@ int process(void) {
   RUN_TEST(test_frontend_protocol_extensions_share_capabilities_routing_and_validation);
   RUN_TEST(test_sensing_threshold_round_trips_through_the_command_parser);
   RUN_TEST(test_sdk_validators_reject_out_of_range_parameters_before_dispatch);
-  RUN_TEST(test_ota_version_ordering_blocks_downgrades_and_divergent_builds);
+  RUN_TEST(test_ota_version_ordering_distinguishes_downgrades_and_divergent_builds);
+  RUN_TEST(test_ota_install_actions_keep_switches_separate_from_version_order);
+  RUN_TEST(test_ota_confirmation_parameters_match_between_direct_and_mqtt);
   RUN_TEST(test_device_id_helpers_format_and_parse_canonical_hex_consistently);
   RUN_TEST(test_effective_device_helpers_and_topic_generation_use_defaults);
   RUN_TEST(test_mqtt_host_validation_follows_ip_literal_and_dns_label_grammar);

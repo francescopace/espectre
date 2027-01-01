@@ -176,12 +176,62 @@ void test_binary_upload_checks_origin_target_framing_and_rate_before_streaming()
   send("400 Bad Request");
   httpd_mock_set_header("Transfer-Encoding", "");
   send("415 Unsupported Media Type", "/espectre/v1/ota/image?force=true");
+  httpd_mock_set_header("X-ESPectre-Install-Action", "downgrade");
+  send("400 Bad Request");
+  httpd_mock_set_header("X-ESPectre-Install-Action", nullptr);
   TEST_ASSERT_EQUAL(0, calls);
   send("409 Conflict");
   send("202 Accepted");
   send("429 Too Many Requests");
   TEST_ASSERT_EQUAL(2, calls);
   TEST_ASSERT_EQUAL(1, service.diagnostics().rate_limited_requests);
+}
+
+void test_binary_upload_forwards_only_well_formed_install_action_headers() {
+  httpd_mock_reset();
+  EspIdfDirectHttpService service;
+  auto cfg = config();
+  cfg.upload_path = "/espectre/v1/ota/image";
+  cfg.device_id = 1U;
+  cfg.max_mutations_per_minute = 3U;
+  std::vector<std::string> actions;
+  using Result = DirectHttpServiceConfig::UploadResult;
+  cfg.upload_action_handler = [&](size_t, const std::string &, const auto &read, std::string &,
+                                  const std::string &action) {
+    actions.push_back(action);
+    char data[5];
+    return read(data, sizeof(data)) == 5 ? Result::ACCEPTED : Result::REJECTED;
+  };
+  const auto handler = [](const DirectRequest &) { return std::string("{}"); };
+  cfg.upload_handler = [](size_t, const std::string &, const auto &, std::string &) { return Result::REJECTED; };
+  TEST_ASSERT_FALSE(service.setup(cfg, handler, {}));
+  cfg.upload_handler = {};
+  TEST_ASSERT_TRUE(service.setup(cfg, handler, {}));
+  TEST_ASSERT_TRUE(g_httpd_mock.last_config.stack_size >= 8192U);
+  httpd_mock_set_header("Origin", "https://espectre.dev");
+  httpd_mock_set_header("Content-Type", "application/octet-stream");
+  httpd_mock_set_header("X-ESPectre-Device-ID", "0000000000000001");
+  httpd_mock_set_header("X-ESPectre-SHA256", std::string(64U, 'a').c_str());
+  httpd_mock_set_incoming("bytes");
+  for (const char *action : {"", "downgrade,reinstall", "DOWNGRADE", "abcdefghijklmnopqrstuvwxyzabcdef"}) {
+    httpd_mock_set_header("X-ESPectre-Install-Action", action);
+    auto request = request_for_route(HTTP_PUT, cfg.upload_path.c_str());
+    TEST_ASSERT_EQUAL(ESP_FAIL, dispatch_request(&request));
+    TEST_ASSERT_EQUAL_STRING("400 Bad Request", g_httpd_mock.response_status);
+    TEST_ASSERT_EQUAL(0, request.receive_offset);
+  }
+  TEST_ASSERT_TRUE(actions.empty());
+  const char *accepted[] = {"downgrade", nullptr, "reinstall"};
+  for (const char *action : accepted) {
+    httpd_mock_set_header("X-ESPectre-Install-Action", action);
+    auto request = request_for_route(HTTP_PUT, cfg.upload_path.c_str());
+    TEST_ASSERT_EQUAL(ESP_OK, dispatch_request(&request));
+    TEST_ASSERT_EQUAL_STRING("202 Accepted", g_httpd_mock.response_status);
+  }
+  TEST_ASSERT_EQUAL(3, actions.size());
+  TEST_ASSERT_EQUAL_STRING("downgrade", actions[0].c_str());
+  TEST_ASSERT_TRUE(actions[1].empty());
+  TEST_ASSERT_EQUAL_STRING("reinstall", actions[2].c_str());
 }
 
 void test_binary_upload_rejects_pending_raw_open_and_incomplete_body() {
@@ -1518,6 +1568,7 @@ int main() {
   RUN_TEST(test_raw_storage_failure_and_repeated_sessions_preserve_capacity);
   RUN_TEST(test_setup_registers_http_post_sse_raw_and_preflight);
   RUN_TEST(test_binary_upload_checks_origin_target_framing_and_rate_before_streaming);
+  RUN_TEST(test_binary_upload_forwards_only_well_formed_install_action_headers);
   RUN_TEST(test_binary_upload_rejects_pending_raw_open_and_incomplete_body);
   RUN_TEST(test_setup_failure_releases_server_and_allows_retry);
   RUN_TEST(test_empty_and_oversized_application_responses_return_bounded_command_errors);

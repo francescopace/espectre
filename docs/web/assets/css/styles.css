@@ -1482,7 +1482,12 @@ body.modal-open { overflow: hidden; }
   color: var(--text);
   font-size: 12.5px;
 }
-.ota-details-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ota-details-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 10px; }
+.ota-details-grid .stat-value, .ota-message, .ota-confirm, .ota-downgrade { overflow-wrap: anywhere; }
+.ota-confirm, .ota-downgrade { margin-top: 12px; }
+.ota-confirm { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; cursor: pointer; }
+.ota-confirm input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.ota-downgrade label { margin-top: 5px; color: var(--text); }
 .ota-channel-field { margin: 0 0 16px; }
 .ota-message {
   min-height: 42px;
@@ -4520,7 +4525,10 @@ body.modal-open { overflow: hidden; }
   .mqtt-endpoint-row { grid-template-columns: minmax(0, 1fr); }
   .device-banner-actions { margin-left: 0; width: 100%; }
   [data-page="tool-configure"] .device-banner-actions button { width: 100%; }
-  .ota-details-grid { grid-template-columns: 1fr; }
+  .ota-details-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .ota-details-grid .stat { padding: 6px 9px; }
+  .ota-details-grid .stat:has(#cfg-ota-action) { grid-row: 1; grid-column: 2; }
+  .ota-details-grid .stat:has(#cfg-ota-current, #cfg-ota-target) { grid-column: 1 / -1; }
   .modal-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .modal-actions button { width: 100%; }
   .live-controls-grid { grid-template-columns: minmax(0, 1fr); }

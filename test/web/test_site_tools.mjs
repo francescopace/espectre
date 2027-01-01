@@ -7821,6 +7821,27 @@ describe('Direct connection lifecycle', () => {
         return { ...f, fields, writes, edit, snapshot, acknowledge: release.resolve };
     }
 
+    it('keeps omitted MQTT credentials on Native snapshots only after the broker binding fix', async () => {
+        for (const [firmware, supported] of [
+            ['3.2.4-dev.1192+gabcdef0', true], ['3.2.4-preview.1193+g1234567', true],
+            ['3.2.3-7-g123abcd', true], ['3.2.3-preview.1193+g1234567', false],
+            ['3.2.2-dev.1192+gabcdef0', false], ['3.2.4-dev.1192', false],
+            ['3.2.4-dev.0+gabcdef0', false], ['3.2.4-preview.1193+g1234567.private', false]
+        ]) {
+            const f = mqttWriteSequence({ firmware });
+            f.acknowledge();
+            const prompts = [];
+            f.context.openConfigClearDialog = async kind => { prompts.push(kind); return false; };
+            await f.context.cfgSaveMqtt();
+            assert.deepEqual(prompts, supported ? [] : ['mqttCredentials'], firmware);
+            assert.equal(f.writes.length, Number(supported), firmware);
+            if (supported) {
+                assert.equal(f.writes[0].host, 'first.local');
+                assert.ok(!('username' in f.writes[0]) && !('password' in f.writes[0]), firmware);
+            }
+        }
+    });
+
     it('never pairs autofilled MQTT credentials with a refreshed endpoint', () => {
         for (const id of ['cfg-mqtt-user', 'cfg-mqtt-pass']) {
             const f = mqttWriteSequence();
@@ -8333,6 +8354,201 @@ describe('Direct connection lifecycle', () => {
         return { ...f, update, retry, target, channel, message, results, posts, assertState, sendOta, available, reconnect };
     }
 
+    function otaConfirmationControls(context) {
+        const byId = context.document.getElementById;
+        const query = context.$;
+        const fields = Object.fromEntries(['ota-confirm', 'ota-confirm-label', 'ota-confirm-action',
+            'ota-downgrade', 'ota-downgrade-word', 'ota-downgrade-versions', 'cfg-ota-action'].map(id => [id, {}]));
+        const modal = { hidden: false, querySelector: () => ({ focus() {} }) };
+        context.syncModalOpenState = () => {};
+        context.document.getElementById = id => fields[id] || byId(id);
+        context.$ = selector => selector === '.js-ota-modal' ? modal : query(selector);
+        return {
+            word: fields['ota-downgrade-word'], versions: fields['ota-downgrade-versions'],
+            warning: fields['ota-downgrade'], confirm: fields['ota-confirm-action'],
+            consent: fields['ota-confirm'], label: fields['ota-confirm-label'],
+        };
+    }
+
+    function otaActionClient() {
+        const f = otaClient();
+        const controls = otaConfirmationControls(f.context);
+        const installs = [];
+        f.context.testClient.request = async (method, resource, params) => {
+            if (resource === 'ota/updates') installs.push({ method, ...params });
+        };
+        const offer = (action, current, target, overrides) => f.context.applyOtaStatus({
+            install_action: action, current_version: current, target_version: target,
+            state: ['reinstall', 'downgrade'].includes(action) ? 'up_to_date' : 'update_available',
+            channel: f.channel.value, busy: false, ...overrides
+        });
+        return { ...f, ...controls, installs, offer };
+    }
+
+    it('sends an exact OTA version and action for new updates and only a channel for legacy firmware', async () => {
+        const target = '3.3.0-dev.1000+gabcdef0';
+        for (const action of ['update', undefined]) {
+            const f = otaActionClient();
+            f.offer(action, '3.2.4', target);
+            assert.equal(f.update.disabled, false);
+            assert.equal(f.warning.hidden, true);
+            assert.equal(f.consent.hidden, true);
+            await f.context.cfgOtaStart();
+            assert.deepEqual(f.installs, [{ method: 'post', channel: 'release',
+                ...(action && { expected_version: target, install_action: action }) }]);
+        }
+    });
+
+    it('requires explicit consent for OTA channel switches in either direction and for reinstallation', async () => {
+        const dev = '3.3.0-dev.1000+gabcdef0';
+        const preview = '3.3.0-preview.999+g1234567';
+        for (const [channel, action, current, target] of [
+            ['preview', 'switch_channel', dev, preview], ['develop', 'switch_channel', preview, dev],
+            ['release', 'reinstall', '3.2.4', '3.2.4'],
+        ]) {
+            const f = otaActionClient();
+            f.runtime.run('otaChannelChanged = true');
+            f.channel.value = channel;
+            f.context.startManualOtaCheck();
+            f.offer(action, current, target);
+            assert.equal(f.consent.hidden, false);
+            assert.equal(f.warning.hidden, true);
+            assert.ok(f.label.textContent.includes(target));
+            assert.equal(f.update.disabled, true);
+            await f.context.cfgOtaStart();
+            assert.deepEqual(f.installs, []);
+            f.confirm.checked = true;
+            f.context.syncOtaUpdateButton();
+            assert.equal(f.update.disabled, false);
+            await f.context.cfgOtaStart();
+            assert.deepEqual(f.installs, [{ method: 'post', channel, expected_version: target, install_action: action }]);
+            assert.equal(f.confirm.checked, false);
+        }
+    });
+
+    it('requires the downgrade word for the displayed OTA versions and consumes it before posting', async () => {
+        const f = otaActionClient();
+        const current = '3.3.0-dev.1000+gabcdef0';
+        const target = '3.2.4';
+        f.offer('downgrade', current, target);
+        assert.equal(f.warning.hidden, false);
+        assert.equal(f.consent.hidden, true);
+        assert.ok(f.versions.textContent.includes(current));
+        assert.ok(f.versions.textContent.includes(target));
+        f.word.value = 'DOWN';
+        f.offer('downgrade', current, target);
+        assert.equal(f.word.value, 'DOWN');
+        assert.equal(f.update.disabled, true);
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.installs, []);
+        f.word.value = 'DOWNGRADE';
+        f.context.syncOtaUpdateButton();
+        assert.equal(f.update.disabled, false);
+        const install = f.context.cfgOtaStart();
+        assert.equal(f.word.value, '');
+        await f.context.cfgOtaStart();
+        await install;
+        assert.deepEqual(f.installs, [{ method: 'post', channel: 'release',
+            expected_version: target, install_action: 'downgrade' }]);
+    });
+
+    it('discards OTA consent when the offer, device, channel, or open dialog changes', async () => {
+        const f = otaActionClient();
+        const current = '3.3.0-dev.1000+gabcdef0';
+        f.offer('downgrade', current, '3.2.3', { timestamp_ms: 10 });
+        f.word.value = 'DOWNGRADE';
+        f.offer('downgrade', current, '3.2.4', { timestamp_ms: 11 });
+        f.offer('downgrade', current, '3.2.3', { timestamp_ms: 10 });
+        assert.equal(f.target.textContent, '3.2.4');
+        assert.equal(f.word.value, '');
+        f.word.value = 'DOWNGRADE';
+        f.offer('downgrade', '3.3.0', '3.2.4');
+        assert.equal(f.word.value, '');
+        f.word.value = 'DOWNGRADE';
+        f.context.otaClose();
+        f.context.otaOpen();
+        assert.equal(f.word.value, '');
+        f.word.value = 'DOWNGRADE';
+        f.runtime.run('otaChannelChanged = true');
+        f.channel.value = 'preview';
+        f.context.startManualOtaCheck();
+        assert.equal(f.word.value, '');
+        f.offer('switch_channel', current, '3.3.0-preview.50+g1234567');
+        f.confirm.checked = true;
+        f.offer('switch_channel', current, '3.3.0-preview.51+g1234567');
+        assert.equal(f.confirm.checked, false);
+        f.confirm.checked = true;
+        f.context.resetOtaChannelSelection();
+        assert.equal(f.confirm.checked, false);
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.installs, []);
+    });
+
+    it('rejects unknown, incomplete, and contradictory OTA offers without a legacy fallback', async () => {
+        const f = otaActionClient();
+        for (const [action, current, target, overrides] of [
+            ['unknown', '3.2.3', '3.2.4'], ['', '3.2.3', '3.2.4'], ['update', '3.2.3', ''],
+            ['downgrade', '', '3.2.3'], ['downgrade', '3.3.0', '3.2.4', { state: 'update_available' }],
+            ['update', '3.3.0', '3.2.4', { state: 'up_to_date' }],
+        ]) {
+            f.offer(action, current, target, overrides);
+            assert.equal(f.update.disabled, true);
+            await f.context.cfgOtaStart();
+        }
+        assert.deepEqual(f.installs, []);
+    });
+
+    it('matches OTA consent to a single check even when its timestamp and target are unchanged', async () => {
+        const f = otaActionClient();
+        const result = (id, timestamp = 10) => f.offer('reinstall', '3.2.4', '3.2.4', {
+            check_id: id, timestamp_ms: timestamp
+        });
+        result(41);
+        f.confirm.checked = true;
+        result(41);
+        assert.equal(f.confirm.checked, true);
+        result(42);
+        assert.equal(f.confirm.checked, false);
+        f.confirm.checked = true;
+        result(41, 12);
+        assert.equal(f.confirm.checked, true);
+        f.context.startManualOtaCheck();
+        result(42, 13);
+        assert.equal(f.consent.hidden, true);
+        result(43);
+        assert.equal(f.consent.hidden, false);
+        assert.equal(f.confirm.checked, false);
+        f.confirm.checked = true;
+        f.offer('switch_channel', '3.2.4', '3.2.5-preview.1+g1234567', { channel: 'preview', check_id: 44 });
+        assert.equal(f.confirm.checked, false);
+        assert.equal(f.update.disabled, true);
+        await f.context.cfgOtaStart();
+        assert.deepEqual(f.installs, []);
+    });
+
+    it('recognizes a fresh boot after Native stops Direct during a same-version reinstall', async () => {
+        const f = await otaConnection();
+        const { confirm } = otaConfirmationControls(f.context);
+        await f.sendOta({ state: 'up_to_date', install_action: 'reinstall', target_version: '3.2.2',
+            check_id: 8, boot_id: 101 });
+        confirm.checked = true;
+        await f.context.cfgOtaStart();
+        await f.sendOta({ state: 'checking', busy: true, check_id: 9, boot_id: 101 });
+        await f.reconnect('3.2.2', { state: 'up_to_date', check_id: 1, boot_id: 202 });
+        assert.deepEqual(f.results, ['success']);
+    });
+
+    it('does not count a lost connection as proof of same-version OTA reinstallation', async () => {
+        const f = await otaConnection();
+        const { confirm } = otaConfirmationControls(f.context);
+        await f.sendOta({ state: 'up_to_date', install_action: 'reinstall', target_version: '3.2.2' });
+        confirm.checked = true;
+        await f.context.cfgOtaStart();
+        await f.sendOta({ state: 'checking', busy: true });
+        await f.reconnect('3.2.2');
+        assert.deepEqual(f.results, ['unconfirmed']);
+    });
+
     it('keeps the OTA dialog and update notice in sync through installation and restart', async () => {
         const { runtime, context, channel, update, requests } = otaClient();
         const description = {};
@@ -8729,6 +8945,61 @@ describe('Direct connection lifecycle', () => {
         available('preview', '3.1.0-rc2');
         assert.equal(update.disabled, false);
         assert.equal(target.textContent, '3.1.0-rc2');
+    });
+
+    it('invalidates confirmed OTA offers across tabs without starting a cycle of channel checks', async () => {
+        for (const progress of [true, false]) {
+            const release = await otaConnection();
+            const preview = await otaConnection();
+            const { word } = otaConfirmationControls(release.context);
+            const { confirm } = otaConfirmationControls(preview.context);
+            const publish = async data => {
+                for (const tab of [release, preview]) {
+                    await tab.sendOta({ current_version: '3.3.0-dev.1+gabcdef0', ...data });
+                }
+            };
+            const older = { state: 'up_to_date', install_action: 'downgrade', channel: 'release', target_version: '3.2.4' };
+            await publish({ ...older, check_id: 1 });
+            word.value = 'DOWNGRADE';
+            preview.run('otaChannelChanged = true');
+            preview.channel.value = 'preview';
+            preview.context.startManualOtaCheck();
+            if (progress) await publish({ state: 'checking', busy: true, channel: 'preview', check_id: 2 });
+            await publish({ state: 'update_available', install_action: 'switch_channel', channel: 'preview',
+                update_available: true, target_version: '3.3.0-preview.2+g1234567', check_id: 2 });
+            assert.equal(word.value, '');
+            assert.equal(release.retry.hidden, false);
+            await release.context.cfgOtaStart();
+            assert.deepEqual(release.posts(), [['checks', 'release']]);
+            confirm.checked = true;
+            release.context.startManualOtaCheck();
+            if (progress) await publish({ state: 'checking', busy: true, channel: 'release', check_id: 3 });
+            await publish({ ...older, check_id: 3 });
+            assert.equal(confirm.checked, false);
+            assert.equal(preview.retry.hidden, false);
+            assert.equal(release.update.disabled, true);
+            assert.deepEqual(release.posts(), [['checks', 'release'], ['checks', 'release']]);
+            assert.deepEqual(preview.posts(), [['checks', 'release'], ['checks', 'preview']]);
+        }
+    });
+
+    it('checks a newly selected OTA channel once after a remote check invalidates the offer', async () => {
+        const f = await otaConnection();
+        await f.sendOta({ state: 'update_available', install_action: 'update', update_available: true,
+            target_version: '3.2.4', check_id: 1 });
+        await f.sendOta({ state: 'checking', busy: true, channel: 'preview', check_id: 2 });
+        f.run('otaChannelChanged = true');
+        f.channel.value = 'develop';
+        f.context.startManualOtaCheck();
+        assert.deepEqual(f.posts(), [['checks', 'release']]);
+        const remote = { state: 'update_available', install_action: 'update', update_available: true,
+            channel: 'preview', target_version: '3.3.0-preview.2+g1234567', check_id: 2 };
+        await f.sendOta(remote);
+        await f.sendOta(remote);
+        assert.deepEqual(f.posts(), [['checks', 'release'], ['checks', 'develop']]);
+        assert.equal(f.update.disabled, true);
+        await f.sendOta({ ...remote, channel: 'develop', target_version: '3.3.0-dev.3+gabcdef0', check_id: 3 });
+        assert.equal(f.update.disabled, false);
     });
 
     it('does not repeat checks when other clients select a different OTA channel', () => {
@@ -14046,6 +14317,86 @@ describe('USB firmware installer', () => {
         assert.equal(events.at(-1).result, 'already_configured');
         assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), true);
         assert.equal(window.flashRouteLeave(), true);
+    });
+
+    it('compares USB release targets and build numbers only for recognized versions', () => {
+        const { flashIsDowngrade } = loadFlashRuntime();
+        for (const [current, target, expected] of [
+            ['3.10.0-dev.1', '3.9.9-preview.999', true],
+            ['3.3.0', '3.3.0-dev.99999+gabcdef0', true],
+            ['v3.3.0', '3.3.0-rc1', true],
+            ['3.3.0-rc.2', '3.3.0-preview.3', true],
+            ['3.3.0-preview.10+gabcdef0', '3.3.0-preview.9+g0123456', true],
+            ['3.3.0-dev.10', '3.3.0-dev.9', true],
+            ['3.2.3-107-g2345a98', '3.2.3-57-g6f1d8b1', true],
+            ['3.3.0-dev.9', '3.3.0-dev.10', false],
+            ['3.3.0-preview.10', '3.3.0', false],
+            ['3.3.0', '3.3.0', false],
+            ['2026.12.3', '3.2.3', false],
+            ['3.3.0-custom', '3.2.3', false],
+            [undefined, '3.2.3', false],
+        ]) assert.equal(flashIsDowngrade(current, target), expected, current + ' to ' + target);
+    });
+
+    for (const [from, channel, to] of [['preview', 'develop', 'dev'], ['dev', 'preview', 'preview']]) {
+        it('flashes from ' + from + ' to ' + channel + ' even when the new build number is lower', async () => {
+            const { runtime, board, $, catalogs, connect } = installer();
+            board.info.version = '3.3.0-' + from + '.1200+gabcdef0';
+            const version = '3.3.0-' + to + '.1100+g0123456';
+            catalogs[channel] = { ...catalog(channel), version };
+            await connect();
+            board.info = { ...board.info, version };
+            await runtime.flashInstallCurrent(channel);
+            assert.equal($('.js-flash-erase-modal').hidden, true);
+            assert.equal(board.writes.length, 1);
+        });
+    }
+
+    for (const erase of [false, true]) {
+        it('requires one USB downgrade confirmation ' + (erase ? 'with' : 'without') + ' erase', async () => {
+            const { runtime, board, $, document, flash, calls, downloads, connect } = installer();
+            const current = '3.3.0-preview.1200+gabcdef0';
+            board.info.version = current;
+            await connect();
+            $('.js-flash-force-erase').checked = erase;
+            const cancelled = runtime.flashInstallCurrent('release');
+            await settle();
+            assert.equal($('.js-flash-erase-modal').hidden, false);
+            assert.equal($('.js-flash-erase-warning').hidden, !erase);
+            assert.equal(document.activeElement, $('#flash-erase-cancel'));
+            const description = $('.js-flash-erase-description').textContent;
+            assert.ok(description.includes(current));
+            assert.ok(description.includes(catalog('release').version));
+            $('#flash-erase-cancel').click();
+            await cancelled;
+            assert.equal(flash.step, 'review');
+            assert.equal(downloads.length, 0);
+            assert.equal(calls.includes('bootloader'), false);
+            assert.equal(board.writes.length, 0);
+
+            const accepted = runtime.flashInstallCurrent('release');
+            await settle();
+            assert.equal($('.js-flash-erase-modal').hidden, false);
+            board.info = { ...board.info, version: catalog('release').version };
+            $('.js-flash-erase-confirm').click();
+            await accepted;
+            assert.equal(calls.includes('erase'), erase);
+            assert.equal(board.writes.length, 1);
+        });
+    }
+
+    it('discards a USB downgrade confirmation if the target changes during review', async () => {
+        const { runtime, board, $, flash, downloads, connect } = installer();
+        board.info.version = '3.3.0';
+        await connect();
+        const installation = runtime.flashInstallCurrent('release');
+        await settle();
+        assert.equal($('.js-flash-erase-modal').hidden, false);
+        flash.targetVersion = '3.2.2';
+        $('.js-flash-erase-confirm').click();
+        await installation;
+        assert.equal(downloads.length, 0);
+        assert.equal(board.writes.length, 0);
     });
 
     it('confirms a firmware change before erasing and obtains pairing codes from the new board', async () => {

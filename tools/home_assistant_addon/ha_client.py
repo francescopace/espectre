@@ -48,7 +48,7 @@ ENTITY_ROLES = {
     "detector": ("select", ("detection_profile", "detector_select")),
     "csi_sample_spacing": ("select", ("csi_packet_spacing", "csi_sample_spacing_select")),
     "calibrate": ("button", ("recalibrate", "recalibrate_button")),
-    "calibrating": ("binary_sensor", ("calibration_active", "calibration_active_sensor")),
+    "calibrating": ("binary_sensor", ("calibration_active", "calibration_active_sensor", "calibrating")),
 }
 SENSING_OPTIONS = {"detector": ("lightweight", "high_accuracy"), "csi_sample_spacing": ("half_slot", "distinct")}
 

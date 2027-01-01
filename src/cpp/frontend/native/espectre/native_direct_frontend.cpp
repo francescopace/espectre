@@ -36,11 +36,11 @@ namespace {
 
 [[maybe_unused]] static const char *const TAG = "espectre.native.direct";
 
-// ESPECTRE_SDK_ROOT can point to an SDK predating binary Direct uploads.
+// ESPECTRE_SDK_ROOT can point to an SDK predating action-aware Direct uploads.
 template<typename Config, typename = void> struct HasUploadHandler : std::false_type {};
 template<typename Config>
 struct HasUploadHandler<Config, std::void_t<typename Config::UploadResult, decltype(Config::upload_path),
-                                           decltype(Config::upload_handler)>> : std::true_type {};
+                                           decltype(Config::upload_action_handler)>> : std::true_type {};
 
 template<typename Config>
 void configure_local_upload(Config &config, IOtaService *ota, const std::string &version) {
@@ -49,10 +49,11 @@ void configure_local_upload(Config &config, IOtaService *ota, const std::string 
     config.upload_path = "/espectre/v1/ota/image";
     // Capture only immutable identity and the synchronized OTA service. The
     // service asks loop() to perform the actual frontend state transition.
-    config.upload_handler = [ota, version](size_t length, const std::string &sha256, const IOtaService::ImageReader &read,
-                                           std::string &error) {
+    config.upload_action_handler = [ota, version](size_t length, const std::string &sha256,
+                                                 const IOtaService::ImageReader &read, std::string &error,
+                                                 const std::string &action) {
       using Result = typename Config::UploadResult;
-      const auto outcome = ota->upload_image(length, sha256, version, read, error);
+      const auto outcome = ota->upload_image(length, sha256, version, read, error, action);
       if (outcome == IOtaService::UploadResult::ACCEPTED) return Result::ACCEPTED;
       return outcome == IOtaService::UploadResult::BUSY ? Result::BUSY : Result::REJECTED;
     };

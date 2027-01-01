@@ -26,6 +26,7 @@
 
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 
 using namespace espectre;
@@ -66,6 +67,7 @@ void test_legacy_ota_service_rejects_channels_it_cannot_honor(void) {
   TEST_ASSERT_TRUE(api.start_update("3.0.0", ""));
   TEST_ASSERT_FALSE(api.start_check("3.0.0", ESPECTRE_OTA_CHANNEL_PREVIEW));
   TEST_ASSERT_FALSE(api.start_update("3.0.0", "invalid"));
+  TEST_ASSERT_FALSE(api.start_update("3.0.0", "release", "2.9.9", "downgrade"));
   TEST_ASSERT_EQUAL(1, service.check_calls);
   TEST_ASSERT_EQUAL(1, service.update_calls);
 }
@@ -77,6 +79,7 @@ void setUp(void) {
   esp_http_client_mock_reset();
   g_esp_https_ota_calls = 0;
   g_esp_https_ota_result = ESP_OK;
+  g_https_image = {};
 }
 void tearDown(void) {
   g_freertos_track_binary_semaphores = false;
@@ -245,7 +248,10 @@ void test_https_ota_fetch_handles_allocation_failure_and_retries(void) {
 }
 
 void test_https_ota_check_updates_status_and_delivers_callback(void) {
+  esp_random_mock::value = 123456U;
   HttpsOtaService service("native", "esp32", OtaReleaseChannel::PREVIEW);
+  esp_random_mock::value = 0U;
+  TEST_ASSERT_EQUAL(123456U, service.status().boot_id);
   g_esp_http_client_mock.response_body =
       firmware_catalog(R"([{"chip":"esp32","build_type":"ota","url":"https://example.invalid/fw.bin"}])",
                        "preview", "99.0.0");
@@ -262,6 +268,7 @@ void test_https_ota_check_updates_status_and_delivers_callback(void) {
   TEST_ASSERT_EQUAL(1, callback_count);
   TEST_ASSERT_TRUE(delivered.state == EspectreOtaState::UPDATE_AVAILABLE);
   TEST_ASSERT_TRUE(delivered.update_available);
+  TEST_ASSERT_EQUAL(123456U, delivered.boot_id);
   TEST_ASSERT_EQUAL_STRING("preview", delivered.default_channel.c_str());
   TEST_ASSERT_FALSE(service.start_check("3.0.0", "invalid"));
   service.shutdown();
@@ -306,6 +313,30 @@ void test_https_ota_update_checks_channel_and_version_before_installing(void) {
   TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::ERROR);
   TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
 
+  constexpr auto development = "3.3.0-dev.1000+gabcdef0";
+  constexpr auto preview = "3.3.0-preview.999+g1234567";
+  g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "develop", development);
+  TEST_ASSERT_TRUE(service.start_check("3.2.4-preview.1001+g1234567", "develop"));
+  TEST_ASSERT_TRUE(service.status().update_available);
+  TEST_ASSERT_EQUAL_STRING(development, service.status().target_version.c_str());
+  TEST_ASSERT_EQUAL_STRING("update", service.status().install_action.c_str());
+  TEST_ASSERT_TRUE(service.start_check(preview, "develop"));
+  TEST_ASSERT_TRUE(service.status().update_available);
+  TEST_ASSERT_EQUAL_STRING("switch_channel", service.status().install_action.c_str());
+  TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+
+  g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "preview", preview);
+  TEST_ASSERT_TRUE(service.start_check(development, "preview"));
+  TEST_ASSERT_EQUAL_STRING("switch_channel", service.status().install_action.c_str());
+  TEST_ASSERT_TRUE(service.status().update_available);
+  TEST_ASSERT_EQUAL_STRING(preview, service.status().target_version.c_str());
+
+  g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "release", "3.2.4");
+  TEST_ASSERT_TRUE(service.start_update(development, "release"));
+  TEST_ASSERT_EQUAL_STRING("downgrade", service.status().install_action.c_str());
+  TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::UP_TO_DATE);
+  TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+
   g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "preview");
   TEST_ASSERT_TRUE(service.start_update("3.2.0", "preview"));
   TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::UP_TO_DATE);
@@ -348,7 +379,7 @@ void test_https_ota_update_applies_newer_image_and_delivers_completion_once(void
   TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::REBOOT_SCHEDULED);
 }
 
-void test_https_ota_update_never_installs_same_older_or_unordered_versions(void) {
+void test_https_ota_unconfirmed_update_refuses_same_older_or_unordered_versions(void) {
   for (const char *current : {"3.1.0", "4.0.0", "3.0.0"}) {
     HttpsOtaService service("native", "esp32s2", OtaReleaseChannel::DEVELOP);
     const bool unordered = std::string(current) == "3.0.0";
@@ -361,6 +392,106 @@ void test_https_ota_update_never_installs_same_older_or_unordered_versions(void)
     TEST_ASSERT_FALSE(status.busy);
     TEST_ASSERT_FALSE(status.update_available);
     TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+  }
+}
+
+void test_https_ota_resolves_both_switches_and_confirmed_installs(void) {
+  struct Case {
+    const char *from, *to, *channel, *action;
+    bool available;
+  };
+  constexpr auto dev = "3.3.0-dev.1192+g1234567";
+  constexpr auto preview = "3.3.0-preview.1193+g7654321";
+  const Case cases[] = {
+      {preview, dev, "develop", "switch_channel", true},
+      {dev, preview, "preview", "switch_channel", true},
+      {preview, "3.2.4", "release", "downgrade", false},
+      {"3.3.0", "3.3.0", "release", "reinstall", false},
+      {dev, "3.3.0", "release", "update", true},
+  };
+  for (const auto &test : cases) {
+    HttpsOtaService service("native", "esp32s2", OtaReleaseChannel::RELEASE);
+    g_esp_http_client_mock.response_body = firmware_catalog(
+        std::string("[") + kOtaArtifact + "]", test.channel, test.to);
+    g_https_image = {};
+    g_https_image.version = test.to;
+    for (unsigned id = 1; id <= 2; ++id) {
+      TEST_ASSERT_TRUE(service.start_check(test.from, test.channel));
+      const auto offer = service.status();
+      TEST_ASSERT_EQUAL(id, offer.check_id);
+      TEST_ASSERT_EQUAL_STRING(test.action, offer.install_action.c_str());
+      TEST_ASSERT_EQUAL(test.available, offer.update_available);
+    }
+    const std::string params = std::string(R"({"channel":")") + test.channel +
+        R"(","expected_version":")" + test.to + R"(","install_action":")" + test.action + "\"}";
+    EspectreCommand command;
+    std::string error;
+    TEST_ASSERT_TRUE(parse_espectre_command_request("x", "start_ota", params, &command, &error,
+                                                   ESPECTRE_PROTOCOL_VERSION, &frontend_ota_protocol()));
+    TEST_ASSERT_TRUE(execute_frontend_ota_command(command, FrontendCommandOrigin::DIRECT, &service,
+                                                 test.from, {}).accepted);
+    TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::REBOOT_SCHEDULED);
+    TEST_ASSERT_TRUE(service.status().install_action.empty());
+    TEST_ASSERT_EQUAL(1, g_https_image.finish_calls);
+    TEST_ASSERT_EQUAL(2, g_https_image.perform_calls);
+    TEST_ASSERT_EQUAL(0, g_https_image.abort_calls);
+  }
+}
+
+void test_https_ota_requires_an_explicit_channel_for_a_switch(void) {
+  HttpsOtaService service("native", "esp32s2", OtaReleaseChannel::DEVELOP);
+  constexpr auto preview = "3.3.0-preview.1000+g1234567";
+  g_https_image.version = "3.3.0-dev.900+gabcdef0";
+  g_esp_http_client_mock.response_body = firmware_catalog(
+      std::string("[") + kOtaArtifact + "]", "develop", g_https_image.version);
+  TEST_ASSERT_TRUE(service.start_update(preview));
+  TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+  TEST_ASSERT_TRUE(service.status().install_action == "switch_channel");
+  TEST_ASSERT_TRUE(service.start_update(preview, "develop"));
+  TEST_ASSERT_EQUAL(1, g_https_image.finish_calls);
+}
+
+void test_https_ota_rechecks_confirmation_before_preparing(void) {
+  HttpsOtaService service("native", "esp32s2", OtaReleaseChannel::PREVIEW);
+  constexpr auto current = "3.3.0";
+  constexpr auto old = "3.2.4-dev.111+g1234567";
+  const auto artifacts = std::string("[") + kOtaArtifact + "]";
+  g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "develop", old);
+  TEST_ASSERT_TRUE(service.start_check(current, "develop"));
+  TEST_ASSERT_FALSE(service.start_update(current, "", old, "downgrade"));
+  TEST_ASSERT_FALSE(service.start_update(current, "develop", old, ""));
+  TEST_ASSERT_FALSE(service.start_update(current, "develop", "", "downgrade"));
+  TEST_ASSERT_TRUE(service.start_update(current, "develop", old, "switch_channel"));
+  TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::ERROR);
+  for (auto changed : {"3.2.4-dev.111+g1234568", "3.2.3", "3.4.0", "invalid"}) {
+    g_esp_http_client_mock.response_body = firmware_catalog(artifacts, "develop", changed);
+    TEST_ASSERT_TRUE(service.start_update(current, "develop", old, "downgrade"));
+    TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::ERROR);
+    TEST_ASSERT_TRUE(service.status().install_action.empty());
+    TEST_ASSERT_FALSE(service.prepare_callback_pending_);
+    TEST_ASSERT_EQUAL(0, g_esp_https_ota_calls);
+  }
+}
+
+void test_https_ota_checks_downloaded_image_and_aborts_before_activation(void) {
+  for (int failure = 0; failure < 7; ++failure) {
+    HttpsOtaService service("native", "esp32s2", OtaReleaseChannel::DEVELOP);
+    g_esp_http_client_mock.response_body = firmware_catalog(std::string("[") + kOtaArtifact + "]");
+    g_https_image = {};
+    switch (failure) {
+      case 0: g_https_image.version = "3.0.0"; break;
+      case 1: g_https_image.project = "another-project"; break;
+      case 2: g_https_image.version = "12345678901234567890123456789012"; break;
+      case 3: g_https_image.descriptor = ESP_FAIL; break;
+      case 4: g_https_image.perform = ESP_FAIL; break;
+      case 5: g_https_image.complete = false; break;
+      case 6: g_https_image.finish = ESP_FAIL; break;
+    }
+    TEST_ASSERT_TRUE(service.start_update("3.2.0", "develop", "3.1.0", "downgrade"));
+    TEST_ASSERT_TRUE(service.status().state == EspectreOtaState::ERROR);
+    TEST_ASSERT_EQUAL(failure == 6 ? 1 : 0, g_https_image.finish_calls);
+    TEST_ASSERT_EQUAL(failure == 6 ? 0 : 1, g_https_image.abort_calls);
+    if (failure < 4) TEST_ASSERT_EQUAL(0, g_https_image.perform_calls);
   }
 }
 
@@ -456,11 +587,11 @@ struct TestUpload {
       return static_cast<int>(n);
     };
   }
-  bool install() {
-    return install_local_ota_image(length, hash, current, reader(), target, error);
+  bool install(const std::string &action = {}) {
+    return install_local_ota_image(length, hash, current, reader(), target, error, action, [] { return true; });
   }
-  IOtaService::UploadResult upload(IOtaService &service) {
-    return service.upload_image(length, hash, current, reader(), error);
+  IOtaService::UploadResult upload(IOtaService &service, const std::string &action = {}) {
+    return service.upload_image(length, hash, current, reader(), error, action);
   }
 };
 
@@ -491,6 +622,53 @@ void test_local_ota_streams_fragmented_image_and_selects_verified_slot(void) {
   TEST_ASSERT_EQUAL(1, g_esp_ota.boot_calls);
   TEST_ASSERT_EQUAL(0, g_esp_ota.abort_calls);
   TEST_ASSERT_FALSE(g_esp_ota.active);
+}
+
+void test_local_ota_requires_a_newer_development_run_before_erasing(void) {
+  TestUpload req;
+  const std::string version = "3.3.0-dev.1000+gabcdef0";
+  req.image.replace(48, version.size(), version);
+  req.hash = upload_sha256(req.image);
+  for (const char *current : {"3.3.0-dev.1000+g0000001", "3.3.0-dev.1001+g1234567",
+                              "3.3.0-rc1", "3.3.0"}) {
+    req.current = current;
+    TEST_ASSERT_FALSE(req.install());
+  }
+  TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
+  req.current = "3.3.0-dev.999+gfffffff";
+  TEST_ASSERT_TRUE(req.install());
+  TEST_ASSERT_EQUAL_STRING(version.c_str(), req.target.c_str());
+  TEST_ASSERT_EQUAL(1, g_esp_ota.boot_calls);
+  req.current = "3.3.0-preview.1001+g1234567";
+  TEST_ASSERT_TRUE(req.install());
+  TEST_ASSERT_EQUAL(2, g_esp_ota.boot_calls);
+}
+
+void test_local_ota_only_accepts_matching_confirmation_and_valid_signature(void) {
+  TestUpload req;
+  TEST_ASSERT_FALSE(req.install("downgrade"));
+  req.current = "3.3.0";
+  TEST_ASSERT_FALSE(req.install("downgrade"));
+  req.current = "3.3.1";
+  TEST_ASSERT_FALSE(req.install("reinstall"));
+  TEST_ASSERT_FALSE(req.install("yes"));
+  TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
+  g_esp_ota.end = ESP_FAIL;
+  TEST_ASSERT_FALSE(req.install("downgrade"));
+  TEST_ASSERT_EQUAL(0, g_esp_ota.boot_calls);
+  g_esp_ota.end = ESP_OK;
+  TEST_ASSERT_TRUE(req.install("downgrade"));
+  req.current = "3.3.0";
+  TEST_ASSERT_TRUE(req.install("reinstall"));
+  TEST_ASSERT_EQUAL(2, g_esp_ota.boot_calls);
+
+  HttpsOtaService service("native", "esp32c5", OtaReleaseChannel::PREVIEW);
+  g_freertos_track_binary_semaphores = true;
+  service.set_prepare_local_callback([] { return true; });
+  req.current = "3.3.1";
+  run_prepare_loop(service);
+  TEST_ASSERT_TRUE(req.upload(service, "downgrade") == UploadResult::ACCEPTED);
+  TEST_ASSERT_EQUAL(3, g_esp_ota.boot_calls);
 }
 
 void test_local_ota_checks_slot_size_digest_and_descriptor_before_erase(void) {
@@ -599,6 +777,43 @@ void test_local_ota_service_requires_native_admission_and_known_version(void) {
   TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
 }
 
+void test_local_ota_service_validates_header_and_action_before_pausing_sensing(void) {
+  g_freertos_track_binary_semaphores = true;
+  HttpsOtaService service("native", "esp32c5", OtaReleaseChannel::DEVELOP);
+  TestUpload req;
+  int prepares = 0;
+  size_t offset_at_prepare = 0;
+  int begins_at_prepare = -1;
+  service.set_prepare_local_callback([&] {
+    ++prepares;
+    offset_at_prepare = req.offset;
+    begins_at_prepare = g_esp_ota.begin_calls;
+    return true;
+  });
+  req.image.resize(24);
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::REJECTED);
+  service.loop();
+  req.image = upload_image();
+  req.image[80] = 'X';
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::REJECTED);
+  service.loop();
+  req.image = upload_image();
+  req.current = "3.4.0";
+  TEST_ASSERT_TRUE(req.upload(service) == UploadResult::REJECTED);
+  service.loop();
+  TEST_ASSERT_TRUE(req.upload(service, "reinstall") == UploadResult::REJECTED);
+  service.loop();
+  TEST_ASSERT_EQUAL(0, prepares);
+  TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
+
+  run_prepare_loop(service);
+  TEST_ASSERT_TRUE(req.upload(service, "downgrade") == UploadResult::ACCEPTED);
+  TEST_ASSERT_EQUAL(1, prepares);
+  TEST_ASSERT_EQUAL(sizeof(ota_image_detail::AppPrefix), offset_at_prepare);
+  TEST_ASSERT_EQUAL(0, begins_at_prepare);
+  TEST_ASSERT_EQUAL(1, g_esp_ota.begin_calls);
+}
+
 void test_local_ota_service_releases_denied_and_expired_requests_on_loop(void) {
   g_freertos_track_binary_semaphores = true;
   HttpsOtaService service("native", "esp32c5", OtaReleaseChannel::DEVELOP);
@@ -617,7 +832,7 @@ void test_local_ota_service_releases_denied_and_expired_requests_on_loop(void) {
   TEST_ASSERT_TRUE(req.upload(service) == UploadResult::BUSY);
   service.loop();
   TEST_ASSERT_EQUAL(1, prepares);
-  TEST_ASSERT_EQUAL(0, req.offset);
+  TEST_ASSERT_EQUAL(sizeof(ota_image_detail::AppPrefix), req.offset);
   TEST_ASSERT_EQUAL(0, g_esp_ota.begin_calls);
   TEST_ASSERT_TRUE(service.start_check(req.current));
 }
@@ -676,9 +891,12 @@ void test_local_ota_service_delivers_failure_then_excludes_other_updates_until_r
 int process(void) {
   UNITY_BEGIN();
   RUN_TEST(test_local_ota_service_requires_native_admission_and_known_version);
+  RUN_TEST(test_local_ota_service_validates_header_and_action_before_pausing_sensing);
   RUN_TEST(test_local_ota_service_releases_denied_and_expired_requests_on_loop);
   RUN_TEST(test_local_ota_service_delivers_failure_then_excludes_other_updates_until_reboot);
   RUN_TEST(test_local_ota_streams_fragmented_image_and_selects_verified_slot);
+  RUN_TEST(test_local_ota_requires_a_newer_development_run_before_erasing);
+  RUN_TEST(test_local_ota_only_accepts_matching_confirmation_and_valid_signature);
   RUN_TEST(test_local_ota_checks_slot_size_digest_and_descriptor_before_erase);
   RUN_TEST(test_local_ota_aborts_partial_writes_cancellation_and_digest_mismatch);
   RUN_TEST(test_local_ota_rejects_bad_signatures_and_trailing_data_before_boot_selection);
@@ -693,7 +911,11 @@ int process(void) {
   RUN_TEST(test_https_ota_channel_override_selects_the_native_target_for_one_request);
   RUN_TEST(test_https_ota_update_checks_channel_and_version_before_installing);
   RUN_TEST(test_https_ota_update_applies_newer_image_and_delivers_completion_once);
-  RUN_TEST(test_https_ota_update_never_installs_same_older_or_unordered_versions);
+  RUN_TEST(test_https_ota_unconfirmed_update_refuses_same_older_or_unordered_versions);
+  RUN_TEST(test_https_ota_resolves_both_switches_and_confirmed_installs);
+  RUN_TEST(test_https_ota_requires_an_explicit_channel_for_a_switch);
+  RUN_TEST(test_https_ota_rechecks_confirmation_before_preparing);
+  RUN_TEST(test_https_ota_checks_downloaded_image_and_aborts_before_activation);
   RUN_TEST(test_https_ota_failure_retains_target_and_allows_retry);
   RUN_TEST(test_https_ota_check_rejects_unordered_version_and_bad_manifest);
   RUN_TEST(test_https_ota_fetch_releases_client_after_transport_error);

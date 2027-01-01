@@ -17,7 +17,9 @@
 
 It also moves official ESPHome images to the `espectre` component built into ESPHome, with the `espectre_direct` add-on for the Direct API, and removes the external component.
 
-Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 still report motion only. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
+Try the presence timeline in [Motion & presence](https://espectre.dev/tools/monitor/) using Demo mode. Devices running 3.2.x still report motion only.
+
+The experimental Native firmware for ESP32-C5 is on `release/3.3.0`. Once it is ready for wider testing, we plan to bring it to `develop` so testers can install it from the [Develop channel](SETUP.md#web-flash-no-coding-required). The Monitor shows live readings when the firmware advertises the `presence` event over Direct. Shipping stationary presence depends on the validation below and in the [research pipeline](#research-pipeline).
 
 **Items**:
 
@@ -27,6 +29,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
 - [ ] Verify that testers can install the Native ESP32-C5 presence build from the `develop` channel in [Device settings](https://espectre.dev/tools/device-settings/) over OTA, without downloading a firmware file or using the CLI.
 - [ ] Repeat the Native catalog upgrade and local upload on Xtensa hardware.
+- [ ] Verify both Preview and Develop channel switches, a same-version reinstall, and a confirmed downgrade on Native hardware using Device settings and the CLI.
 - [ ] Interrupt a Native OTA transfer and verify recovery on hardware before relying on remote-only updates.
 - [ ] Measure HTTP server stack headroom during successful and rejected local uploads on Xtensa and RISC-V.
 - [x] Suppress VHT multi-user feedback on 5 GHz capable stations and include the Wi-Fi association wrapper in host coverage. Keep the existing single-user and HE settings.
@@ -197,7 +200,7 @@ This file covers goals, release gates, and order. Details live elsewhere:
 - [API reference](API.md), [discovery reference](DISCOVERY.md), and [architecture overview](ARCHITECTURE.md) for system contracts
 - [changelog](CHANGELOG.md) for shipped behavior
 
-Last update: **December 16, 2026**
+Last update: **January 1, 2027**
 
 For discussion and proposed changes:
 

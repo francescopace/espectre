@@ -808,6 +808,7 @@
         $('.js-ota-start').addEventListener('click', () => {
             void runConfigureAction(() => window.cfgOtaStart());
         });
+        $('.js-ota-modal').addEventListener('input', () => window.syncOtaUpdateButton?.());
         $('.js-ota-retry').addEventListener('click', () => {
             void runConfigureAction(() => window.startManualOtaCheck());
         });

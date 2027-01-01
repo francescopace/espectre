@@ -25,6 +25,7 @@ jobs:
     outputs:
       publication: ${{ steps.metadata.outputs.publication }}
       version: ${{ steps.metadata.outputs.version }}
+      firmware_version: ${{ steps.metadata.outputs.firmware_version }}
       channel: ${{ steps.metadata.outputs.channel }}
       release_tag: ${{ steps.metadata.outputs.release_tag }}
       artifact_suffix: ${{ steps.metadata.outputs.artifact_suffix }}
@@ -62,6 +63,10 @@ jobs:
               release_tag="$GITHUB_REF_NAME"
               artifact_suffix="$GITHUB_REF_NAME"
               sign=true
+            elif [[ "$GITHUB_REF" == refs/heads/main ]] &&
+                 git tag --points-at HEAD --list '[0-9]*' | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              # Keep testing the branch with test keys. Tag CI owns the release.
+              echo "Skipping Preview for a main commit with a stable tag."
             elif [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/heads/develop ]]; then
               publication=snapshot
               channel=preview
@@ -78,7 +83,13 @@ jobs:
               sign=true
             fi
           fi
+          firmware_version="$version"
+          if [[ "$sign" == true && "$GITHUB_REF_TYPE" == branch ]]; then
+            firmware_version="$(python3 .github/scripts/firmware_version.py branch \
+              --branch "$GITHUB_REF_NAME" --run-number "$GITHUB_RUN_NUMBER" --sha "$GITHUB_SHA")"
+          fi
           {
+            echo "firmware_version=$firmware_version"
             echo "publication=$publication"
             echo "version=$version"
             echo "channel=$channel"
@@ -347,7 +358,7 @@ jobs:
       - name: Compile signed ESPHome firmware
         id: esphome-artifacts
         env:
-          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.version }}
+          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.firmware_version }}
           FIRMWARE_SIGNING_KEY_RSA: ${{ needs.prepare.outputs.sign == 'true' && secrets.FIRMWARE_SIGNING_KEY_RSA || '' }}
           FIRMWARE_SIGNING_KEY_ESP32: ${{ needs.prepare.outputs.sign == 'true' && secrets.FIRMWARE_SIGNING_KEY_ESP32 || '' }}
         run: |
@@ -368,7 +379,7 @@ jobs:
         if: matrix.target == 'esp32s3'
         env:
           ESPHOME_BUILD_PATH: ${{ runner.temp }}/ws2812-build
-          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.version }}
+          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.firmware_version }}
         run: |
           esphome -s component_source local compile src/cpp/frontend/esphome/examples/espectre-s3-led.yaml
           cp "${ESPHOME_BUILD_PATH}/espectre/build/firmware.factory.bin" .cache/firmware/led-example-esp32s3.bin
@@ -386,7 +397,7 @@ jobs:
 
       - name: Build ESPHome compliance artifacts
         env:
-          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.version }}
+          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.firmware_version }}
         run: |
           PROJECT_DESCRIPTION="${{ steps.esphome-artifacts.outputs.project_description }}"
           test -n "${PROJECT_DESCRIPTION}"
@@ -628,7 +639,7 @@ jobs:
           mkdir -p .cache/firmware
           .github/scripts/build_matter_firmware.sh
         env:
-          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.version }}
+          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.firmware_version }}
           MATTER_TARGET: ${{ matrix.target }}
           MATTER_OUTPUT: ${{ github.workspace }}/.cache/firmware/espectre-matter-${{ needs.prepare.outputs.artifact_suffix }}-${{ matrix.target }}.bin
           MATTER_SDKCONFIG_DEFAULTS: ${{ matrix.sdkconfig_defaults || '' }}
@@ -705,7 +716,7 @@ jobs:
           mkdir -p .cache/firmware
           python .github/scripts/build_signed_firmware.py native ${{ needs.prepare.outputs.sign != 'true' && '--test-key' || '' }}
         env:
-          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.version }}
+          ESPECTRE_GIT_VERSION: ${{ needs.prepare.outputs.firmware_version }}
           FIRMWARE_SIGNING_KEY_RSA: ${{ needs.prepare.outputs.sign == 'true' && secrets.FIRMWARE_SIGNING_KEY_RSA || '' }}
           FIRMWARE_SIGNING_KEY_ESP32: ${{ needs.prepare.outputs.sign == 'true' && secrets.FIRMWARE_SIGNING_KEY_ESP32 || '' }}
           NATIVE_TARGET: ${{ matrix.target }}

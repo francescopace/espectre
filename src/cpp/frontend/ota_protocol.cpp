@@ -8,6 +8,7 @@
 #include "espectre_sdk.h"
 #include "ota_protocol.h"
 #include "ota_service.h"
+#include "ota_version.h"
 
 namespace espectre {
 
@@ -43,13 +44,18 @@ std::string espectre_ota_status_payload(const EspectreDeviceConfig &config,
                                     uint32_t timestamp_ms) {
   (void) config;
   std::string out;
-  out.reserve(272U + status.current_version.size() + status.target_version.size() +
+  out.reserve(320U + status.current_version.size() + status.target_version.size() +
               status.manifest_url.size() + status.image_url.size() + status.message.size() +
               status.default_channel.size() + status.channel.size());
   out = "{";
   append_json_pair(&out, "state", ota_state_name(status.state), true);
   out += ",\"timestamp_ms\":";
   out += std::to_string(static_cast<unsigned>(timestamp_ms));
+  out += ",\"check_id\":";
+  out += std::to_string(status.check_id);
+  out += ",\"boot_id\":";
+  out += std::to_string(status.boot_id);
+  append_json_pair(&out, "install_action", status.install_action.c_str());
   out += ",\"busy\":";
   out += status.busy ? "true" : "false";
   out += ",\"local_upload\":";
@@ -94,14 +100,33 @@ std::string espectre_ota_manifest_url(const char *frontend, const char *chip, co
 
 namespace {
 
-bool validate_ota_parameters(const std::vector<JsonObjectField> &fields, std::string *error, bool allow_channel) {
+enum class OtaOperation { READ, CHECK, INSTALL };
+
+bool validate_ota_parameters(const std::vector<JsonObjectField> &fields, EspectreCommand *command,
+                             std::string *error, OtaOperation operation) {
+  const JsonObjectField *channel = nullptr;
+  const JsonObjectField *version = nullptr;
+  const JsonObjectField *action = nullptr;
   for (const auto &field : fields) {
     if (field.name == "command_id" || field.name == "command") continue;
-    if (allow_channel && field.name == "channel") {
-      if (field.type == JsonValueType::STRING && espectre_ota_channel_accepted(field.value)) continue;
+    if (operation != OtaOperation::READ && field.name == "channel") {
+      if (!channel && field.type == JsonValueType::STRING && espectre_ota_channel_accepted(field.value)) {
+        channel = &field;
+        continue;
+      }
       // SDK 3.2.2 clients rely on this exact diagnostic.
       if (error != nullptr) *error = "invalid ota channel (accepted: release, preview, and develop)";
       return false;
+    }
+    if (operation == OtaOperation::INSTALL) {
+      if (!version && field.name == "expected_version") {
+        version = &field;
+        continue;
+      }
+      if (!action && field.name == "install_action") {
+        action = &field;
+        continue;
+      }
     }
     if (error != nullptr) {
       *error = (field.name == "manifest_url" || field.name == "image_url" || field.name == "version")
@@ -110,22 +135,31 @@ bool validate_ota_parameters(const std::vector<JsonObjectField> &fields, std::st
     }
     return false;
   }
-  return true;
-}
-
-bool validate_ota_read(const std::vector<JsonObjectField> &fields, EspectreCommand *, std::string *error) {
-  return validate_ota_parameters(fields, error, false);
-}
-
-bool validate_ota_action(const std::vector<JsonObjectField> &fields, EspectreCommand *command, std::string *error) {
-  if (!validate_ota_parameters(fields, error, true)) return false;
+  if (operation == OtaOperation::READ) return true;
+  if ((version || action) &&
+      (!channel || !version || !action || version->type != JsonValueType::STRING ||
+       !valid_ota_target(version->value) || action->type != JsonValueType::STRING ||
+       (action->value != "update" && action->value != "switch_channel" &&
+        action->value != "reinstall" && action->value != "downgrade"))) {
+    if (error) *error = "ota confirmation requires channel, expected_version, and install_action";
+    return false;
+  }
   // Preserve decoded parameters without the MQTT envelope or JSON escapes.
   command->extension_parameters = "{";
-  if (const auto *channel = find_json_object_field(fields, "channel")) {
+  if (channel) {
     append_json_pair(&command->extension_parameters, "channel", channel->value.c_str(), true);
+  }
+  if (version && action) {
+    append_json_pair(&command->extension_parameters, "expected_version", version->value.c_str());
+    append_json_pair(&command->extension_parameters, "install_action", action->value.c_str());
   }
   command->extension_parameters += '}';
   return true;
+}
+
+template<OtaOperation Operation>
+bool validate_ota(const std::vector<JsonObjectField> &fields, EspectreCommand *command, std::string *error) {
+  return validate_ota_parameters(fields, command, error, Operation);
 }
 
 }  // namespace
@@ -134,11 +168,11 @@ const EspectreProtocolExtension &frontend_ota_protocol() {
   static const EspectreProtocolExtension extension{
       {
           {"GET", "/espectre/v1/ota", "ota", "ota", EspectreApiRouteKind::RESOURCE,
-           false, false, true, validate_ota_read},
+           false, false, true, validate_ota<OtaOperation::READ>},
           {"POST", "/espectre/v1/ota/checks", "check_ota", "check_ota", EspectreApiRouteKind::OPERATION,
-           true, true, false, validate_ota_action},
+           true, true, false, validate_ota<OtaOperation::CHECK>},
           {"POST", "/espectre/v1/ota/updates", "start_ota", "start_ota", EspectreApiRouteKind::OPERATION,
-           true, true, false, validate_ota_action},
+           true, true, false, validate_ota<OtaOperation::INSTALL>},
       },
       {"ota"},
   };
@@ -173,7 +207,9 @@ FrontendCommandResult execute_frontend_ota_command(
   const std::string version = current_version.empty() ? "unknown" : current_version;
   const std::string channel = extract_json_string(command.extension_parameters, "channel");
   result.accepted = command.command == "check_ota"
-      ? service->start_check(version, channel) : service->start_update(version, channel);
+      ? service->start_check(version, channel)
+      : service->start_update(version, channel, extract_json_string(command.extension_parameters, "expected_version"),
+                              extract_json_string(command.extension_parameters, "install_action"));
   result.code = result.accepted ? "ok" : "busy";
   result.message = command.command == "check_ota"
       ? (result.accepted ? "ota check started" : "ota check rejected")

@@ -3415,10 +3415,12 @@ def test_native_build_parser_accepts_ota_channel() -> None:
     assert args.ota_channel == "develop"
 
 
-def test_native_ota_requires_explicit_target_and_application() -> None:
+def test_native_ota_requires_explicit_target_and_one_source() -> None:
     parser = app.build_parser()
     for argv in (["native", "ota", "--firmware", "app.bin"], ["native", "ota", "--target", "sensor.local"],
                  ["native", "ota", "--firmware", "app.bin", "--target", "sensor.local", "--y"],
+                 ["native", "ota", "--target", "sensor.local", "--firmware", "app.bin", "--channel", "release"],
+                 ["native", "ota", "--target", "sensor.local", "--channel", "latest"],
                  ["matter", "ota", "--firmware", "app.bin", "--target", "sensor.local"]):
         with pytest.raises(SystemExit) as error:
             parser.parse_args(argv)
@@ -3564,6 +3566,99 @@ def test_native_ota_needs_confirmation(native_upload, monkeypatch, interactive):
     native_upload.http.assert_not_called()
 
 
+@pytest.mark.parametrize(("current", "target", "action"), [
+    ("unknown", "3.2.3", "update"),
+    ("3.2.4-dev.999+g123", "3.2.4-preview.1+g012", "switch_channel"),
+    ("3.2.4-preview.2", "3.2.4-dev.999", "switch_channel"),
+    ("3.2.4-preview.2", "3.2.3-dev.999", "downgrade"),
+    ("3.2.4-preview.2", "3.2.4-dev.0", "downgrade"),
+    ("3.2.4-preview.2", "3.2.4-dev.1-9-g012", "downgrade"),
+    ("3.2.4-preview.2", "3.2.4-preview.10", "update"),
+    ("3.2.4-preview.10", "3.2.4-preview.9", "downgrade"),
+    ("3.2.4", "3.2.4-rc1", "downgrade"),
+    ("3.2.4-rc1", "3.2.4-preview.10", "downgrade"),
+    ("3.2.4-rc1", "3.2.4", "update"),
+    ("3.2.4-dev.1+gabc", "3.2.4-dev.1+gdef", "reinstall"),
+    ("3.2.4-20-g123-dirty", "3.2.4-19-g234", "downgrade"),
+    ("3.2.4-19-g234", "3.2.4-20-g123", "update"),
+])
+def test_native_ota_install_action(current, target, action):
+    assert native_ota._install_action(current, target) == action
+
+
+def test_native_ota_legacy_snapshots_keep_strict_version_ordering():
+    assert native_ota._install_action("3.2.4-dev.3", "3.2.4-preview.1", legacy=True) == "update"
+    with pytest.raises(ValueError):
+        native_ota._install_action("3.2.4-preview.1", "3.2.4-dev.3", legacy=True)
+
+
+@pytest.mark.parametrize("target", [
+    "3.2.4-1-gdef", "3.2.4-1-gnone", "3.2.4-", "3.2.4+bad..metadata", "3.2.4+",
+    "18446744073709551616.0.0", "3.2.4+" + "a" * 26, "3.2.4\n", "latest",
+])
+def test_native_ota_rejects_unordered_or_invalid_targets(target):
+    with pytest.raises(ValueError):
+        native_ota._install_action("3.2.4-1-gabc", target)
+
+
+@pytest.mark.parametrize(("current", "target", "header"), [
+    ("3.2.4-preview.2", "3.2.4-dev.3+gabc", None),
+    ("3.2.4-dev.123", "3.2.4-preview.1", None),
+    ("3.2.4-preview.1+gabc", "3.2.4-preview.1+gdef", "reinstall"),
+    ("3.2.4", "3.2.3", "downgrade"),
+    ("3.2.4", "3.2.4-dev.1", "downgrade"),
+])
+def test_native_ota_local_action_header(native_upload, monkeypatch, current, target, header):
+    run = native_upload
+    run.device["firmware"], run.rebooted["firmware"] = current, target
+    run.ota["install_action"] = ""
+    monkeypatch.setattr(native_ota, "_verified_image", lambda path, chip: (b"signed", target))
+    if header == "downgrade":
+        run.argv += ["--confirm-downgrade", target]
+    assert app.main(run.argv) == 0
+    run.connection.request.assert_called_once()
+    headers = run.connection.request.call_args.kwargs["headers"]
+    assert headers.get("X-ESPectre-Install-Action") == header
+
+
+@pytest.mark.parametrize(("args", "typed", "success"), [
+    (["--yes"], None, False),
+    (["--yes", "--confirm-downgrade", "3.2.0"], None, False),
+    (["--confirm-downgrade", "3.2.1"], None, False),
+    ([], "yes", False),
+    ([], "3.2.1", True),
+])
+def test_native_ota_downgrade_requires_exact_consent(native_upload, monkeypatch, args, typed, success):
+    run = native_upload
+    run.ota["install_action"] = ""
+    run.rebooted["firmware"] = "3.2.1"
+    monkeypatch.setattr(native_ota, "_verified_image", lambda path, chip: (b"signed", "3.2.1"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: typed is not None)
+    prompt = MagicMock(return_value=typed)
+    monkeypatch.setattr("builtins.input", prompt)
+    assert app.main(run.argv[:-1] + args) == (0 if success else 1)
+    assert run.connection.request.call_count == int(success)
+    if typed is not None:
+        assert "3.2.1" in prompt.call_args.args[0]
+    else:
+        prompt.assert_not_called()
+
+
+@pytest.mark.parametrize("final_state", ["idle", "checking", "up_to_date", "error"])
+def test_native_ota_local_reinstall_waits_for_reboot(native_upload, monkeypatch, final_state):
+    run = native_upload
+    run.ota.update(install_action="", boot_id=123)
+    monkeypatch.setattr(native_ota, "_verified_image", lambda path, chip: (b"signed", run.device["firmware"]))
+    run.client.request.side_effect = [
+        run.device, run.ota, run.sensing, run.device, {"state": "idle", "busy": False, "boot_id": 123},
+        OSError(), run.device, {"state": final_state, "boot_id": 456, "check_id": 1},
+    ]
+    assert app.main(run.argv) == 0
+    run.connection.request.assert_called_once()
+    assert run.connection.request.call_args.kwargs["headers"]["X-ESPectre-Install-Action"] == "reinstall"
+    assert run.client.request.call_count == 8
+
+
 @pytest.mark.parametrize("failure", ["timeout", "wrong_id", "wrong_version", "same_version", "redirect", "reject"])
 def test_native_ota_verifies_reboot_and_never_retries_upload(native_upload, monkeypatch, failure):
     run = native_upload
@@ -3600,6 +3695,114 @@ def test_native_ota_reports_rejection_without_resending(native_upload, monkeypat
     if detail == b"OTA version is not newer":
         assert detail.decode() in error
     assert run.connection.request.call_count == 1
+
+
+@pytest.fixture
+def native_catalog(native_upload):
+    run = native_upload
+    run.argv = run.argv[:4] + ["--channel", "release", "--yes"]
+    run.ota = {"busy": False, "local_upload": False, "check_id": 41, "install_action": "", "state": "idle"}
+    run.result = {
+        "state": "update_available", "busy": False, "check_id": 42, "channel": "release",
+        "current_version": run.device["firmware"], "target_version": run.rebooted["firmware"],
+        "install_action": "update", "update_available": True,
+    }
+    return run
+
+
+@pytest.mark.parametrize(("channel", "current", "target", "action"), [
+    ("release", "3.2.3", "3.2.4", "update"),
+    ("develop", "3.2.4-preview.12", "3.2.4-dev.3+gabc", "switch_channel"),
+    ("preview", "3.2.4-dev.12", "3.2.4-preview.3+gabc", "switch_channel"),
+    ("preview", "3.2.4", "3.2.4-preview.3+gabc", "downgrade"),
+    ("release", "3.2.4", "3.2.4", "reinstall"),
+])
+def test_native_ota_catalog_binds_fresh_result_to_install(native_catalog, channel, current, target, action):
+    run = native_catalog
+    run.argv[5] = channel
+    run.device["firmware"], run.rebooted["firmware"] = current, target
+    if action == "downgrade":
+        run.argv += ["--confirm-downgrade", target]
+    available = action in {"update", "switch_channel"}
+    run.result.update(channel=channel, current_version=current, target_version=target, install_action=action,
+                      update_available=available, state="update_available" if available else "up_to_date")
+    # A previous identical result, even with a newer GET timestamp, is stale.
+    initial = {**run.result, "check_id": 41, "timestamp_ms": 10}
+    run.client.request.side_effect = [
+        run.device, initial, run.sensing, {"accepted": True}, {**initial, "timestamp_ms": 15}, run.result,
+        run.device, {"accepted": True}, run.device, {"state": "downloading", "check_id": 43},
+        OSError(), run.rebooted, {"state": "idle", "busy": False, "check_id": 0},
+    ]
+    assert app.main(run.argv) == 0
+    requests = run.client.request.call_args_list
+    assert requests[3] == call("post", "ota/checks", {"channel": channel})
+    assert [entry.args[:2] for entry in requests[4:7]] == [("get", "ota"), ("get", "ota"), ("get", "device")]
+    assert requests[7] == call("post", "ota/updates", {
+        "channel": channel, "expected_version": target, "install_action": action,
+    })
+    assert len(requests) == (13 if action == "reinstall" else 12)
+    run.http.assert_not_called()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_native_ota_catalog_times_out_on_stale_result(native_catalog, monkeypatch, legacy):
+    run = native_catalog
+    if legacy:
+        del run.result["check_id"], run.result["install_action"]
+    run.client.request.side_effect = [
+        run.device, run.result, run.sensing, {"accepted": True}, {**run.result, "timestamp_ms": 12345},
+    ]
+    clock = iter([0.0, 0.1, native_ota.CHECK_TIMEOUT + 1])
+    monkeypatch.setattr(native_ota.time, "monotonic", lambda: next(clock))
+    assert app.main(run.argv) == 1
+    assert run.client.request.call_count == 5
+
+
+def test_native_ota_catalog_legacy_requires_fresh_check_and_uses_only_channel(native_catalog):
+    run = native_catalog
+    del run.result["check_id"], run.result["install_action"]
+    run.client.request.side_effect = [
+        run.device, run.result, run.sensing, {"accepted": True}, run.result,
+        {"state": "checking", "busy": True, "channel": "release"}, run.result, run.device,
+        {"accepted": True}, run.rebooted,
+    ]
+    assert app.main(run.argv) == 0
+    assert run.client.request.call_args_list[8] == call("post", "ota/updates", {"channel": "release"})
+
+
+@pytest.mark.parametrize("changes", [
+    {"channel": "preview"}, {"current_version": "3.2.0"}, {"target_version": None},
+    {"target_version": "3.2.1"}, {"install_action": ""}, {"install_action": "force"},
+    {"state": "error"}, {"state": "up_to_date"}, {"update_available": False},
+    {"state": "up_to_date", "update_available": False, "install_action": "downgrade", "target_version": "3.2.1"},
+])
+def test_native_ota_catalog_rejects_bad_or_unconfirmed_result(native_catalog, changes):
+    run = native_catalog
+    run.client.request.side_effect = [
+        run.device, run.ota, run.sensing, {"accepted": True}, {**run.result, **changes},
+    ]
+    assert app.main(run.argv) == 1
+    assert run.client.request.call_count == 5
+
+
+@pytest.mark.parametrize("changes", [{"device_id": "0000000000000000"}, {"chip": "esp32"}, {"firmware": "3.2.2"}])
+def test_native_ota_catalog_rechecks_identity_before_start(native_catalog, changes):
+    run = native_catalog
+    run.client.request.side_effect = [
+        run.device, run.ota, run.sensing, {"accepted": True}, run.result, {**run.device, **changes},
+    ]
+    assert app.main(run.argv) == 1
+    assert run.client.request.call_count == 6
+
+
+def test_native_ota_catalog_error_after_start_never_replays_install(native_catalog):
+    run = native_catalog
+    run.client.request.side_effect = [
+        run.device, run.ota, run.sensing, {"accepted": True}, run.result, run.device,
+        {"accepted": True}, run.device, {"state": "error"},
+    ]
+    assert app.main(run.argv) == 1
+    assert [entry.args[1] for entry in run.client.request.call_args_list].count("ota/updates") == 1
 
 
 def test_run_native_build_passes_ota_channel_to_cmake(monkeypatch, tmp_path: Path, idf_publication_stub) -> None:
@@ -4449,6 +4652,34 @@ def test_mqtt_command_payload_parses_resource_updates_and_key_value_tokens() -> 
     payload, error = mqtt_shell._mqtt_command_payload("start_ota", ["channel=latest"])
     assert payload is None
     assert error == "invalid ota channel (accepted: release, preview, and develop)"
+
+
+@pytest.mark.parametrize("action", ["update", "switch_channel", "downgrade", "reinstall"])
+def test_mqtt_shell_ota_preserves_exact_confirmation(monkeypatch, action):
+    shell, client, _rendered = _build_shell(monkeypatch)
+    shell.process_input(f"ou develop expected_version=3.2.4-dev.73+g012abc install_action={action}")
+    request = json.loads(client.published[0][1])
+    assert request["command"] == "start_ota"
+    assert request["channel"] == "develop"
+    assert request["expected_version"] == "3.2.4-dev.73+g012abc"
+    assert request["install_action"] == action
+
+
+@pytest.mark.parametrize(("command", "args"), [
+    ("update_sensing", "command=start_ota channel=release install_action=downgrade"),
+    ("check_ota", "release expected_version=3.2.3 install_action=downgrade"),
+    ("start_ota", "release install_action=downgrade"),
+    ("start_ota", "release expected_version=3.2.3"),
+    ("start_ota", "expected_version=3.2.3 install_action=downgrade"),
+    ("start_ota", "release expected_version=invalid install_action=downgrade"),
+    ("start_ota", "release expected_version=3.2.3 install_action=force"),
+    ("start_ota", "release channel=preview"),
+    ("start_ota", "channel=preview channel=release"),
+    ("start_ota", "release version=3.2.3"),
+])
+def test_mqtt_shell_ota_rejects_ambiguous_confirmation(command, args):
+    payload, error = mqtt_shell._mqtt_command_payload(command, args.split())
+    assert payload is None and error
 
 
 def test_mqtt_shell_ota_selection_applies_to_one_request(monkeypatch) -> None:
