@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Firmware updates, Wi-Fi, and diagnostics
 
 - The [Native OTA command](CLI.md#native-ota) installs a newer signed application over Direct HTTP on a trusted LAN. During the upload, Native rejects Wi-Fi changes over Direct and Improv Serial. Connected browser tools receive the result if the upload fails. Older official builds can gain local upload support through a [newer catalog update or USB installation](../src/cpp/frontend/native/README.md#local-ota-uploads).
+- Only repository administrators can create, update, or delete single-level `release/*` branches. Pushes to these branches produce [officially signed Native and ESPHome artifacts](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
 - On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability. During renegotiation, the runtime ignores IP events from the previous connection and keeps retrying with increasing delays if the driver or access point rejects the connection.
 - Complete Direct diagnostics requests use fewer copies and avoid unnecessary field comparisons. The response fields and number formatting stay the same.
 

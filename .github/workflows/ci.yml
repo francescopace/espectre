@@ -5,7 +5,7 @@ on:
     branches: ['**']
     tags: ['**']
   pull_request:
-    branches: [develop]
+    branches: [develop, main]
   workflow_dispatch:
 
 permissions:
@@ -41,6 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.token || '' }}
           PUSH_DELETED: ${{ github.event.deleted || false }}
+          REPOSITORY_FORK: ${{ github.event.repository.fork }}
         run: |
           publication=none
           version="$(python3 .github/scripts/detect_git_version.py)"
@@ -71,6 +72,9 @@ jobs:
               fi
               artifact_suffix="$channel"
               ota_channel="$channel"
+              sign=true
+            elif [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF" =~ ^refs/heads/release/[^/]+$ && "$REPOSITORY_FORK" == false ]]; then
+              # Sign the CI artifacts without dispatching publication or changing any OTA channel.
               sign=true
             fi
           fi

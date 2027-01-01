@@ -2624,6 +2624,165 @@ def test_pages_verifier_enforces_exact_artifact_contracts(
         verifier.require_file("../outside")
 
 
+@pytest.mark.parametrize(("base", "head", "source", "allowed"), [
+    ("develop", "feature", "contributor/espectre", True),
+    ("main", "develop", "francescopace/espectre", True),
+    ("main", "develop", "contributor/espectre", False),
+    ("main", "feature", "francescopace/espectre", False),
+    ("main", "release/3.3.0", "francescopace/espectre", False),
+    ("main", "develop", "", False),
+])
+def test_only_the_repository_develop_branch_can_target_main(base, head, source, allowed):
+    workflow = yaml.load((WORKFLOWS_DIR / "pr-target-check.yml").read_text(), Loader=yaml.BaseLoader)
+    ci = yaml.load((WORKFLOWS_DIR / "ci.yml").read_text(), Loader=yaml.BaseLoader)
+    for config in (workflow, ci):
+        assert base in config["on"]["pull_request"]["branches"]
+    step = workflow["jobs"]["check-target"]["steps"][0]
+    assert step["env"]["HEAD_REPOSITORY"] == "${{ github.event.pull_request.head.repo.full_name }}"
+    result = subprocess.run(
+        ["bash", "-eu", "-c", step["run"]], capture_output=True,
+        env={"GITHUB_BASE_REF": base, "GITHUB_HEAD_REF": head, "HEAD_REPOSITORY": source,
+             "GITHUB_REPOSITORY": "francescopace/espectre"},
+    )
+    assert result.returncode == (0 if allowed else 1)
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "deleted", "fork", "signed", "publication"),
+    [
+        ("push", "heads/release/3.3.0", False, False, True, "none"),
+        ("push", "heads/release/3.3.0", True, False, False, "none"),
+        ("push", "heads/release/3.3.0", False, True, False, "none"),
+        ("push", "heads/release/3.3.0/topic", False, False, False, "none"),
+        ("push", "heads/feature/3.3.0", False, False, False, "none"),
+        ("push", "tags/release/3.3.0", False, False, False, "none"),
+        ("pull_request", "pull/42/merge", False, False, False, "none"),
+        ("workflow_dispatch", "heads/release/3.3.0", False, False, False, "none"),
+        ("push", "heads/main", False, False, True, "snapshot"),
+        ("push", "heads/develop", False, False, True, "snapshot"),
+    ],
+)
+def test_branch_signing_and_publication(tmp_path, event, ref, deleted, fork, signed, publication):
+    workflow = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["prepare"]["steps"] if s.get("id") == "metadata")
+    assert step["env"]["REPOSITORY_FORK"] == "${{ github.event.repository.fork }}"
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "detect_git_version.py").write_text('print("3.2.3-83-gbf303b8")\n')
+    output = tmp_path / "outputs"
+    kind, name = ref.split("/", 1)
+    subprocess.run(
+        ["bash", "-eu", "-c", step["run"]], cwd=tmp_path, check=True,
+        env={
+            "PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event,
+            "GITHUB_REF": f"refs/{ref}", "GITHUB_REF_NAME": name,
+            "GITHUB_REF_TYPE": "tag" if kind == "tags" else "branch",
+            "PUSH_DELETED": str(deleted).lower(), "REPOSITORY_FORK": str(fork).lower(),
+        },
+    )
+    metadata = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert metadata["sign"] == str(signed).lower()
+    assert metadata["publication"] == publication
+    if publication == "none":
+        assert metadata["release_tag"] == metadata["artifact_suffix"] == "ci"
+        assert metadata["ota_channel"] == "release"
+
+
+def _run_publication_validation(
+    ref="heads/develop", *, inputs=None, source=None, dispatch_sha=None, retry=None, dispatch="success",
+):
+    """Run CD's actual source step against a synthetic push and GitHub API responses."""
+    workflow = yaml.load((WORKFLOWS_DIR / "cd.yml").read_text(), Loader=yaml.BaseLoader)
+    steps = workflow["jobs"]["validate-run"]["steps"]
+    script = next(step for step in steps if step.get("id") == "source")["with"]["script"]
+    sha = "a" * 40
+    repository = "francescopace/espectre"
+    run = {
+        "path": ".github/workflows/ci.yml", "event": "push", "status": "completed",
+        "conclusion": "success", "head_sha": sha, "head_branch": ref.split("/", 1)[1],
+        "run_attempt": 2, "head_repository": {"full_name": repository}, **(source or {}),
+    }
+    context = {
+        "eventName": "workflow_dispatch", "ref": f"refs/{ref}", "sha": dispatch_sha or sha,
+        "repo": {"owner": "francescopace", "repo": "espectre"},
+        "payload": {
+            "inputs": {
+                "source_run_id": "42", "source_run_attempt": "2", "source_sha": sha, **(inputs or {}),
+            },
+        },
+    }
+    jobs = [
+        {"name": "Build SDK Package", "run_attempt": 1, "conclusion": "success"},
+        {"name": "Dispatch Publication", "run_attempt": 2, "conclusion": dispatch},
+    ]
+    if retry:
+        jobs.append({"name": retry, "run_attempt": 2, "conclusion": "failure"})
+    # Stub only the runner and API boundary. Route the ref and select the latest checks in production code.
+    harness = """
+    const {context, run, branch, jobs} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    const github = {
+      rest: {
+        repos: {
+          getBranch: async ({branch: name}) => ({data: name === run.head_branch ? branch : null}),
+        },
+        actions: {
+          getWorkflowRun: async ({run_id}) => ({data: run_id === 42 ? run : null}),
+          listJobsForWorkflowRun: () => {},
+        },
+      },
+      paginate: async (_, {filter, run_id}) => filter === 'all' && run_id === 42 ? jobs : [],
+    };
+    const outputs = {};
+    const core = {
+      info() {}, setOutput(name, value) { outputs[name] = value; },
+      summary: {addLink() {return this;}, async write() {}},
+    };
+    (async () => {
+    """ + script + """
+    })().then(() => console.log(JSON.stringify({outputs})),
+              error => console.log(JSON.stringify({outputs, error: error.message})));
+    """
+    branch = {"commit": {"sha": sha}}
+    result = subprocess.run(
+        ["node", "-e", harness], cwd=REPO_ROOT,
+        input=json.dumps({"context": context, "run": run, "branch": branch, "jobs": jobs}),
+        check=True, capture_output=True, text=True, timeout=10,
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(("overrides", "error"), [
+    ({"ref": "heads/release/3.3.0"}, "dispatch reference"),
+    ({"ref": "heads/release/nested/3.3.0"}, "dispatch reference"),
+    ({"ref": "heads/feature/test"}, "dispatch reference"),
+    ({"dispatch_sha": "b" * 40}, "validated source revision"),
+    ({"source": {"conclusion": "failure"}}, "cannot publish"),
+    ({"source": {"event": "pull_request"}}, "matching CI push"),
+    ({"source": {"path": ".github/workflows/other.yml"}}, "matching CI push"),
+    ({"source": {"head_repository": {"full_name": "other/espectre"}}}, "matching CI push"),
+    ({"source": {"head_branch": "release/3.4.0"}}, "matching CI push"),
+    ({"inputs": {"source_sha": "b" * 40}}, "matching CI push"),
+    ({"inputs": {"source_run_attempt": "1"}}, "matching CI push"),
+    ({"inputs": {"source_run_id": "0"}}, "CI run ID"),
+    ({"retry": "Build SDK Package"}, "authorize publication"),
+])
+def test_cd_rejects_untrusted_or_failed_sources(overrides, error):
+    result = _run_publication_validation(**overrides)
+    assert error in result["error"]
+    assert result["outputs"] == {}
+
+
+@pytest.mark.parametrize(("ref", "channel"), [
+    ("heads/develop", "develop"), ("heads/main", "preview"), ("tags/3.3.0", "release"),
+])
+def test_cd_selects_the_authorized_publication_channel(ref, channel):
+    result = _run_publication_validation(ref)
+    assert "error" not in result
+    assert result["outputs"]["current"] == "true"
+    assert json.loads(result["outputs"]["metadata"])["channel"] == channel
+    assert _run_publication_validation(ref, dispatch="skipped")["outputs"] == {}
+
+
 def test_workflows_keep_publication_and_supply_chain_guardrails() -> None:
     workflow_sources = {
         path.name: path.read_text(encoding="utf-8")

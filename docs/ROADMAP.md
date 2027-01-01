@@ -21,6 +21,8 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 **Items**:
 
+- [x] Verify [official signatures](RELEASING.md#release-validation) for Native and ESPHome on all six targets and confirm that the release branch build leaves all three OTA catalogs unchanged.
+- [x] Restrict creation, updates, and deletion of single-level `release/*` branches to repository administrators.
 - [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
 - [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
 - [ ] Verify that testers can install the Native ESP32-C5 presence build from the `develop` channel in [Device settings](https://espectre.dev/tools/device-settings/) over OTA, without downloading a firmware file or using the CLI.

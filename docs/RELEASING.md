@@ -29,9 +29,9 @@ Commit only [firmware-signing-keys.json](web/assets/firmware-signing-keys.json),
 
 Keep an encrypted backup of both private keys under maintainer control, separate from GitHub, and record the custodians and recovery location in the project's private operational records. Never place private keys in issues, build logs, caches, firmware artifacts, or the repository.
 
-Protect `main`, `develop`, release tags, workflows, signing scripts, and the public-key registry: only maintainers allowed to issue firmware may change code that runs with the signing secrets.
+Protect `main`, `develop`, `release/*`, release tags, workflows, signing scripts, and the public-key registry. The upstream [release branch ruleset](https://github.com/francescopace/espectre/rules/30901289) reserves creation, updates, and deletion of single-level `release/*` branches for repository administrators. The signing jobs run build scripts from the pushed commit.
 
-- CI uses the real keys only for publishing pushes and release tags; every other build uses throwaway test keys.
+- CI uses the official keys for publication builds and pushes to internal `release/*` branches. All other builds use disposable test keys.
 - The build wrapper keeps temporary key files out of caches and uploads, and deletes them on exit.
 - A compromised signing job can sign malicious firmware, so GitHub Secrets is part of what you must trust.
 
@@ -42,6 +42,8 @@ Catalog verification accepts every explicitly enrolled RSA public key. Add a rep
 OTA key rotation requires USB installation. The v2 software verifier trusts the running application's first signature block; adding another signature is not a supported rotation procedure. The classic ESP32 verifier embeds its verification key in the app. After a loss or compromise, provision replacement secrets, publish newly signed full images, and install them via USB. Keep the old signing key only for explicitly authorized migration work; continued acceptance of compromised keys does not restore trust.
 
 ### Release validation
+
+For the [`release/3.3.0` CI run](https://github.com/francescopace/espectre/actions/runs/52769540803) at `5ada1501`, all 12 Native and ESPHome OTA applications passed verification with the enrolled public keys. Each USB image contained the same signed application as its OTA counterpart. CI skipped publication, and the `release`, `preview`, and `develop` catalogs stayed unchanged.
 
 Two Native ESP32-C5 devices reached `develop` build `18e9f275`, one through the signed catalog and one over USB. Both then installed the signed branch build through [local OTA](../src/cpp/frontend/native/README.md#local-ota-uploads), retained their settings, and resumed sensing. These checks cover successful upgrades. See the [roadmap](ROADMAP.md) for the remaining hardware tests.
 
@@ -142,13 +144,13 @@ Before the first upload, the repository owner must complete these steps:
 
 ### CI and publication
 
-`ci.yml` runs on every branch and tag push, on pull requests to `develop`, and on manual runs:
+`ci.yml` runs on every branch and tag push, on pull requests to `develop` and `main`, and on manual runs. Only a release pull request from the same repository's `develop` branch can target `main`. Wait for all required checks and approval before using **Rebase and merge**.
 
 1. `Prepare Build`, `Website Unit Tests`, `C++ Unit Tests`, and `Python Unit Tests` run in parallel. Preparation chooses the version, artifact names, signing mode, and publication channel.
 2. When all four pass, the ESPHome, Matter, Native, and Arduino builds, `Build SDK Package`, and `Build Traffic Generator Image` start in parallel. The image job builds the image, checks its web UI in a container, and builds the `amd64` and `arm64` OCI archive.
 3. Each firmware build then runs its dependency audit. The [SDK build matrix](../.github/workflows/sdk-component.yml) checks minimal motion builds on ESP32, ESP32-S2 with Log V2, and ESP32-C5, and minimal diagnostics builds on ESP32-S3 and ESP32-C6. It tests individual service profiles on ESP32-C3 and Direct and MQTT together without a CA bundle on ESP32-C5. The `all` profile covers the motion example on ESP32-C3 and both examples on ESP32-C5 and ESP32-C6. Entries without an explicit ESP-IDF version use the [release toolchain](../src/python/espectre_cli/idf_container.py).
 4. When all three audits pass, the [emulator CSI replay](../tools/README.md#emulator-csi-replay) runs the ESPHome and Native images in esp-emu.
-5. `Dispatch Publication` waits for the replay, SDK verification, the Arduino builds, and the image build, then starts `cd.yml` (`workflow_dispatch`) on the same branch or tag and links it in the CI summary.
+5. On publishing branches and version tags, `Dispatch Publication` waits for the replay, SDK verification, the Arduino builds, and the image build, then starts `cd.yml` (`workflow_dispatch`) on the same branch or tag and links it in the CI summary.
 
 CD derives the channel, release tag, registry, and environment from the validated source and passes them along through job outputs. Artifacts are built once in CI and downloaded by CD. Checks and publication show up as separate runs.
 
@@ -160,6 +162,7 @@ Registry packaging uses Component Manager 3.1.2, matching the ESP-IDF 6.1.1 cont
 |-------|-------------|
 | Push to `main` | `cd.yml`: preview snapshot and staging SDK |
 | Push to `develop` | `cd.yml`: development snapshot and staging SDK |
+| Push to an internal `release/*` branch, such as `release/3.3.0` | CI signs Native and ESPHome images with the official keys. The artifacts keep the `ci` suffix. No CD run or OTA catalog update. |
 | Push of a version tag, such as `3.0.0` or `3.0.0-rc3` | `cd.yml`: tagged release, production SDK, and registry verification |
 | Other branch or tag pushes, pull requests, and manual CI runs | Checks only, with disposable firmware signing keys |
 
