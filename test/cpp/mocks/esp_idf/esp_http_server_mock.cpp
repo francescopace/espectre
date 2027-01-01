@@ -28,6 +28,18 @@ char *header_storage(const char *name, size_t *capacity) {
     *capacity = sizeof(g_httpd_mock.content_type);
     return g_httpd_mock.content_type;
   }
+  if (std::strcmp(name, "X-ESPectre-Device-ID") == 0) {
+    *capacity = sizeof(g_httpd_mock.upload_target);
+    return g_httpd_mock.upload_target;
+  }
+  if (std::strcmp(name, "X-ESPectre-SHA256") == 0) {
+    *capacity = sizeof(g_httpd_mock.upload_digest);
+    return g_httpd_mock.upload_digest;
+  }
+  if (std::strcmp(name, "Transfer-Encoding") == 0) {
+    *capacity = sizeof(g_httpd_mock.transfer_encoding);
+    return g_httpd_mock.transfer_encoding;
+  }
   if (std::strcmp(name, "Authorization") == 0) {
     *capacity = sizeof(g_httpd_mock.authorization);
     return g_httpd_mock.authorization;

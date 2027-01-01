@@ -4,6 +4,7 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "native_frontend_test_support.h"
+#include "nvs.h"
 
 void test_native_frontend_mqtt_connect_publishes_current_ota_state(void) {
   MockMqttTransport mqtt;
@@ -213,6 +214,10 @@ void test_native_frontend_ota_error_waits_for_wifi_reconfiguration_started_durin
   frontend.set_wifi_provisioning_info(wifi);
   TEST_ASSERT_TRUE(frontend.setup());
   ota.emit_prepare();
+  StandaloneWifiService station;
+  WifiProvisioningService provisioning(&station);
+  TEST_ASSERT_FALSE(frontend.begin_serial_provisioning(provisioning, "Lab", "", nullptr));
+  TEST_ASSERT_FALSE(provisioning.apply_pending());
   frontend.prepare_for_wifi_reconfigure();
   EspectreOtaStatus error;
   error.state = EspectreOtaState::ERROR;
@@ -291,11 +296,33 @@ void test_native_frontend_ota_dispatch_preserves_decoded_channels_on_both_transp
   frontend.set_device_info(info);
   TEST_ASSERT_TRUE(frontend.setup());
 
+  direct.emit_client_count(1U);
+  mqtt.emit_connection(true);
+  mqtt_transport_mock::state.publishes.clear();
+  direct_http_service_mock::state.published_events.clear();
+  EspectreOtaStatus preview;
+  preview.default_channel = "release";
+  preview.channel = "preview";
+  ota.emit_status(preview);
+  const auto status = direct.emit_request(DirectRequest{"ota-status", "ota", "{}"});
+  TEST_ASSERT_TRUE(status.find("\"channel\":\"preview\"") != std::string::npos);
+  TEST_ASSERT_EQUAL(1, mqtt_transport_mock::state.publishes.size());
+  TEST_ASSERT_EQUAL(1, direct_http_service_mock::state.published_events.size());
+  const auto &publish = mqtt_transport_mock::state.publishes.front();
+  const auto &event = direct_http_service_mock::state.published_events.front();
+  TEST_ASSERT_TRUE(publish.retain);
+  TEST_ASSERT_EQUAL_STRING("ota", event.event_name.c_str());
+  TEST_ASSERT_TRUE(event.data_json.find("\"channel\":\"preview\"") != std::string::npos);
+  TEST_ASSERT_TRUE(event.data_json.find("\"default_channel\":\"release\"") != std::string::npos);
+  TEST_ASSERT_EQUAL_STRING(event.data_json.c_str(), publish.payload.c_str());
+
   const struct {
     const char *parameters;
     const char *channel;
   } cases[] = {
       {R"({"channel":"preview"})", ESPECTRE_OTA_CHANNEL_PREVIEW},
+      {R"({"channel":"develop"})", ESPECTRE_OTA_CHANNEL_DEVELOP},
+      {R"({"channel":"release"})", ESPECTRE_OTA_CHANNEL_RELEASE},
       {R"({"chan\u006eel":"preview"})", ESPECTRE_OTA_CHANNEL_PREVIEW},
       {R"({"channel":"\u0070review"})", ESPECTRE_OTA_CHANNEL_PREVIEW},
       {"{}", ""},
@@ -328,11 +355,158 @@ void test_native_frontend_ota_dispatch_preserves_decoded_channels_on_both_transp
   }
 }
 
+namespace {
+
+struct LocalOta : MockOtaService {
+  PrepareLocalCallback prepare;
+  void set_prepare_local_callback(PrepareLocalCallback callback) override {
+    prepare = std::move(callback);
+    ota_service_mock::state.status.local_upload = true;
+  }
+  UploadResult upload_image(size_t length, const std::string &hash, const std::string &version,
+                            const ImageReader &, std::string &) override {
+    if (length != 2000U || hash != "digest" || version != "1.2.3") return UploadResult::ACCEPTED;
+    return prepare() ? UploadResult::REJECTED : UploadResult::BUSY;
+  }
+};
+
+}  // namespace
+
+void test_native_local_ota_requires_a_direct_transport() {
+  LocalOta ota;
+  NativeFrontend frontend(nullptr, &ota, nullptr);
+  TEST_ASSERT_TRUE(frontend.setup());
+  TEST_ASSERT_FALSE(static_cast<bool>(ota.prepare));
+  TEST_ASSERT_FALSE(ota.status().local_upload);
+}
+
+void test_native_local_ota_blocks_improv_before_staging_wifi_credentials() {
+  nvs_mock_reset();
+  StandaloneWifiService station;
+  WifiProvisioningService provisioning(&station);
+  LocalOta ota;
+  MockDirectHttpService direct;
+  NativeFrontend frontend(nullptr, &ota, &direct);
+  EspectreDeviceInfo info;
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  TEST_ASSERT_TRUE(frontend.setup());
+  TEST_ASSERT_TRUE(ota.prepare());
+
+  std::string message;
+  const auto provision = [&]() { return frontend.begin_serial_provisioning(provisioning, "Lab", "", &message); };
+  TEST_ASSERT_FALSE(provision());
+  TEST_ASSERT_FALSE(provisioning.apply_pending());
+  StoredWifiConfig candidate;
+  bool pending = true;
+  TEST_ASSERT_EQUAL(ESP_OK, load_pending_wifi_config(&candidate, &pending));
+  TEST_ASSERT_FALSE(pending);
+
+  EspectreOtaStatus failed;
+  failed.state = EspectreOtaState::ERROR;
+  ota.emit_status(failed);
+  TEST_ASSERT_TRUE(provision());
+  TEST_ASSERT_TRUE(provisioning.apply_pending());
+  TEST_ASSERT_EQUAL(ESP_OK, load_pending_wifi_config(&candidate, &pending));
+  TEST_ASSERT_TRUE(pending);
+  TEST_ASSERT_EQUAL_STRING("Lab", candidate.ssid.c_str());
+  nvs_mock_reset();
+}
+
+void test_native_local_ota_keeps_http_alive_and_rearms_after_failure() {
+  LocalOta ota;
+  MockDirectHttpService direct;
+  MockMqttTransport mqtt;
+  NativeFrontend frontend(&mqtt, &ota, &direct);
+  EspectreDeviceConfig config;
+  config.mqtt_scheme = "mqtt";
+  config.mqtt_host = "localhost";
+  config.mqtt_port = 1883U;
+  frontend.set_device_config(config);
+  NativeFrontend::WifiProvisioningInfo wifi;
+  wifi.ssid = "Lab";
+  frontend.set_wifi_provisioning_info(wifi);
+  EspectreDeviceInfo info;
+  info.firmware_version = "1.2.3";
+  info.network.ip_address = "192.168.1.42";
+  frontend.set_device_info(info);
+  TEST_ASSERT_TRUE(frontend.setup());
+  frontend.set_provisioning_command_callback([](const std::string &, std::string *) { return true; });
+  const auto &cfg = direct_http_service_mock::state.last_config;
+  TEST_ASSERT_EQUAL_STRING("/espectre/v1/ota/image", cfg.upload_path.c_str());
+  TEST_ASSERT_TRUE(static_cast<bool>(cfg.upload_handler));
+  const auto status = direct.emit_request(DirectRequest{"ota-status", "ota", "{}"});
+  TEST_ASSERT_TRUE(status.find("\"local_upload\":true") != std::string::npos);
+  mqtt.emit_connection(true);
+  TEST_ASSERT_TRUE(std::any_of(mqtt_transport_mock::state.publishes.begin(),
+                               mqtt_transport_mock::state.publishes.end(), [](const auto &publish) {
+    return publish.payload.find("\"local_upload\":true") != std::string::npos && publish.retain;
+  }));
+  auto enabled = direct.emit_request(DirectRequest{"sensing", "update_sensing", "{\"enabled\":true}"});
+  TEST_ASSERT_TRUE(enabled.find("\"accepted\":true") != std::string::npos);
+  using Result = DirectHttpServiceConfig::UploadResult;
+  std::string error;
+  auto upload = [&]() { return cfg.upload_handler(2000U, "digest", {}, error); };
+  const auto change_wifi = [&]() {
+    return direct.emit_deferred_request(77U, DirectRequest{"wifi-unpin", "clear_wifi_bssid", "{}"});
+  };
+  // After HTTPD has dequeued the ACK but before its completion callback,
+  // no scan or apply is visible yet. The reservation must still block OTA.
+  auto pending = change_wifi();
+  TEST_ASSERT_TRUE(static_cast<bool>(pending.response_sent_callback));
+  TEST_ASSERT_TRUE(upload() == Result::BUSY);
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+  pending.response_sent_callback(false);
+  wifi.scan_pending = true;
+  frontend.set_wifi_provisioning_info(wifi);
+  TEST_ASSERT_TRUE(upload() == Result::BUSY);
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+  wifi.scan_pending = false;
+  frontend.set_wifi_provisioning_info(wifi);
+  // The loop can publish the busy status before HTTPD asks it to pause sensing.
+  direct.emit_client_count(1U);
+  EspectreOtaStatus progress;
+  progress.state = EspectreOtaState::DOWNLOADING;
+  progress.busy = true;
+  progress.local_upload = true;
+  ota.emit_status(progress);
+  const auto &events = direct_http_service_mock::state.published_events;
+  TEST_ASSERT_FALSE(events.empty());
+  TEST_ASSERT_EQUAL_STRING("ota", events.back().event_name.c_str());
+  TEST_ASSERT_TRUE(events.back().data_json.find("\"busy\":true") != std::string::npos);
+  TEST_ASSERT_TRUE(upload() == Result::REJECTED);
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  TEST_ASSERT_TRUE(direct.running());
+  TEST_ASSERT_TRUE(upload() == Result::BUSY);
+  const auto blocked = change_wifi();
+  TEST_ASSERT_FALSE(static_cast<bool>(blocked.response_sent_callback));
+  TEST_ASSERT_TRUE(blocked.response.find("\"accepted\":false") != std::string::npos);
+  mqtt_transport_mock::state.publishes.clear();
+  EspectreOtaStatus failed;
+  failed.state = EspectreOtaState::ERROR;
+  failed.local_upload = true;
+  ota.emit_status(failed);
+  TEST_ASSERT_TRUE(std::any_of(events.begin(), events.end(), [](const auto &event) {
+    return event.event_name == "ota" && event.data_json.find("\"state\":\"error\"") != std::string::npos &&
+           event.data_json.find("\"busy\":false") != std::string::npos;
+  }));
+  TEST_ASSERT_TRUE(mqtt_transport_mock::state.publishes.empty());
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+  TEST_ASSERT_TRUE(direct.running());
+  TEST_ASSERT_EQUAL(1, direct_http_service_mock::state.setup_calls);
+  auto retry = change_wifi();
+  TEST_ASSERT_TRUE(static_cast<bool>(retry.response_sent_callback));
+  retry.response_sent_callback(false);
+}
+
 int main(int argc, char **argv) {
   (void) argc;
   (void) argv;
   UNITY_BEGIN();
   RUN_TEST(test_native_frontend_mqtt_connect_publishes_current_ota_state);
+  RUN_TEST(test_native_local_ota_requires_a_direct_transport);
+  RUN_TEST(test_native_local_ota_blocks_improv_before_staging_wifi_credentials);
+  RUN_TEST(test_native_local_ota_keeps_http_alive_and_rearms_after_failure);
   RUN_TEST(test_native_frontend_mqtt_ota_commands_use_ota_service_and_publish_state);
   RUN_TEST(test_native_frontend_ota_prepare_quiesces_transports_and_recovers_on_error);
   RUN_TEST(test_native_frontend_ota_error_restores_the_previous_sensing_state);

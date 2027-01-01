@@ -21,6 +21,12 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 **Items**:
 
+- [x] Support a signed local Native upload through Direct HTTP and the CLI. Exclude concurrent Wi-Fi changes and raw collection.
+- [x] Verify the signed `develop` catalog upgrade on one Native ESP32-C5 and [local OTA uploads](../src/cpp/frontend/native/README.md#local-ota-uploads) on two. Confirm that settings survive both reboots and sensing resumes.
+- [ ] Verify that testers can install the Native ESP32-C5 presence build from the `develop` channel in [Device settings](https://espectre.dev/tools/device-settings/) over OTA, without downloading a firmware file or using the CLI.
+- [ ] Repeat the Native catalog upgrade and local upload on Xtensa hardware.
+- [ ] Interrupt a Native OTA transfer and verify recovery on hardware before relying on remote-only updates.
+- [ ] Measure HTTP server stack headroom during successful and rejected local uploads on Xtensa and RISC-V.
 - [x] Suppress VHT multi-user feedback on 5 GHz capable stations and include the Wi-Fi association wrapper in host coverage. Keep the existing single-user and HE settings.
 - [ ] Repeat the [C5 feedback comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-vht-multi-user-feedback) on other access points and frontends. Check CSI rate and reconnection after provisioning and roaming.
 - [x] Reduce the cost of full Direct diagnostics reads while preserving the shared response format.

@@ -52,6 +52,7 @@ typedef struct httpd_req {
 
 typedef struct {
   uint32_t task_priority;
+  size_t stack_size;
   uint16_t server_port;
   uint16_t ctrl_port;
   uint16_t max_open_sockets;
@@ -66,10 +67,10 @@ typedef struct {
 
 #ifdef __cplusplus
 #define HTTPD_DEFAULT_CONFIG() \
-  (httpd_config_t{5U, 80U, 32768U, 7U, 8U, false, 5U, 5U, -1, nullptr, nullptr})
+  (httpd_config_t{5U, 4096U, 80U, 32768U, 7U, 8U, false, 5U, 5U, -1, nullptr, nullptr})
 #else
 #define HTTPD_DEFAULT_CONFIG() \
-  ((httpd_config_t){5U, 80U, 32768U, 7U, 8U, false, 5U, 5U, -1, NULL, NULL})
+  ((httpd_config_t){5U, 4096U, 80U, 32768U, 7U, 8U, false, 5U, 5U, -1, NULL, NULL})
 #endif
 
 typedef esp_err_t (*httpd_uri_func_t)(httpd_req_t *request);
@@ -113,6 +114,9 @@ typedef struct {
   char origin[192];
   char content_type[96];
   char authorization[192];
+  char upload_target[32];
+  char upload_digest[96];
+  char transfer_encoding[32];
   char request_private_network[16];
   char allow_origin[192];
   const char *pending_allow_origin;

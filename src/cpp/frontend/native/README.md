@@ -1,6 +1,6 @@
 # ESPectre Native frontend
 
-Native is the standalone ESP-IDF firmware for Direct HTTP, optional MQTT, Home Assistant MQTT Discovery, and HTTPS OTA. This guide covers its provisioning, integrations, build options, and recovery.
+Native is the standalone ESP-IDF firmware for Direct HTTP, optional MQTT, Home Assistant MQTT Discovery, and firmware updates through a published channel or a local upload. This guide covers its provisioning, integrations, build options, and recovery.
 
 ## Getting started
 
@@ -113,7 +113,9 @@ Set build-time defaults in menuconfig; see [shared sensing options](../../../../
 
 ## OTA
 
-Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA updates. [OTA actions](../../../../docs/API.md#ota-actions) defines the operations. Native pauses sensing and stops its transports during the download.
+### Published channels
+
+Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA updates. [OTA actions](../../../../docs/API.md#ota-actions) defines the operations. During a catalog download, Native pauses sensing, stops its transports, and rejects new Wi-Fi credentials over Improv Serial.
 
 - `release`, `preview`, and `develop` select the corresponding publication channel.
 - Clients cannot override the manifest host, image URL, chip, or target version.
@@ -124,9 +126,24 @@ Use Device settings, Direct HTTP, or MQTT to check for and install HTTPS OTA upd
 
 OTA selects the application-only image for the device chip from the chosen channel's firmware manifest. Missing or ambiguous matches fail the check. The service is frontend code, outside the sensing SDK; see the [architecture overview](../../../../docs/ARCHITECTURE.md) for layer ownership.
 
-Device settings checks for updates when you connect. If the check fails, the device reports an OTA error and keeps running the installed firmware.
+[Device settings](https://espectre.dev/tools/device-settings/) checks for updates when you connect. For a test build on a published channel, follow the [web update steps](../../../../docs/SETUP.md#official-images-and-personal-builds). If the check fails, the device reports an OTA error and keeps running the installed firmware.
 
 Official images accept only signed OTA updates. There is no automatic rollback yet: if a new image fails to start properly, reflash over USB. See [official images and personal builds](../../../../docs/SETUP.md#official-images-and-personal-builds) for USB versus OTA when switching between official and personal builds, and [firmware signing](../../../../docs/RELEASING.md#firmware-signing) for key custody.
+
+### Local OTA uploads
+
+Maintainers can use [`native ota`](../../../../docs/CLI.md#native-ota) to validate a signed application on a device before publishing it to an OTA channel. This requires a trusted local network. Direct HTTP is unencrypted, and the device verifies the firmware signature without authenticating the person sending it.
+
+1. Find the device with `./espectre devices --frontend native`. Use the reported host and port to [read the OTA status](../../../../docs/API.md#ota).
+2. If older official firmware omits `local_upload` or reports `false`, check the [published channels](#published-channels) for a newer build with upload support. On ESP32-C5, the `develop` catalog upgrade has been [verified on hardware](../../../../docs/RELEASING.md#release-validation). After reboot, confirm the device ID, installed version, and `local_upload: true`. If no newer compatible build is available, wait for publication or install the full official factory image over USB.
+3. Choose the signed Native `-ota.bin` for the exact chip from a trusted release or [signed CI build](../../../../docs/RELEASING.md#ci-and-publication). The USB factory image is for serial installation only.
+4. Stop raw CSI collection and run [`native ota`](../../../../docs/CLI.md#native-ota). Check the device ID and version before confirming. After reboot, verify that sensing has resumed with the expected settings.
+
+Native requires a strictly newer application version. For two `git describe` builds based on the same tag, the candidate must have a larger commit distance. Different hashes at equal distance are unordered. A later build date alone does not qualify. Check that the chosen build also supports local upload if you will need it for the next update.
+
+While receiving an image, Native pauses sensing and MQTT, keeps Direct running, and rejects new Wi-Fi credentials over Improv Serial. Other HTTP requests may have to wait. If the upload fails, Native sends an `ota` error event to connected Direct clients and restores the previous sensing state. You can then retry provisioning. The signed build reserves an 8 KiB HTTP server task stack instead of the ESP-IDF 6.1.1 default of 4 KiB. The writer allocates a 2 KiB buffer during the transfer.
+
+The [local upload protocol](../../../../docs/API.md#local-ota-upload) schedules a reboot only after image verification. Keep USB recovery available for experimental builds. There is no automatic rollback if the new firmware fails to boot.
 
 ## Troubleshooting
 

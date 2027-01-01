@@ -21,6 +21,8 @@
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 #include "esp_system.h"
+#include "esp_timer.h"
+#include "ota_image_upload.h"
 #include "ota_version.h"
 
 namespace espectre {
@@ -141,6 +143,8 @@ void HttpsOtaService::shutdown() {
 void HttpsOtaService::loop() {
   StatusCallback status_callback;
   PrepareForUpdateCallback prepare_callback;
+  PrepareLocalCallback prepare_local;
+  bool local = false;
   EspectreOtaStatus pending_status;
   bool deliver_status = false;
   bool prepare = false;
@@ -151,7 +155,13 @@ void HttpsOtaService::loop() {
   xSemaphoreTake(lock_, portMAX_DELAY);
   prepare = prepare_callback_pending_;
   prepare_callback_pending_ = false;
-  prepare_callback = prepare_for_update_callback_;
+  if (prepare) {
+    local = prepare_local_;
+    if (local) prepare_local = prepare_local_callback_;
+    else prepare_callback = prepare_for_update_callback_;
+  }
+  const bool reboot = reboot_at_us_ != 0 && esp_timer_get_time() >= reboot_at_us_;
+  if (reboot) reboot_at_us_ = 0;
   deliver_status = status_callback_pending_;
   status_callback_pending_ = false;
   if (deliver_status) {
@@ -161,16 +171,17 @@ void HttpsOtaService::loop() {
   xSemaphoreGive(lock_);
 
   if (prepare) {
-    if (prepare_callback) {
-      prepare_callback();
-    }
-    if (prepare_done_ != nullptr) {
-      xSemaphoreGive(prepare_done_);
-    }
+    if (prepare_callback) prepare_callback();
+    const bool accepted = !local || (prepare_local && prepare_local());
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    prepare_accepted_ = accepted;
+    xSemaphoreGive(prepare_done_);
+    xSemaphoreGive(lock_);
   }
   if (deliver_status && status_callback) {
     status_callback(pending_status);
   }
+  if (reboot) esp_restart();
 }
 
 bool HttpsOtaService::start_check(const std::string &current_version) {
@@ -223,6 +234,64 @@ void HttpsOtaService::set_prepare_for_update_callback(PrepareForUpdateCallback c
   xSemaphoreTake(lock_, portMAX_DELAY);
   prepare_for_update_callback_ = std::move(callback);
   xSemaphoreGive(lock_);
+}
+
+void HttpsOtaService::set_prepare_local_callback(PrepareLocalCallback callback) {
+#if ESPECTRE_HAS_LOCAL_OTA
+  if (lock_ == nullptr || frontend_ != "native") return;
+  xSemaphoreTake(lock_, portMAX_DELAY);
+  prepare_local_callback_ = std::move(callback);
+  status_.local_upload = static_cast<bool>(prepare_local_callback_);
+  xSemaphoreGive(lock_);
+#else
+  (void)callback;
+#endif
+}
+
+IOtaService::UploadResult HttpsOtaService::upload_image(
+    size_t length, const std::string &sha256, const std::string &current_version,
+    const ImageReader &read, std::string &error) {
+#if ESPECTRE_HAS_LOCAL_OTA
+  if (!read || current_version.empty() || current_version == "unknown" || !status().local_upload) {
+    error = "local upload unavailable";
+    return UploadResult::REJECTED;
+  }
+  if (!reserve_worker_()) return UploadResult::BUSY;
+  EspectreOtaStatus progress;
+  progress.state = EspectreOtaState::DOWNLOADING;
+  progress.busy = true;
+  progress.current_version = current_version;
+  progress.message = "receiving local image";
+  update_status_(progress);
+
+  UploadResult result = UploadResult::REJECTED;
+  if (!request_prepare_for_update_(true)) {
+    error = "frontend unavailable for local upload";
+    result = UploadResult::BUSY;
+  } else if (install_local_ota_image(length, sha256, current_version, read, progress.target_version, error)) {
+    progress.state = EspectreOtaState::REBOOT_SCHEDULED;
+    progress.message = "ota applied, rebooting";
+    // Keep ownership through reboot. Return to HTTPD so it can acknowledge
+    // the completed write before loop() restarts the device.
+    update_status_(progress);
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    reboot_at_us_ = esp_timer_get_time() + kPostSuccessDelayMs * 1000LL;
+    xSemaphoreGive(lock_);
+    result = UploadResult::ACCEPTED;
+  }
+  if (result != UploadResult::ACCEPTED) {
+    set_error_status_(error, current_version, "", "", "", "");
+  }
+  finish_worker_();
+  return result;
+#else
+  (void)length;
+  (void)sha256;
+  (void)current_version;
+  (void)read;
+  error = "local upload requires signed OTA verification";
+  return UploadResult::REJECTED;
+#endif
 }
 
 void HttpsOtaService::worker_entry_(void *ctx) {
@@ -374,25 +443,11 @@ bool HttpsOtaService::begin_request_(const WorkerRequest &request) {
     return false;
   }
 
-  if (!ensure_lock_() || worker_done_ == nullptr || prepare_done_ == nullptr ||
-      shutdown_requested_.load(std::memory_order_acquire)) {
-    return false;
-  }
-
-  xSemaphoreTake(lock_, portMAX_DELAY);
-  if (worker_active_ || status_.busy) {
-    xSemaphoreGive(lock_);
-    return false;
-  }
-  worker_active_ = true;
-  xSemaphoreGive(lock_);
-  (void)xSemaphoreTake(worker_done_, 0);
+  if (!reserve_worker_()) return false;
 
   auto *context = new (std::nothrow) WorkerContext{this, request};
   if (context == nullptr) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
-    worker_active_ = false;
-    xSemaphoreGive(lock_);
+    finish_worker_();
     return false;
   }
 
@@ -403,12 +458,26 @@ bool HttpsOtaService::begin_request_(const WorkerRequest &request) {
                   kWorkerPriority,
                   nullptr) != pdPASS) {
     delete context;
-    xSemaphoreTake(lock_, portMAX_DELAY);
-    worker_active_ = false;
-    xSemaphoreGive(lock_);
+    finish_worker_();
     return false;
   }
   return true;
+}
+
+bool HttpsOtaService::reserve_worker_() {
+  if (!ensure_lock_() || worker_done_ == nullptr || prepare_done_ == nullptr) return false;
+  xSemaphoreTake(lock_, portMAX_DELAY);
+  // A local failure must reach the loop so it can re-arm sensing before
+  // another request replaces its pending status.
+  const bool available = !shutdown_requested_.load(std::memory_order_acquire) &&
+      !worker_active_ && !status_.busy && status_.state != EspectreOtaState::REBOOT_SCHEDULED &&
+      !(status_callback_pending_ && status_.state == EspectreOtaState::ERROR && status_.channel.empty());
+  if (available) {
+    (void)xSemaphoreTake(worker_done_, 0);
+    worker_active_ = true;
+  }
+  xSemaphoreGive(lock_);
+  return available;
 }
 
 bool HttpsOtaService::ensure_lock_() const {
@@ -428,18 +497,30 @@ void HttpsOtaService::finish_worker_() {
   }
 }
 
-bool HttpsOtaService::request_prepare_for_update_() {
+bool HttpsOtaService::request_prepare_for_update_(bool local) {
   if (lock_ == nullptr || prepare_done_ == nullptr) {
     return false;
   }
   (void)xSemaphoreTake(prepare_done_, 0);
   xSemaphoreTake(lock_, portMAX_DELAY);
+  prepare_local_ = local;
+  prepare_accepted_ = !local;
   prepare_callback_pending_ = true;
   xSemaphoreGive(lock_);
 
+  // Direct shutdown joins HTTPD. If the frontend is already stopping,
+  // cancel an unclaimed request instead of waiting for that same loop.
+  const int64_t deadline = esp_timer_get_time() + 3000000LL;
   while (!shutdown_requested_.load(std::memory_order_acquire)) {
     if (xSemaphoreTake(prepare_done_, pdMS_TO_TICKS(100U)) == pdTRUE) {
-      return !shutdown_requested_.load(std::memory_order_acquire);
+      return prepare_accepted_ && !shutdown_requested_.load(std::memory_order_acquire);
+    }
+    if (local && esp_timer_get_time() >= deadline) {
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      const bool cancelled = prepare_callback_pending_;
+      prepare_callback_pending_ = false;
+      xSemaphoreGive(lock_);
+      if (cancelled) return false;
     }
   }
   return false;
@@ -450,6 +531,7 @@ void HttpsOtaService::update_status_(const EspectreOtaStatus &status) {
   normalized.default_channel = default_channel_;
   if (ensure_lock_()) {
     xSemaphoreTake(lock_, portMAX_DELAY);
+    normalized.local_upload = status_.local_upload;
     status_ = normalized;
     pending_status_ = normalized;
     status_callback_pending_ = true;

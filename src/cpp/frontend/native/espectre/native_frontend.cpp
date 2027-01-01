@@ -76,6 +76,16 @@ void NativeFrontend::set_device_config_change_callback(DeviceConfigChangeCallbac
 
 size_t NativeFrontend::direct_client_count() const { return direct_frontend_->client_count(); }
 
+bool NativeFrontend::begin_serial_provisioning(WifiProvisioningService &provisioning, const std::string &ssid,
+                                               const std::string &password, std::string *message) const {
+  // Improv runs on the frontend loop. Reject before staging a new network in NVS.
+  if (ota_frontend_quiesced_) {
+    if (message != nullptr) *message = "OTA update in progress";
+    return false;
+  }
+  return provisioning.begin_serial_provisioning(ssid, password, message);
+}
+
 void NativeFrontend::prepare_for_wifi_reconfigure() {
   // A new operation can start before loop() consumes the previous resume.
   wifi_reconfigure_resume_pending_ = false;
@@ -110,14 +120,21 @@ bool NativeFrontend::setup() {
   }
   if (ota_service_ != nullptr) {
     ota_service_->set_prepare_for_update_callback([this]() { this->prepare_for_ota_(); });
+    if (direct_frontend_->supports_local_upload()) {
+      ota_service_->set_prepare_local_callback([this]() {
+        if (ota_frontend_quiesced_ || wifi_reconfigure_quiesced_ || !direct_frontend_->can_upload()) return false;
+        // A Direct Wi-Fi change may still be waiting for its ACK. Share its
+        // exclusion with raw collection until upload failure or reboot.
+        local_upload_reservation_ = runtime_.try_reserve_wifi_update();
+        if (!local_upload_reservation_) return false;
+        prepare_for_ota_();
+        return true;
+      });
+    }
     ota_service_->set_status_callback([this](const EspectreOtaStatus &status) {
-      if (this->ota_frontend_quiesced_) {
-        if (status.state == EspectreOtaState::ERROR) {
-          this->resume_after_ota_error_();
-        }
-        return;
-      }
-      this->publish_ota_status_(status);
+      // Local uploads keep Direct clients connected through the terminal event.
+      if (!ota_frontend_quiesced_ || local_upload_reservation_) publish_ota_status_(status);
+      if (status.state == EspectreOtaState::ERROR) resume_after_ota_error_();
     });
   }
   mqtt_frontend_->setup();
@@ -399,7 +416,7 @@ void NativeFrontend::publish_ota_status_(const EspectreOtaStatus &status) {
     normalized.current_version = device_info_.firmware_version;
   }
   const std::string payload = espectre_ota_status_payload(device_config_, normalized, now_ms_());
-  fan_out_payload_("ota", "ota", payload, true);
+  fan_out_payload_(ota_frontend_quiesced_ ? nullptr : "ota", "ota", payload, true);
 }
 
 void NativeFrontend::prepare_for_ota_() {
@@ -411,7 +428,8 @@ void NativeFrontend::prepare_for_ota_() {
   ota_services_were_armed_ =
       wifi_reconfigure_quiesced_ ? wifi_reconfigure_sensing_requested_ : runtime_.services_armed();
   mqtt_frontend_->shutdown();
-  direct_frontend_->shutdown();
+  // The local image is read by HTTPD, which must stay alive through the response.
+  if (!local_upload_reservation_) direct_frontend_->shutdown();
   runtime_.quiesce();
 }
 
@@ -420,12 +438,14 @@ void NativeFrontend::resume_after_ota_error_() {
     return;
   }
   ota_frontend_quiesced_ = false;
+  local_upload_reservation_.reset();
   if (ota_services_were_armed_ && !wifi_reconfigure_quiesced_ && direct_frontend_->wifi_configured()) {
     runtime_.set_services_armed(true);
   }
   ota_services_were_armed_ = false;
   mqtt_frontend_->setup();
   direct_frontend_->refresh();
+  update_live_telemetry_enabled_();
 }
 
 uint32_t NativeFrontend::now_ms_() { return monotonic_now_ms(); }

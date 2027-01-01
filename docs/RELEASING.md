@@ -43,6 +43,8 @@ OTA key rotation requires USB installation. The v2 software verifier trusts the 
 
 ### Release validation
 
+Two Native ESP32-C5 devices reached `develop` build `18e9f275`, one through the signed catalog and one over USB. Both then installed the signed branch build through [local OTA](../src/cpp/frontend/native/README.md#local-ota-uploads), retained their settings, and resumed sensing. These checks cover successful upgrades. See the [roadmap](ROADMAP.md) for the remaining hardware tests.
+
 For ESPHome, the version must fit in 31 UTF-8 bytes. CI rejects longer values before building and checks the signed OTA application descriptor against the requested version.
 
 The web flasher checks the startup log only if the Improv probe fails. If the log lacks the ESPHome version, the flasher reads the application descriptor selected by the OTA metadata. When the selection is uncertain, it shows only the information shared by the populated slots. It ignores older descriptors that report the ESPHome calendar version.

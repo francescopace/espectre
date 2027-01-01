@@ -207,6 +207,8 @@ bool EspIdfDirectHttpService::setup(const DirectHttpServiceConfig &config,
 
   httpd_config_t http_config = HTTPD_DEFAULT_CONFIG();
   http_config.task_priority = task_scheduling::kDirectHttpdPriority;
+  // Match the catalog OTA worker for IDF image and signature verification.
+  if (config_.upload_handler && http_config.stack_size < 8192U) http_config.stack_size = 8192U;
   http_config.server_port = config_.port;
   http_config.ctrl_port = static_cast<uint16_t>(http_config.ctrl_port + 1U);
   http_config.max_open_sockets = static_cast<uint16_t>(config_.max_event_clients + 5U);
@@ -800,6 +802,57 @@ void EspIdfDirectHttpService::raw_worker_entry_(void *context) {
 #endif
 }
 
+esp_err_t EspIdfDirectHttpService::handle_upload_(httpd_req_t *request, const std::string &origin) {
+  const auto reject = [&](const char *status, const char *reason) {
+    (void)send_error_(request, status, reason, origin);
+    return ESP_FAIL;  // Close the socket, including any unread request body.
+  };
+  std::string header;
+  if (!read_header_(request, "Content-Type", &header) || header != "application/octet-stream") {
+    return reject(kHttp415, "application/octet-stream required");
+  }
+  if (request->content_len == 0U || httpd_req_get_hdr_value_len(request, "Transfer-Encoding") != 0U) {
+    return reject(kHttp400, "fixed length image required");
+  }
+  if (!read_header_(request, "X-ESPectre-Device-ID", &header) ||
+      header != format_espectre_device_id(config_.device_id)) {
+    return reject(kHttp409, "wrong target device");
+  }
+  std::string sha256;
+  if (!read_header_(request, "X-ESPectre-SHA256", &sha256) || sha256.size() != 64U ||
+      sha256.find_first_not_of("0123456789abcdef") != std::string::npos) {
+    return reject(kHttp400, "invalid image digest");
+  }
+  if (!lock_()) return reject(kHttp503, "Direct unavailable");
+  const bool busy = stopping_.load(std::memory_order_acquire) || !inbound_.empty() ||
+                    deferred_count_() != 0U || !completed_.empty() || pending_raw_open_.request != nullptr ||
+                    raw_session_active_.load(std::memory_order_acquire);
+  const bool limited = !busy && !mutation_allowed_locked_(config_.upload_path, esp_timer_get_time());
+  if (limited) ++diagnostics_.rate_limited_requests;
+  unlock_();
+  if (busy) return reject(kHttp409, "Direct busy");
+  if (limited) return reject(kHttp429, "Direct request rate limit reached");
+
+  const int64_t deadline_us = esp_timer_get_time() + 120000000LL;
+  size_t remaining = request->content_len;
+  const auto reader = [&](char *data, size_t size) -> int {
+    if (stopping_.load(std::memory_order_acquire) || esp_timer_get_time() >= deadline_us) return -1;
+    const int count = httpd_req_recv(request, data, std::min(size, remaining));
+    if (count > 0) remaining -= static_cast<size_t>(count);
+    return count;
+  };
+  std::string error;
+  const auto outcome = config_.upload_handler(request->content_len, sha256, reader, error);
+  if (outcome == DirectHttpServiceConfig::UploadResult::BUSY) return reject(kHttp409, "update unavailable");
+  if (outcome != DirectHttpServiceConfig::UploadResult::ACCEPTED || remaining != 0U) {
+    return reject(kHttp400, error.empty() ? "image rejected" : error.c_str());
+  }
+  set_response_headers_(request, origin);
+  (void)httpd_resp_set_status(request, "202 Accepted");
+  (void)httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+  return httpd_resp_send(request, "", 0);
+}
+
 esp_err_t EspIdfDirectHttpService::handle_request_(httpd_req_t *request) {
   std::string origin;
   if (!validate_origin_(request, &origin)) return ESP_FAIL;
@@ -819,6 +872,9 @@ esp_err_t EspIdfDirectHttpService::handle_request_(httpd_req_t *request) {
   if (!request_allowed) {
     (void) send_error_(request, kHttp429, "Direct request rate limit reached", origin);
     return ESP_FAIL;
+  }
+  if (request->method == HTTP_PUT && config_.upload_handler && config_.upload_path == request->uri) {
+    return handle_upload_(request, origin);
   }
   std::string content_type;
   if (request->content_len > 0U &&

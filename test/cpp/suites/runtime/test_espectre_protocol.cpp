@@ -791,7 +791,12 @@ void test_parse_espectre_command_rejects_missing_command_and_invalid_threshold(v
 
   TEST_ASSERT_FALSE(
       parse_espectre_command("{\"command_id\":\"test\",\"command\":\"check_ota\",\"channel\":\"latest\"}", &command, &error, &frontend_ota_protocol()));
-  TEST_ASSERT_EQUAL_STRING("invalid ota channel (accepted: release, preview, and develop)", error.c_str());
+  constexpr const char *invalid_channel = "invalid ota channel (accepted: release, preview, and develop)";
+  TEST_ASSERT_EQUAL_STRING(invalid_channel, error.c_str());
+  error.clear();
+  TEST_ASSERT_FALSE(parse_espectre_command_request(
+      "test", "start_ota", R"({"channel":"latest"})", &command, &error, ESPECTRE_PROTOCOL_VERSION, &frontend_ota_protocol()));
+  TEST_ASSERT_EQUAL_STRING(invalid_channel, error.c_str());
 
   TEST_ASSERT_FALSE(parse_espectre_command("{\"command_id\":\"test\",\"command\":\"device\"}", nullptr, &error, &frontend_ota_protocol()));
 }
@@ -854,8 +859,8 @@ void test_ota_channel_helpers(void) {
                            espectre_ota_manifest_url("native", "esp32c6", "preview").c_str());
   TEST_ASSERT_EQUAL_STRING(develop_url.c_str(),
                            espectre_ota_manifest_url("native", "esp32s3", "develop").c_str());
+  TEST_ASSERT_TRUE(espectre_ota_manifest_url("native", "", "preview").empty());
   TEST_ASSERT_TRUE(espectre_ota_manifest_url("native", "esp32c3", "latest").empty());
-
 }
 
 void test_parse_espectre_config_command_updates_supported_fields(void) {

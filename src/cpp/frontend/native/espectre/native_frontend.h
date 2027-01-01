@@ -46,6 +46,8 @@ class NativeFrontend : public IRuntimeListener {
   void set_provisioning_command_callback(ProvisioningCommandCallback callback);
   void set_wifi_scan_callback(WifiScanCallback callback);
   void set_device_config_change_callback(DeviceConfigChangeCallback callback);
+  bool begin_serial_provisioning(WifiProvisioningService &provisioning, const std::string &ssid,
+                                 const std::string &password, std::string *message) const;
   void prepare_for_wifi_reconfigure();
   void resume_after_wifi_reconfigure();
   /** False while a traffic stop or its CSI disable is in progress. */
@@ -115,6 +117,7 @@ class NativeFrontend : public IRuntimeListener {
   std::unique_ptr<NativeDirectFrontend> direct_frontend_;
   std::unique_ptr<NativeMqttFrontend> mqtt_frontend_;
   bool ota_frontend_quiesced_{false};
+  std::shared_ptr<void> local_upload_reservation_{};
   bool ota_services_were_armed_{false};
   bool wifi_reconfigure_quiesced_{false};
   bool wifi_reconfigure_resume_pending_{false};

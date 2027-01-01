@@ -145,6 +145,7 @@ class EspIdfDirectHttpService final : public IDirectHttpService {
   static void raw_worker_entry_(void *context);
 
   esp_err_t handle_request_(httpd_req *request);
+  esp_err_t handle_upload_(httpd_req *request, const std::string &origin);
   esp_err_t handle_events_(httpd_req *request);
   esp_err_t handle_raw_(httpd_req *request);
   esp_err_t handle_options_(httpd_req *request);

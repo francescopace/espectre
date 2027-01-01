@@ -100,4 +100,8 @@ Official Native and ESPHome images accept only signed OTA updates. This affects 
 - **ESPHome Device Builder:** after adopting an official image, install the first Builder image over USB. Later Builder updates can use the network.
 - **Matter:** has no OTA. Always update over USB. Matter firmware does not verify image signatures. Field updates are part of [building a certified product](../src/cpp/frontend/matter/README.md#building-a-certified-product).
 
+To update an official Native device over Wi-Fi, connect in [Device settings](https://espectre.dev/tools/device-settings/) and open **Update firmware**. Choose the published channel named in the test instructions under **Update type**. Check **Target version** before selecting **Update device**. After the restart, reconnect and check the installed version.
+
+A signed CI build only appears in Device settings once it reaches a published channel. OTA only installs newer versions, even when you change channels. If the requested presence build is unavailable, try **Demo** in [Motion & presence](https://espectre.dev/tools/monitor/).
+
 The installer checks each published download before it writes flash. OTA details are in each frontend guide. Signing keys, rotation, and recovery are in [firmware signing](RELEASING.md#firmware-signing).

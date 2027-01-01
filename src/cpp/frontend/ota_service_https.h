@@ -40,6 +40,9 @@ class HttpsOtaService : public IOtaService {
   bool start_check(const std::string &current_version, const std::string &channel) override;
   bool start_update(const std::string &current_version) override;
   bool start_update(const std::string &current_version, const std::string &channel) override;
+  void set_prepare_local_callback(PrepareLocalCallback callback) override;
+  UploadResult upload_image(size_t length, const std::string &sha256, const std::string &current_version,
+                            const ImageReader &read, std::string &error) override;
   EspectreOtaStatus status() const override;
   void set_status_callback(StatusCallback callback) override;
   void set_prepare_for_update_callback(PrepareForUpdateCallback callback) override;
@@ -79,7 +82,8 @@ class HttpsOtaService : public IOtaService {
   static void worker_entry_(void *ctx);
   void run_worker_(const WorkerRequest &request);
   void finish_worker_();
-  bool request_prepare_for_update_();
+  bool reserve_worker_();
+  bool request_prepare_for_update_(bool local = false);
   bool begin_request_(const WorkerRequest &request);
   bool ensure_lock_() const;
   void update_status_(const EspectreOtaStatus &status);
@@ -99,6 +103,10 @@ class HttpsOtaService : public IOtaService {
   SemaphoreHandle_t prepare_done_{nullptr};
   StatusCallback status_callback_{};
   PrepareForUpdateCallback prepare_for_update_callback_{};
+  PrepareLocalCallback prepare_local_callback_{};
+  bool prepare_local_{false};
+  bool prepare_accepted_{false};
+  int64_t reboot_at_us_{0};
   EspectreOtaStatus status_{};
   EspectreOtaStatus pending_status_{};
   bool worker_active_{false};

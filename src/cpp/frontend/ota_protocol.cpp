@@ -43,7 +43,7 @@ std::string espectre_ota_status_payload(const EspectreDeviceConfig &config,
                                     uint32_t timestamp_ms) {
   (void) config;
   std::string out;
-  out.reserve(192U + status.current_version.size() + status.target_version.size() +
+  out.reserve(272U + status.current_version.size() + status.target_version.size() +
               status.manifest_url.size() + status.image_url.size() + status.message.size() +
               status.default_channel.size() + status.channel.size());
   out = "{";
@@ -52,6 +52,8 @@ std::string espectre_ota_status_payload(const EspectreDeviceConfig &config,
   out += std::to_string(static_cast<unsigned>(timestamp_ms));
   out += ",\"busy\":";
   out += status.busy ? "true" : "false";
+  out += ",\"local_upload\":";
+  out += status.local_upload ? "true" : "false";
   out += ",\"update_available\":";
   out += status.update_available ? "true" : "false";
   append_json_pair(&out, "current_version", status.current_version.empty() ? "unknown" : status.current_version.c_str());
@@ -97,6 +99,7 @@ bool validate_ota_parameters(const std::vector<JsonObjectField> &fields, std::st
     if (field.name == "command_id" || field.name == "command") continue;
     if (allow_channel && field.name == "channel") {
       if (field.type == JsonValueType::STRING && espectre_ota_channel_accepted(field.value)) continue;
+      // SDK 3.2.2 clients rely on this exact diagnostic.
       if (error != nullptr) *error = "invalid ota channel (accepted: release, preview, and develop)";
       return false;
     }

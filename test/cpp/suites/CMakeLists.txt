@@ -500,6 +500,28 @@ if(ESPECTRE_TEST_SDK_COMPATIBILITY)
     add_sdk_compat_test(csi_traffic_service espectre_runtime_testlib)
     add_sdk_compat_test(espectre_protocol espectre_frontend_ota_protocol_testlib)
     add_sdk_compat_test(runtime_direct_http_bridge espectre_frontend_matter_testlib)
+
+    # Also check the reverse direction for ESPECTRE_SDK_ROOT. Compile the current
+    # Native adapters against the last SDK without binary Direct uploads. Never
+    # link objects built with different versions of the SDK's configuration types.
+    set(native_sdk_commit 991e650d21d97f705f344302b0c54676b71dbc98) # 3.2.3
+    set(native_sdk_dir "${sdk_compat_dir}/${native_sdk_commit}/src/cpp")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" archive --format=tar "${native_sdk_commit}" -- "src/cpp/*.h"
+        WORKING_DIRECTORY "${ESPECTRE_REPO_ROOT}"
+        OUTPUT_FILE "${sdk_compat_dir}/headers.tar"
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    file(ARCHIVE_EXTRACT INPUT "${sdk_compat_dir}/headers.tar" DESTINATION "${sdk_compat_dir}/${native_sdk_commit}")
+    add_library(sdk_compat_native_direct OBJECT EXCLUDE_FROM_ALL
+        "${ESPECTRE_FRONTEND_ROOT}/native/espectre/native_direct_frontend.cpp"
+        "${ESPECTRE_FRONTEND_ROOT}/native/espectre/native_frontend.cpp"
+    )
+    target_include_directories(sdk_compat_native_direct PRIVATE
+        "${native_sdk_dir}" "${native_sdk_dir}/core" "${native_sdk_dir}/runtime" "${native_sdk_dir}/runtime/esp_idf"
+        "${ESPECTRE_FRONTEND_ROOT}" "${ESPECTRE_TEST_ROOT}/mocks" "${ESPECTRE_TEST_ROOT}/mocks/esp_idf"
+    )
+    add_dependencies(sdk_compatibility sdk_compat_native_direct)
 endif()
 
 # This is intentionally a probe rather than a CTest case: the Python owner

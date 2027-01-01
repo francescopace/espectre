@@ -58,3 +58,24 @@ inline psa_status_t psa_hash_compute(psa_algorithm_t algorithm, const uint8_t* i
   *hash_length = state.digest_length;
   return PSA_SUCCESS;
 }
+
+struct psa_hash_operation_t {
+  psa_algorithm_t algorithm{0};
+  std::vector<uint8_t> bytes;
+};
+#define PSA_HASH_OPERATION_INIT {}
+inline psa_status_t psa_hash_setup(psa_hash_operation_t *op, psa_algorithm_t algorithm) {
+  op->algorithm = algorithm;
+  return g_psa_crypto_mock.hash_result;
+}
+inline psa_status_t psa_hash_update(psa_hash_operation_t *op, const uint8_t *input, size_t size) {
+  op->bytes.insert(op->bytes.end(), input, input + size);
+  return PSA_SUCCESS;
+}
+inline psa_status_t psa_hash_finish(psa_hash_operation_t *op, uint8_t *hash, size_t capacity, size_t *length) {
+  return psa_hash_compute(op->algorithm, op->bytes.data(), op->bytes.size(), hash, capacity, length);
+}
+inline psa_status_t psa_hash_abort(psa_hash_operation_t *op) {
+  *op = {};
+  return PSA_SUCCESS;
+}

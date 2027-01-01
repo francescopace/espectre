@@ -86,15 +86,14 @@ def _mqtt_commands_from_catalog(payload: Dict[str, Any]) -> list[str]:
     return []
 
 
-_OTA_CHANNELS = {"release": None, "preview": None, "develop": None}
-_OTA_CHANNEL_NAMES = tuple(_OTA_CHANNELS)
+_OTA_CHANNEL_NAMES = ("release", "preview", "develop")
 
 
 def _mqtt_completer_dict(commands: list[str]) -> Dict[str, Any]:
     """Build tab-completion entries from device commands plus local utilities."""
     completer: Dict[str, Any] = {}
     for name in commands:
-        completer[name] = dict(_OTA_CHANNELS) if name in {"check_ota", "start_ota"} else None
+        completer[name] = dict.fromkeys(_OTA_CHANNEL_NAMES) if name in {"check_ota", "start_ota"} else None
     for alias, target in _SHELL_ALIASES.items():
         if target in completer:
             completer[alias] = completer[target]
@@ -152,7 +151,8 @@ def _mqtt_command_payload(command: str, args: list[str]) -> tuple[Dict[str, Any]
     if command in {"check_ota", "start_ota"} and "channel" in fields:
         channel = str(fields["channel"])
         if channel not in _OTA_CHANNEL_NAMES:
-            return None, "invalid ota channel (accepted: release, preview, and develop)"
+            choices = ", ".join(_OTA_CHANNEL_NAMES[:-1]) + ", and " + _OTA_CHANNEL_NAMES[-1]
+            return None, f"invalid ota channel (accepted: {choices})"
         fields["channel"] = channel
     if command == "read_diagnostics" and "fields" not in fields:
         fields["fields"] = ["*"]
