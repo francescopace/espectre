@@ -21,6 +21,8 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 
 **Items**:
 
+- [x] Suppress VHT multi-user feedback on 5 GHz capable stations and include the Wi-Fi association wrapper in host coverage. Keep the existing single-user and HE settings.
+- [ ] Repeat the [C5 feedback comparison](adr/2026-08-23-standardize-managed-csi-traffic-sources.md#c5-vht-multi-user-feedback) on other access points and frontends. Check CSI rate and reconnection after provisioning and roaming.
 - [ ] Ship the capture profile, CSI rate, and window changes that the presence detector depends on (R1 to R3 in the [research pipeline](#research-pipeline)), with C++/Python parity
 - [ ] Validate stationary presence across representative hardware and environments using paired same-session evidence
 - [ ] Promote a scale-invariant Presence-versus-Empty detector only if it generalizes across the required false-presence and missed-presence gates

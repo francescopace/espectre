@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-23
-- Updated: 2026-12-13
+- Updated: 2026-12-30
 
 ## Context
 
@@ -29,6 +29,8 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 **Admission.** The detector only admits traffic that matches the configured source: in `external`, the accepted frame types above; with an internal generator, only replies to that generator. Incidental Direct, SSE, and ambient traffic is rejected before temporal admission. In `lltf20`, an 802.11 ACK is admitted only as the answer to a frame the device just injected: a valid, error-free 14-byte frame addressed to the device's MAC and matched to an ACK credit. `wifi_raw` arms the credit right before each Null Data frame, and one ACK within 5 ms consumes it; other modes never arm it, so they reject every ACK. ACKs carry no transmitter address, so the credit matches them by timing, not identity. Other control frames and ACKs in `ht20` or `vht20` are rejected. Every admitted data frame also goes through a retransmission check: a frame with the Retry bit and the same transmitter, sequence number, and length as the last admitted one is dropped and counted as a provenance rejection, unless the original never produced a callback.
 
 **Pacing.** Internal traffic and the standalone external tool request DSCP 46, without assuming any particular WMM TID or occupancy gain. Generators keep their send phase through normal scheduler jitter, but restart from the actual send time when the next deadline would be less than half a period away, so no generator sends a close catch-up pair. The same rule lives in the shared C++ generator, the Micro-ESPectre native generator, and `tools/home_assistant_addon/espectre_traffic_generator.py`. Pacing multicast stays on the local link, and unicast or the joined group is preferred over broadcast. Occupancy is diagnostic only: the send rate never chases it.
+
+**Station feedback.** When 5 GHz is allowed, disable only the VHT multi-user beamformee capability before association. Preserve VHT single-user and HE settings, credentials, the BSSID, and the existing protocol masks. If an active 5 GHz station missed the policy, apply it on the owner task and reconnect once when the flag changes. Failure to update the flag must leave the normal connection attempt available.
 
 **Station TX rate.** `CONFIG_ESPECTRE_WIFI_TX_RATE_MBPS` defaults to Auto (`0`) on every target except classic ESP32, which uses HT20 MCS0 with long GI (`6.5`); legacy OFDM `6` is also available. Raw injection to the AP stays at OFDM 6 Mbps regardless. One shared rate component applies the station rate before connected services start and re-checks it after reconnects and roams; Micro-ESPectre reuses it through a native binding. If the AP cannot use the selected rate, or TX A-MPDU is on, the firmware uses automatic rates. A driver error is not hidden: if the driver rejects the station rate, connected services do not start, and `wifi_raw` fails to start on a raw-rate error.
 
@@ -64,6 +66,7 @@ A saved choice is kept as is. If a mode does not work with a given chip, driver,
 | 2026-12-12 | Extend the same C5 workaround to ESP-IDF 6.1.1 | Validated with two Native C5 boards on channel 48 |
 | 2026-12-13 | Include ESP-IDF 5.5.3 and 5.5.4 in the C5 workaround | Both releases required the fallback on channel 48 |
 | 2026-12-15 | Retain the older AP-directed raw TX rate setter | On ESP-IDF 6.1.1 the newer API still left the tested radios at 1 Mbps |
+| 2026-12-30 | Disable VHT multi-user feedback on 5 GHz-capable stations | Native C5 recovered both peer and AP traffic with VHT single-user feedback retained |
 
 ## Evidence
 
@@ -128,6 +131,12 @@ The failure follows received frame length, not frame type. Data and Null Data fr
 | OFDM 54 Mbps / LLTF | 22 bytes | 50 bytes |
 
 At 54 Mbps validity was mixed between 18 and 21 bytes of padding, so there is no sharp cutoff there. These results do not establish the hardware mechanism or a rule for other chips or rates. Padding the request cannot lengthen the AP's 14-byte ACK, so C6 `wifi_raw` stays disabled; the two-byte HT20 form was adopted for direct peer traffic.
+
+### C5 VHT multi-user feedback
+
+With a fixed mesh node on channel 64, one Native C5 receiver accepted 63.23, 99.32, 63.37, and 99.37 VHT20 packets/s over four matched windows of about 62 s. The receiver advertised both VHT capabilities, single-user only, both again, and neither, in that order. The peer targeted 100 packets/s throughout. Single-user feedback still produced about 23 reports/s, but gaps of at least 15 ms fell from 1,419 to 43 before temporal admission.
+
+A separate AP downlink comparison in the same order measured 62.49, 99.99, 63.42, and 99.63 accepted packets/s. This reproduced the loss independently of the direct peer generator. In a separate experimental HE20 association with VHT multi-user feedback disabled, toggling HE feedback on, off, on, and off kept direct VHT20 reception between 99.61 and 99.78 packets/s. These observations cover one receiver, mesh node, and channel. They do not establish the cause of other CSI gaps.
 
 ### C5 raw VHT20 driver compatibility
 
@@ -213,6 +222,7 @@ Still unverified: external LLTF reception of Null Data and ESP-NOW on C5 and C6.
 - **Admit all valid local traffic.** Valid is not the same as useful: on the S3, extra callbacks mostly became excess instead of new slots, and the generator could not drop to 90 pps.
 - **Admit every received packet.** A burst would fill a window without covering its physical time. Raw HTTP still keeps the excess for research.
 - **Timestamp by AP send time or processing time.** The device does not know the AP's send time, and processing time measures software delay after the PHY observation.
+- **Disable all beamforming feedback.** Suppressing single-user or HE feedback provided no sustained rate advantage in the C5 comparisons. Retain the caller's settings for both.
 
 ## Consequences
 

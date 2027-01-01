@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.3.0] - work in progress
 
+### Firmware updates, Wi-Fi, and diagnostics
+
+- On 5 GHz capable stations, the shared Wi-Fi policy suppresses VHT multi-user feedback to prevent a sustained drop in CSI reception observed on ESP32-C5. Single-user and HE feedback keep their previous settings. The policy leaves a station restricted to 2.4 GHz unchanged. If disconnection fails, retrying setup still renegotiates the saved capability. During renegotiation, the runtime ignores IP events from the previous connection and keeps retrying with increasing delays if the driver or access point rejects the connection.
+
 ### Browser tools and USB installation
 
 - [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
@@ -28,6 +32,7 @@ All notable changes to this project will be documented in this file.
 ### ESPHome and SDK
 
 - Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
+- On targets with `CONFIG_SOC_WIFI_SUPPORT_5G`, the SDK traffic link options now wrap `esp_wifi_connect`. Remove any competing wrapper in the application before linking.
 - Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
 - The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
 - `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.

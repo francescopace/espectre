@@ -287,6 +287,14 @@ add_espectre_test(test_wifi_lifecycle_dual_band
     LIBRARIES espectre_runtime_dual_band_testlib
 )
 
+# Exercise the station hook explicitly on hosts without GNU ld --wrap.
+target_sources(test_wifi_lifecycle_dual_band PRIVATE
+    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_station_policy.cpp"
+    "${ESPECTRE_CPP_ROOT}/runtime/runtime_config_utils.cpp"
+    "${ESPECTRE_CPP_ROOT}/runtime/runtime_time.cpp"
+    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/standalone_wifi_service.cpp"
+)
+
 add_espectre_test(test_mdns_discovery_service
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_mdns_discovery_service.cpp"
     LIBRARIES espectre_runtime_testlib espectre_native_mdns_bootstrap_testlib

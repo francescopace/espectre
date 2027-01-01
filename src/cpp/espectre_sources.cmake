@@ -54,11 +54,15 @@ set(ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS
     "LINKER:--wrap=esp_netif_receive"
     "LINKER:--wrap=esp_netif_transmit_wrap"
 )
+if(CONFIG_SOC_WIFI_SUPPORT_5G)
+    list(APPEND ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_LINK_OPTIONS "LINKER:--wrap=esp_wifi_connect")
+endif()
 
 set(ESPECTRE_RUNTIME_ESP_IDF_TRAFFIC_SOURCES
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/network_traffic.cpp"
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/sta_socket_helpers.cpp"
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/traffic_generator_service.cpp"
+    "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_station_policy.cpp"
     "${ESPECTRE_CPP_ROOT}/runtime/esp_idf/wifi_tx_rate.cpp"
 )
 
