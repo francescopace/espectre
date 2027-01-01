@@ -9,6 +9,12 @@ All notable changes to this project will be documented in this file.
 - [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
 - Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
 
+### Spectre & Rose
+
+- [Spectre & Rose](https://espectre.dev/tools/game/) replaces the endless run with four levels you can play in any order. Spectre and Rose start side by side until the Glitch carries Rose away. Help Spectre rescue her in the ruins. You can skip the opening scene and the tutorial independently.
+- Each level has three lives, a score multiplier, up to three stars, and its own animated scenery and soundtrack. The music speeds up during boss fights. The Router takes 4 hits to defeat, the Guardian takes 6, the Microwave takes 8, and the Glitch takes 12. A bar above each boss shows how many hits remain.
+- The browser saves the best scores and stars, with separate records for Demo and sensors. The game slows down for sensors that report less frequently and pauses if readings stop.
+
 ### ESPHome and SDK
 
 - Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.

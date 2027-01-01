@@ -36,6 +36,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) in Demo mode. For l
 - [ ] Add host-side fuzzing for operations shared by MQTT and Direct HTTP. Verify that both transports accept or reject the same generated inputs and return matching application result codes.
 - [ ] Run full C++ and Python parity checks on the primary CSI corpus in CI whenever the sensing pipeline or its inputs change.
 - [ ] Run an end-to-end test in a real browser against the firmware emulator over Direct HTTP. Verify that a settings change persists and that live detector state reaches the browser.
+- [x] Add four playable levels and boss fights to [Spectre & Rose](https://espectre.dev/tools/game/), with a browser demo and motion controls that adapt to the sensor's reporting interval.
 - [ ] Rerun the [firmware benchmark](../tools/benchmark_firmware.py) on every supported chip before release
 
 **Exit criteria**: the detector passes its data and performance gates, C++ and Python agree, all frontends report presence the same way, and the documentation says clearly what presence cannot tell. If a candidate misses a gate, record why in the [feature analysis](FEATURES.md) and move to the next one; the release waits until one passes. Official ESPHome images use the built-in component, and the browser tools and the CLI work with them as they do with 3.2 images.

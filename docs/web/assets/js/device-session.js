@@ -190,6 +190,9 @@
     }
 
     function setStatus(status) {
+        if (conn.status === 'connected' && status !== 'connected' && route === 'tool-game' && conn.mode === 'direct') {
+            window.gamePause?.();
+        }
         const enteringDirectConnection = status === 'connected'
             && conn.status !== 'connected'
             && conn.mode === 'direct';
@@ -305,6 +308,11 @@
 
     function evaluationIntervalMs() {
         return conn.evaluationIntervalMs || EVALUATION_INTERVAL_MS_DEFAULT;
+    }
+
+    function motionIntervalMs() {
+        const session = directClient && directResourceSessions.get(directClient);
+        return conn.evaluationIntervalMs || session?.motionIntervalMs || EVALUATION_INTERVAL_MS_DEFAULT;
     }
 
     function csiTargetPps() {
@@ -1018,6 +1026,8 @@
 
     function applyGameThreshold(threshold) {
         if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) return;
+        // A drag that started before the level must not move a locked threshold.
+        if (window.gameThresholdLocked?.()) return;
         gameThresholdOverride = threshold;
         paintGameThresholdControl();
         if (route === 'tool-game') {
@@ -1120,6 +1130,7 @@
         const fullscreenSlider = $('.js-game-fullscreen-threshold');
         if (!fullscreenSlider) return;
         const applyFullscreenPointerThreshold = (event) => {
+            if (fullscreenSlider.disabled) return;
             if (event.type === 'pointermove' && !fullscreenSlider.hasPointerCapture(event.pointerId)) return;
             event.preventDefault();
             if (event.type === 'pointerdown') fullscreenSlider.setPointerCapture(event.pointerId);

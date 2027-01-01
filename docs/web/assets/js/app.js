@@ -327,7 +327,7 @@
             if (routeAtStart === 'tool-monitor') window.monitorResizeChart();
             if (routeAtStart === 'tool-raw-csi') window.rawCsiUseConnection();
             if (routeAtStart === 'tool-game') {
-                void window.gameLoadFactoryImage();
+                void window.gameLoadBackdrop();
                 requestAnimationFrame(() => {
                     window.gameResizeCanvas();
                     window.gameSetFlight(window.gameSensingActive());
