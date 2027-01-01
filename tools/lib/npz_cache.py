@@ -511,6 +511,7 @@ def _replay_policy_source_manifests() -> dict[str, Any]:
         "python_runtime_motion_policy": python_src_dir() / "runtime_motion_policy.py",
         "python_temporal_csi_sampler": tools_lib_dir() / "temporal_csi_sampler.py",
         "host_dataset_metadata": repo_root() / "tools" / "lib" / "dataset_metadata.py",
+        "host_csi_io": repo_root() / "tools" / "lib" / "csi_io.py",
         "host_classic_replay": repo_root() / "tools" / "lib" / "performance_report.py",
         "host_temporal_replay": repo_root() / "tools" / "lib" / "temporal_replay.py",
     }
