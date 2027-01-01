@@ -38,7 +38,7 @@ Official images now use **ESPHome 2026.12.3** and still include the external `es
 - **Gameplay.** The game slows down for sensors that report less frequently and pauses when readings stop. It saves the best scores and stars separately for Demo and sensors. During boss fights the music speeds up and a bar shows hits remaining. The Router takes 4 hits, the Guardian 6, the Microwave 8, and the Glitch 12.
 - **Analysis tools.** CSI decoder changes invalidate cached replays. Performance and dataset quality reports use project defaults, independent of local settings and builds.
 - **Automated tests.** CI compares C++ and Python motion results on the primary CSI recordings and checks the Monitor and CLI against the official ESPHome 3.2.3 image on an emulated ESP32-S3.
-- **Publication.** A stable tag on `main` takes precedence over Preview, including when you retry a website deployment.
+- **Publication.** Firmware audits retry temporary errors from the National Vulnerability Database. A stable tag on `main` takes precedence over Preview, including when you retry a website deployment.
 - **Release branches.** Only administrators can create, update, or delete single-level `release/*` branches. Pushes produce [signed Native and ESPHome builds](RELEASING.md#ci-and-publication) without changing the OTA catalogs.
 
 ### SDK

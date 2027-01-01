@@ -152,6 +152,8 @@ Before the first upload, the repository owner must complete these steps:
 4. When all three audits pass, the [emulator CSI replay](../tools/README.md#emulator-csi-replay) runs the ESPHome and Native images in esp-emu.
 5. On publishing branches and version tags, `Dispatch Publication` waits for the replay, SDK verification, the Arduino builds, and the image build, then starts `cd.yml` (`workflow_dispatch`) on the same branch or tag and links it in the CI summary.
 
+If the National Vulnerability Database (NVD) returns HTTP 408, 429, 500, 502, 503, or 504 after the scanner's own retries, the audit retries the affected frontend's scan after 30 seconds and again after 60 seconds. All attempts and waits share a 10-minute limit. An incomplete scan blocks publication and produces no SARIF upload. Once NVD recovers, use **Re-run failed jobs** on the original CI run to reuse the firmware builds.
+
 CD derives the channel, release tag, registry, and environment from the validated source and passes them along through job outputs. Artifacts are built once in CI and downloaded by CD. Checks and publication show up as separate runs.
 
 Branch protection should require preparation, the initial test jobs, ESPHome, Native, and Matter firmware builds, dependency audits, the emulator replay, SDK packaging, `SDK compatibility`, and the traffic generator image build. The `SDK compatibility` check requires both the Arduino and ESP-IDF SDK build matrices to succeed. Its name stays the same when a chip or toolchain version changes. Snapshot and release dispatch require the emulator replay, which runs only after every audit passes, and SDK verification to succeed. A failed CI run leaves published artifacts and coverage badges unchanged.

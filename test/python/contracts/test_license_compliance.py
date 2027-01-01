@@ -550,6 +550,74 @@ def test_firmware_vulnerability_gate_does_not_accept_incomplete_scans(
         assert len(firmware_auditor.check_vulnerabilities(sbom_path, 10)["findings"]) == findings
 
 
+@pytest.mark.parametrize(("responses", "budget", "expected_delays", "expected_exit"), [
+    ([500, 502, 200], 600, [30, 60], 0),
+    ([408, 200], 600, [30], 0),
+    ([429, 200], 600, [30], 0),
+    ([503, 504, 500], 600, [30, 60], 2),
+    ([500, 500], 100, [30], 2),
+    ([500], 35, [], 2),
+    ([400], 600, [], 2),
+    ([404], 600, [], 2),
+    (["other-host"], 600, [], 2),
+    (["invalid-input"], 600, [], 2),
+    ([500, "missing-report"], 600, [30], 2),
+])
+def test_firmware_audit_retries_only_temporary_nvd_errors(
+    firmware_auditor, monkeypatch, tmp_path, responses, budget, expected_delays, expected_exit
+):
+    sbom = tmp_path / "ESP32.spdx.json"
+    sbom.write_text(json.dumps({
+        "creationInfo": {"creators": ["Tool: esp-idf-sbom"]},
+        "packages": [{"SPDXID": "root", "name": "firmware", "licenseDeclared": "MIT"}],
+        "relationships": [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
+                           "relatedSpdxElement": "root"}],
+    }))
+    report = tmp_path / "audit/native/results.sarif"
+    report.parent.mkdir(parents=True)
+    report.write_text("stale")
+    delays = []
+    scans = []
+
+    def clock():
+        return sum(delays) + 5 * len(scans)
+
+    def scan(command, *, timeout, **kwargs):
+        assert timeout == budget - clock()
+        response = responses[len(scans)]
+        scans.append(response)
+        path = Path(command[command.index("--output-file") + 1])
+        if response == "missing-report":
+            return subprocess.CompletedProcess(command, 0)
+        if response == 200:
+            finding = {"pkg_name": "idf", "cve_id": "CVE-2026-1234", "vulnerable": "YES"}
+            path.write_text(json.dumps({"records": [finding]}))
+            return subprocess.CompletedProcess(command, 1)
+        # A failed scan may have written a plausible but incomplete report.
+        path.write_text(json.dumps({"records": [{"pkg_name": "idf", "vulnerable": "NO"}]}))
+        host = "example.org" if response == "other-host" else "services.nvd.nist.gov"
+        status = 500 if response == "other-host" else response
+        error = (f'ERROR: HTTP GET for "https://{host}/rest/json/cves/2.0?cpeName=test&startIndex=0" '
+                 f'returned error: "HTTP Error {status}: request failed"\n')
+        if response == "invalid-input":
+            error = "ERROR: cannot read SBOM file"
+        return subprocess.CompletedProcess(command, 128, stderr=error)
+
+    monkeypatch.setattr(firmware_auditor, "monotonic", clock)
+    monkeypatch.setattr(firmware_auditor, "sleep", delays.append)
+    monkeypatch.setattr(firmware_auditor.subprocess, "run", scan)
+    monkeypatch.setattr(sys, "argv", ["audit", "--frontend", "native", "--sbom", str(sbom),
+                                      "--expected-target", "ESP32", "--timeout", str(budget)])
+    assert firmware_auditor.main() == expected_exit
+    assert scans == responses
+    assert delays == expected_delays
+    if expected_exit == 0:
+        results = json.loads(report.read_text())["runs"][0]["results"]
+        assert [r["ruleId"] for r in results] == ["CVE-2026-1234/idf"]
+    else:
+        assert not report.exists()
+
+
 def test_firmware_audit_union_deduplicates_shared_vulnerability_inputs(firmware_auditor, tmp_path):
     shared_dependency = {
         "SPDXID": "SPDXRef-COMPONENT-cjson",

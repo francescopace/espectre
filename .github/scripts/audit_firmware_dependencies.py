@@ -9,10 +9,12 @@ import argparse
 import copy
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic, sleep
 
 from license_expression import ExpressionError, get_spdx_licensing
 
@@ -22,6 +24,14 @@ PERMISSIVE_LICENSES = {
     "BSD-2-Clause-Views", "BSD-3-Clause", "ISC", "Zlib", "CC0-1.0", "Unlicense",
 }
 OWN_LICENSE = "LicenseRef-ESPectre-Commercial"
+
+# esp-idf-sbom handles rate limiting (403) and retries socket errors internally.
+# Only retry a final, transient failure from the NVD endpoint.
+NVD_RETRY_DELAYS = (30, 60)
+NVD_TRANSIENT_ERROR = re.compile(
+    r'HTTP GET for "https://services\.nvd\.nist\.gov/rest/json/cves/2\.0\?[^"\r\n]+" '
+    r'returned error: "HTTP Error (408|429|500|502|503|504): [^"\r\n]*"\s*\Z'
+)
 
 # ESP-IDF's file-tag scan covers the entire TF-PSA-Crypto source tree, including
 # mldsa-native documentation, proofs, and test code. See THIRD_PARTY_NOTICES.md.
@@ -90,24 +100,42 @@ def check_licenses(sbom: dict, frontend: str) -> tuple[list[str], list[str]]:
     return errors, unknown
 
 
-def check_vulnerabilities(sbom_path: Path, timeout: int) -> dict:
-    with tempfile.TemporaryDirectory(prefix="espectre-audit-") as directory:
-        report_path = Path(directory) / "vulnerabilities.json"
+def _scan_nvd(sbom_path: Path, directory: Path, timeout: int) -> tuple[int, dict]:
+    deadline = monotonic() + timeout
+    for attempt, delay in enumerate((*NVD_RETRY_DELAYS, None), start=1):
+        # A failed scanner can leave a partial report. Never reuse its output.
+        report_path = directory / f"vulnerabilities-{attempt}.json"
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise RuntimeError("NVD scan exceeded the overall timeout")
         result = subprocess.run(
             [sys.executable, "-m", "esp_idf_sbom", "--no-progress", "check",
              "--format", "json", "--output-file", str(report_path), str(sbom_path)],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, text=True, timeout=remaining,
         )
-        if result.returncode not in (0, 1):
+        if result.returncode in (0, 1):
+            return result.returncode, json.loads(report_path.read_text(encoding="utf-8"))
+        match = NVD_TRANSIENT_ERROR.search(result.stderr)
+        if not match:
             raise RuntimeError(f"Vulnerability scanner exited {result.returncode}: {result.stderr[-8000:]}")
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        message = f"NVD HTTP {match[1]} on attempt {attempt}."
+        if delay is None or monotonic() + delay >= deadline:
+            print(f"{message} No further retries available.", flush=True)
+            raise RuntimeError(message)
+        print(f"{message} Retrying the scan in {delay} seconds.", flush=True)
+        sleep(delay)
+
+
+def check_vulnerabilities(sbom_path: Path, timeout: int) -> dict:
+    with tempfile.TemporaryDirectory(prefix="espectre-audit-") as directory:
+        exit_code, report = _scan_nvd(sbom_path, Path(directory), timeout)
         records = report["records"]
         if any(record["vulnerable"] not in {"YES", "MAYBE", "NO", "EXCLUDED", "SKIPPED"} for record in records):
             raise ValueError("Vulnerability scanner returned an unrecognized assessment")
         if not records or not any(record["vulnerable"] != "SKIPPED" for record in records):
             raise ValueError("Vulnerability scanner has no package coverage")
         findings = [record for record in records if record["vulnerable"] in {"YES", "MAYBE"}]
-        if result.returncode == 1 and not findings:
+        if exit_code == 1 and not findings:
             raise ValueError("Scanner failed without vulnerability details")
         return {"findings": findings, "skipped": len({
             record["pkg_name"] for record in records if record["vulnerable"] == "SKIPPED"
@@ -271,7 +299,7 @@ def main() -> int:
     parser.add_argument("--expected-target", action="append", default=[],
                         help="Target label expected to provide one SBOM input.")
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--timeout", type=int, default=600, help="Maximum seconds for the NVD scan.")
+    parser.add_argument("--timeout", type=int, default=600, help="Maximum seconds for the NVD scan, including retries.")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
