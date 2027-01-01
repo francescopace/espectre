@@ -162,6 +162,8 @@ Coordinate data transfer and publication separately with the maintainers. Descri
 
 `./espectre collect` pseudonymizes new V8 and V9 recordings before writing to disk. It replaces the device ID, uses relative clocks, and omits network endpoints, USB paths, firmware identities, contributor names, and free text. The saved signal, packet order, radio measurements, and timing intervals are preserved. Existing recordings and catalog entries stay unchanged.
 
+For each receiver, the CLI shifts the Wi-Fi RX clock by whole [High Accuracy bins](FEATURES.md#wi-fi-rx-clock-alignment-in-v8-replay) of 80 ms. The first valid `wifi_rx_ts_us` falls between 1 and 80,000 µs, inclusive. All files in the same collection use that receiver’s initial offset. Missing readings do not set the origin. A valid zero counts as a reading. Compute successive intervals modulo 2³² and extend the clock across wraps before comparing bin boundaries. A file previously shifted to 1 µs without retaining the original phase cannot recover it from packet intervals alone.
+
 Run consecutive trials and parallel receivers from the same checkout. The CLI keeps a random key and a monotonic time reference in `.cache/collect/session.json` outside the dataset. This lets the validator match quiet and motion recordings from the same device. The next collection starts a new group after three hours without a new collection or if the monotonic clock moves backwards. Clearing the cache also breaks the link between groups. Keep the cache private.
 
 Activity and radio data can still reveal private information. The CLI preserves labels and custom directory names. Terminal output, filesystem dates, older files, entries added by hand, and captures from other tools may contain identifying information.
@@ -257,7 +259,7 @@ Each labelled capture has one row per packet. `csi_data` is a fixed-width binary
 | `temporal_missing_slots`, `temporal_excess_packets` | `uint64` | Missing nominal slots and records above the configured slot cadence |
 | `temporal_stale_packets`, `temporal_out_of_order_packets` | `uint64` | Records rejected for stale or reversed timing |
 | `temporal_occupancy_slots`, `temporal_window_slots` | `uint64` | Occupied and available slots used to calculate mean temporal occupancy |
-| `wifi_rx_ts_us` | `uint32[N]` | Optional Wi-Fi RX timestamps |
+| `wifi_rx_ts_us` | `uint32[N]` | Optional Wi-Fi RX timestamps with [80 ms bin alignment](#data-privacy) |
 | `wifi_rx_start_ts_ns` | `uint64[N]` | Optional RX-start estimate |
 | `channel` | `uint8[N]` | Optional per-packet Wi-Fi channel |
 | `rssi_dbm` | `int16[N]` | Optional RSSI metadata |
@@ -334,7 +336,7 @@ Use `ht_smoothing_recommended(packet)` from `tools.lib.csi_io` to read the [HT s
 
 To save packets from your own receiver, use `with V9ParquetWriter(path) as writer:` from `tools.lib.csi_io` and call `writer.write(packet)` for each V9 packet. The writer creates a new file and flushes bounded batches. This low-level API stores the metadata you supply. Only the CLI applies the privacy rules automatically.
 
-Use `device_ticks_us` for elapsed time on one device. Each device clock starts at one on its first valid reading in a CLI capture. The optional `wifi_rx_ts_us` wraps at 32 bits. Host `timestamp` (seconds) and `host_monotonic_ns` (nanoseconds) measure elapsed time from the first packet across all chunks, including buffering delays.
+Use `device_ticks_us` for elapsed time on one device. The CLI starts `device_ticks_us` and `wifi_rx_start_ts_ns` at one on their first valid readings. The optional `wifi_rx_ts_us` keeps its [High Accuracy bin alignment](#data-privacy) and wraps at 32 bits. Host `timestamp` (seconds) and `host_monotonic_ns` (nanoseconds) measure elapsed time from the first packet across all chunks, including buffering delays.
 
 To align parallel V9 captures on the same host, check that `clock_group` matches in each `summary.json`. Add each run's `session_offset_ns` to its `host_monotonic_ns` to obtain a common timeline. Device clocks and stream sequences are local to each board. Matching sequence numbers do not establish that two boards measured the same transmission.
 

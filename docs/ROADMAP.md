@@ -61,6 +61,7 @@ Try [Motion & presence](https://espectre.dev/tools/monitor/) and [Breathing](htt
 - [x] Check [STBC signaling on C5 access point downlinks](FEATURES.md#stbc-on-c5-access-point-downlinks). None of the eight trials yielded a confirmed STBC frame.
 - [x] Verify [STBC on C6](FEATURES.md#stbc-estimate-combining-on-c6) with a positive control and compare both estimates on HT20 and HT40. Retain the first estimate and exact complex HT40 pairing.
 - [x] Share the [per-band HT40 build options](CSI.md#experimental-ht40) across Native, ESPHome, and Matter through the SDK. Keep 20 MHz as the default on both bands.
+- [x] Preserve [High Accuracy timing](FEATURES.md#wi-fi-rx-clock-alignment-in-v8-replay) when saving pseudonymous V8 and V9 recordings. Check scores and decisions on C6 HT20 and HT40.
 - [x] Publish [raw V9 recordings](../tools/README.md#raw-v9-datasets) and annotations in the existing motion and presence datasets while preserving the original benchmarks.
 - [x] Preserve [half-unit HT40 precision](FEATURES.md#ht40-pair-precision) through sensing and realignment while keeping the V8 and V9 formats unchanged.
 - [x] Apply the same [HT40 smoothing correction](FEATURES.md#ht40-smoothing-transitions) to all six supported chips when the receiver can verify the smoothing flag and a single non-STBC estimate.

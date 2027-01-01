@@ -17,6 +17,7 @@ import numpy as np
 from espectre_cli.app import build_parser
 from espectre_cli import device_discovery, host
 from espectre_cli.device_discovery import DiscoveredDevice, ESPECTRE_DIRECT_PORT, ESPECTRE_SERVICE_TYPE
+from tools.lib.ml_feature_trackers import CHANNEL_SHAPE_BIN_US
 from tools.lib.parquet_io import read_parquet_arrays
 from tools.home_assistant_addon.espectre_traffic_generator import ExternalTrafficGenerator
 from tools.lib import collect_privacy, csi_io, detector_loader
@@ -235,9 +236,11 @@ def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, 
     token = csi_io.RAW_CSI_HTTP_FRAME_STRUCT.unpack(packets[0].raw_prefix)[4]
     assert alias not in (None, device)
     assert token != session
+    # The RX counter wraps between packets two and three, before chunk two.
+    first_rx = (2**32 - 15_000) % CHANNEL_SHAPE_BIN_US
     for i, (row, packet, record, prefix) in enumerate(zip(saved, packets, records, prefixes, strict=True)):
         expected = list(csi_io.CSI_HEADER_STRUCT.unpack_from(record))
-        expected[8:12] = [alias, 1 + i * 10000, 1 + i * 10000, 1 + i * 10000000]
+        expected[8:12] = [alias, 1 + i * 10000, first_rx + i * 10000, 1 + i * 10000000]
         assert packet.raw_record == csi_io.CSI_HEADER_STRUCT.pack(*expected) + record[csi_io.CSI_HEADER_STRUCT.size:]
         assert packet.raw_prefix == prefix[:8] + token + prefix[24:]
         assert row["firmware"] is None
@@ -245,6 +248,22 @@ def test_v9_chunks_keep_all_records_and_finalize_on_exit(monkeypatch, tmp_path, 
         assert row["timestamp"] == i * 10_000_037 / 1e9
         for field in ("device_ticks_us", "wifi_rx_ts_us", "wifi_rx_start_ts_ns"):
             assert row[field] == getattr(packet, field)
+
+
+def test_rx_rebase_preserves_bin_boundaries_per_receiver(private_session):
+    privacy = collect_privacy.CollectionPrivacy()
+    width = CHANNEL_SHAPE_BIN_US
+    rx = "wifi_rx_ts_us"
+    assert privacy.relative(1, rx, None) is None
+    assert privacy.relative(1, rx, 3 * width - 1) == width - 1
+    assert privacy.relative(2, rx, 3 * width) == width
+    assert privacy.relative(1, rx, 3 * width) == width
+    assert privacy.relative(2, rx, None) is None
+    assert privacy.relative(1, rx, 3 * width + 1) == width + 1
+    assert privacy.relative(2, rx, 4 * width + 1) == 2 * width + 1
+    # Zero is a valid RX sample when the record carries the validity flag.
+    assert privacy.relative(3, rx, 0) == width
+    assert privacy.relative(3, rx, 1) == width + 1
 
 
 def test_v9_parallel_receivers_share_only_a_relative_host_clock(monkeypatch, private_session):
@@ -476,7 +495,8 @@ def test_v8_cli_saves_pseudonymous_pair_without_private_metadata(
             assert sample[field].item() == entry[field] == ""
         np.testing.assert_array_equal(sample["csi_data"], [packet.iq_raw for packet in packets])
         np.testing.assert_array_equal(sample["device_ticks_us"], [1, 10001, 20001])
-        np.testing.assert_array_equal(sample["wifi_rx_ts_us"], [1, 10001, 20001])
+        first_rx = (2**32 - 5_000) % CHANNEL_SHAPE_BIN_US
+        np.testing.assert_array_equal(sample["wifi_rx_ts_us"], first_rx + np.arange(3) * 10_000)
         np.testing.assert_array_equal(sample["wifi_rx_start_ts_ns"], [1, 10000001, 20000001])
         np.testing.assert_array_equal(sample["stream_seq_num"], [1, 2, 3])
         np.testing.assert_array_equal(sample["rssi_dbm"], [-55] * 3)

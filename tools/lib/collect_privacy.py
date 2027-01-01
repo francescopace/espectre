@@ -13,12 +13,21 @@ from datetime import datetime, timedelta
 
 from . import csi_io, dataset_metadata
 from .atomic_io import atomic_write_text
+from .ml_feature_trackers import CHANNEL_SHAPE_BIN_US
 from .repo_paths import repo_root
 
 
 _SESSION_FILE = repo_root() / ".cache" / "collect" / "session.json"
 # Keep consecutive V8 trials linkable for the dataset's three-hour pairing window.
 _IDLE_NS = 3 * 60 * 60 * 1_000_000_000
+
+
+def relative_rx_timestamp_us(value: int, origin: int) -> int:
+    """Remove whole High Accuracy bins while preserving unsigned RX intervals."""
+    # Keep the first valid reading in 1..CHANNEL_SHAPE_BIN_US, including
+    # when the receiver starts exactly on a bin boundary.
+    first = (int(origin) - 1) % CHANNEL_SHAPE_BIN_US + 1
+    return (int(value) - int(origin) + first) & 0xFFFFFFFF
 
 
 class CollectionPrivacy:
@@ -63,9 +72,10 @@ class CollectionPrivacy:
         if value is None:
             return None
         origin = self._clocks.setdefault((device, clock), int(value))
-        # Keep the RX wrap interval and reserve zero for missing device ticks.
-        bits = 32 if clock == "wifi_rx_ts_us" else 64
-        return (int(value) - origin + 1) % (1 << bits)
+        if clock == "wifi_rx_ts_us":
+            return relative_rx_timestamp_us(value, origin)
+        # Reserve zero for missing device ticks.
+        return (int(value) - origin + 1) % (1 << 64)
 
     def metadata(self, packet: csi_io.CSIPacket) -> csi_io.CSIPacket:
         """Leave the receiver's packet intact for live checks and later callbacks."""

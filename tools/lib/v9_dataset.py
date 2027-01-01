@@ -17,8 +17,8 @@ import pyarrow.parquet as pq
 
 from . import csi_io as ci
 from . import motion_dataset, presence_dataset
+from .collect_privacy import relative_rx_timestamp_us
 from .hub_dataset import HubDataset
-from .ml_feature_trackers import CHANNEL_SHAPE_BIN_US
 
 _DATASETS = {"motion": motion_dataset, "presence": presence_dataset}
 
@@ -47,15 +47,13 @@ def _profiles(packet):
     }
 
 
-def _relative(value, origins, clock, *, wrap=False):
+def _relative(value, origins, clock):
     if value is None:
         return None
-    delta = value - origins.setdefault(clock, value)
-    if wrap:
-        # High Accuracy groups samples by the RX clock, not the first packet.
-        # Remove whole bins so relative intervals and feature boundaries survive.
-        first = (origins[clock] - 1) % CHANNEL_SHAPE_BIN_US + 1
-        return (delta + first) & 0xFFFFFFFF
+    origin = origins.setdefault(clock, value)
+    if clock == "rx":
+        return relative_rx_timestamp_us(value, origin)
+    delta = value - origin
     if delta < 0:
         raise ValueError(f"{clock} precedes its origin")
     return delta + 1  # Zero in the binary header can mean unavailable.
@@ -89,7 +87,7 @@ def _redact(packet, token, origins):
     if packet.transport not in ("usb", "http"):
         packet.transport = "unknown"
     packet.device_ticks_us = _relative(packet.device_ticks_us, origins, "device")
-    packet.wifi_rx_ts_us = _relative(packet.wifi_rx_ts_us, origins, "rx", wrap=True)
+    packet.wifi_rx_ts_us = _relative(packet.wifi_rx_ts_us, origins, "rx")
     packet.wifi_rx_start_ts_ns = _relative(packet.wifi_rx_start_ts_ns, origins, "start")
     header = ci.CSI_HEADER_STRUCT
     fields = list(header.unpack_from(packet.raw_record))
