@@ -18,7 +18,7 @@ click==8.5.1            # required by ESPHome
 requests==2.34.2        # required by ESPHome
 zeroconf==0.154.0       # required by ESPHome; used for host device discovery
 colorama==0.4.6         # terminal colors
-python-dotenv==1.2.4    # environment variables support
+python-dotenv==1.2.5    # environment variables support
 PyYAML==6.0.4           # YAML parsing
 idf-component-manager==3.1.2  # SDK registry tooling and ESP-IDF 6.1 firmware builds
 prompt_toolkit==3.0.53  # interactive CLI support
@@ -26,17 +26,17 @@ prompt_toolkit==3.0.53  # interactive CLI support
 # Test dependencies
 ruff==0.17.8           # Python quality reports (SARIF)
 cppcheck==1.5.3        # Cppcheck 2.17.1 wheel for C/C++ quality reports (SARIF)
-numpy==2.5.5            # ML environments must update through requirements-ml.txt
+numpy==2.6.0            # ML environments must update through requirements-ml.txt
 pytest==9.2.0           # test framework
 pytest-cov==7.1.0       # Python coverage
 pytest-xdist==3.9.0     # parallel Python test execution
-hypothesis==6.177.1     # property-based tests for sensing algorithms
+hypothesis==6.179.0     # property-based tests for sensing algorithms
 gcovr==8.9              # C++ coverage reports
 
 # Documentation build dependencies
-Markdown==3.11.4        # generated website changelog
+Markdown==3.11.5        # generated website changelog
 Jinja2==3.1.6           # m.css SDK API fragment templates
-Pygments==2.21.0        # m.css SDK API syntax highlighting
+Pygments==2.21.1        # m.css SDK API syntax highlighting
 
 # Firmware dependency inventory and compliance checks
 esp-idf-sbom==1.5.0     # ESP-IDF SBOM generation and NVD checks
