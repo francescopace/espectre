@@ -47,6 +47,12 @@ updates:
       # ESP-IDF 6.1 caps the Component Manager at 3.1.2.
       - dependency-name: "idf-component-manager"
         versions: [">3.1.2"]
+      # requirements-ml.txt already allows newer releases. Raise these minimums
+      # when the ML tools require them. Keep security updates enabled.
+      - dependency-name: "torch"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "scikit-learn"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
 
   # Website build and browser dependencies
   - package-ecosystem: "npm"
