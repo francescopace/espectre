@@ -178,8 +178,9 @@ def _add_provision_parser(subparsers) -> None:
     provision_parser.add_argument(
         "--timeout",
         type=float,
-        default=60.0,
-        help="Total seconds for port selection, password entry, and provisioning (default: 60)",
+        # Allow 90 seconds for an ESPHome network switch plus port and prompt time.
+        default=120.0,
+        help="Total seconds for port selection, password entry, and provisioning (default: %(default)g)",
     )
     provision_parser.add_argument(
         "--json",

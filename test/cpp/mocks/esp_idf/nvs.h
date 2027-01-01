@@ -39,6 +39,7 @@ void nvs_close(nvs_handle_t handle);
 
 void nvs_mock_reset(void);
 void nvs_mock_set_open_result(esp_err_t result);
+void nvs_mock_fail_next_open(void);
 void nvs_mock_put_str(const char *key, const char *value);
 void nvs_mock_put_u8(const char *key, uint8_t value);
 void nvs_mock_put_u16(const char *key, uint16_t value);

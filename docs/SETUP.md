@@ -48,7 +48,9 @@ If the board does not enter download mode, hold `BOOT`, press and release `RESET
 
 ## Connect and configure
 
-For Native and ESPHome, complete the Wi-Fi setup in the installer. For Matter, commission the device with your Matter controller using the QR code or manual code shown. The frontend guide covers provisioning recovery and Home Assistant or Matter integration.
+For Native and ESPHome, complete the Wi-Fi setup in the installer. After you submit the credentials, the installer waits up to two minutes for the board to confirm the connection or report an error.
+
+For Matter, commission the device with your Matter controller using the QR code or manual code shown. The frontend guide covers provisioning recovery and Home Assistant or Matter integration.
 
 Once the device is on your network:
 

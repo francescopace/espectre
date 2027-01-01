@@ -47,6 +47,10 @@ See the [API reference](../../../../docs/API.md) for resources, events, limits, 
 
 Use Improv Serial to set the Wi-Fi SSID and password over USB. It returns a Device settings link for the connected device. Direct HTTP can inspect the association, scan for access points on the provisioned network, select a BSSID, or remove saved Wi-Fi credentials. Band selection is a build-time option.
 
+If the first Wi-Fi connection fails, Native clears the failed settings and reports `UNABLE_TO_CONNECT` over Improv Serial. You can retry immediately without restarting the board. Sensing resumes when the retry succeeds unless you stopped it.
+
+If a previous network was configured, Native tries to reconnect to it before reporting the failure. Sensing stays paused during rollback until the previous network gets an IP address.
+
 A scan can briefly interrupt sensing and network traffic. Changing the BSSID disconnects clients while Native tests the new access point; if it fails, the previous settings come back, even after a power loss. Automatic selection clears the pin and channel hint. See [Wi-Fi scan and BSSID selection](../../../../docs/API.md#wi-fi-scan-and-bssid-selection) for requests and [Wi-Fi and capture lifecycle](../../../../docs/CSI.md#wi-fi-and-capture-lifecycle) for capture restart behavior.
 
 Removing Wi-Fi credentials in Device settings disconnects the station and returns it to Improv Serial provisioning.

@@ -391,7 +391,7 @@ void StandaloneWifiService::service_deferred_radio_work_() {
   }
   if (deferred_station_update_) {
     deferred_station_update_ = false;
-    (void) commit_station_update_(deferred_station_connection_was_active_);
+    station_update_result_ = commit_station_update_(deferred_station_connection_was_active_);
     return;
   }
   deferred_scan_ = false;
@@ -476,6 +476,7 @@ esp_err_t StandaloneWifiService::update_station_config(const StandaloneWifiConfi
   const bool station_connection_active =
       wifi_connect_requested_ || cached_ip_info_.ip.addr != 0U;
   config_ = config;
+  station_update_connect_failed_ = false;
   roaming_ = false;
   retained_ip_pending_ = false;
   reconnect_deadline_us_ = 0U;
@@ -490,7 +491,9 @@ esp_err_t StandaloneWifiService::update_station_config(const StandaloneWifiConfi
     deferred_station_connection_was_active_ = station_connection_active;
     return ESP_OK;
   }
-  return commit_station_update_(station_connection_active);
+  const esp_err_t result = commit_station_update_(station_connection_active);
+  station_update_result_ = result;
+  return result;
 }
 
 esp_err_t StandaloneWifiService::commit_station_update_(bool station_connection_active) {
@@ -534,6 +537,7 @@ esp_err_t StandaloneWifiService::apply_station_config_and_connect_() {
 
   const esp_err_t connect_err = connect_station_();
   if (connect_err != ESP_OK) {
+    station_update_connect_failed_ = true;
     wifi_connect_requested_ = false;
     ESPECTRE_LOGE(TAG, "esp_wifi_connect after reconfigure failed: %s",
                   esp_err_to_name(connect_err));
@@ -608,6 +612,10 @@ void StandaloneWifiService::shutdown() {
     station_netif_ = nullptr;
   }
   setup_complete_ = false;
+  station_update_connect_failed_ = false;
+  station_update_result_.reset();
+  deferred_station_update_ = false;
+  deferred_station_connection_was_active_ = false;
   station_reconfigure_pending_ = false;
   station_disconnect_pending_ = false;
   roaming_ = false;
@@ -666,7 +674,7 @@ void StandaloneWifiService::handle_wifi_stopped_() {
   retained_ip_pending_ = false;
   clear_cached_ip_info_();
   if (station_reconfigure_pending_) {
-    (void)restart_wifi_driver_();
+    station_update_result_ = restart_wifi_driver_();
   }
 }
 
@@ -685,7 +693,7 @@ void StandaloneWifiService::handle_wifi_disconnected_(uint8_t reason) {
   if (station_reconfigure_pending_) {
     if (station_disconnect_pending_) {
       station_disconnect_pending_ = false;
-      (void)apply_station_config_and_connect_();
+      station_update_result_ = apply_station_config_and_connect_();
     }
     return;
   }
@@ -726,6 +734,11 @@ void StandaloneWifiService::maybe_restore_retained_ip_() {
 }
 
 void StandaloneWifiService::handle_lifecycle_connected_(const esp_netif_ip_info_t &ip_info) {
+  // A retry can recover a failed connect, but cannot repair rejected settings.
+  if (station_update_connect_failed_) {
+    station_update_connect_failed_ = false;
+    station_update_result_ = ESP_OK;
+  }
   const bool duplicate = cached_ip_info_.ip.addr != 0U &&
       cached_ip_info_.ip.addr == ip_info.ip.addr &&
       cached_ip_info_.netmask.addr == ip_info.netmask.addr &&

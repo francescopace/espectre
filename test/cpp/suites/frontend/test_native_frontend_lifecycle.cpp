@@ -4,7 +4,14 @@
  * Commercial licensing available under separate agreement; see LICENSING.md.
  */
 #include "native_frontend_test_support.h"
+
+#include <iterator>
+
 #include "frontend_loop_timer.h"
+#include "esp_event.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "nvs.h"
 
 void test_frontend_loop_timer_records_complete_bodies_and_excludes_idle_time(void) {
   esp_timer_mock::reset(0, 0);
@@ -82,6 +89,182 @@ void test_native_frontend_defers_wifi_reconfigure_resume_until_after_runtime_loo
   TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
   TEST_ASSERT_EQUAL(initial_set_services_armed_calls + 2,
                     frontend_runtime_shim::state.set_services_armed_calls);
+}
+
+namespace {
+
+struct NativeWifiTest {
+  StandaloneWifiService station;
+  WifiProvisioningService provisioning{&station};
+  MockDirectHttpService direct;
+  NativeFrontend frontend{nullptr, nullptr, &direct};
+  WifiProvisioningDefaults defaults;
+
+  explicit NativeWifiTest(const char *ssid = nullptr) {
+    esp_event_mock_reset();
+    esp_wifi_mock_reset();
+    nvs_mock_reset();
+    esp_timer_mock::reset(0, 0);
+    defaults.ssid = ssid;
+    const auto sync = [this]() { sync_wifi(); };
+    provisioning.set_change_callback(sync);
+    TEST_ASSERT_EQUAL(ESP_OK, provisioning.setup_station(defaults, sync, sync));
+    TEST_ASSERT_TRUE(frontend.setup());
+    TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+    provisioning.set_reconfigure_callbacks(
+        [this]() { frontend.prepare_for_wifi_reconfigure(); },
+        [this]() { frontend.resume_after_wifi_reconfigure(); });
+    TEST_ASSERT_EQUAL(ESP_OK, station.start());
+  }
+
+  ~NativeWifiTest() { station.shutdown(); }
+
+  void sync_wifi() {
+    NativeFrontend::WifiProvisioningInfo info;
+    info.ssid = provisioning.config().ssid;
+    info.has_saved_config = provisioning.config().has_saved_config;
+    info.apply_state = wifi_provisioning_apply_state_name(provisioning.apply_state());
+    frontend.set_wifi_provisioning_info(info);
+    StandaloneWifiInfo link;
+    EspectreDeviceInfo device;
+    if (station.get_info(&link)) device.network.ip_address = link.ip_address;
+    frontend.set_device_info(device);
+  }
+
+  void loop() {
+    station.loop();
+    provisioning.loop();
+    frontend.loop();
+  }
+
+  void disconnect() {
+    wifi_event_sta_disconnected_t event{};
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &event);
+    loop();
+  }
+
+  void got_ip() {
+    ip_event_got_ip_t event{};
+    event.ip_info.ip.addr = 0x0101A8C0U;
+    esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &event);
+    loop();
+  }
+};
+
+enum class WifiRetryCase { FIRST_SETUP, JOURNAL_ERROR, AFTER_CLEAR, STOPPED_BEFORE_CLEAR };
+
+void check_wifi_retry(WifiRetryCase scenario) {
+  NativeWifiTest wifi;
+  auto &provisioning = wifi.provisioning;
+  const auto connect = [&]() {
+    TEST_ASSERT_TRUE(provisioning.begin_serial_provisioning("Lab", "", nullptr));
+    wifi.loop();
+    TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+    wifi.got_ip();
+    TEST_ASSERT_TRUE(provisioning.apply_state() == WifiProvisioningApplyState::APPLIED);
+  };
+
+  const bool stopped = scenario == WifiRetryCase::STOPPED_BEFORE_CLEAR;
+  if (scenario == WifiRetryCase::AFTER_CLEAR || stopped) {
+    connect();
+    TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+    if (stopped) {
+      const auto response = wifi.direct.emit_request(
+          DirectRequest{"stop", "update_sensing", R"({"enabled":false})"});
+      TEST_ASSERT_TRUE(response.find("\"accepted\":true") != std::string::npos);
+      TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+    }
+    TEST_ASSERT_TRUE(provisioning.handle_command("CLEAR_WIFI", nullptr));
+    wifi.disconnect();
+    TEST_ASSERT_TRUE(provisioning.config().ssid.empty());
+    TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  }
+
+  TEST_ASSERT_TRUE(provisioning.begin_serial_provisioning("Missing", "", nullptr));
+  wifi.loop();
+  const bool journal_error = scenario == WifiRetryCase::JOURNAL_ERROR;
+  if (journal_error) nvs_mock_set_open_result(ESP_FAIL);
+  esp_timer_mock::advance(wifi.defaults.candidate_timeout_ms * 1000);
+  wifi.loop();
+  nvs_mock_set_open_result(ESP_OK);
+  wifi.disconnect();
+  const auto expected = journal_error ? WifiProvisioningApplyState::RECOVERY_REQUIRED
+                                      : WifiProvisioningApplyState::ROLLED_BACK;
+  TEST_ASSERT_TRUE(provisioning.apply_state() == expected);
+  TEST_ASSERT_TRUE(provisioning.config().ssid.empty());
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+
+  connect();
+  TEST_ASSERT_EQUAL(!stopped, frontend_runtime_shim::state.services_armed);
+}
+
+}  // namespace
+
+void test_native_frontend_resumes_sensing_after_first_wifi_retry(void) {
+  check_wifi_retry(WifiRetryCase::FIRST_SETUP);
+}
+
+void test_native_frontend_resumes_sensing_after_wifi_journal_error(void) {
+  check_wifi_retry(WifiRetryCase::JOURNAL_ERROR);
+}
+
+void test_native_frontend_preserves_sensing_across_clear_and_wifi_retry(void) {
+  check_wifi_retry(WifiRetryCase::AFTER_CLEAR);
+}
+
+void test_native_frontend_respects_stop_across_clear_and_wifi_retry(void) {
+  check_wifi_retry(WifiRetryCase::STOPPED_BEFORE_CLEAR);
+}
+
+void test_native_frontend_waits_for_previous_network_after_wifi_save_failure(void) {
+  NativeWifiTest wifi("Lab");
+  wifi.got_ip();
+  TEST_ASSERT_TRUE(wifi.provisioning.begin_serial_provisioning("Candidate", "", nullptr));
+  wifi.loop();
+  wifi.disconnect();
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+
+  // Fail only the candidate save. Rollback can still clear the pending journal.
+  nvs_mock_fail_next_open();
+  wifi.got_ip();
+  TEST_ASSERT_TRUE(wifi.provisioning.apply_state() == WifiProvisioningApplyState::ROLLING_BACK);
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  wifi.got_ip();  // A queued candidate IP arrives before the driver disconnects.
+  TEST_ASSERT_TRUE(wifi.provisioning.apply_pending());
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  wifi.disconnect();
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  wifi.got_ip();
+  TEST_ASSERT_TRUE(wifi.provisioning.apply_state() == WifiProvisioningApplyState::ROLLED_BACK);
+  TEST_ASSERT_EQUAL_STRING("Lab", wifi.provisioning.config().ssid.c_str());
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+}
+
+void test_native_frontend_waits_for_previous_network_after_wifi_driver_rejection(void) {
+  NativeWifiTest wifi("Lab");
+  const int next = g_esp_wifi_mock.set_config_call_count;
+  TEST_ASSERT_TRUE(static_cast<size_t>(next) < std::size(g_esp_wifi_mock.set_config_results));
+  g_esp_wifi_mock.set_config_results[next] = ESP_FAIL;
+  g_esp_wifi_mock.set_config_result_count = next + 1;
+  TEST_ASSERT_TRUE(wifi.provisioning.begin_serial_provisioning("Candidate", "", nullptr));
+  wifi.loop();
+  TEST_ASSERT_TRUE(wifi.provisioning.apply_state() == WifiProvisioningApplyState::ROLLING_BACK);
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  wifi.got_ip();
+  TEST_ASSERT_TRUE(wifi.provisioning.apply_state() == WifiProvisioningApplyState::ROLLED_BACK);
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
+}
+
+void test_native_frontend_new_wifi_pause_cancels_a_queued_resume(void) {
+  NativeWifiTest wifi("Lab");
+  wifi.frontend.prepare_for_wifi_reconfigure();
+  wifi.frontend.resume_after_wifi_reconfigure();
+  wifi.frontend.prepare_for_wifi_reconfigure();
+  wifi.loop();
+  TEST_ASSERT_FALSE(frontend_runtime_shim::state.services_armed);
+  wifi.frontend.resume_after_wifi_reconfigure();
+  wifi.loop();
+  TEST_ASSERT_TRUE(frontend_runtime_shim::state.services_armed);
 }
 
 void test_native_frontend_wifi_scan_respects_latest_sensing_command(void) {
@@ -175,6 +358,13 @@ int main(int argc, char **argv) {
   RUN_TEST(test_native_frontend_setup_fails_when_runtime_setup_fails);
   RUN_TEST(test_native_frontend_loop_and_shutdown_forward_to_runtime);
   RUN_TEST(test_native_frontend_defers_wifi_reconfigure_resume_until_after_runtime_loop);
+  RUN_TEST(test_native_frontend_resumes_sensing_after_first_wifi_retry);
+  RUN_TEST(test_native_frontend_resumes_sensing_after_wifi_journal_error);
+  RUN_TEST(test_native_frontend_preserves_sensing_across_clear_and_wifi_retry);
+  RUN_TEST(test_native_frontend_respects_stop_across_clear_and_wifi_retry);
+  RUN_TEST(test_native_frontend_waits_for_previous_network_after_wifi_save_failure);
+  RUN_TEST(test_native_frontend_waits_for_previous_network_after_wifi_driver_rejection);
+  RUN_TEST(test_native_frontend_new_wifi_pause_cancels_a_queued_resume);
   RUN_TEST(test_native_frontend_wifi_scan_respects_latest_sensing_command);
   RUN_TEST(test_native_frontend_allows_sensing_when_mqtt_is_missing);
   return UNITY_END();

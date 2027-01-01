@@ -9,6 +9,9 @@ All notable changes to this project will be documented in this file.
 - [Motion & presence](https://espectre.dev/tools/monitor/) shows presence below the motion chart. Try it in Demo mode. For live readings, use [Native firmware for ESP32-C5](SETUP.md#official-images-and-personal-builds) that advertises the `presence` event over Direct. Devices running 3.2.3 retain their motion controls.
 - The USB installer refreshes the firmware catalog before installation, guides you through manual boot mode, and reads metadata in smaller blocks to avoid losing bytes over USB. Separate sessions no longer interfere with each other.
 - Lost serial bytes no longer stop the USB installer or close its console. The installer waits for an outstanding serial write before requesting Matter setup codes. If a board drops its USB port when the installer restarts it, the installer shows the boot mode steps. Error messages distinguish a port that cannot be opened from a disconnected board.
+- If the first Wi-Fi connection fails, Native now reports the error over USB as soon as it clears the failed settings. You can retry immediately. When the retry succeeds, sensing resumes unless you stopped it.
+- If Native cannot apply or save new Wi-Fi settings, sensing stays paused until the previous network reconnects and gets an IP address.
+- Web Flash and `./espectre provision` now allow up to two minutes by default for Wi-Fi setup on Native and ESPHome, giving the board time to switch networks.
 - Auto-tune resumes after a connection loss. Direct connections to `localhost` and `[::1]` work in Chromium browsers that distinguish loopback addresses from LAN devices.
 
 ### Spectre & Rose
@@ -26,6 +29,8 @@ All notable changes to this project will be documented in this file.
 
 - Development builds use ESPHome 2026.12.2. The NM-CYD-C5 example exposes its display entities to Home Assistant, and the XIAO example keeps sensing without an API client.
 - Direct supports `espressif/mdns` 1.16.x. ESPHome, Native, and Matter use 1.16.1.
+- The new `StandaloneWifiService::station_update_result()` reports the driver result for immediate and deferred Wi-Fi updates. Existing integrations can [rebuild the SDK with the firmware](SDK.md#versioning) without source changes. Recompilation is required because the class layout has changed.
+- `WifiProvisioningService` calls `prepare_callback` once for both verification and rollback. When restoring a previous network, it waits for reconnection before calling `resume_callback`. Clearing the settings after a failed first setup now triggers the completion callback with `apply_state()` set to `ROLLED_BACK` and `config().ssid` empty.
 
 ### Host tools
 

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -511,6 +512,121 @@ void test_wifi_provisioning_rejects_overlapping_direct_and_improv_candidates(voi
   TEST_ASSERT_EQUAL_STRING("First", reinterpret_cast<const char *>(g_esp_wifi_mock.last_config.sta.ssid));
 }
 
+void test_improv_first_setup_reports_failure_and_allows_retry_without_an_ip(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService provisioning(&manager);
+  const WifiProvisioningDefaults defaults;
+  TEST_ASSERT_EQUAL(ESP_OK, provisioning.setup_station(defaults));
+  TEST_ASSERT_EQUAL(ESP_OK, manager.start());
+  int resumed = 0;
+  int completed = 0;
+  provisioning.set_reconfigure_callbacks({}, [&]() { ++resumed; });
+  provisioning.set_apply_completed_callback([&]() { ++completed; });
+  cdc = {};
+  esp_log_set_vprintf(write_console_log);
+  ImprovSerialService serial;
+  TEST_ASSERT_TRUE(serial.setup(make_improv_wifi_config(&provisioning, &manager)));
+  cdc.input = make_improv_rpc_frame(improv::WIFI_SETTINGS,
+                                    {3U, 'l', 'a', 'b', 8U, 't', 'e', 's', 't', 'p', 'a', 's', 's'});
+  serial.loop();
+  provisioning.loop();
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.connect_call_count);
+  cdc.output.clear();
+
+  esp_timer_mock::advance(defaults.candidate_timeout_ms * 1000);
+  provisioning.loop();
+  serial.loop();
+  TEST_ASSERT_EQUAL(1, g_esp_wifi_mock.disconnect_call_count);
+  TEST_ASSERT_TRUE(cdc.output.empty());
+
+  // The driver can now clear the failed credentials. An empty SSID never gets an IP.
+  wifi_event_sta_disconnected_t disconnected{};
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &disconnected);
+  manager.loop();
+  provisioning.loop();
+  serial.loop();
+  TEST_ASSERT_TRUE(provisioning.apply_state() == WifiProvisioningApplyState::ROLLED_BACK);
+  TEST_ASSERT_FALSE(provisioning.apply_pending());
+  TEST_ASSERT_EQUAL(1, resumed);
+  TEST_ASSERT_EQUAL(1, completed);
+  TEST_ASSERT_EQUAL_UINT8(0U, g_esp_wifi_mock.current_config.sta.ssid[0]);
+  TEST_ASSERT_EQUAL_UINT8(0U, g_esp_wifi_mock.current_config.sta.password[0]);
+  StoredWifiConfig pending;
+  bool has_pending = true;
+  TEST_ASSERT_EQUAL(ESP_OK, load_pending_wifi_config(&pending, &has_pending));
+  TEST_ASSERT_FALSE(has_pending);
+  const auto frames = parse_improv_frames(cdc.output);
+  TEST_ASSERT_EQUAL(2U, frames.size());
+  TEST_ASSERT_EQUAL_UINT8(improv::TYPE_ERROR_STATE, frames[0].type);
+  TEST_ASSERT_EQUAL_UINT8(improv::ERROR_UNABLE_TO_CONNECT, frames[0].payload[0]);
+  TEST_ASSERT_EQUAL_UINT8(improv::TYPE_CURRENT_STATE, frames[1].type);
+  TEST_ASSERT_EQUAL_UINT8(improv::STATE_AUTHORIZED, frames[1].payload[0]);
+
+  cdc.input = make_improv_rpc_frame(improv::WIFI_SETTINGS, {3U, 'n', 'e', 'w', 0U});
+  serial.loop();
+  provisioning.loop();
+  TEST_ASSERT_EQUAL(2, g_esp_wifi_mock.connect_call_count);
+  emit_got_ip(&manager);
+  TEST_ASSERT_TRUE(provisioning.apply_state() == WifiProvisioningApplyState::APPLIED);
+  TEST_ASSERT_EQUAL_STRING("new", provisioning.config().ssid.c_str());
+  manager.shutdown();
+}
+
+void test_wifi_first_setup_finishes_when_idle_unless_the_journal_cannot_clear(void) {
+  for (const bool journal_failure : {false, true}) {
+    StandaloneWifiService manager;
+    WifiProvisioningService provisioning(&manager);
+    WifiProvisioningDefaults defaults;
+    defaults.max_retry = 0;
+    TEST_ASSERT_EQUAL(ESP_OK, provisioning.setup_station(defaults));
+    TEST_ASSERT_EQUAL(ESP_OK, manager.start());
+    int resumed = 0;
+    provisioning.set_reconfigure_callbacks({}, [&]() { ++resumed; });
+    TEST_ASSERT_TRUE(provisioning.begin_serial_provisioning("Candidate", "", nullptr));
+    provisioning.loop();
+    esp_timer_mock::advance(defaults.candidate_timeout_ms * 1000);
+    wifi_event_sta_disconnected_t disconnected{};
+    esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &disconnected);
+    manager.loop();
+    if (journal_failure) nvs_mock_set_open_result(ESP_FAIL);
+    provisioning.loop();
+    const auto expected = journal_failure ? WifiProvisioningApplyState::RECOVERY_REQUIRED
+                                          : WifiProvisioningApplyState::ROLLED_BACK;
+    TEST_ASSERT_TRUE(provisioning.apply_state() == expected);
+    TEST_ASSERT_EQUAL(0, g_esp_wifi_mock.disconnect_call_count);
+    TEST_ASSERT_EQUAL(1, resumed);
+    manager.shutdown();
+  }
+}
+
+void test_wifi_first_setup_preserves_a_deferred_rollback_error(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService provisioning(&manager);
+  const WifiProvisioningDefaults defaults;
+  TEST_ASSERT_EQUAL(ESP_OK, provisioning.setup_station(defaults));
+  TEST_ASSERT_TRUE(provisioning.begin_serial_provisioning("Candidate", "", nullptr));
+  provisioning.loop();
+
+  bool radio_ready = false;
+  manager.set_radio_work_ready_callback([&]() { return radio_ready; });
+  esp_timer_mock::advance(defaults.candidate_timeout_ms * 1000);
+  provisioning.loop();
+  TEST_ASSERT_TRUE(provisioning.apply_state() == WifiProvisioningApplyState::ROLLING_BACK);
+  TEST_ASSERT_FALSE(manager.station_update_result().has_value());
+  const int next = g_esp_wifi_mock.set_config_call_count;
+  TEST_ASSERT_TRUE(static_cast<size_t>(next) < std::size(g_esp_wifi_mock.set_config_results));
+  g_esp_wifi_mock.set_config_results[next] = ESP_FAIL;
+  g_esp_wifi_mock.set_config_result_count = next + 1;
+  radio_ready = true;
+  manager.loop();
+  provisioning.loop();
+  TEST_ASSERT_TRUE(manager.station_update_result() == ESP_FAIL);
+  TEST_ASSERT_TRUE(provisioning.apply_state() == WifiProvisioningApplyState::RECOVERY_REQUIRED);
+  emit_got_ip(&manager);
+  TEST_ASSERT_TRUE(manager.station_update_result() == ESP_FAIL);
+  manager.shutdown();
+}
+
 void test_improv_serial_reports_info_and_completes_verified_provisioning(void) {
   StandaloneWifiService manager;
   WifiProvisioningService wifi_provisioning(&manager);
@@ -810,6 +926,13 @@ void test_wifi_provisioning_bssid_command_preserves_credentials(void) {
   service.loop();
   TEST_ASSERT_EQUAL(1, prepare_calls);
   TEST_ASSERT_EQUAL(0, resume_calls);
+  // An address from a different AP cannot complete the requested BSSID change.
+  ip_event_got_ip_t wrong_ap{};
+  wrong_ap.ip_info.ip.addr = 0x0201A8C0U;
+  esp_event_mock_emit(IP_EVENT, IP_EVENT_STA_GOT_IP, &wrong_ap);
+  manager.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiProvisioningApplyState::VERIFYING);
+  TEST_ASSERT_EQUAL(0, resume_calls);
   emit_got_ip(&manager);
   TEST_ASSERT_EQUAL(1, prepare_calls);
   TEST_ASSERT_EQUAL(1, resume_calls);
@@ -946,6 +1069,87 @@ void test_wifi_provisioning_rolls_back_failed_bssid_to_last_good(void) {
   TEST_ASSERT_EQUAL_STRING("KnownGood", service.config().ssid.c_str());
 }
 
+void test_wifi_provisioning_keeps_one_pause_when_the_driver_rejects_a_candidate(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService service(&manager);
+  TEST_ASSERT_EQUAL(ESP_OK, service.setup_station(make_defaults()));
+  TEST_ASSERT_EQUAL(ESP_OK, manager.start());
+  int prepared = 0;
+  int resumed = 0;
+  service.set_reconfigure_callbacks([&]() { ++prepared; }, [&]() { ++resumed; });
+  g_esp_wifi_mock.connect_results[0] = ESP_FAIL;
+  g_esp_wifi_mock.connect_result_count = 1;
+  TEST_ASSERT_TRUE(service.begin_serial_provisioning("Candidate", "", nullptr));
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiProvisioningApplyState::ROLLING_BACK);
+  TEST_ASSERT_EQUAL(2, g_esp_wifi_mock.connect_call_count);
+  TEST_ASSERT_EQUAL(1, prepared);
+  TEST_ASSERT_EQUAL(0, resumed);
+  emit_got_ip(&manager);
+  TEST_ASSERT_TRUE(service.apply_state() == WifiProvisioningApplyState::ROLLED_BACK);
+  TEST_ASSERT_EQUAL(1, resumed);
+  manager.shutdown();
+}
+
+void test_wifi_provisioning_waits_for_reconnect_when_save_and_journal_clear_fail(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService service(&manager);
+  TEST_ASSERT_EQUAL(ESP_OK, service.setup_station(make_defaults()));
+  TEST_ASSERT_EQUAL(ESP_OK, manager.start());
+  int resumed = 0;
+  service.set_reconfigure_callbacks({}, [&]() { ++resumed; });
+  TEST_ASSERT_TRUE(service.begin_serial_provisioning("Candidate", "", nullptr));
+  service.loop();
+  nvs_mock_set_open_result(ESP_FAIL);
+  emit_got_ip(&manager);
+  nvs_mock_set_open_result(ESP_OK);
+  TEST_ASSERT_TRUE(service.apply_state() == WifiProvisioningApplyState::RECOVERY_REQUIRED);
+  TEST_ASSERT_EQUAL(0, resumed);
+  wifi_event_sta_disconnected_t disconnected{};
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &disconnected);
+  manager.loop();
+  TEST_ASSERT_EQUAL(0, resumed);
+  emit_got_ip(&manager);
+  TEST_ASSERT_EQUAL(1, resumed);
+  TEST_ASSERT_TRUE(service.apply_state() == WifiProvisioningApplyState::RECOVERY_REQUIRED);
+  manager.shutdown();
+}
+
+void test_wifi_provisioning_resumes_after_a_late_rollback_connection_retry(void) {
+  StandaloneWifiService manager;
+  WifiProvisioningService service(&manager);
+  const auto defaults = make_defaults();
+  TEST_ASSERT_EQUAL(ESP_OK, service.setup_station(defaults));
+  TEST_ASSERT_EQUAL(ESP_OK, manager.start());
+  int resumed = 0;
+  service.set_reconfigure_callbacks({}, [&]() { ++resumed; });
+  TEST_ASSERT_TRUE(service.begin_serial_provisioning("Candidate", "", nullptr));
+  service.loop();
+  esp_timer_mock::advance(defaults.candidate_timeout_ms * 1000);
+  service.loop();
+  TEST_ASSERT_TRUE(service.apply_state() == WifiProvisioningApplyState::ROLLING_BACK);
+
+  // The driver accepts the old settings, but its first reconnect attempt fails.
+  g_esp_wifi_mock.connect_results[1] = ESP_FAIL;
+  g_esp_wifi_mock.connect_result_count = 2;
+  wifi_event_sta_disconnected_t disconnected{};
+  esp_event_mock_emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &disconnected);
+  manager.loop();
+  TEST_ASSERT_EQUAL(2, g_esp_wifi_mock.connect_call_count);
+  TEST_ASSERT_TRUE(manager.station_update_result() == ESP_FAIL);
+  TEST_ASSERT_EQUAL_STRING(defaults.ssid, reinterpret_cast<const char *>(g_esp_wifi_mock.last_config.sta.ssid));
+  esp_timer_mock::advance(60000000);
+  manager.loop();
+  service.loop();
+  TEST_ASSERT_EQUAL(3, g_esp_wifi_mock.connect_call_count);
+  TEST_ASSERT_TRUE(service.apply_state() == WifiProvisioningApplyState::RECOVERY_REQUIRED);
+  TEST_ASSERT_EQUAL(0, resumed);
+  emit_got_ip(&manager);
+  TEST_ASSERT_TRUE(manager.station_update_result() == ESP_OK);
+  TEST_ASSERT_EQUAL(1, resumed);
+  manager.shutdown();
+}
+
 void test_wifi_provisioning_reboot_during_apply_keeps_last_good(void) {
   StoredWifiConfig saved;
   saved.ssid = "KnownGood";
@@ -1018,6 +1222,9 @@ int process(void) {
   RUN_TEST(test_wifi_provisioning_bssid_force_controls_active_association_reapply);
   RUN_TEST(test_wifi_provisioning_stages_standard_improv_credentials_without_radio_lock);
   RUN_TEST(test_wifi_provisioning_rejects_overlapping_direct_and_improv_candidates);
+  RUN_TEST(test_improv_first_setup_reports_failure_and_allows_retry_without_an_ip);
+  RUN_TEST(test_wifi_first_setup_finishes_when_idle_unless_the_journal_cannot_clear);
+  RUN_TEST(test_wifi_first_setup_preserves_a_deferred_rollback_error);
   RUN_TEST(test_improv_serial_reports_info_and_completes_verified_provisioning);
   RUN_TEST(test_improv_cdc_excludes_logs_until_the_frame_completes_or_is_cancelled);
   RUN_TEST(test_improv_cdc_releases_console_ownership_on_destruction);
@@ -1027,6 +1234,9 @@ int process(void) {
   RUN_TEST(test_wifi_provisioning_scan_filters_provisioned_ssid_and_tracks_lifecycle);
   RUN_TEST(test_wifi_provisioning_clear_command_erases_and_disconnects);
   RUN_TEST(test_wifi_provisioning_rolls_back_failed_bssid_to_last_good);
+  RUN_TEST(test_wifi_provisioning_keeps_one_pause_when_the_driver_rejects_a_candidate);
+  RUN_TEST(test_wifi_provisioning_waits_for_reconnect_when_save_and_journal_clear_fail);
+  RUN_TEST(test_wifi_provisioning_resumes_after_a_late_rollback_connection_retry);
   RUN_TEST(test_wifi_provisioning_reboot_during_apply_keeps_last_good);
   RUN_TEST(test_wifi_provisioning_requires_recovery_when_rollback_journal_cannot_clear);
   return UNITY_END();
